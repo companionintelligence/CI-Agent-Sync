@@ -711,6 +711,7 @@ Spec kit (spec/**/*.md with Quint models; docs/spec-format.md, docs/spec-gen.md)
   agentctl spec stories [--repo DIR] [--only IDS] [--json]
   agentctl spec gen [--repo DIR] [--only IDS] [--check] [--vibe] [--json]
   agentctl spec traces [--repo DIR] --id ID [--n N] [--steps K] [--seed S] [--samples M] [--json]
+  agentctl spec index [--repo DIR] [--check | --apply] [--json]
 
 --repo defaults to the current directory. Lists take commas or repeated flags.
 Nothing is written without --apply or --write, except by gen and traces, which
@@ -727,9 +728,10 @@ const ALLOWED: Record<string, ReadonlyArray<string>> = {
   stories: ["--json", "--repo", "--only"],
   gen: ["--json", "--repo", "--only", "--check", "--vibe"],
   traces: ["--json", "--repo", "--id", "--n", "--steps", "--seed", "--samples"],
+  index: ["--json", "--repo", "--check", "--apply"],
 };
 
-const KIT_COMMANDS = new Set(["stories", "gen", "traces"]);
+const KIT_COMMANDS = new Set(["stories", "gen", "traces", "index"]);
 
 export async function specCommand(argv: ReadonlyArray<string>): Promise<number> {
   const [subcommand, ...rest] = argv;
