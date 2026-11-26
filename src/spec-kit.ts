@@ -6,28 +6,14 @@
 // accept) build on the same loading and IR steps. Every verb prints the standard envelope
 // with --json, and exits 1 when any check is an error.
 
-import { join } from "node:path";
-import { editDistance } from "./spec-registry.ts";
-import { loadSpecs, type SpecDocument, type SpecIssue, type SpecRule } from "./spec-format.ts";
-import {
-  QUINT_MISSING,
-  QUINT_PINNED,
-  definitionTraits,
-  formatLoc,
-  loadModelIr,
-  mainModule,
-  moduleDeclarations,
-  quintVersion,
-  resolveQuint,
-  resultType,
-  type DefTraits,
-  type ModelDef,
-  type ModelIr,
-  type QType,
-  type QuintRun,
-} from "./quint-ir.ts";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { loadSpecs, type SpecDocument, type SpecIssue } from "./spec-format.ts";
+import { QUINT_MISSING, QUINT_PINNED, loadModelIr, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
+import { HEADER_PREFIX, generate, type GenFile, type GenSources } from "./spec-gen.ts";
+import { modelView, ruleChecks } from "./spec-rules.ts";
 import { displayPath } from "./toolchains.ts";
-import { listValue, report, type Check, type SpecArgs } from "./verification.ts";
+import { listValue, report, resolveInsideRepo, type Check, type SpecArgs } from "./verification.ts";
 
 /** Gives the IR of a spec's model. The default runs Quint; tests load committed fixtures. */
 export type IrProvider = (spec: SpecDocument) => Promise<QuintRun>;
@@ -84,125 +70,6 @@ export function selectSpecs(repo: string, only: ReadonlyArray<string> = []): { s
   return { specs: loaded.specs.filter((spec) => only.length === 0 || only.includes(spec.id)), checks };
 }
 
-// ── rule shapes ─────────────────────────────────────────────────────────────────────
-
-/** A Quint type, written the way Quint writes it. */
-export function typeText(type: QType | undefined): string {
-  if (type === undefined) return "an unknown type";
-  switch (type.kind) {
-    case "int":
-    case "bool":
-    case "str":
-      return type.kind;
-    case "const":
-    case "var":
-      return String(type.name);
-    case "set":
-      return `Set[${typeText(type.elem)}]`;
-    case "list":
-      return `List[${typeText(type.elem)}]`;
-    case "fun":
-      return `${typeText(type.arg)} -> ${typeText(type.res)}`;
-    case "oper":
-      return `(${(type.args ?? []).map(typeText).join(", ")}) => ${typeText(type.res)}`;
-    case "tup":
-      return `(${(type.fields?.fields ?? []).map((field: any) => typeText(field.fieldType)).join(", ")})`;
-    case "rec":
-      return `{ ${(type.fields?.fields ?? []).map((field: any) => `${field.fieldName}: ${typeText(field.fieldType)}`).join(", ")} }`;
-    case "sum":
-      return (type.fields?.fields ?? []).map((field: any) => field.fieldName).join(" | ");
-    default:
-      return type.kind;
-  }
-}
-
-const RULE_HINT: Record<SpecRule["kind"], string> = {
-  always: "an always rule names a boolean val, a parameterless def or an invariant over state",
-  sometimes: "a sometimes rule names a boolean val, a parameterless def or an observation over state",
-  step: "a step rule names a temporal action property such as always((next(x) >= x).orKeep(x))",
-  leadsTo: "a leadsTo rule names a temporal definition",
-  law: "a law names a pure def or pure val that returns a boolean",
-};
-
-/** Why `def` does not have the shape a rule of `kind` needs, or undefined when it does. */
-export function ruleShapeProblem(kind: SpecRule["kind"], def: ModelDef, traits: DefTraits | undefined): string | undefined {
-  const qualifier = def.qualifier ?? def.kind;
-  const result = resultType(def);
-  if (kind === "always" || kind === "sometimes") {
-    if (qualifier === "action") return `is an action; ${RULE_HINT[kind]}`;
-    if (qualifier === "temporal") return `is a temporal definition; use a step or leadsTo rule for it`;
-    if (qualifier === "pureval" || qualifier === "puredef") return `is pure, so it says nothing about state; use a law rule for it`;
-    if (kind === "always" && qualifier === "observation") return `is an observation; an always rule names an invariant or a val`;
-    if (kind === "sometimes" && qualifier === "invariant") return `is an invariant; a sometimes rule names an observation or a val`;
-    if (!["val", "def", "invariant", "observation"].includes(qualifier)) return `is a ${qualifier}; ${RULE_HINT[kind]}`;
-    if (def.params.length > 0) return `takes parameters (${def.params.map((param) => param.name).join(", ")}); ${RULE_HINT[kind]}`;
-    if (result?.kind !== "bool") return `has type ${typeText(result)}, not bool`;
-    if (traits?.actionLevel || traits?.temporal) return `refers to the next state or to time; ${RULE_HINT[kind]}`;
-    if (!traits?.readsState) return `reads no state variable; ${RULE_HINT[kind]}`;
-    return undefined;
-  }
-  if (kind === "step" || kind === "leadsTo") {
-    if (qualifier !== "temporal") return `is a ${qualifier}, not a temporal definition; ${RULE_HINT[kind]}`;
-    if (kind === "step" && !traits?.actionLevel) return `never refers to the next state (next, orKeep or mustChange); use a leadsTo rule, or an always rule for a state property`;
-    return undefined;
-  }
-  if (qualifier !== "puredef" && qualifier !== "pureval") return `is a ${qualifier}, not pure; ${RULE_HINT.law}`;
-  if (result?.kind !== "bool") return `returns ${typeText(result)}, not bool`;
-  return undefined;
-}
-
-function nearestName(name: string, names: Iterable<string>): string | undefined {
-  let best: { name: string; distance: number } | undefined;
-  for (const candidate of names) {
-    const distance = editDistance(name.toLowerCase(), candidate.toLowerCase());
-    if (distance <= 2 && (best === undefined || distance < best.distance)) best = { name: candidate, distance };
-  }
-  return best?.name;
-}
-
-export type ModelView = {
-  readonly ir: ModelIr;
-  readonly module: { readonly name: string };
-  readonly defs: ReadonlyArray<ModelDef>;
-  readonly traits: ReadonlyMap<string, DefTraits>;
-};
-
-/** The main module of an IR with its definitions and their traits. */
-export function modelView(ir: ModelIr): ModelView | { error: string } {
-  const module = mainModule(ir);
-  if (module === undefined) return { error: `${ir.source} has ${ir.modules.length} modules and none is named like the file` };
-  const defs = moduleDeclarations(ir, module);
-  return { ir, module: { name: String(module.name) }, defs, traits: definitionTraits(ir, defs) };
-}
-
-/** Cross-check every rule of `spec` against the model, and warn about unnamed properties. */
-export function ruleChecks(spec: SpecDocument, view: ModelView): Check[] {
-  const checks: Check[] = [];
-  const byName = new Map(view.defs.filter((def) => def.kind === "def").map((def) => [def.name, def]));
-  spec.rules.forEach((rule, index) => {
-    const at = `${spec.file}:${rule.line}`;
-    const def = byName.get(rule.name);
-    if (def === undefined) {
-      const suggestion = nearestName(rule.name, byName.keys());
-      checks.push({ id: at, status: "error", detail: `rules[${index}]: ${rule.kind} rule "${rule.name}" names nothing in ${spec.model}${suggestion ? ` (did you mean "${suggestion}"?)` : ""}`, file: spec.file, line: rule.line, path: `rules[${index}]` });
-      return;
-    }
-    const problem = ruleShapeProblem(rule.kind, def, view.traits.get(def.name));
-    if (problem !== undefined) {
-      checks.push({ id: at, status: "error", detail: `rules[${index}]: ${rule.kind} rule "${rule.name}" ${problem} (${formatLoc(def.loc)})`, file: spec.file, line: rule.line, path: `rules[${index}]` });
-      return;
-    }
-    checks.push({ id: `${spec.id}.rule.${rule.name}`, status: "ok", detail: `${rule.kind}: ${def.qualifier} ${def.name} at ${formatLoc(def.loc)}` });
-  });
-  const named = new Set(spec.rules.map((rule) => rule.name));
-  for (const def of view.defs) {
-    if ((def.qualifier === "invariant" || def.qualifier === "observation") && !named.has(def.name)) {
-      checks.push({ id: `${spec.id}.model.${def.name}`, status: "warn", detail: `${def.qualifier} ${def.name} (${formatLoc(def.loc)}) is not named by any rule in ${spec.file}` });
-    }
-  }
-  return checks;
-}
-
 export type StoriesResult = { readonly checks: Check[]; readonly specs: ReadonlyArray<Record<string, unknown>> };
 
 /** `agentctl spec stories`: the format, then the rules against each model. */
@@ -240,6 +107,112 @@ export function specFile(repo: string, spec: SpecDocument): string {
   return join(repo, spec.file);
 }
 
+// ── gen ─────────────────────────────────────────────────────────────────────────────
+
+/** The sha256 of a spec's .md and .qnt, as the generated headers name them. */
+export function specSources(repo: string, spec: SpecDocument): GenSources {
+  const read = (path: string) => readFileSync(join(repo, path));
+  return { spec: { path: spec.file, sha256: sha256(read(spec.file)) }, model: { path: spec.model ?? "", sha256: sha256(read(spec.model ?? spec.file)) } };
+}
+
+export type GeneratedSpec = { readonly spec: SpecDocument; readonly files: ReadonlyArray<GenFile> };
+
+/** Generate the outputs of the selected specs in memory. Errors are checks; nothing is written. */
+export async function generateSpecs(options: KitOptions & { vibe?: boolean }): Promise<{ checks: Check[]; generated: GeneratedSpec[] }> {
+  const { specs, checks } = selectSpecs(options.repo, options.only);
+  const provider = options.irProvider ?? quintIrProvider(options.repo);
+  const generated: GeneratedSpec[] = [];
+  for (const spec of specs) {
+    if (spec.model === undefined) {
+      checks.push({ id: `gen.${spec.id}`, status: "skipped", detail: "planned: no model yet" });
+      continue;
+    }
+    const run = await provider(spec);
+    if (!run.ok) {
+      checks.push({ id: `gen.${spec.id}`, status: "error", detail: run.error });
+      continue;
+    }
+    let sources: GenSources;
+    try {
+      sources = specSources(options.repo, spec);
+    } catch (error) {
+      checks.push({ id: `gen.${spec.id}`, status: "error", detail: `could not read the sources: ${error instanceof Error ? error.message : String(error)}` });
+      continue;
+    }
+    if (run.ir.source_sha256 !== sources.model.sha256) {
+      checks.push({ id: `gen.${spec.id}`, status: "error", detail: `the IR is for another version of ${spec.model}` });
+      continue;
+    }
+    const result = generate(spec, run.ir, { vibe: options.vibe === true, sources });
+    if (!result.ok) {
+      checks.push({ id: `gen.${spec.id}`, status: "error", detail: `refused: ${result.errors.length} construct${result.errors.length === 1 ? "" : "s"} outside the profile; nothing was generated` });
+      result.errors.forEach((error, index) => checks.push({ id: `gen.${spec.id}.${index + 1}`, status: "error", detail: error.at === undefined ? error.message : `${error.at}: ${error.message}` }));
+      continue;
+    }
+    if (spec.gen.includes("vibe") && options.vibe !== true) checks.push({ id: `gen.${spec.id}.vibe`, status: "info", detail: "vibe is listed but experimental; pass --vibe to generate it" });
+    generated.push({ spec, files: result.files });
+  }
+  return { checks, generated };
+}
+
+/** A file that the generator may replace: absent, or carrying the generated header. */
+function isGenerated(text: string): boolean {
+  return text.startsWith(HEADER_PREFIX);
+}
+
+/** `agentctl spec gen`: write the outputs, or with --check compare them and write nothing. */
+export async function genChecks(options: KitOptions & { check?: boolean; vibe?: boolean }): Promise<{ checks: Check[]; files: string[] }> {
+  const { checks, generated } = await generateSpecs(options);
+  const written = new Map<string, string>();
+  const paths: string[] = [];
+  for (const { spec, files } of generated) {
+    let failed = false;
+    for (const file of files) {
+      const earlier = written.get(file.path);
+      if (earlier !== undefined) {
+        if (earlier !== file.content) checks.push({ id: `gen.${file.path}`, status: "error", detail: "two specs generate different contents for this path" });
+        continue;
+      }
+      written.set(file.path, file.content);
+      paths.push(file.path);
+      const where = resolveInsideRepo(options.repo, file.path);
+      if ("error" in where) {
+        checks.push({ id: `gen.${file.path}`, status: "error", detail: where.error });
+        failed = true;
+        continue;
+      }
+      const current = where.exists ? readFileSync(where.real, "utf8") : undefined;
+      if (options.check === true) {
+        if (current === file.content) checks.push({ id: `gen.${file.path}`, status: "ok", detail: "matches the generator output" });
+        else {
+          failed = true;
+          checks.push({ id: `gen.${file.path}`, status: "error", detail: current === undefined ? `missing; run agentctl spec gen --only ${spec.id}` : `differs from the generator output; run agentctl spec gen --only ${spec.id}` });
+        }
+        continue;
+      }
+      if (current === file.content) {
+        checks.push({ id: `gen.${file.path}`, status: "ok", detail: "up to date" });
+        continue;
+      }
+      if (current !== undefined && !isGenerated(current)) {
+        failed = true;
+        checks.push({ id: `gen.${file.path}`, status: "error", detail: "exists without the generated header; it was not overwritten" });
+        continue;
+      }
+      try {
+        mkdirSync(dirname(where.real), { recursive: true });
+        writeFileSync(where.real, file.content, current === undefined ? { flag: "wx" } : {});
+        checks.push({ id: `gen.${file.path}`, status: "ok", detail: current === undefined ? "written" : "updated" });
+      } catch (error) {
+        failed = true;
+        checks.push({ id: `gen.${file.path}`, status: "error", detail: `could not write: ${error instanceof Error ? error.message : String(error)}` });
+      }
+    }
+    checks.push({ id: `gen.${spec.id}`, status: failed ? "error" : "ok", detail: `${files.length} files from ${spec.model}${spec.proof ? " (proof: true)" : ""}${options.check === true ? (failed ? ": drift" : ": no drift") : ""}` });
+  }
+  return { checks, files: paths };
+}
+
 // ── command ─────────────────────────────────────────────────────────────────────────
 
 /** Run one kit verb. `args` are already checked against the verb's allowed flags. */
@@ -249,6 +222,10 @@ export async function kitCommand(subcommand: string, args: SpecArgs, options: { 
     case "stories": {
       const { checks, specs } = await storiesChecks({ repo: options.repo, only });
       return report(checks, { json: options.json, title: "Spec stories", extra: { specs } });
+    }
+    case "gen": {
+      const { checks, files } = await genChecks({ repo: options.repo, only, check: args.flags.has("--check"), vibe: args.flags.has("--vibe") });
+      return report(checks, { json: options.json, title: args.flags.has("--check") ? "Spec gen --check" : "Spec gen", extra: { files } });
     }
     default:
       console.error(`unknown spec kit command: ${subcommand}`);

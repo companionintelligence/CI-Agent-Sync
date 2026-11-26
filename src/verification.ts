@@ -709,6 +709,7 @@ const USAGE = `Usage:
 
 Spec kit (spec/**/*.md with Quint models; docs/spec-format.md, docs/spec-gen.md):
   agentctl spec stories [--repo DIR] [--only IDS] [--json]
+  agentctl spec gen [--repo DIR] [--only IDS] [--check] [--vibe] [--json]
 
 --repo defaults to the current directory. Lists take commas or repeated flags.
 Nothing is written without --apply or --write, except by gen and traces, which
@@ -723,9 +724,10 @@ const ALLOWED: Record<string, ReadonlyArray<string>> = {
   block: ["--json", "--repo", "--check", "--apply"],
   schema: ["--json", "--check", "--write"],
   stories: ["--json", "--repo", "--only"],
+  gen: ["--json", "--repo", "--only", "--check", "--vibe"],
 };
 
-const KIT_COMMANDS = new Set(["stories"]);
+const KIT_COMMANDS = new Set(["stories", "gen"]);
 
 export async function specCommand(argv: ReadonlyArray<string>): Promise<number> {
   const [subcommand, ...rest] = argv;
