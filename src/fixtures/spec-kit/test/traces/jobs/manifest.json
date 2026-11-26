@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "generated_by": "agentctl spec traces 0.1.0 (CI-Agent-Sync)",
+  "spec": "jobs",
+  "spec_file": "spec/jobs.md",
+  "model": "spec/jobs.qnt",
+  "model_sha256": "fb8c7f49e044c075a198a5bb57128a1cf2e84139f8871809c098ae57a512a340",
+  "quint": "0.34.0",
+  "cwd": "spec",
+  "command": [
+    "quint",
+    "run",
+    "jobs.qnt",
+    "--mbt",
+    "--out-itf",
+    "trace-{seq}.itf.json",
+    "--n-traces",
+    "3",
+    "--max-samples",
+    "3",
+    "--max-steps",
+    "12",
+    "--seed",
+    "0x5eed",
+    "--verbosity",
+    "1"
+  ],
+  "seed": "0x5eed",
+  "n": 3,
+  "steps": 12,
+  "samples": 3,
+  "result": "[ok] No violation found",
+  "dropped_meta": [
+    "timestamp",
+    "description"
+  ],
+  "traces": [
+    "trace-0.itf.json",
+    "trace-1.itf.json",
+    "trace-2.itf.json"
+  ]
+}

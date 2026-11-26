@@ -9,12 +9,12 @@ import { ROOT, fileExists, readText, redactSecrets, runCommand, runCommandAsync,
 import { ACTION_TAKEN, ItfError, NONDET_PICKS, decodeItfValue, itfAction, itfPicks, parseItfTrace, type ItfValue } from "./itf.ts";
 import { classifyNanoKvmMcp, classifyProduct, envName, loadKvmTargets, mcpSnippet, nanoKvmKeyEnv, rowStatus } from "./kvm.ts";
 import { summarizeTailscaleStatus } from "./platform.ts";
-import { parseQuintJson, sha256, type ModelIr } from "./quint-ir.ts";
+import { parseQuintJson, resolveQuint, sha256, type ModelIr } from "./quint-ir.ts";
 import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
 import { ITF_TEMPLATE, SPEC_GEN_VERSION, generate, itfTemplate } from "./spec-gen.ts";
-import { SPEC_GATES, SPEC_KINDS, SPEC_STATUSES, SPEC_TOOLS, parseRegistry, type SpecEntry } from "./spec-registry.ts";
+import { genChecks, generateSpecs, quintResultLine, specSources, storiesChecks, tracesChecks, type IrProvider } from "./spec-kit.ts";
 import { entry, specRegistryChecks } from "./spec-registry.test.ts";
-import { genChecks, generateSpecs, specSources, storiesChecks, type IrProvider } from "./spec-kit.ts";
+import { SPEC_GATES, SPEC_KINDS, SPEC_STATUSES, SPEC_TOOLS, parseRegistry, type SpecEntry } from "./spec-registry.ts";
 import { POLICY_FILE, TOOLCHAINS_FILE, displayPath, hideHome, probeToolchain, readProbeVersion, type Toolchain } from "./toolchains.ts";
 import { verificationChecks } from "./validate.ts";
 import {
@@ -778,6 +778,59 @@ async function generatorChecks(): Promise<void> {
   });
 }
 
+const kitCli = (repo: string, args: string[], env?: NodeJS.ProcessEnv) =>
+  runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "spec", ...args, "--repo", repo], { cwd: repo, timeoutMs: 300_000, ...(env ? { env } : {}) });
+
+/** Quint for the tests that need it: from node_modules/.bin or PATH. Without it they are skipped, visibly. */
+function testQuint(): string | undefined {
+  return resolveQuint(ROOT);
+}
+
+const skipped: string[] = [];
+
+async function tracesCommandChecks(): Promise<void> {
+  assert(quintResultLine("x\n[ok] No violation found (47ms at 1064 traces/second).\nUse --seed=0x1 to reproduce.") === "[ok] No violation found", "the ok result line was misread");
+  assert(quintResultLine("[violation] Found an issue (12ms at 83 traces/second).\nerror: Invariant violated") === "[violation] Found an issue", "a violation line was misread");
+  assert(quintResultLine("[not observed] No trace reached openings > 5 (14ms at 7143 traces/second).") === "[not observed] No trace reached openings > 5" && quintResultLine("[observed] Observed lockedOnce, which stopped the run (11ms at 91 traces/second).")?.startsWith("[observed]"), "an observation line was misread");
+  assert(quintResultLine("[warning] No violation found, but no trace reached limitReached (123ms at 16260 traces/second).") === "[warning] No violation found, but no trace reached limitReached", "a warning line was misread");
+  assert(quintResultLine("Error: something else\n") === undefined, "output without a result line produced one");
+
+  // The committed traces: a manifest that records the command, the seed and the Quint version.
+  for (const id of ["door", "jobs"]) {
+    const manifest = JSON.parse(readText(`${KIT}/test/traces/${id}/manifest.json`));
+    assert(manifest.quint === "0.34.0" && manifest.seed === "0x5eed" && manifest.model_sha256 === sha256(readText(`${KIT}/spec/${id}.qnt`)), `the ${id} traces are stale; regenerate them with src/fixtures/spec-kit/regenerate.ts --traces`);
+    assert(manifest.command.includes("--max-samples") && manifest.command.includes("--seed") && manifest.command.includes("--mbt") && manifest.result === "[ok] No violation found", `the ${id} manifest lost the command or the result line`);
+    for (const name of manifest.traces) {
+      const trace = parseItfTrace(readText(`${KIT}/test/traces/${id}/${name}`));
+      assert(trace.states.length === 13 && itfAction(trace.states[0]) === "init" && trace.meta.timestamp === undefined && trace.meta.description === undefined, `${id}/${name} is not a 12-step MBT trace without time stamps`);
+    }
+  }
+
+  await withKitCopy("traces", async (repo) => {
+    // Usage errors exit 2; a missing Quint is an error that says what to install.
+    assert(kitCli(repo, ["traces"]).exitCode === 2 && kitCli(repo, ["traces", "--id", "door", "--n", "0"]).exitCode === 2, "traces accepted a missing --id or --n 0");
+    const missing = kitCli(repo, ["traces", "--id", "door", "--json"], { PATH: dirname(process.execPath) });
+    assert(missing.exitCode === 1 && JSON.parse(missing.stdout).checks.some((check: Check) => check.detail.includes("@informalsystems/quint@0.34.0")), `traces without quint did not fail clearly: ${missing.stdout}`);
+    const badSeed = await tracesChecks({ repo, id: "door", seed: "--x" });
+    assert(badSeed.checks.some((check) => check.status === "error" && check.detail.includes("is not a decimal or 0x hex number")), "a bad seed was accepted");
+    if (testQuint() === undefined) {
+      skipped.push("spec traces against Quint (quint is not installed)");
+      return;
+    }
+    // Same seed, same Quint: the same files. A planted bug stops the run and writes nothing.
+    rmSync(join(repo, "test/traces/door"), { recursive: true });
+    const again = await tracesChecks({ repo, id: "door", n: 3, steps: 12, seed: "0x5eed" });
+    assert(again.checks.every((check) => check.status !== "error"), `traces failed: ${JSON.stringify(again.checks)}`);
+    for (const name of ["manifest.json", "trace-0.itf.json", "trace-1.itf.json", "trace-2.itf.json"]) {
+      assert(readFileSync(join(repo, "test/traces/door", name), "utf8") === readText(`${KIT}/test/traces/door/${name}`), `seeded traces are not reproducible: ${name}`);
+    }
+    writeFileSync(join(repo, "spec/door.qnt"), readText(`${KIT}/bugs/door-unbounded.qnt`));
+    rmSync(join(repo, "test/traces/door"), { recursive: true });
+    const violated = await tracesChecks({ repo, id: "door", n: 3, steps: 12, seed: "0x5eed", samples: 2000 });
+    assert(violated.checks.some((check) => check.status === "error" && check.detail.startsWith("quint run --mbt [violation] Found an issue; no traces were written")) && !existsSync(join(repo, "test/traces/door")), `traces of a broken model were written: ${JSON.stringify(violated.checks)}`);
+  });
+}
+
 function withTempDirSync(prefix: string, run: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), `agent-sync-${prefix}-`));
   try {
@@ -818,6 +871,7 @@ async function main(): Promise<void> {
   specFormatChecks();
   await storiesCrossChecks();
   await generatorChecks();
+  await tracesCommandChecks();
   encodingChecks();
   await redactionChecks();
   assert(!safeDetail('{"apiKey":"not-for-output"}').includes("not-for-output"), "structured secret detail was not redacted");
@@ -858,6 +912,7 @@ async function main(): Promise<void> {
   } finally {
     child.kill("SIGTERM");
   }
+  for (const note of skipped) console.log(`skipped: ${note}`);
   console.log("CI Agent Sync TypeScript checks passed");
 }
 

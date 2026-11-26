@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "generated_by": "agentctl spec traces 0.1.0 (CI-Agent-Sync)",
+  "spec": "door",
+  "spec_file": "spec/door.md",
+  "model": "spec/door.qnt",
+  "model_sha256": "b64e4818e9f25e51df5018b6e89228c69364b9883835705180a60cad4f0bad02",
+  "quint": "0.34.0",
+  "cwd": "spec",
+  "command": [
+    "quint",
+    "run",
+    "door.qnt",
+    "--mbt",
+    "--out-itf",
+    "trace-{seq}.itf.json",
+    "--n-traces",
+    "3",
+    "--max-samples",
+    "3",
+    "--max-steps",
+    "12",
+    "--seed",
+    "0x5eed",
+    "--verbosity",
+    "1"
+  ],
+  "seed": "0x5eed",
+  "n": 3,
+  "steps": 12,
+  "samples": 3,
+  "result": "[ok] No violation found",
+  "dropped_meta": [
+    "timestamp",
+    "description"
+  ],
+  "traces": [
+    "trace-0.itf.json",
+    "trace-1.itf.json",
+    "trace-2.itf.json"
+  ]
+}
