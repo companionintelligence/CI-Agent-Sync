@@ -1,17 +1,19 @@
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { ROOT, fileExists, readText, redactSecrets, runCommand, runCommandAsync, safeDetail } from "./core.ts";
 import { ACTION_TAKEN, ItfError, NONDET_PICKS, decodeItfValue, itfAction, itfPicks, parseItfTrace, type ItfValue } from "./itf.ts";
 import { classifyNanoKvmMcp, classifyProduct, envName, loadKvmTargets, mcpSnippet, nanoKvmKeyEnv, rowStatus } from "./kvm.ts";
 import { summarizeTailscaleStatus } from "./platform.ts";
+import { parseQuintJson, sha256, type ModelIr } from "./quint-ir.ts";
 import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
 import { SPEC_GATES, SPEC_KINDS, SPEC_STATUSES, SPEC_TOOLS, parseRegistry, type SpecEntry } from "./spec-registry.ts";
 import { entry, specRegistryChecks } from "./spec-registry.test.ts";
+import { storiesChecks, type IrProvider } from "./spec-kit.ts";
 import { POLICY_FILE, TOOLCHAINS_FILE, displayPath, hideHome, probeToolchain, readProbeVersion, type Toolchain } from "./toolchains.ts";
 import { verificationChecks } from "./validate.ts";
 import {
@@ -28,6 +30,7 @@ import {
   renderSpecBlock,
   resolveInsideRepo,
   validateChecks,
+  type Check,
 } from "./verification.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -601,6 +604,86 @@ function specFormatChecks(): void {
   });
 }
 
+/** IR fixtures committed next to the specs, so the tests run without Quint. */
+function fixtureIr(dir: string): IrProvider {
+  return async (spec) => {
+    const file = join(dir, "ir", `${spec.id}.ir.json`);
+    if (!existsSync(file)) return { ok: false, error: `no IR fixture at ${file}` };
+    return { ok: true, ir: parseQuintJson(readFileSync(file, "utf8")) as ModelIr };
+  };
+}
+
+/** A throwaway copy of the spec-kit fixture: a small repository with spec/, gen/ and traces. */
+async function withKitCopy(prefix: string, run: (repo: string) => Promise<void> | void): Promise<void> {
+  await withTempDir(prefix, async (dir) => {
+    const repo = join(dir, "kit");
+    cpSync(join(ROOT, KIT), repo, { recursive: true });
+    await run(repo);
+  });
+}
+
+async function storiesCrossChecks(): Promise<void> {
+  // The committed IR is the one Quint 0.34.0 writes for the committed model.
+  const ir = parseQuintJson(readText(`${KIT}/ir/door.ir.json`)) as ModelIr;
+  assert(ir.source_sha256 === sha256(readText(`${KIT}/spec/door.qnt`)) && ir.quint === "0.34.0" && isDeepStrictEqual(ir.files, ["spec/door.qnt"]), "the door IR fixture is stale; regenerate it with src/fixtures/spec-kit/regenerate.ts");
+  const clean = await storiesChecks({ repo: join(ROOT, KIT), irProvider: fixtureIr(join(ROOT, KIT)) });
+  const failing = clean.checks.filter((check) => check.status !== "ok");
+  assert(failing.length === 0 && clean.checks.filter((check) => check.id.startsWith("door.rule.")).length === 7, `the worked example does not cross-check: ${JSON.stringify(failing)}`);
+  assert(clean.checks.some((check) => check.id === "door.rule.openingsNeverDrop" && check.detail === "step: temporal openingsNeverDrop at spec/door.qnt:71:12"), "a rule check lost its definition or its location");
+
+  // Names and shapes: each wrong rule is an error on its own line, and an invariant that no
+  // rule names is a warning.
+  await withKitCopy("stories", async (repo) => {
+    const original = readFileSync(join(repo, "spec/door.md"), "utf8");
+    const crossCheck = async (rules: string[]) => {
+      writeFileSync(join(repo, "spec/door.md"), original.replace(/## Rules\n\n[\s\S]*?\n\n## Notes/u, `## Rules\n\n${rules.join("\n")}\n\n## Notes`));
+      const { checks } = await storiesChecks({ repo, irProvider: fixtureIr(repo) });
+      return { checks, errors: checks.filter((check) => check.status === "error").map((check) => `${check.id}: ${check.detail}`) };
+    };
+    const first = await crossCheck([
+      "- **always** `countBound`: a typo.",
+      "- **always** `open`: an action.",
+      "- **always** `limitReached`: an observation.",
+      "- **step** `codeKnown`: a val.",
+      "- **step** `lockedLeadsToClosed`: temporal, but no next state.",
+      "- **leadsTo** `remaining`: pure.",
+      "- **sometimes** `MAX_OPENINGS`: pure.",
+    ]);
+    const second = await crossCheck([
+      "- **law** `codeKnown`: reads state.",
+      "- **law** `remaining`: not boolean.",
+      "- **sometimes** `countBounded`: an invariant.",
+      "- **always** `lockedOnce`: fine.",
+    ]);
+    const expected = [
+      'spec/door.md:32: rules[0]: always rule "countBound" names nothing in spec/door.qnt (did you mean "countBounded"?)',
+      'spec/door.md:33: rules[1]: always rule "open" is an action; an always rule names a boolean val, a parameterless def or an invariant over state (spec/door.qnt:21:10)',
+      'spec/door.md:34: rules[2]: always rule "limitReached" is an observation; an always rule names an invariant or a val (spec/door.qnt:64:15)',
+      'spec/door.md:35: rules[3]: step rule "codeKnown" is a val, not a temporal definition; a step rule names a temporal action property such as always((next(x) >= x).orKeep(x)) (spec/door.qnt:59:7)',
+      'spec/door.md:36: rules[4]: step rule "lockedLeadsToClosed" never refers to the next state (next, orKeep or mustChange); use a leadsTo rule, or an always rule for a state property (spec/door.qnt:73:12)',
+      'spec/door.md:37: rules[5]: leadsTo rule "remaining" is a puredef, not a temporal definition; a leadsTo rule names a temporal definition (spec/door.qnt:14:12)',
+      'spec/door.md:38: rules[6]: sometimes rule "MAX_OPENINGS" is pure, so it says nothing about state; use a law rule for it (spec/door.qnt:7:12)',
+    ];
+    const expectedSecond = [
+      'spec/door.md:32: rules[0]: law rule "codeKnown" is a val, not pure; a law names a pure def or pure val that returns a boolean (spec/door.qnt:59:7)',
+      'spec/door.md:33: rules[1]: law rule "remaining" returns int, not bool (spec/door.qnt:14:12)',
+      'spec/door.md:34: rules[2]: sometimes rule "countBounded" is an invariant; a sometimes rule names an observation or a val (spec/door.qnt:57:13)',
+    ];
+    for (const [got, want] of [[first.errors, expected], [second.errors, expectedSecond]] as const) {
+      const lines = got.filter((line) => line.startsWith("spec/door.md:"));
+      assert(isDeepStrictEqual(lines, want), `cross-check errors drifted:\n${got.join("\n")}`);
+    }
+    assert(first.checks.some((check) => check.id === "spec.door" && check.status === "error"), "a spec with a mismatched rule was not an error");
+    assert(first.checks.some((check) => check.id === "door.model.countBounded" && check.status === "warn" && check.detail.startsWith("invariant countBounded (spec/door.qnt:57:13) is not named by any rule")), "an invariant that no rule names was not a warning");
+    assert(second.checks.some((check) => check.id === "door.rule.lockedOnce" && check.status === "ok") && second.checks.some((check) => check.id === "door.model.limitReached" && check.status === "warn"), "a matching rule or an unnamed observation was misreported");
+    writeFileSync(join(repo, "spec/door.md"), original);
+    // Without Quint the command says what to install and exits 1, after the format checks.
+    const cli = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "spec", "stories", "--repo", repo, "--json"], { cwd: repo, timeoutMs: 60_000, env: { PATH: dirname(process.execPath) } });
+    const payload = JSON.parse(cli.stdout || "{}");
+    assert(cli.exitCode === 1 && payload.checks?.some((check: Check) => check.id === "spec.door" && check.detail.includes("@informalsystems/quint@0.34.0")), `stories without quint did not fail clearly: ${cli.stdout}${cli.stderr}`);
+  });
+}
+
 function withTempDirSync(prefix: string, run: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), `agent-sync-${prefix}-`));
   try {
@@ -639,6 +722,7 @@ async function main(): Promise<void> {
   await blockAndInitChecks();
   specCliChecks();
   specFormatChecks();
+  await storiesCrossChecks();
   encodingChecks();
   await redactionChecks();
   assert(!safeDetail('{"apiKey":"not-for-output"}').includes("not-for-output"), "structured secret detail was not redacted");

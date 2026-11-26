@@ -8,6 +8,10 @@
 //   block       render the managed AGENTS.md / CLAUDE.md section from the registry
 //   schema      print, write or check integrations/verification/specs.schema.json
 //
+// The spec kit verbs for spec/**/*.md (stories, gen, traces, index, model, always,
+// sometimes, proof, verify, review, accept) live in src/spec-kit.ts and are loaded on
+// demand.
+//
 // Every subcommand takes --json and then prints the standard envelope
 // {schema_version, summary, checks}. Nothing is written without --apply or --write, and
 // nothing is written outside the repository, even through a symlink.
@@ -48,7 +52,7 @@ export function envelope(checks: ReadonlyArray<Check>, extra: Record<string, unk
 
 const ICON: Record<Status, string> = { ok: "✓", warn: "!", error: "✗", info: "·", skipped: "-", "not-installed": "-" };
 
-function report(checks: ReadonlyArray<Check>, options: { json: boolean; title: string; extra?: Record<string, unknown> }): number {
+export function report(checks: ReadonlyArray<Check>, options: { json: boolean; title: string; extra?: Record<string, unknown> }): number {
   const result = envelope(checks, options.extra);
   if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   else {
@@ -61,8 +65,8 @@ function report(checks: ReadonlyArray<Check>, options: { json: boolean; title: s
 
 // ── arguments ───────────────────────────────────────────────────────────────────────
 
-const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write"]);
-const VALUE_FLAGS = new Set(["--repo", "--only", "--tool", "--changed-from", "--timeout", "--name"]);
+const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write", "--vibe"]);
+const VALUE_FLAGS = new Set(["--repo", "--only", "--tool", "--changed-from", "--timeout", "--name", "--id", "--n", "--steps", "--seed", "--samples"]);
 
 export type SpecArgs = { flags: Set<string>; values: Map<string, string[]>; positional: string[]; problems: string[] };
 
@@ -101,11 +105,11 @@ export function parseSpecArgs(args: ReadonlyArray<string>): SpecArgs {
 }
 
 /** Comma-separated and repeated values of one option, in order, without blanks. */
-function listValue(args: SpecArgs, key: string): string[] {
+export function listValue(args: SpecArgs, key: string): string[] {
   return (args.values.get(key) || []).flatMap((value) => value.split(",")).map((value) => value.trim()).filter(Boolean);
 }
 
-function lastValue(args: SpecArgs, key: string): string | undefined {
+export function lastValue(args: SpecArgs, key: string): string | undefined {
   return args.values.get(key)?.at(-1);
 }
 
@@ -703,8 +707,12 @@ const USAGE = `Usage:
   agentctl spec block [--repo DIR] [--check | --apply] [--json]
   agentctl spec schema [--check | --write] [--json]
 
+Spec kit (spec/**/*.md with Quint models; docs/spec-format.md, docs/spec-gen.md):
+  agentctl spec stories [--repo DIR] [--only IDS] [--json]
+
 --repo defaults to the current directory. Lists take commas or repeated flags.
-Nothing is written without --apply or --write.`;
+Nothing is written without --apply or --write, except by gen and traces, which
+write only generated files.`;
 
 const ALLOWED: Record<string, ReadonlyArray<string>> = {
   toolchains: ["--json", "--repo", "--only", "--timeout"],
@@ -714,7 +722,10 @@ const ALLOWED: Record<string, ReadonlyArray<string>> = {
   init: ["--json", "--repo", "--name", "--apply"],
   block: ["--json", "--repo", "--check", "--apply"],
   schema: ["--json", "--check", "--write"],
+  stories: ["--json", "--repo", "--only"],
 };
+
+const KIT_COMMANDS = new Set(["stories"]);
 
 export async function specCommand(argv: ReadonlyArray<string>): Promise<number> {
   const [subcommand, ...rest] = argv;
@@ -741,6 +752,8 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
     console.error(`--repo ${displayPath(repo)} does not exist`);
     return 2;
   }
+
+  if (KIT_COMMANDS.has(subcommand)) return (await import("./spec-kit.ts")).kitCommand(subcommand, args, { json, repo });
 
   switch (subcommand) {
     case "toolchains": {

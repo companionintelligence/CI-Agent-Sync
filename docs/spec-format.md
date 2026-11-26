@@ -216,3 +216,23 @@ spec/bad.md:26: rules[0].kind: "invariant" is not a rule kind; use one of always
 ```
 
 Frontmatter problems come first, in field order, then body problems in line order.
+
+## Checking a spec against its model
+
+```sh
+./bin/agentctl spec stories --repo .            # every spec/**/*.md
+./bin/agentctl spec stories --repo . --only door --json
+```
+
+`stories` parses every spec, then reads each model through Quint's own JSON IR:
+`quint typecheck --out` for the modules, the name table and the inferred types, and
+`quint parse --source-map` for source positions. It runs Quint from the repository's
+`node_modules/.bin`, then `PATH`, in a temporary directory, and fails with the install
+command when it finds none. Each rule must name a definition of the right shape:
+
+```text
+spec/door.md:32: rules[0]: always rule "countBound" names nothing in spec/door.qnt (did you mean "countBounded"?)
+spec/door.md:33: rules[1]: always rule "open" is an action; an always rule names a boolean val, a parameterless def or an invariant over state (spec/door.qnt:21:10)
+spec/door.md:36: rules[4]: step rule "lockedLeadsToClosed" never refers to the next state (next, orKeep or mustChange); use a leadsTo rule, or an always rule for a state property (spec/door.qnt:73:12)
+! door.model.countBounded: invariant countBounded (spec/door.qnt:57:13) is not named by any rule in spec/door.md
+```
