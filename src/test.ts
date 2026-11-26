@@ -9,6 +9,7 @@ import { ROOT, fileExists, readText, redactSecrets, runCommand, runCommandAsync,
 import { ACTION_TAKEN, ItfError, NONDET_PICKS, decodeItfValue, itfAction, itfPicks, parseItfTrace, type ItfValue } from "./itf.ts";
 import { classifyNanoKvmMcp, classifyProduct, envName, loadKvmTargets, mcpSnippet, nanoKvmKeyEnv, rowStatus } from "./kvm.ts";
 import { summarizeTailscaleStatus } from "./platform.ts";
+import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
 import { SPEC_GATES, SPEC_KINDS, SPEC_STATUSES, SPEC_TOOLS, parseRegistry, type SpecEntry } from "./spec-registry.ts";
 import { entry, specRegistryChecks } from "./spec-registry.test.ts";
 import { POLICY_FILE, TOOLCHAINS_FILE, displayPath, hideHome, probeToolchain, readProbeVersion, type Toolchain } from "./toolchains.ts";
@@ -531,6 +532,84 @@ async function redactionChecks(): Promise<void> {
   });
 }
 
+const KIT = "src/fixtures/spec-kit";
+
+function specFormatChecks(): void {
+  // The worked example parses cleanly, with its model resolved next to it.
+  const loaded = loadSpecs(join(ROOT, KIT));
+  assert(loaded.issues.length === 0, `the worked example has format issues: ${loaded.issues.map(formatSpecIssue).join("; ")}`);
+  const door = loaded.specs.find((spec) => spec.id === "door");
+  assert(door !== undefined && door.model === "spec/door.qnt" && door.genDir === "gen" && door.tracesDir === "test/traces/door" && door.proof, "the worked example lost its model, gen_dir, traces or proof");
+  assert(isDeepStrictEqual(door.gen, ["ts", "effect", "react"]) && door.stories.map((story) => story.id).join(",") === "S1,S2,S3,S4", "the worked example lost its gen list or stories");
+  assert(door.stories[2].text.endsWith("only with the same code.") && door.rules.length === 7 && door.rules[0].kind === "always" && door.rules[0].name === "countBounded" && door.rules[0].line === 32, "a wrapped story or a rule was parsed wrongly");
+
+  // Every problem in one pass, each at an exact path and line.
+  const bad = [
+    "---", "id: Door_1", "title: x", "kind: state-machin", "status: draft", "gate: required", "gen: [ts, rust, ts]", "proof: yes", "modle: door.qnt", "check: []", "---",
+    "", "## Stories", "", "- S1 no bold", "- **S2** fine", "- **S2** dup", "", "## Rule", "", "- x", "", "## Rules", "", "paragraph",
+    "- **invariant** `countBounded`: x", "- **always** `bad name`: y", "- **always** `ok`: z", "- **always** `ok`: again", "",
+  ].join("\n");
+  const parsed = parseSpecMarkdown(bad, "spec/bad.md");
+  const issues = parsed.issues.map(formatSpecIssue);
+  const expected = [
+    'spec/bad.md:2: frontmatter.id: Expected a kebab-case id such as action-ledger, got "Door_1"',
+    'spec/bad.md:4: frontmatter.kind: Expected "protocol" | "state-machine" | "invariant" | "algorithm" | "data-contract" | "ui-flow" | "component" | "agent-step" | "doc-claims", got "state-machin"',
+    'spec/bad.md:6: frontmatter.gate: gate "required" needs status "checked" or "conformance", not "draft"',
+    'spec/bad.md: frontmatter.model: model is required unless status is "planned"',
+    'spec/bad.md:7: frontmatter.gen[1]: Expected "ts" | "effect" | "react" | "vibe", got "rust"',
+    'spec/bad.md:7: frontmatter.gen[2]: "ts" is listed twice',
+    'spec/bad.md:8: frontmatter.proof: Expected boolean, got "yes"',
+    "spec/bad.md:10: frontmatter.check: check needs at least the program to run",
+    'spec/bad.md:9: frontmatter.modle: unknown key "modle" (did you mean "model"?)',
+    "spec/bad.md:15: stories[0]: a story starts with a bold id such as **S1**, then its text",
+    'spec/bad.md:17: stories[2].id: duplicate story id "S2": stories[1] already uses it',
+    'spec/bad.md:19: body: unknown section "## Rule" (did you mean "## Rules"?); a spec has ## Stories, ## Rules and optionally ## Notes',
+    'spec/bad.md:25: rules: only list items belong in ## Rules; start the line with "- "',
+    'spec/bad.md:26: rules[0].kind: "invariant" is not a rule kind; use one of always, step, sometimes, leadsTo, law',
+    'spec/bad.md:27: rules[1].name: "bad name" is not a Quint definition name',
+    'spec/bad.md:29: rules[3].name: duplicate rule "ok": rules[2] already names it',
+  ];
+  assert(!parsed.ok && isDeepStrictEqual(issues, expected), `spec format errors drifted:\n${issues.join("\n")}`);
+
+  const shapes: Array<[string, string]> = [
+    ["no frontmatter", "# Title\n"],
+    ["the frontmatter has no closing --- line", "---\nid: a\n"],
+    ["YAML:", "---\nid: [unclosed\n---\n"],
+    ["must be a YAML mapping", "---\n- a\n---\n"],
+    ["gen must list \"ts\"", "---\nid: a\ntitle: A\nkind: protocol\nstatus: draft\nmodel: a.qnt\ngen: [react]\n---\n## Stories\n- **S1** x\n## Rules\n- **always** `a`: b\n"],
+    ['"../../a.qnt" leaves the repository', "---\nid: a\ntitle: A\nkind: protocol\nstatus: draft\nmodel: ../../a.qnt\n---\n## Stories\n- **S1** x\n## Rules\n- **always** `a`: b\n"],
+    ["must name a .qnt file", "---\nid: a\ntitle: A\nkind: protocol\nstatus: draft\nmodel: a.tla\n---\n## Stories\n- **S1** x\n## Rules\n- **always** `a`: b\n"],
+    ["missing the ## Stories section", "---\nid: a\ntitle: A\nkind: protocol\nstatus: draft\nmodel: a.qnt\n---\n## Rules\n- **always** `a`: b\n"],
+  ];
+  for (const [fragment, source] of shapes) {
+    const result = parseSpecMarkdown(source, "spec/x.md");
+    assert(!result.ok && result.issues.some((issue) => formatSpecIssue(issue).includes(fragment) || (fragment === "no frontmatter" && issue.message.startsWith("a spec starts with a --- line"))), `expected "${fragment}", got: ${result.issues.map(formatSpecIssue).join("; ")}`);
+  }
+  // A planned spec needs neither a model nor rules.
+  const planned = parseSpecMarkdown("---\nid: later\ntitle: Later\nkind: protocol\nstatus: planned\n---\n## Stories\n- **S1** Some day.\n", "spec/later.md");
+  assert(planned.ok && planned.spec.model === undefined && planned.spec.rules.length === 0, `a planned spec without a model was refused: ${planned.issues.map(formatSpecIssue).join("; ")}`);
+
+  return withTempDirSync("spec-files", (repo) => {
+    const one = readText(`${KIT}/spec/door.md`);
+    writeRepoFile(repo, "spec/door.md", one);
+    writeRepoFile(repo, "spec/nested/again.md", one);
+    writeRepoFile(repo, "spec/README.md", "# Not a spec\n");
+    writeRepoFile(repo, "spec/.hidden/x.md", "not read\n");
+    const found = loadSpecs(repo);
+    assert(isDeepStrictEqual(found.files, ["spec/door.md", "spec/nested/again.md"]), `spec discovery drifted: ${found.files.join(", ")}`);
+    assert(found.specs.length === 1 && found.issues.some((issue) => issue.file === "spec/nested/again.md" && issue.message.startsWith('duplicate id "door": spec/door.md')), "a duplicate spec id across files was not caught");
+  });
+}
+
+function withTempDirSync(prefix: string, run: (dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), `agent-sync-${prefix}-`));
+  try {
+    run(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function encodingChecks(): void {
   // Ruby must read the store's UTF-8 files as UTF-8 even when the caller has no UTF-8 locale.
   const probe = runCommand("ruby", ["-e", "print Encoding.default_external.name"], { env: { LANG: "", LC_ALL: "", LC_CTYPE: "" } });
@@ -559,6 +638,7 @@ async function main(): Promise<void> {
   await checkRunnerChecks();
   await blockAndInitChecks();
   specCliChecks();
+  specFormatChecks();
   encodingChecks();
   await redactionChecks();
   assert(!safeDetail('{"apiKey":"not-for-output"}').includes("not-for-output"), "structured secret detail was not redacted");

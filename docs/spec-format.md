@@ -1,0 +1,218 @@
+# Spec format
+
+A spec is a Markdown file under `spec/` that holds user stories and named rules, with
+a Quint model next to it that the rules name. The files are written by hand, in an
+editor or in Quint Studio, and reviewed like code. CI Agent Sync reads them, checks
+the rules against the model, generates TypeScript from the model, and records when a
+reviewer accepts a version. The generator and its outputs are in
+[spec-gen.md](spec-gen.md); the registry the specs feed is in
+[verification.md](verification.md).
+
+```text
+spec/door.md      stories and rules (this format)
+spec/door.qnt     the Quint model the rules name
+gen/door.ts       generated core: State, Event, one function per event, invariants
+gen/door.*.ts     generated Effect adapter, React hook and trace replay
+test/traces/door  ITF traces from `quint run --mbt`, replayed against the code
+```
+
+## A complete example
+
+`spec/door.md`:
+
+```markdown
+---
+id: door
+title: Door with a code lock and an opening counter
+kind: state-machine
+status: checked
+gate: advisory
+model: door.qnt
+gen: [ts, effect, react]
+covers: [gen/door.ts, gen/door.effect.ts, gen/door.react.ts]
+docs: [docs/door.md]
+target: KIT-DOOR-1
+proof: true
+owner: "@door-owner"
+notes: A synthetic example. The counter never resets, so a door runs out of openings.
+---
+
+# Door
+
+A door that a resident opens and closes, that can be locked with a code, and that
+counts how often it was opened.
+
+## Stories
+
+- **S1** As a resident, I can open a closed door, and the counter goes up by one.
+- **S2** As a resident, I can close an open door.
+- **S3** As a resident, I can lock a closed door with one of the known codes, and
+  unlock it again only with the same code.
+- **S4** As the building manager, I know the door opens at most three times.
+
+## Rules
+
+- **always** `countBounded`: The counter stays between 0 and MAX_OPENINGS.
+- **always** `codeKnown`: A locked door holds one of the known codes.
+- **sometimes** `limitReached`: Some run uses up every opening.
+- **sometimes** `lockedOnce`: Some run locks the door.
+- **step** `openingsNeverDrop`: No step lowers the counter.
+- **leadsTo** `lockedLeadsToClosed`: If steps keep happening, a locked door is closed again.
+- **law** `remainingNonNegative`: Within the limit, the openings left are never negative.
+
+## Notes
+
+The lock checks the code in the event's guard, so the generated `lock` rejects an
+unknown code at run time; the proof then covers every parameter value.
+```
+
+`spec/door.qnt`:
+
+```quint
+module door {
+  type Mode = Open | Closed | Locked(int)
+
+  pure val MAX_OPENINGS: int = 3
+  pure val CODES: Set[int] = Set(1, 2, 3)
+
+  var mode: Mode
+  var openings: int
+
+  /// Openings left before the counter reaches its limit.
+  pure def remaining(n: int): int = MAX_OPENINGS - n
+
+  action init = all {
+    mode' = Closed,
+    openings' = 0,
+  }
+
+  action open = all {
+    mode == Closed,
+    remaining(openings) > 0,
+    mode' = Open,
+    openings' = openings + 1,
+  }
+
+  action close = all {
+    mode == Open,
+    mode' = Closed,
+    openings' = openings,
+  }
+
+  action lock(code: int): bool = all {
+    mode == Closed,
+    CODES.contains(code),
+    mode' = Locked(code),
+    openings' = openings,
+  }
+
+  action unlock(code: int): bool = all {
+    match mode {
+      | Locked(c) => c == code
+      | _ => false
+    },
+    mode' = Closed,
+    openings' = openings,
+  }
+
+  action step = any {
+    open,
+    close,
+    nondet code = CODES.oneOf()
+    any { lock(code), unlock(code) },
+  }
+
+  invariant countBounded = openings >= 0 and openings <= MAX_OPENINGS
+
+  val codeKnown = match mode {
+    | Locked(c) => CODES.contains(c)
+    | _ => true
+  }
+
+  observation limitReached = openings == MAX_OPENINGS
+
+  val lockedOnce = match mode {
+    | Locked(_) => true
+    | _ => false
+  }
+
+  temporal openingsNeverDrop = always((next(openings) >= openings).orKeep(openings))
+
+  temporal lockedLeadsToClosed = weakFair(step, (mode, openings)) implies leadsTo(lockedOnce, mode == Closed)
+
+  pure def remainingNonNegative(n: int): bool = n <= MAX_OPENINGS implies remaining(n) >= 0
+}
+```
+
+The same pair, with its generated files and traces, is the test fixture in
+`src/fixtures/spec-kit/`.
+
+## Frontmatter
+
+The frontmatter is YAML between two `---` lines at the top of the file. Its schema is
+an Effect Schema in `src/spec-format.ts`, next to the registry schema in
+`src/spec-registry.ts`, and it uses the registry's vocabulary and path rules.
+
+| Key | Rule |
+| --- | --- |
+| `id` | Kebab case. Unique among the repository's specs, and not used by a hand-written registry entry. Required. |
+| `title` | One line. Required. |
+| `kind` | A registry kind: `protocol`, `state-machine`, `invariant`, `algorithm`, `data-contract`, `ui-flow`, `component`, `agent-step` or `doc-claims`. Required. |
+| `status` | `planned`, `draft`, `checked` or `conformance`, as in the registry. Required. |
+| `gate` | `advisory` (the default) or `required`. `required` needs status `checked` or `conformance`. |
+| `model` | The `.qnt` file, relative to the `.md`. It may not leave the repository. Required unless the status is `planned`. |
+| `gen` | Outputs to generate: `ts`, `effect`, `react`, `vibe`. The default is `[ts]`, and a list that is not empty must include `ts`, because every other output imports the core. |
+| `gen_dir` | Where generated files go, relative to the repository root. The default is `gen`. A monorepo can point it inside a package, such as `packages/door/src/gen`. |
+| `traces` | Where `agentctl spec traces` writes ITF traces, relative to the repository root. The default is `test/traces/<id>`. |
+| `covers` | Repo-relative paths or globs (`*`, `**`, `?`) of the code the spec constrains, as in the registry. |
+| `docs` | Documents the spec backs: a repo path, or `<Repo>:<path>[#anchor]`. |
+| `target` | An id from the planning catalogue, such as `AS-LEDGER-1`. |
+| `proof` | `true` or `false` (the default): whether `<gen_dir>/<id>.ts` is proved with LemmaScript. |
+| `check` | The registry check, as an argv. The default is `agentctl spec verify --only <id>`. |
+| `owner` | Who reviews changes to the spec. |
+| `notes` | Assumptions and limits. |
+
+Unknown keys are errors, with a suggestion when a key is close to a known one
+(`modle` suggests `model`).
+
+## Body
+
+After the frontmatter, an optional `# Title` and introduction, then these sections:
+
+- `## Stories` (required): a list. Each item starts with a bold id such as `**S1**`,
+  then the story. Ids are unique in the file. An item may wrap onto indented lines.
+- `## Rules` (required unless the status is `planned`): a list. Each item is
+  `` - **<kind>** `<name>`: <sentence> ``. The name is a Quint definition in the model,
+  and names are unique in the file.
+- `## Notes` (optional): free text.
+
+Any other `##` section is an error, and so is a line in Stories or Rules that is not a
+list item.
+
+| Rule kind | What the model must define | Checked by |
+| --- | --- | --- |
+| `always` | A boolean `val`, a parameterless `def`, or an `invariant`, over state | `agentctl spec always`: a seeded `quint run --invariant` per rule |
+| `sometimes` | A boolean `val`, a parameterless `def`, or an `observation`, over state | `agentctl spec sometimes`: a seeded `quint run --observation` per rule |
+| `step` | A `temporal` definition that uses `next`, `orKeep` or `mustChange` (an action property) | `agentctl spec always`: `quint verify --backend tlc --temporal` |
+| `leadsTo` | A `temporal` definition | `agentctl spec always`: `quint verify --backend tlc --temporal` |
+| `law` | A `pure def` or `pure val` that returns a boolean | The LemmaScript proof when `proof: true` (the generated function ensures `true` for all inputs); a law without parameters also runs with `quint run --invariant` |
+
+`agentctl spec stories` checks every rule against the model's definitions, by name and
+by shape. A model `invariant` or `observation` that no rule names is reported as a
+warning, because a property nobody reads is easy to drop by accident.
+
+## Errors
+
+Every problem in a file is reported in one pass, each at an exact path and line:
+
+```text
+spec/bad.md:2: frontmatter.id: Expected a kebab-case id such as action-ledger, got "Door_1"
+spec/bad.md:6: frontmatter.gate: gate "required" needs status "checked" or "conformance", not "draft"
+spec/bad.md:7: frontmatter.gen[1]: Expected "ts" | "effect" | "react" | "vibe", got "rust"
+spec/bad.md:9: frontmatter.modle: unknown key "modle" (did you mean "model"?)
+spec/bad.md:15: stories[0]: a story starts with a bold id such as **S1**, then its text
+spec/bad.md:19: body: unknown section "## Rule" (did you mean "## Rules"?); a spec has ## Stories, ## Rules and optionally ## Notes
+spec/bad.md:26: rules[0].kind: "invariant" is not a rule kind; use one of always, step, sometimes, leadsTo, law
+```
+
+Frontmatter problems come first, in field order, then body problems in line order.
