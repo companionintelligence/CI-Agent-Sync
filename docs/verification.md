@@ -297,7 +297,11 @@ hand-written fixture under `src/fixtures/` when a test needs one.
 The npm package ships only the compiled `dist/itf.js`, with no type
 declarations, so it is not an importable library. To replay traces in another
 repository, copy `src/itf.ts` into its test helpers. It has no dependencies and
-uses only erasable TypeScript, so Node's type stripping runs it as it is.
+uses only erasable TypeScript, so Node's type stripping runs it as it is. With the
+spec kit, `agentctl spec gen` writes that copy as `<gen_dir>/itf.ts`, next to a
+generated `<id>.replay.ts` that maps each step to an event and compares every state
+([spec-gen.md](spec-gen.md#replay)). Commit the traces that `agentctl spec traces`
+writes when the tests should replay them without Quint.
 
 ## Opting a repository in
 
