@@ -29,6 +29,7 @@ Usage:
   agentctl backup [--dry-run] [--output PATH]
   agentctl render [--agent NAME] [--machine NAME] [--output PATH]
   agentctl spec toolchains|validate|list|check|init|block|schema [options]
+  agentctl spec stories|gen|traces|index|model|always|sometimes|proof|verify|review|accept [options]
   agentctl <compatibility command> [...]
 
 The TypeScript control plane owns the wizard, doctor, validation, profile,

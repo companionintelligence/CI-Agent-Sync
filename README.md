@@ -51,6 +51,10 @@ identity remain local to each app.
 | Check verification toolchains | `./bin/agentctl spec toolchains` | Probes the pinned Quint, Effect, LemmaScript, Dafny, Storybook and Bombadil installs. See [docs/verification.md](docs/verification.md) |
 | Run a repo's spec checks | `./bin/agentctl spec check --repo .` | Runs each spec registry entry's check, bounded; a skipped check never counts as passed |
 | Start a spec registry | `./bin/agentctl spec init --repo . --apply` | Writes `.agent-configs/specs.toml` from the template, only when the file is absent |
+| Check spec stories and rules | `./bin/agentctl spec stories --repo .` | Validates `spec/**/*.md` and checks every rule against its Quint model. See [docs/spec-format.md](docs/spec-format.md) |
+| Generate code from a spec | `./bin/agentctl spec gen --repo .` | Writes the TypeScript core, Effect adapter, React hook and trace replay from the model; `--check` finds drift. See [docs/spec-gen.md](docs/spec-gen.md) |
+| Check a spec end to end | `./bin/agentctl spec verify --repo . --only ID` | Stories, generator drift, typecheck, invariants, witnesses, TLC properties and the LemmaScript proof |
+| Accept a reviewed spec | `./bin/agentctl spec review --repo .` then `./bin/agentctl spec accept --repo . --only ID --apply` | Records the hashes of the spec, the model and the generated files; `spec check` reports a stale acceptance |
 
 The shortest useful setup is:
 

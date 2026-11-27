@@ -15,8 +15,21 @@ a managed section of `AGENTS.md` and `CLAUDE.md`.
 | Toolchains | `integrations/verification/toolchains.yaml` |
 | Commands | `agentctl spec toolchains`, `validate`, `list`, `check`, `init`, `block`, `schema` (`src/verification.ts`) |
 | Trace replay | `src/itf.ts`, a decoder for Quint's ITF traces |
+| Spec kit | `spec/**/*.md` stories and rules with Quint models: the format in [spec-format.md](spec-format.md), the generator in [spec-gen.md](spec-gen.md), commands in `src/spec-kit.ts` |
 | Distribution | the opt-in `verification` group in `sync/manifest.yaml` |
 | Workflow packs | `spec-first-change`, `doc-claim-audit` and `counterexample-to-regression` in `integrations/workflow-packs.yaml` |
+
+## Specs in Markdown
+
+The registry lists what a repository checks; the spec kit is one way to fill it. A spec
+is a `spec/**/*.md` file with user stories and named rules over a Quint model.
+`agentctl spec stories` checks the rules against the model, `agentctl spec gen` writes a
+TypeScript core and adapters from the model, `agentctl spec traces` writes seeded ITF
+traces for replay, and `agentctl spec index --apply` writes one registry entry per spec
+into a marked region of `.agent-configs/specs.toml`, next to the hand-written entries.
+`agentctl spec verify` is the default check of those entries, and `agentctl spec accept`
+records a reviewed version. See [spec-format.md](spec-format.md) and
+[spec-gen.md](spec-gen.md).
 
 ## The registry
 
@@ -117,6 +130,11 @@ the committed file in a strict validator (Ajv) against good and bad registries.
 `planned` names no toolchain that provides its `tool` (`tool = "storybook"`
 without `storybook`, say), because then the tool is not probed before the check
 runs.
+
+The spec kit adds `stories`, `gen`, `traces`, `index`, `model`, `always`, `sometimes`,
+`proof`, `verify`, `review` and `accept`; [spec-format.md](spec-format.md) describes
+them. `check` also reports an acceptance (`.agent-configs/acceptance/<id>.json`) whose
+files changed since it was recorded: an error for a required entry, a warning otherwise.
 
 Every command takes `--json` and prints the standard envelope,
 `{schema_version, summary, checks}`, where each check has an `id`, a `status`
@@ -302,8 +320,11 @@ This repository keeps its own registry in `.agent-configs/specs.toml`.
 
 ## Safety boundary
 
-- Nothing is written without `--apply` or `--write`. `init` never overwrites a
-  registry, and `block` changes only the text between its markers.
+- Nothing is written without `--apply` or `--write`, except by `spec gen` and `spec
+  traces`, whose job is to write generated files: `gen` replaces only a file that is
+  absent or carries the generated header, and `traces` replaces only the traces its
+  previous manifest lists. `init` never overwrites a registry, and `block` and `index`
+  change only the text between their markers.
 - Writes stay inside the repository: a path that leaves it through `..` or a
   symlink is refused.
 - Checks run without a shell and with stdin closed, in their own process
