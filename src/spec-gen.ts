@@ -844,7 +844,7 @@ function actionBody(def: ModelDef): QNode {
   return def.node.expr?.kind === "lambda" ? def.node.expr.expr : def.node.expr;
 }
 
-type Items = { guards: Array<{ code: string }>; assignments: Map<string, { node: QNode }>; lines: string[] };
+type Items = { assignments: Map<string, { node: QNode }>; lines: string[] };
 
 function readMachine(builder: Builder, spec: SpecDocument): Machine | undefined {
   const { view, ir } = builder;
@@ -985,7 +985,7 @@ function readMachine(builder: Builder, spec: SpecDocument): Machine | undefined 
     try {
       if (init.node.expr?.kind === "lambda") builder.fail(init.id, "init takes no parameters in the profile");
       const ctx: Ctx = { state: undefined, locals: new Map(), used: new Set(), where: "init" };
-      const items: Items = { guards: [], assignments: new Map(), lines: [] };
+      const items: Items = { assignments: new Map(), lines: [] };
       readItems(actionBody(init), ctx, items, false);
       const lines = finishItems(items, "init", init.id);
       initialCode = lines.length === 1
@@ -1014,7 +1014,7 @@ function readMachine(builder: Builder, spec: SpecDocument): Machine | undefined 
         ctx.locals.set(param.id, local);
         return `${local}: ${builder.ts(param.type)}`;
       });
-      const items: Items = { guards: [], assignments: new Map(), lines: [] };
+      const items: Items = { assignments: new Map(), lines: [] };
       readItems(actionBody(event.def), ctx, items, true);
       const lines = [...contract("state"), ...finishItems(items, `the action ${event.name}`, event.def.id)];
       const doc = typeof event.def.node.doc === "string" && event.def.node.doc.trim() !== "" ? `/** ${event.def.node.doc.trim().replace(/\s*\n\s*/gu, " ")} */\n` : "";

@@ -1,10 +1,19 @@
-// `agentctl spec` verbs for spec/**/*.md: the spec kit.
+// `agentctl spec` verbs for spec/**/*.md: the spec kit (docs/spec-format.md).
 //
-//   stories   parse and validate every spec, and cross-check its rules against the model
+//   stories    parse and validate every spec, and check its rules against the model
+//   gen        write the generated files, or with --check compare them (src/spec-gen.ts)
+//   traces     write seeded ITF traces from quint run --mbt, with a manifest
+//   index      write one registry entry per spec into a marked region of specs.toml
+//   model      typecheck each model
+//   always     quint run per always rule, TLC per step and leadsTo rule
+//   sometimes  quint run --observation per sometimes rule
+//   proof      lsc check over the generated core of each spec with proof: true
+//   verify     all of the checks above; the default registry check of a spec
+//   review     what changed since the last acceptance
+//   accept     record an acceptance (src/spec-acceptance.ts)
 //
-// The other verbs (gen, traces, index, model, always, sometimes, proof, verify, review,
-// accept) build on the same loading and IR steps. Every verb prints the standard envelope
-// with --json, and exits 1 when any check is an error.
+// Every verb prints the standard envelope with --json, and exits 1 when any check is an
+// error. Quint, TLC and lsc run with stdin closed, bounded, in temporary directories.
 
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -12,7 +21,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { commandPath, runCommand, runCommandAsync, safeDetail } from "./core.ts";
-import { ACCEPTANCE_DIR, ACCEPTANCE_SCHEMA_VERSION, acceptanceFile, describeStaleness, fileHashes, isStale, readAcceptance, staleness } from "./spec-acceptance.ts";
+import { ACCEPTANCE_SCHEMA_VERSION, acceptanceFile, describeStaleness, fileHashes, isStale, readAcceptance, staleness } from "./spec-acceptance.ts";
 import { parseItfTrace } from "./itf.ts";
 import { loadSpecs, type SpecDocument, type SpecIssue } from "./spec-format.ts";
 import { QUINT_MISSING, QUINT_PINNED, loadModelIr, quintEnv, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
@@ -866,7 +875,6 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
   return { checks, records };
 }
 
-export { ACCEPTANCE_DIR };
 
 /** A positive integer option, or an error message. */
 export function intOption(args: SpecArgs, key: string, maximum: number): number | undefined | { error: string } {
