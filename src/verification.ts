@@ -19,6 +19,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { ROOT, readText, readYaml, runCommand, runCommandAsync, safeDetail } from "./core.ts";
+import { acceptanceCheck } from "./spec-acceptance.ts";
 import {
   DEFAULT_TIMEOUT_SECONDS,
   REGISTRY_FILE,
@@ -525,6 +526,11 @@ export async function checkEntries(options: CheckOptions): Promise<{ checks: Che
     const tail = hideHome(safeDetail([result.stdout, result.stderr].filter(Boolean).join("\n"), 2_000));
     checks.push({ id: `spec.${entry.id}`, status: fails(entry), detail: tail ? `${why}\n${tail}` : why, ...run });
   }
+  // An acceptance (agentctl spec accept) whose files changed since is stale.
+  for (const entry of selected) {
+    const acceptance = acceptanceCheck(options.repo, entry);
+    if (acceptance !== undefined) checks.push(acceptance);
+  }
   return { checks, selection };
 }
 
@@ -712,6 +718,13 @@ Spec kit (spec/**/*.md with Quint models; docs/spec-format.md, docs/spec-gen.md)
   agentctl spec gen [--repo DIR] [--only IDS] [--check] [--vibe] [--json]
   agentctl spec traces [--repo DIR] --id ID [--n N] [--steps K] [--seed S] [--samples M] [--json]
   agentctl spec index [--repo DIR] [--check | --apply] [--json]
+  agentctl spec model [--repo DIR] [--only IDS] [--json]
+  agentctl spec always [--repo DIR] [--only IDS] [--samples N] [--steps K] [--seed S] [--timeout SECONDS] [--json]
+  agentctl spec sometimes [--repo DIR] [--only IDS] [--samples N] [--steps K] [--seed S] [--timeout SECONDS] [--json]
+  agentctl spec proof [--repo DIR] [--only IDS] [--timeout SECONDS] [--json]
+  agentctl spec verify [--repo DIR] [--only IDS] [--samples N] [--steps K] [--seed S] [--timeout SECONDS] [--json]
+  agentctl spec review [--repo DIR] [--only IDS] [--json]
+  agentctl spec accept [--repo DIR] --only IDS [--apply] [--json]
 
 --repo defaults to the current directory. Lists take commas or repeated flags.
 Nothing is written without --apply or --write, except by gen and traces, which
@@ -729,9 +742,16 @@ const ALLOWED: Record<string, ReadonlyArray<string>> = {
   gen: ["--json", "--repo", "--only", "--check", "--vibe"],
   traces: ["--json", "--repo", "--id", "--n", "--steps", "--seed", "--samples"],
   index: ["--json", "--repo", "--check", "--apply"],
+  model: ["--json", "--repo", "--only"],
+  always: ["--json", "--repo", "--only", "--samples", "--steps", "--seed", "--timeout"],
+  sometimes: ["--json", "--repo", "--only", "--samples", "--steps", "--seed", "--timeout"],
+  proof: ["--json", "--repo", "--only", "--timeout"],
+  verify: ["--json", "--repo", "--only", "--samples", "--steps", "--seed", "--timeout"],
+  review: ["--json", "--repo", "--only"],
+  accept: ["--json", "--repo", "--only", "--apply"],
 };
 
-const KIT_COMMANDS = new Set(["stories", "gen", "traces", "index"]);
+const KIT_COMMANDS = new Set(["stories", "gen", "traces", "index", "model", "always", "sometimes", "proof", "verify", "review", "accept"]);
 
 export async function specCommand(argv: ReadonlyArray<string>): Promise<number> {
   const [subcommand, ...rest] = argv;

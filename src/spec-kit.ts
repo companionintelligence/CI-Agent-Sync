@@ -7,18 +7,20 @@
 // with --json, and exits 1 when any check is an error.
 
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
-import { runCommandAsync, safeDetail } from "./core.ts";
+import { commandPath, runCommand, runCommandAsync, safeDetail } from "./core.ts";
+import { ACCEPTANCE_DIR, ACCEPTANCE_SCHEMA_VERSION, acceptanceFile, describeStaleness, fileHashes, isStale, readAcceptance, staleness } from "./spec-acceptance.ts";
 import { parseItfTrace } from "./itf.ts";
 import { loadSpecs, type SpecDocument, type SpecIssue } from "./spec-format.ts";
 import { QUINT_MISSING, QUINT_PINNED, loadModelIr, quintEnv, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
 import { HEADER_PREFIX, SPEC_GEN_VERSION, generate, plannedOutputs, type GenFile, type GenSources } from "./spec-gen.ts";
 import { REGISTRY_FILE, parseRegistry } from "./spec-registry.ts";
 import { modelView, ruleChecks } from "./spec-rules.ts";
-import { displayPath, hideHome } from "./toolchains.ts";
-import { lastValue, listValue, report, resolveInsideRepo, type Check, type SpecArgs } from "./verification.ts";
+import { displayPath, hideHome, resolveProbeCommand, toolchainEnvironment, type Toolchain } from "./toolchains.ts";
+import { checkEntries, lastValue, listValue, loadToolchains, report, resolveInsideRepo, type Check, type SpecArgs } from "./verification.ts";
 
 /** Gives the IR of a spec's model. The default runs Quint; tests load committed fixtures. */
 export type IrProvider = (spec: SpecDocument) => Promise<QuintRun>;
@@ -436,6 +438,436 @@ export function indexChecks(repo: string, mode: "print" | "check" | "apply"): { 
   return { checks: [...checks, { id: "index", status: "ok", detail: `wrote ${summary} into ${REGISTRY_FILE}` }], region };
 }
 
+// ── model, always, sometimes ────────────────────────────────────────────────────────
+
+export type RunOptions = KitOptions & { readonly samples?: number; readonly steps?: number; readonly seed?: string; readonly timeoutMs?: number };
+
+const DEFAULT_SAMPLES = 10_000;
+const DEFAULT_STEPS = 20;
+/** TLC never stops on an infinite state space, so its runs get a shorter limit than simulation. */
+const DEFAULT_TLC_TIMEOUT_MS = 120_000;
+
+/** An IR provider that runs Quint once per spec, however many verbs ask. */
+export function cachedProvider(provider: IrProvider): IrProvider {
+  const cache = new Map<string, Promise<QuintRun>>();
+  return (spec) => {
+    let found = cache.get(spec.id);
+    if (found === undefined) {
+      found = provider(spec);
+      cache.set(spec.id, found);
+    }
+    return found;
+  };
+}
+
+/** `agentctl spec model`: each selected model typechecks. */
+export async function modelChecks(options: KitOptions): Promise<Check[]> {
+  const { specs, checks } = selectSpecs(options.repo, options.only);
+  const provider = options.irProvider ?? quintIrProvider(options.repo);
+  for (const spec of specs) {
+    if (spec.model === undefined) {
+      checks.push({ id: `model.${spec.id}`, status: "skipped", detail: "planned: no model yet" });
+      continue;
+    }
+    const run = await provider(spec);
+    checks.push(run.ok ? { id: `model.${spec.id}`, status: "ok", detail: `${spec.model} typechecks (quint ${run.ir.quint})` } : { id: `model.${spec.id}`, status: "error", detail: run.error });
+  }
+  return checks;
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      server.close(() => resolvePort(port));
+    });
+  });
+}
+
+type QuintOutcome = { readonly status: "ok" | "error"; readonly detail: string; readonly line?: string; readonly command: string[]; readonly durationMs: number; readonly exitCode: number | null };
+
+/**
+ * Run one quint command with stdin closed, in a temporary directory, and judge it by its
+ * result line. Exit 0 without the expected line is a failure: Quint has exit-0 paths that
+ * check nothing.
+ */
+async function runQuint(bin: string, args: string[], expected: ReadonlyArray<string>, timeoutMs: number): Promise<QuintOutcome> {
+  const work = mkdtempSync(join(tmpdir(), "agent-sync-quint-run-"));
+  try {
+    const result = await runCommandAsync(bin, args, { cwd: work, timeoutMs, maxBuffer: 16 * 1024 * 1024, env: quintEnv() });
+    const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
+    const line = quintResultLine(output);
+    const shown = ["quint", ...args.map((arg) => hideHome(arg))];
+    const base = { command: shown, durationMs: result.durationMs ?? 0, exitCode: result.exitCode, ...(line !== undefined ? { line } : {}) };
+    if (result.timedOut) return { ...base, status: "error", detail: `timed out after ${timeoutMs / 1000} s` };
+    if (line === undefined) return { ...base, status: "error", detail: `printed no result line (exit ${result.exitCode ?? result.errorCode ?? "none"}), so nothing is known\n${hideHome(safeDetail(output, 1_500))}` };
+    const passed = expected.some((prefix) => line.startsWith(prefix));
+    if (passed && result.exitCode !== 0) return { ...base, status: "error", detail: `${line}, but quint exited ${result.exitCode}` };
+    if (!passed) return { ...base, status: "error", detail: `${line}${result.exitCode === 0 ? " (and quint exited 0)" : ""}\n${hideHome(safeDetail(output, 1_500))}` };
+    return { ...base, status: "ok", detail: line };
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+function seconds(ms: number): string {
+  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+/**
+ * `agentctl spec always`: a seeded quint run per always rule (and per law without
+ * parameters) with an explicit --max-samples, and TLC per step and leadsTo rule.
+ */
+export async function alwaysChecks(options: RunOptions): Promise<Check[]> {
+  const { specs, checks } = selectSpecs(options.repo, options.only);
+  const samples = options.samples ?? DEFAULT_SAMPLES;
+  const steps = options.steps ?? DEFAULT_STEPS;
+  const timeoutMs = options.timeoutMs ?? 300_000;
+  const tool = await quintTool(options.repo);
+  for (const spec of specs) {
+    if (spec.model === undefined) {
+      checks.push({ id: `always.${spec.id}`, status: "skipped", detail: "planned: no model yet" });
+      continue;
+    }
+    if ("error" in tool) {
+      checks.push({ id: `always.${spec.id}`, status: "error", detail: tool.error });
+      continue;
+    }
+    const model = resolve(options.repo, spec.model);
+    const seed = options.seed ?? freshSeed();
+    const params = new Map<string, number>();
+    if (spec.rules.some((rule) => rule.kind === "law")) {
+      const run = await (options.irProvider ?? quintIrProvider(options.repo))(spec);
+      const view = run.ok ? modelView(run.ir) : undefined;
+      if (view !== undefined && !("error" in view)) for (const def of view.defs) params.set(def.name, def.params.length);
+    }
+    for (const rule of spec.rules) {
+      const id = `${spec.id}.${rule.kind}.${rule.name}`;
+      if (rule.kind === "always" || (rule.kind === "law" && params.get(rule.name) === 0)) {
+        const args = ["run", model, "--invariant", rule.name, "--max-samples", String(samples), "--max-steps", String(steps), "--seed", seed, "--verbosity", "1"];
+        const outcome = await runQuint(tool.bin, args, ["[ok]", "[warning] No violation found"], timeoutMs);
+        checks.push({ id, status: outcome.status, detail: outcome.status === "ok" ? `holds in ${samples} samples of up to ${steps} steps (seed ${seed}, quint ${tool.version}, ${seconds(outcome.durationMs)})` : outcome.detail, command: outcome.command, seed, samples, steps, duration_ms: outcome.durationMs });
+      } else if (rule.kind === "step" || rule.kind === "leadsTo") {
+        if (commandPath("java") === null) {
+          checks.push({ id, status: "error", detail: "not run: java was not found on PATH; TLC needs Java 21 or later" });
+          continue;
+        }
+        const port = await freePort();
+        const tlcTimeoutMs = options.timeoutMs ?? DEFAULT_TLC_TIMEOUT_MS;
+        const args = ["verify", model, "--backend", "tlc", "--temporal", rule.name, "--no-invariant", "--server-endpoint", `localhost:${port}`, "--verbosity", "1"];
+        const outcome = await runQuint(tool.bin, args, ["[ok]"], tlcTimeoutMs);
+        const detail = outcome.status === "ok"
+          ? `holds under TLC over every reachable state (quint ${tool.version}, ${seconds(outcome.durationMs)})`
+          : outcome.detail.startsWith("timed out")
+            ? `TLC did not finish in ${tlcTimeoutMs / 1000} s. It explores every reachable state, so the model needs a finite state space: bound counters and collections with constants. --timeout raises the limit.`
+            : outcome.detail;
+        checks.push({ id, status: outcome.status, detail, command: outcome.command, duration_ms: outcome.durationMs });
+      } else if (rule.kind === "law") {
+        checks.push(spec.proof
+          ? { id, status: "info", detail: "takes parameters, so quint does not run it; agentctl spec proof proves it for all inputs" }
+          : { id, status: "warn", detail: "takes parameters, so quint does not run it, and proof is false; cover it with a property test" });
+      }
+    }
+    if (spec.rules.some((rule) => rule.kind === "step" || rule.kind === "leadsTo")) {
+      checks.push({ id: `${spec.id}.deadlock`, status: "info", detail: "deadlocks are not checked: quint run ends a stuck trace silently and TLC runs with -deadlock; add a liveness rule if progress matters" });
+    }
+  }
+  return checks;
+}
+
+/** `agentctl spec sometimes`: each sometimes rule is reached by some seeded run. */
+export async function sometimesChecks(options: RunOptions): Promise<Check[]> {
+  const { specs, checks } = selectSpecs(options.repo, options.only);
+  const samples = options.samples ?? DEFAULT_SAMPLES;
+  const steps = options.steps ?? DEFAULT_STEPS;
+  const timeoutMs = options.timeoutMs ?? 300_000;
+  const tool = await quintTool(options.repo);
+  for (const spec of specs) {
+    if (spec.model === undefined) {
+      checks.push({ id: `sometimes.${spec.id}`, status: "skipped", detail: "planned: no model yet" });
+      continue;
+    }
+    if ("error" in tool) {
+      checks.push({ id: `sometimes.${spec.id}`, status: "error", detail: tool.error });
+      continue;
+    }
+    const seed = options.seed ?? freshSeed();
+    for (const rule of spec.rules.filter((item) => item.kind === "sometimes")) {
+      const args = ["run", resolve(options.repo, spec.model), "--observation", rule.name, "--no-invariant", "--max-samples", String(samples), "--max-steps", String(steps), "--seed", seed, "--verbosity", "1"];
+      const outcome = await runQuint(tool.bin, args, ["[observed]"], timeoutMs);
+      checks.push({ id: `${spec.id}.sometimes.${rule.name}`, status: outcome.status, detail: outcome.status === "ok" ? `reached within ${samples} samples of up to ${steps} steps (seed ${seed}, quint ${tool.version})` : outcome.detail, command: outcome.command, seed, samples, steps, duration_ms: outcome.durationMs });
+    }
+  }
+  return checks;
+}
+
+// ── proof ───────────────────────────────────────────────────────────────────────────
+
+export const LEMMASCRIPT_CONFIG = { "unread-annotations": "error", "run-log": false } as const;
+
+/** The verifier's summary line: N verified, M errors. */
+export function dafnySummary(output: string): { verified: number; errors: number } | undefined {
+  const matches = [...output.matchAll(/Dafny program verifier finished with (\d+) verified, (\d+) errors?/gu)];
+  const last = matches.at(-1);
+  return last === undefined ? undefined : { verified: Number(last[1]), errors: Number(last[2]) };
+}
+
+/** Lines of `dfy` that `gen` does not have: what a hand edit added. */
+function addedLines(gen: string, dfy: string): string[] {
+  const generated = new Set(gen.split("\n"));
+  return dfy.split("\n").filter((line) => line.trim() !== "" && !generated.has(line));
+}
+
+/**
+ * `agentctl spec proof`: prove <gen_dir>/<id>.ts of every selected spec with proof: true.
+ * The core must be the generator's output and import nothing. It is proved from scratch
+ * in a temporary directory with unread-annotations set to error, no LemmaScript-files.txt
+ * (so no flags column) and no hand-written .dfy (so no added include or lemma).
+ */
+export async function proofChecks(options: KitOptions & { readonly timeoutMs?: number }): Promise<Check[]> {
+  const { checks: generationChecks, generated } = await generateSpecs({ ...options, irProvider: options.irProvider ?? quintIrProvider(options.repo) });
+  const checks: Check[] = generationChecks.filter((check) => check.status === "error" || check.id.startsWith("selection"));
+  const selected = selectSpecs(options.repo, options.only).specs.filter((spec) => spec.proof);
+  if (selected.length === 0) checks.push({ id: "proof", status: "info", detail: "no selected spec has proof: true" });
+  const lsc = resolveProbeCommand(["lsc"], options.repo);
+  const toolchains = loadToolchains().toolchains;
+  const dafnyToolchain = toolchains.find((toolchain) => toolchain.id === "dafny");
+  const dafnyCandidates = dafnyToolchain?.probe?.kind === "command" ? dafnyToolchain.probe.commands : ["dafny"];
+  const dafny = resolveProbeCommand(dafnyCandidates, options.repo);
+  for (const spec of selected) {
+    const id = `proof.${spec.id}`;
+    const core = generated.find((item) => item.spec.id === spec.id)?.files.find((file) => file.kind === "core");
+    if (core === undefined) {
+      checks.push({ id, status: "error", detail: "not run: the core could not be generated; see the gen checks" });
+      continue;
+    }
+    const where = resolveInsideRepo(options.repo, core.path);
+    if ("error" in where) {
+      checks.push({ id, status: "error", detail: where.error });
+      continue;
+    }
+    const current = where.exists ? readFileSync(where.real, "utf8") : undefined;
+    if (current !== core.content) {
+      checks.push({ id, status: "error", detail: `not run: ${core.path} ${current === undefined ? "is missing" : "differs from the generator output"}; run agentctl spec gen --only ${spec.id}` });
+      continue;
+    }
+    if (/^\s*import\s/mu.test(current)) {
+      checks.push({ id, status: "error", detail: `not run: ${core.path} imports a module, and LemmaScript would trust a callee outside the proof as an axiom` });
+      continue;
+    }
+    const filesList = join(options.repo, "LemmaScript-files.txt");
+    if (existsSync(filesList)) {
+      const flagged = readFileSync(filesList, "utf8").split(/\r?\n/u).map((line) => line.trim().split(/\s+/u)).filter((parts) => parts[0] === core.path && parts.length > 2);
+      if (flagged.length > 0) {
+        checks.push({ id, status: "error", detail: `LemmaScript-files.txt passes flags to ${core.path} (${flagged[0].slice(2).join(" ")}); the kit proves the core with none` });
+        continue;
+      }
+    }
+    if (lsc === undefined) {
+      checks.push({ id, status: "error", detail: "not run: lsc was not found in node_modules/.bin or on PATH; install it with npm install --save-dev --save-exact --ignore-scripts lemmascript@0.6.14" });
+      continue;
+    }
+    if (dafny === undefined) {
+      checks.push({ id, status: "error", detail: "not run: dafny was not found on PATH; install Dafny 4.11.0 from its release zip" });
+      continue;
+    }
+    const work = mkdtempSync(join(tmpdir(), "agent-sync-proof-"));
+    try {
+      const name = basename(core.path);
+      writeFileSync(join(work, name), current);
+      writeFileSync(join(work, "lemmascript.json"), `${JSON.stringify(LEMMASCRIPT_CONFIG, null, 2)}\n`);
+      const timeoutMs = options.timeoutMs ?? 600_000;
+      const env = { ...toolchainEnvironment(toolchains.filter((toolchain) => toolchain.id === "dafny" || toolchain.id === "lemmascript")), PATH: `${dirname(dafny)}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? ""}` };
+      const result = await runCommandAsync(lsc, ["check", "--backend=dafny", name], { cwd: work, timeoutMs, maxBuffer: 16 * 1024 * 1024, env });
+      const output = [result.stdout, result.stderr].filter(Boolean).join("\n").split(realpathSync(work)).join("<tmp>").split(work).join("<tmp>");
+      const summary = dafnySummary(output);
+      const contracts = (current.match(/^\s*\/\/@ ensures /gmu) ?? []).length;
+      const base = { command: ["lsc", "check", "--backend=dafny", core.path], duration_ms: result.durationMs ?? 0, exit_code: result.exitCode };
+      if (result.timedOut) {
+        checks.push({ id, status: "error", detail: `lsc check timed out after ${timeoutMs / 1000} s`, ...base });
+        continue;
+      }
+      if (result.exitCode !== 0 || summary === undefined || summary.errors > 0) {
+        checks.push({ id, status: "error", detail: `${summary === undefined ? "lsc check printed no verifier summary" : `${summary.verified} verified, ${summary.errors} errors`}\n${hideHome(safeDetail(output, 2_500))}`, ...base });
+        continue;
+      }
+      if (summary.verified === 0 || summary.verified < contracts) {
+        checks.push({ id, status: "error", detail: `only ${summary.verified} verified for ${contracts} ensures contracts; a contract that produces no verification condition proves nothing`, ...base });
+        continue;
+      }
+      const generatedDfy = join(work, name.replace(/\.ts$/u, ".dfy.gen"));
+      const sideDfy = join(dirname(where.real), name.replace(/\.ts$/u, ".dfy"));
+      if (existsSync(sideDfy) && existsSync(generatedDfy)) {
+        const extra = addedLines(readFileSync(generatedDfy, "utf8"), readFileSync(sideDfy, "utf8"));
+        if (extra.length > 0) {
+          checks.push({ id, status: "error", detail: `${core.path.replace(/\.ts$/u, ".dfy")} adds ${extra.length} line(s) to the generated Dafny, such as ${JSON.stringify(extra[0].trim())}${extra.some((line) => /^\s*include\b/u.test(line)) ? ", including an include" : ""}; a generated core is proved as generated, so remove the file`, ...base });
+          continue;
+        }
+      }
+      checks.push({ id, status: "ok", detail: `${summary.verified} verified, 0 errors for ${contracts} ensures contracts (${seconds(result.durationMs ?? 0)}, unread-annotations error, no includes, no flags)`, ...base });
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }
+  return checks;
+}
+
+// ── verify ──────────────────────────────────────────────────────────────────────────
+
+/**
+ * `agentctl spec verify`: every check the kit has for the selected specs, in order:
+ * stories, gen --check, model, always, sometimes and proof. It is the default registry
+ * check of a generated entry.
+ */
+export async function verifyChecks(options: RunOptions): Promise<Check[]> {
+  const irProvider = cachedProvider(options.irProvider ?? quintIrProvider(options.repo));
+  const shared = { ...options, irProvider };
+  const stories = await storiesChecks(shared);
+  const gen = await genChecks({ ...shared, check: true });
+  const model = await modelChecks(shared);
+  const always = await alwaysChecks(shared);
+  const sometimes = await sometimesChecks(shared);
+  const proof = await proofChecks(shared);
+  // The format checks appear once, from stories.
+  const formatIds = new Set(stories.checks.filter((check) => check.id.startsWith("spec/") || check.id === "specs" || check.id.startsWith("selection.")).map((check) => check.id));
+  const rest = [...gen.checks, ...model, ...always, ...sometimes, ...proof].filter((check) => !formatIds.has(check.id));
+  return [...stories.checks, ...rest];
+}
+
+// ── review and accept ───────────────────────────────────────────────────────────────
+
+function git(repo: string, args: string[]): { ok: boolean; stdout: string; stderr: string } {
+  const result = runCommand("git", ["-C", repo, ...args], { env: { GIT_OPTIONAL_LOCKS: "0" }, timeoutMs: 30_000, maxBuffer: 64 * 1024 * 1024 });
+  return { ok: result.exitCode === 0, stdout: result.stdout, stderr: result.stderr };
+}
+
+export type ReviewResult = { readonly checks: Check[]; readonly diffs: ReadonlyArray<{ readonly id: string; readonly file: string; readonly diff: string }> };
+
+/** `agentctl spec review`: what changed in each spec's files since its last acceptance. */
+export function reviewChecks(options: KitOptions): ReviewResult {
+  const { specs, checks } = selectSpecs(options.repo, options.only);
+  const diffs: Array<{ id: string; file: string; diff: string }> = [];
+  for (const spec of specs) {
+    const files = specArtefacts(spec);
+    const read = readAcceptance(options.repo, spec.id);
+    const required = spec.frontmatter.gate === "required" && (spec.frontmatter.status === "checked" || spec.frontmatter.status === "conformance");
+    if (read === undefined) {
+      checks.push({ id: `review.${spec.id}`, status: "info", detail: `never accepted; ${files.length} files to review: ${files.join(", ")}` });
+      continue;
+    }
+    if ("error" in read) {
+      checks.push({ id: `review.${spec.id}`, status: required ? "error" : "warn", detail: read.error });
+      continue;
+    }
+    const found = staleness(options.repo, read.record, files);
+    const accepted = `accepted at ${read.record.commit.slice(0, 12)} by ${read.record.accepted_by} on ${read.record.accepted_at}`;
+    if (!isStale(found)) {
+      checks.push({ id: `review.${spec.id}`, status: "ok", detail: `${accepted}; nothing changed since` });
+      continue;
+    }
+    checks.push({ id: `review.${spec.id}`, status: required ? "error" : "warn", detail: `stale: ${accepted}; since then ${describeStaleness(found)}` });
+    const known = git(options.repo, ["cat-file", "-e", `${read.record.commit}^{commit}`]).ok;
+    for (const file of [...found.changed, ...found.missing, ...found.added]) {
+      if (!known) {
+        diffs.push({ id: spec.id, file, diff: `(commit ${read.record.commit.slice(0, 12)} is not in this clone, so only the hash change is known)` });
+        continue;
+      }
+      // The working tree against the accepted commit, so uncommitted edits show too.
+      const diff = git(options.repo, ["diff", "--no-color", "--no-ext-diff", read.record.commit, "--", file]);
+      const added = found.added.includes(file) && diff.stdout === "" ? git(options.repo, ["diff", "--no-color", "--no-index", "--", "/dev/null", file]) : undefined;
+      const text = (added?.stdout || diff.stdout || diff.stderr || "(no textual difference)").split("\n").slice(0, 400).join("\n");
+      diffs.push({ id: spec.id, file, diff: hideHome(text) });
+    }
+  }
+  return { checks, diffs };
+}
+
+export type AcceptOptions = KitOptions & {
+  readonly apply: boolean;
+  readonly now?: () => Date;
+  /** Override the toolchains the entry's check probes (tests use this). */
+  readonly toolchains?: ReadonlyArray<Toolchain>;
+};
+
+/**
+ * `agentctl spec accept`: record that a reviewer accepted the current version of a spec.
+ * With --apply it needs a clean tree, an up-to-date registry and the entry's check passing
+ * at HEAD, then writes .agent-configs/acceptance/<id>.json.
+ */
+export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Check[]; records: Record<string, unknown>[] }> {
+  const only = options.only ?? [];
+  const records: Record<string, unknown>[] = [];
+  if (only.length === 0) return { checks: [{ id: "accept", status: "error", detail: "name the spec to accept with --only ID" }], records };
+  const { specs, checks } = selectSpecs(options.repo, only);
+  if (checks.some((check) => check.status === "error")) return { checks: [...checks, { id: "accept", status: "error", detail: "fix the spec files first; nothing was accepted" }], records };
+  const head = git(options.repo, ["rev-parse", "HEAD"]);
+  if (!head.ok) return { checks: [...checks, { id: "accept", status: "error", detail: `not a git checkout with a commit: ${safeDetail(head.stderr, 300)}` }], records };
+  const status = git(options.repo, ["status", "--porcelain", "--untracked-files=normal"]);
+  const dirty = status.stdout.split("\n").filter(Boolean);
+  if (!status.ok || dirty.length > 0) {
+    return { checks: [...checks, { id: "accept", status: "error", detail: `the tree is not clean (${dirty.length} change${dirty.length === 1 ? "" : "s"}, such as ${JSON.stringify(dirty[0]?.slice(3) ?? "")}); commit first, so the acceptance names exactly what was checked` }], records };
+  }
+  const name = git(options.repo, ["config", "user.name"]).stdout.trim();
+  if (name === "") return { checks: [...checks, { id: "accept", status: "error", detail: "git config user.name is empty; accepted_by records it" }], records };
+  if (name.includes("@")) return { checks: [...checks, { id: "accept", status: "error", detail: "git config user.name looks like an email address; accepted_by records a name, never an email" }], records };
+  const index = indexChecks(options.repo, "check");
+  const stale = index.checks.find((check) => check.id === "index" && check.status !== "ok");
+  if (stale !== undefined) return { checks: [...checks, { id: "accept", status: "error", detail: `the registry is not ready: ${stale.detail}` }], records };
+  for (const spec of specs) {
+    const id = `accept.${spec.id}`;
+    if (spec.frontmatter.status === "planned") {
+      checks.push({ id, status: "error", detail: "a planned spec has no check to pass" });
+      continue;
+    }
+    const run = await checkEntries({ repo: options.repo, only: [spec.id], ...(options.toolchains ? { toolchains: options.toolchains } : {}) });
+    const entryCheck = run.checks.find((check) => check.id === `spec.${spec.id}`);
+    if (entryCheck === undefined || entryCheck.status !== "ok") {
+      checks.push({ id, status: "error", detail: `agentctl spec check --only ${spec.id} did not pass at HEAD: ${entryCheck === undefined ? "no registry entry ran" : `${entryCheck.status}: ${entryCheck.detail}`}` });
+      continue;
+    }
+    const files = fileHashes(options.repo, specArtefacts(spec));
+    const missing = Object.entries(files).filter(([, hash]) => hash === null).map(([path]) => path);
+    if (missing.length > 0) {
+      checks.push({ id, status: "error", detail: `missing files: ${missing.join(", ")}; run agentctl spec gen --only ${spec.id}` });
+      continue;
+    }
+    const record = {
+      schema_version: ACCEPTANCE_SCHEMA_VERSION,
+      id: spec.id,
+      spec: spec.file,
+      files: files as Record<string, string>,
+      commit: head.stdout.trim(),
+      checks: run.checks.filter((check) => check.id === `spec.${spec.id}` || check.id.startsWith("toolchain.")).map((check) => ({ id: check.id, status: check.status, detail: check.detail, ...(check.command ? { command: check.command } : {}), ...(check.duration_ms !== undefined ? { duration_ms: check.duration_ms } : {}) })),
+      accepted_by: name,
+      accepted_at: (options.now ?? (() => new Date()))().toISOString(),
+    };
+    records.push(record);
+    if (!options.apply) {
+      checks.push({ id, status: "info", detail: `would record ${Object.keys(files).length} files at ${record.commit.slice(0, 12)} as accepted by ${name}; pass --apply to write ${acceptanceFile(spec.id)}` });
+      continue;
+    }
+    const where = resolveInsideRepo(options.repo, acceptanceFile(spec.id));
+    if ("error" in where) {
+      checks.push({ id, status: "error", detail: where.error });
+      continue;
+    }
+    try {
+      mkdirSync(dirname(where.real), { recursive: true });
+      writeFileSync(where.real, `${JSON.stringify(record, null, 2)}\n`);
+      checks.push({ id, status: "ok", detail: `wrote ${acceptanceFile(spec.id)}: ${Object.keys(files).length} files at ${record.commit.slice(0, 12)}, accepted by ${name}; commit it` });
+    } catch (error) {
+      checks.push({ id, status: "error", detail: `could not write ${acceptanceFile(spec.id)}: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  }
+  return { checks, records };
+}
+
+export { ACCEPTANCE_DIR };
+
 /** A positive integer option, or an error message. */
 export function intOption(args: SpecArgs, key: string, maximum: number): number | undefined | { error: string } {
   const value = lastValue(args, key);
@@ -482,6 +914,48 @@ export async function kitCommand(subcommand: string, args: SpecArgs, options: { 
         return 0;
       }
       return report(checks, { json: options.json, title: "Spec index", extra: region === undefined ? {} : { region } });
+    }
+    case "model":
+      return report(await modelChecks({ repo: options.repo, only }), { json: options.json, title: "Spec model" });
+    case "always":
+    case "sometimes":
+    case "verify": {
+      const samples = intOption(args, "--samples", 10_000_000);
+      const steps = intOption(args, "--steps", 10_000);
+      const timeout = intOption(args, "--timeout", 86_400);
+      for (const value of [samples, steps, timeout]) {
+        if (typeof value === "object") {
+          console.error(value.error);
+          return 2;
+        }
+      }
+      const seed = lastValue(args, "--seed");
+      if (seed !== undefined && !SEED.test(seed)) {
+        console.error(`--seed ${seed} is not a decimal or 0x hex number`);
+        return 2;
+      }
+      const run: RunOptions = { repo: options.repo, only, ...(samples !== undefined ? { samples: samples as number } : {}), ...(steps !== undefined ? { steps: steps as number } : {}), ...(seed !== undefined ? { seed } : {}), ...(timeout !== undefined ? { timeoutMs: (timeout as number) * 1000 } : {}) };
+      const checks = subcommand === "always" ? await alwaysChecks(run) : subcommand === "sometimes" ? await sometimesChecks(run) : await verifyChecks(run);
+      return report(checks, { json: options.json, title: `Spec ${subcommand}` });
+    }
+    case "proof": {
+      const timeout = intOption(args, "--timeout", 86_400);
+      if (typeof timeout === "object") {
+        console.error(timeout.error);
+        return 2;
+      }
+      return report(await proofChecks({ repo: options.repo, only, ...(timeout !== undefined ? { timeoutMs: timeout * 1000 } : {}) }), { json: options.json, title: "Spec proof" });
+    }
+    case "review": {
+      const { checks, diffs } = reviewChecks({ repo: options.repo, only });
+      if (!options.json) {
+        for (const item of diffs) console.log(`── ${item.id}: ${item.file}\n${item.diff}`);
+      }
+      return report(checks, { json: options.json, title: "Spec review", extra: { diffs } });
+    }
+    case "accept": {
+      const { checks, records } = await acceptChecks({ repo: options.repo, only, apply: args.flags.has("--apply") });
+      return report(checks, { json: options.json, title: args.flags.has("--apply") ? "Spec accept" : "Spec accept (dry run)", extra: { records } });
     }
     case "gen": {
       const { checks, files } = await genChecks({ repo: options.repo, only, check: args.flags.has("--check"), vibe: args.flags.has("--vibe") });

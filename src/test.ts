@@ -5,17 +5,17 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
-import { ROOT, fileExists, readText, redactSecrets, runCommand, runCommandAsync, safeDetail } from "./core.ts";
+import { ROOT, commandPath, fileExists, readText, redactSecrets, runCommand, runCommandAsync, safeDetail } from "./core.ts";
 import { ACTION_TAKEN, ItfError, NONDET_PICKS, decodeItfValue, itfAction, itfPicks, parseItfTrace, type ItfValue } from "./itf.ts";
 import { classifyNanoKvmMcp, classifyProduct, envName, loadKvmTargets, mcpSnippet, nanoKvmKeyEnv, rowStatus } from "./kvm.ts";
 import { summarizeTailscaleStatus } from "./platform.ts";
 import { parseQuintJson, resolveQuint, sha256, type ModelIr } from "./quint-ir.ts";
 import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
 import { ITF_TEMPLATE, SPEC_GEN_VERSION, generate, itfTemplate } from "./spec-gen.ts";
-import { INDEX_BEGIN, INDEX_END, genChecks, generateSpecs, indexChecks, quintResultLine, specSources, storiesChecks, tracesChecks, type IrProvider } from "./spec-kit.ts";
+import { INDEX_BEGIN, INDEX_END, acceptChecks, alwaysChecks, dafnySummary, genChecks, generateSpecs, indexChecks, modelChecks, proofChecks, quintResultLine, reviewChecks, sometimesChecks, specSources, storiesChecks, tracesChecks, type IrProvider } from "./spec-kit.ts";
 import { entry, specRegistryChecks } from "./spec-registry.test.ts";
 import { SPEC_GATES, SPEC_KINDS, SPEC_STATUSES, SPEC_TOOLS, parseRegistry, type SpecEntry } from "./spec-registry.ts";
-import { POLICY_FILE, TOOLCHAINS_FILE, displayPath, hideHome, probeToolchain, readProbeVersion, type Toolchain } from "./toolchains.ts";
+import { POLICY_FILE, TOOLCHAINS_FILE, displayPath, hideHome, probeToolchain, readProbeVersion, resolveProbeCommand, type Toolchain } from "./toolchains.ts";
 import { verificationChecks } from "./validate.ts";
 import {
   BLOCK_BEGIN,
@@ -864,6 +864,146 @@ async function indexCommandChecks(): Promise<void> {
   });
 }
 
+/** Replace the ## Rules list of a spec file with `rules`, keeping everything else. */
+function setRules(file: string, rules: string[]): void {
+  const text = readFileSync(file, "utf8");
+  writeFileSync(file, text.replace(/## Rules\n\n[\s\S]*?\n\n## Notes/u, `## Rules\n\n${rules.join("\n")}\n\n## Notes`));
+}
+
+async function checkingVerbChecks(): Promise<void> {
+  assert(isDeepStrictEqual(dafnySummary("Running dafny verify...\n\nDafny program verifier finished with 15 verified, 0 errors\n"), { verified: 15, errors: 0 }) && dafnySummary("nothing") === undefined && dafnySummary("finished with 13 verified, 2 errors")?.errors === undefined, "the Dafny summary line was misread");
+  assert(dafnySummary("Dafny program verifier finished with 13 verified, 2 errors")?.errors === 2 && dafnySummary("Dafny program verifier finished with 1 verified, 1 error")?.errors === 1, "the Dafny error count was misread");
+  await withKitCopy("verbs", async (repo) => {
+    // Without the tools, every verb is an error that names the missing tool, never a pass.
+    const bare = { PATH: dirname(process.execPath) };
+    for (const verb of ["model", "always", "sometimes", "proof", "verify"]) {
+      const run = kitCli(repo, [verb, "--only", "door", "--json"], bare);
+      const payload = JSON.parse(run.stdout || "{}");
+      assert(run.exitCode === 1 && payload.summary?.error > 0 && !payload.checks.some((check: Check) => check.status === "ok" && /^(model|always|sometimes|proof)\./u.test(check.id)), `spec ${verb} without the tools did not fail: ${run.stdout}${run.stderr}`);
+    }
+    assert(kitCli(repo, ["always", "--seed", "x"]).exitCode === 2 && kitCli(repo, ["always", "--samples", "0"]).exitCode === 2, "a bad --seed or --samples was accepted");
+
+    const quint = testQuint();
+    if (quint === undefined) {
+      skipped.push("spec model, always and sometimes against Quint, and the planted model bugs (quint is not installed)");
+    } else {
+      const fast = { repo, samples: 2_000, steps: 12, seed: "0x5eed" };
+      const always = await alwaysChecks({ ...fast, only: ["door"] });
+      const status = (checks: Check[], id: string) => checks.find((check) => check.id === id)?.status;
+      assert(status(always, "door.always.countBounded") === "ok" && status(always, "door.always.codeKnown") === "ok" && always.some((check) => check.id === "door.deadlock" && check.status === "info"), `always failed on the worked example: ${JSON.stringify(always.filter((check) => check.status !== "ok"))}`);
+      if (commandPath("java") !== null) assert(status(always, "door.step.openingsNeverDrop") === "ok" && status(always, "door.leadsTo.lockedLeadsToClosed") === "ok", "TLC failed on the worked example");
+      else skipped.push("TLC step and leadsTo rules (java is not installed)");
+      const sometimes = await sometimesChecks({ ...fast, only: ["door"] });
+      assert(status(sometimes, "door.sometimes.limitReached") === "ok" && status(sometimes, "door.sometimes.lockedOnce") === "ok", "sometimes failed on the worked example");
+      assert((await modelChecks({ repo, only: ["door"] })).some((check) => check.id === "model.door" && check.status === "ok"), "model failed on the worked example");
+      // Planted bugs: each one is caught by the verb that owns the rule.
+      const planted: Array<[string, string[], "always" | "sometimes", string, string]> = [
+        ["door-unbounded", ["- **always** `countBounded`: x"], "always", "door.always.countBounded", "[violation]"],
+        ["door-anycode", ["- **always** `codeKnown`: x"], "always", "door.always.codeKnown", "[violation]"],
+        ["door-unreachable", ["- **sometimes** `limitReached`: x"], "sometimes", "door.sometimes.limitReached", "[not observed]"],
+        ...(commandPath("java") !== null ? [["door-reset", ["- **step** `openingsNeverDrop`: x"], "always", "door.step.openingsNeverDrop", "[violation]"] as [string, string[], "always", string, string]] : []),
+      ];
+      const original = readFileSync(join(repo, "spec/door.qnt"), "utf8");
+      for (const [bug, rules, verb, id, line] of planted) {
+        writeFileSync(join(repo, "spec/door.qnt"), readText(`${KIT}/bugs/${bug}.qnt`));
+        setRules(join(repo, "spec/door.md"), rules);
+        const checks = verb === "always" ? await alwaysChecks({ ...fast, only: ["door"] }) : await sometimesChecks({ ...fast, only: ["door"] });
+        const found = checks.find((check) => check.id === id);
+        assert(found?.status === "error" && found.detail.startsWith(line), `the planted bug ${bug} was not caught: ${JSON.stringify(found)}`);
+      }
+      writeFileSync(join(repo, "spec/door.qnt"), original);
+      writeFileSync(join(repo, "spec/door.md"), readText(`${KIT}/spec/door.md`));
+    }
+
+    const lsc = resolveProbeCommand(["lsc"], ROOT);
+    const dafny = resolveProbeCommand(["dafny"], ROOT);
+    if (quint === undefined || lsc === undefined || dafny === undefined) {
+      skipped.push("spec proof with LemmaScript and Dafny (quint, lsc or dafny is not installed)");
+      return;
+    }
+    const proved = await proofChecks({ repo, only: ["door"] });
+    const proof = proved.find((check) => check.id === "proof.door");
+    assert(proof?.status === "ok" && /^\d+ verified, 0 errors for 7 ensures contracts/u.test(proof.detail), `the worked example did not prove: ${JSON.stringify(proved)}`);
+    // The gate: hand additions next to the core, a flags column, drift and a false invariant all fail.
+    const core = readFileSync(join(repo, "gen/door.ts"), "utf8");
+    writeFileSync(join(repo, "gen/door.dfy"), 'include "helper.dfy"\nlemma {:axiom} Anything() ensures false\n');
+    const cheated = (await proofChecks({ repo, only: ["door"] })).find((check) => check.id === "proof.door");
+    assert(cheated?.status === "error" && cheated.detail.includes("including an include"), `a hand-written .dfy with an include passed: ${JSON.stringify(cheated)}`);
+    rmSync(join(repo, "gen/door.dfy"));
+    writeFileSync(join(repo, "LemmaScript-files.txt"), "gen/door.ts 60 --filter-symbol=NoSuchSymbol\n");
+    const flagged = (await proofChecks({ repo, only: ["door"] })).find((check) => check.id === "proof.door");
+    assert(flagged?.status === "error" && flagged.detail.includes("passes flags"), "a flags column passed");
+    rmSync(join(repo, "LemmaScript-files.txt"));
+    writeFileSync(join(repo, "gen/door.ts"), core.replace("openings: state.openings + 1", "openings: state.openings + 2"));
+    const drifted = (await proofChecks({ repo, only: ["door"] })).find((check) => check.id === "proof.door");
+    assert(drifted?.status === "error" && drifted.detail.includes("differs from the generator output"), "a hand-edited core was proved");
+    writeFileSync(join(repo, "spec/door.qnt"), readText(`${KIT}/bugs/door-unbounded.qnt`));
+    await genChecks({ repo, only: ["door"] });
+    const broken = (await proofChecks({ repo, only: ["door"] })).find((check) => check.id === "proof.door");
+    assert(broken?.status === "error" && /\d+ verified, [1-9]\d* errors?/u.test(broken.detail) && broken.detail.includes("postcondition could not be proved"), `a core that breaks its invariant was proved: ${JSON.stringify(broken)}`);
+  });
+}
+
+async function acceptanceChecks(): Promise<void> {
+  const fakes = ["node", "quint", "java", "lemmascript", "dafny"].map((id) => fakeToolchain({ id, kind: "runtime", ring: "adopt", minimum: "1", probe: { kind: "command", commands: [process.execPath], args: ["--version"], stream: "stdout", pattern: "^v(\\d+\\.\\d+\\.\\d+)" } }));
+  await withKitCopy("accept", async (repo) => {
+    const node = JSON.stringify(process.execPath);
+    const setCheck = (file: string, code: number) => {
+      const text = readFileSync(join(repo, file), "utf8").replace(/^check: .*\n/mu, "");
+      writeFileSync(join(repo, file), text.replace("\nowner:", `\ncheck: [${node}, -e, "process.exit(${code})"]\nowner:`).replace("\nproof: false\n", `\nproof: false\ncheck: [${node}, -e, "process.exit(${code})"]\n`));
+    };
+    setCheck("spec/door.md", 0);
+    writeFileSync(join(repo, "spec/door.md"), readFileSync(join(repo, "spec/door.md"), "utf8").replace("gate: advisory", "gate: required"));
+    setCheck("spec/jobs.md", 1);
+    assert(indexChecks(repo, "apply").checks.some((check) => check.id === "index" && check.status === "ok"), "index --apply failed in the accept test");
+    const git = (...args: string[]) => runCommand("git", ["-C", repo, "-c", "user.email=test@example.invalid", ...args], { timeoutMs: 30_000 });
+    assert(git("init", "-q", "-b", "main").exitCode === 0 && git("config", "user.name", "Test Person").exitCode === 0 && git("add", "-A").exitCode === 0 && git("commit", "-qm", "kit").exitCode === 0, "could not commit the kit copy");
+    const now = () => new Date("2026-11-26T12:00:00.000Z");
+
+    // Dry run: what would be recorded, and nothing written.
+    const dry = await acceptChecks({ repo, only: ["door"], apply: false, toolchains: fakes, now });
+    assert(dry.checks.some((check) => check.id === "accept.door" && check.status === "info") && !existsSync(join(repo, ".agent-configs/acceptance")), `accept without --apply wrote or failed: ${JSON.stringify(dry.checks)}`);
+    // A dirty tree and a failing check are refused.
+    writeFileSync(join(repo, "scratch.txt"), "not committed\n");
+    const dirty = await acceptChecks({ repo, only: ["door"], apply: true, toolchains: fakes, now });
+    assert(dirty.checks.some((check) => check.id === "accept" && check.status === "error" && check.detail.startsWith("the tree is not clean")) && !existsSync(join(repo, ".agent-configs/acceptance")), "accept took a dirty tree");
+    rmSync(join(repo, "scratch.txt"));
+    const failing = await acceptChecks({ repo, only: ["jobs"], apply: true, toolchains: fakes, now });
+    assert(failing.checks.some((check) => check.id === "accept.jobs" && check.status === "error" && check.detail.includes("did not pass at HEAD")) && !existsSync(join(repo, ".agent-configs/acceptance/jobs.json")), "accept took a failing check");
+
+    // Accepted: the hashes of the .md, the .qnt and the generated files, the commit, the checks.
+    const accepted = await acceptChecks({ repo, only: ["door"], apply: true, toolchains: fakes, now });
+    assert(accepted.checks.some((check) => check.id === "accept.door" && check.status === "ok"), `accept failed: ${JSON.stringify(accepted.checks)}`);
+    const record = JSON.parse(readFileSync(join(repo, ".agent-configs/acceptance/door.json"), "utf8"));
+    const head = git("rev-parse", "HEAD").stdout.trim();
+    assert(record.commit === head && record.accepted_by === "Test Person" && record.accepted_at === "2026-11-26T12:00:00.000Z" && !JSON.stringify(record).includes("example.invalid"), "the acceptance lost its commit or author, or recorded an email");
+    assert(isDeepStrictEqual(Object.keys(record.files), ["gen/door.effect.ts", "gen/door.react.ts", "gen/door.replay.ts", "gen/door.ts", "gen/itf.ts", "spec/door.md", "spec/door.qnt"]) && record.files["spec/door.md"] === sha256(readFileSync(join(repo, "spec/door.md"))), "the acceptance hashes the wrong files");
+    assert(record.checks.some((check: any) => check.id === "spec.door" && check.status === "ok" && Array.isArray(check.command)), "the acceptance lost its check summary");
+    assert(git("add", "-A").exitCode === 0 && git("commit", "-qm", "accept door").exitCode === 0, "could not commit the acceptance");
+    const fresh = await checkEntries({ repo, only: ["door"], toolchains: fakes });
+    assert(fresh.checks.some((check) => check.id === "acceptance.door" && check.status === "ok"), "a fresh acceptance was not ok");
+    assert(reviewChecks({ repo, only: ["door"] }).checks.some((check) => check.id === "review.door" && check.status === "ok" && check.detail.includes("nothing changed")), "review of a fresh acceptance was not ok");
+
+    // A changed .md makes it stale: an error for this required entry, with a diff to review.
+    writeFileSync(join(repo, "spec/door.md"), readFileSync(join(repo, "spec/door.md"), "utf8").replace("- **S2** As a resident, I can close an open door.", "- **S2** As a resident, I can close an open door quietly."));
+    const stale = await checkEntries({ repo, only: ["door"], toolchains: fakes });
+    const staleCheck = stale.checks.find((check) => check.id === "acceptance.door");
+    assert(staleCheck?.status === "error" && staleCheck.detail.startsWith(`stale: accepted at ${head.slice(0, 12)} by Test Person, since then changed: spec/door.md`), `a changed .md did not make the acceptance stale: ${JSON.stringify(staleCheck)}`);
+    const review = reviewChecks({ repo, only: ["door"] });
+    assert(review.checks.some((check) => check.id === "review.door" && check.status === "error") && review.diffs.some((item) => item.file === "spec/door.md" && item.diff.includes("+- **S2** As a resident, I can close an open door quietly.")), `review did not show the change: ${JSON.stringify(review)}`);
+    // An advisory entry's stale acceptance is a warning.
+    writeFileSync(join(repo, ".agent-configs/acceptance/jobs.json"), JSON.stringify({ ...record, id: "jobs", files: { "spec/jobs.md": "0".repeat(64) } }));
+    const advisory = await checkEntries({ repo, only: ["jobs"], toolchains: fakes });
+    assert(advisory.checks.some((check) => check.id === "acceptance.jobs" && check.status === "warn" && check.detail.includes("changed: spec/jobs.md")), "an advisory stale acceptance was not a warning");
+    // accepted_by is a name, never an email.
+    rmSync(join(repo, ".agent-configs/acceptance/jobs.json"));
+    git("checkout", "--", "spec/door.md");
+    git("config", "user.name", "someone@example.invalid");
+    const email = await acceptChecks({ repo, only: ["door"], apply: true, toolchains: fakes, now });
+    assert(email.checks.some((check) => check.id === "accept" && check.status === "error" && check.detail.includes("looks like an email address")), "accept recorded an email as accepted_by");
+  });
+}
+
 function withTempDirSync(prefix: string, run: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), `agent-sync-${prefix}-`));
   try {
@@ -906,6 +1046,8 @@ async function main(): Promise<void> {
   await generatorChecks();
   await tracesCommandChecks();
   await indexCommandChecks();
+  await checkingVerbChecks();
+  await acceptanceChecks();
   encodingChecks();
   await redactionChecks();
   assert(!safeDetail('{"apiKey":"not-for-output"}').includes("not-for-output"), "structured secret detail was not redacted");

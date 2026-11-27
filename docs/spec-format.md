@@ -236,3 +236,115 @@ spec/door.md:33: rules[1]: always rule "open" is an action; an always rule names
 spec/door.md:36: rules[4]: step rule "lockedLeadsToClosed" never refers to the next state (next, orKeep or mustChange); use a leadsTo rule, or an always rule for a state property (spec/door.qnt:73:12)
 ! door.model.countBounded: invariant countBounded (spec/door.qnt:57:13) is not named by any rule in spec/door.md
 ```
+
+## The loop: check, review, accept
+
+```text
+you (stories) -> spec/**/*.md (stories, rules, Quint)
+  -> agentctl spec gen -> gen/ (TypeScript core, Effect adapter, React hook, replay)
+  -> src/ (shell and interface) and test/ (journeys, replay of test/traces)
+spec  -> agentctl spec always / sometimes  -> a counterexample, or a witness
+gen   -> agentctl spec proof (LemmaScript, Dafny) -> a proof for all states and inputs
+tests -> pnpm check -> agentctl spec review -> pnpm accept
+```
+
+| Command | What it checks |
+| --- | --- |
+| `agentctl spec stories` | The format, and every rule against the model's definitions |
+| `agentctl spec gen --check` | The generated files match the generator output; nothing is written |
+| `agentctl spec model` | Each model typechecks |
+| `agentctl spec always` | A seeded `quint run --invariant` per always rule (and per law without parameters), with an explicit `--max-samples` and the `[ok]` result line required; `quint verify --backend tlc --temporal` per step and leadsTo rule, with stdin closed and its own server port |
+| `agentctl spec sometimes` | A seeded `quint run --observation` per sometimes rule; `[observed]` is required |
+| `agentctl spec proof` | `lsc check` over `<gen_dir>/<id>.ts` for each spec with `proof: true` |
+| `agentctl spec verify` | All of the above for the selected specs; the default registry check |
+| `agentctl spec review` | What changed in the spec's `.md`, `.qnt` and generated files since its last acceptance, as diffs against the accepted commit |
+| `agentctl spec accept --apply` | Records an acceptance (below) |
+
+Every run records its seed, sample count and step bound in the check detail, and
+`--seed` repeats a run. A Quint run that exits 0 without the expected result line is a
+failure: Quint has exit-0 paths that check nothing. Deadlocks are not checked, because
+`quint run` ends a stuck trace silently and TLC runs with `-deadlock`; `always` says so
+in an info line. TLC explores every reachable state, so step and leadsTo rules need a
+model with a finite state space; a TLC run that does not finish in 120 seconds (raise it
+with `--timeout`) is an error, not a pass.
+
+The proof is run from scratch in a temporary directory: the generated core must be the
+generator's output and import nothing, `lemmascript.json` sets `unread-annotations` to
+`error`, there is no `LemmaScript-files.txt` (so no flags column) and no hand-written
+`.dfy` (so no added include or axiom). A `.dfy` with extra lines next to the core, or a
+`LemmaScript-files.txt` that passes flags to it, is an error. The verifier must report
+no errors and at least one verified item per `//@ ensures` contract.
+
+### Acceptance
+
+`agentctl spec accept --only door --apply` needs a clean tree (untracked files count), an
+up-to-date registry (`agentctl spec index --check`), and the entry's check passing at
+HEAD (`agentctl spec check --only door`). It then writes
+`.agent-configs/acceptance/door.json`:
+
+```json
+{
+  "schema_version": 1,
+  "id": "door",
+  "spec": "spec/door.md",
+  "files": {
+    "gen/door.effect.ts": "<sha256>",
+    "gen/door.react.ts": "<sha256>",
+    "gen/door.replay.ts": "<sha256>",
+    "gen/door.ts": "<sha256>",
+    "gen/itf.ts": "<sha256>",
+    "spec/door.md": "<sha256>",
+    "spec/door.qnt": "<sha256>"
+  },
+  "commit": "<the HEAD commit>",
+  "checks": [{ "id": "spec.door", "status": "ok", "detail": "passed in 41.2 s", "command": ["agentctl", "spec", "verify", "--only", "door"], "duration_ms": 41200 }],
+  "accepted_by": "<git config user.name>",
+  "accepted_at": "2026-11-26T12:00:00.000Z"
+}
+```
+
+`accepted_by` is `git config user.name`; a name that looks like an email address is
+refused. Commit the file. From then on `agentctl spec check` and `agentctl spec review`
+compare the hashes with the files as they are: when any differs, the acceptance is stale,
+an error for an entry with `gate: required` and a warning otherwise.
+
+### A package.json pattern
+
+In a consumer repository, with `agentctl` on PATH and the tools as exact devDependencies:
+
+```json
+{
+  "scripts": {
+    "check": "pnpm run check:types && pnpm run check:lint && pnpm run check:test && pnpm run check:spec",
+    "check:types": "tsc --noEmit",
+    "check:lint": "eslint .",
+    "check:test": "vitest run",
+    "check:spec": "agentctl spec stories --repo . && agentctl spec gen --repo . --check && agentctl spec index --repo . --check && agentctl spec model --repo . && agentctl spec always --repo . && agentctl spec sometimes --repo . && agentctl spec proof --repo .",
+    "spec:gen": "agentctl spec gen --repo . && agentctl spec index --repo . --apply",
+    "review": "agentctl spec review --repo .",
+    "accept": "agentctl spec accept --repo . --apply --only"
+  },
+  "devDependencies": {
+    "@informalsystems/quint": "0.34.0",
+    "lemmascript": "0.6.14"
+  }
+}
+```
+
+`pnpm check` runs the types, the lint, the tests (including the replay of
+`test/traces/<id>/` through `gen/<id>.replay.ts`) and the spec verbs. `pnpm review`
+shows what a reviewer is about to accept, and `pnpm accept door` records it. Dafny 4.11.0
+comes from its release zip, and Java 21 runs TLC. A test that replays the committed
+traces needs no Quint:
+
+```ts
+import { readdirSync, readFileSync } from "node:fs";
+import { expect, test } from "vitest";
+import { replay } from "../gen/door.replay.ts";
+
+for (const name of readdirSync("test/traces/door").filter((file) => file.endsWith(".itf.json"))) {
+  test(`door follows ${name}`, () => {
+    expect(replay(readFileSync(`test/traces/door/${name}`, "utf8"))).toEqual({ ok: true, steps: 12 });
+  });
+}
+```
