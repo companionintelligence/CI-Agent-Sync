@@ -6,6 +6,12 @@ import { dirname, join, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { ROOT, commandPath, fileExists, readText, redactSecrets, runCommand, runCommandAsync, safeDetail } from "./core.ts";
+import * as Effect from "effect/Effect";
+import * as doorCore from "./fixtures/spec-kit/gen/door.ts";
+import { make as makeDoor, type Door as DoorService } from "./fixtures/spec-kit/gen/door.effect.ts";
+import { core as doorAdapter, replay as replayDoor, replayAsync as replayDoorAsync, type Adapter as DoorAdapter, type AsyncAdapter as DoorAsyncAdapter } from "./fixtures/spec-kit/gen/door.replay.ts";
+import * as jobsCore from "./fixtures/spec-kit/gen/jobs.ts";
+import { replay as replayJobs, type Adapter as JobsAdapter } from "./fixtures/spec-kit/gen/jobs.replay.ts";
 import { ACTION_TAKEN, ItfError, NONDET_PICKS, decodeItfValue, itfAction, itfPicks, parseItfTrace, type ItfValue } from "./itf.ts";
 import { classifyNanoKvmMcp, classifyProduct, envName, loadKvmTargets, mcpSnippet, nanoKvmKeyEnv, rowStatus } from "./kvm.ts";
 import { summarizeTailscaleStatus } from "./platform.ts";
@@ -1004,6 +1010,53 @@ async function acceptanceChecks(): Promise<void> {
   });
 }
 
+type DoorState = doorCore.State;
+type JobsState = jobsCore.State;
+type DoorEffectService = DoorService["Service"];
+
+async function replayChecks(): Promise<void> {
+  const traceText = (id: string, index: number) => readText(`${KIT}/test/traces/${id}/trace-${index}.itf.json`);
+  // The committed traces replay against the generated cores, 12 steps each.
+  for (const index of [0, 1, 2]) {
+    const door = replayDoor(traceText("door", index));
+    const jobs = replayJobs(traceText("jobs", index));
+    assert(isDeepStrictEqual(door, { ok: true, steps: 12 }) && isDeepStrictEqual(jobs, { ok: true, steps: 12 }), `a committed trace did not replay: ${JSON.stringify([door, jobs])}`);
+  }
+  assert(replayDoor(parseItfTrace(traceText("door", 0))).ok, "replay refused an already-parsed trace");
+
+  // A planted implementation bug: open counts twice. Replay stops at the first open, names
+  // the variable and shows both states.
+  const doubleCount: DoorAdapter<DoorState> = { init: () => doorCore.initial, apply: (state, event) => (event.type === "open" ? (doorCore.open(state) === undefined ? undefined : { ...doorCore.open(state)!, openings: state.openings + 2 }) : doorCore.step(state, event)), project: (state) => state };
+  const caught = [0, 1, 2].map((index) => replayDoor(traceText("door", index), doubleCount)).find((result) => !result.ok);
+  assert(caught !== undefined && !caught.ok && caught.failure.field === "openings" && caught.failure.action === "open" && caught.failure.reason === "openings differs after open" && caught.failure.expected?.openings === caught.failure.actual!.openings - 1, `replay missed a planted bug: ${JSON.stringify(caught)}`);
+  // An implementation that refuses what the model took, and one that starts wrong.
+  const strictLock: DoorAdapter<DoorState> = { init: () => doorCore.initial, apply: (state, event) => (event.type === "lock" && event.code === 2 ? undefined : doorCore.step(state, event)), project: (state) => state };
+  const refusedResults = [0, 1, 2].map((index) => replayDoor(traceText("door", index), strictLock));
+  assert(refusedResults.some((result) => !result.ok && result.failure.reason === "the implementation refused lock, which the model took" && isDeepStrictEqual(result.failure.event, { type: "lock", code: 2 })), `a refused event was not reported: ${JSON.stringify(refusedResults)}`);
+  const wrongStart = replayDoor(traceText("door", 0), { ...doorAdapter, init: () => ({ ...doorCore.initial, openings: 1 }) });
+  assert(!wrongStart.ok && wrongStart.failure.index === 0 && wrongStart.failure.field === "openings", "a wrong initial state was not reported");
+  // jobs: finish forgets the finished set.
+  const forgetful: JobsAdapter<JobsState> = { init: () => jobsCore.initial, apply: (state, event) => (event.type === "finish" ? (jobsCore.finish(state, event.id) === undefined ? undefined : { ...jobsCore.finish(state, event.id)!, done: state.done }) : jobsCore.step(state, event)), project: (state) => state };
+  const jobsCaught = [0, 1, 2].map((index) => replayJobs(traceText("jobs", index), forgetful)).find((result) => !result.ok);
+  assert(jobsCaught !== undefined && !jobsCaught.ok && jobsCaught.failure.field === "done" && jobsCaught.failure.action === "finish", `replay missed the jobs bug: ${JSON.stringify(jobsCaught)}`);
+  // Broken input is a structured failure, never an exception.
+  const notItf = replayDoor("{ nope");
+  const unknown = replayDoor(traceText("door", 0).replace('"mbt::actionTaken":"lock"', '"mbt::actionTaken":"kick"'));
+  assert(!notItf.ok && notItf.failure.reason.startsWith("not an ITF trace") && !unknown.ok && unknown.failure.reason.includes("kick is not an event of door"), "broken traces were not reported as failures");
+
+  // The Effect 4 adapter at run time, driven through replayAsync: the same 12 steps.
+  const service: DoorAsyncAdapter<DoorEffectService> = {
+    init: () => Effect.runPromise(makeDoor()),
+    apply: (door, event) => Effect.runPromise(Effect.match(door.dispatch(event), { onFailure: () => undefined, onSuccess: () => door })),
+    project: (door) => Effect.runPromise(door.get),
+  };
+  const viaEffect = await replayDoorAsync(traceText("door", 1), service);
+  assert(isDeepStrictEqual(viaEffect, { ok: true, steps: 12 }), `the Effect adapter did not follow the trace: ${JSON.stringify(viaEffect)}`);
+  const door = await Effect.runPromise(makeDoor());
+  const rejected = await Effect.runPromise(Effect.flip(door.dispatch({ type: "close" })));
+  assert(rejected._tag === "DoorRejected" && isDeepStrictEqual(rejected.event, { type: "close" }) && isDeepStrictEqual(rejected.state, doorCore.initial) && isDeepStrictEqual(await Effect.runPromise(door.get), doorCore.initial), "a refused event was not a DoorRejected that leaves the state alone");
+}
+
 function withTempDirSync(prefix: string, run: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), `agent-sync-${prefix}-`));
   try {
@@ -1048,6 +1101,7 @@ async function main(): Promise<void> {
   await indexCommandChecks();
   await checkingVerbChecks();
   await acceptanceChecks();
+  await replayChecks();
   encodingChecks();
   await redactionChecks();
   assert(!safeDetail('{"apiKey":"not-for-output"}').includes("not-for-output"), "structured secret detail was not redacted");
