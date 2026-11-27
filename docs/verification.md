@@ -268,9 +268,12 @@ Some runs exit 0 having checked less than they seem. On Quint 0.34.0:
 
 So a gate script passes explicit sample counts (`--max-samples` whenever it
 passes `--seed`), checks temporal and action properties with `--backend tlc`,
-requires the tool's result line in the output, keeps a planted-bug variant
-that must fail, and treats any exit code it does not expect as a failure. A
-protocol model also gets a progress test. Bombadil 0.8.0 needs the same care: a
+requires the tool's result line in the output, checks that the runs took steps
+(a model whose events are never enabled passes every invariant in its initial
+state), keeps a planted-bug variant that must fail, and treats any exit code it
+does not expect as a failure. For the models of `spec/**/*.md`, the spec kit's
+verbs do the first four ([spec-format.md](spec-format.md#the-loop-check-review-accept)).
+A protocol model also gets a progress test. Bombadil 0.8.0 needs the same care: a
 usage error and a violation both exit 2.
 
 ## Replaying Quint traces
@@ -326,11 +329,16 @@ This repository keeps its own registry in `.agent-configs/specs.toml`.
 
 - Nothing is written without `--apply` or `--write`, except by `spec gen` and `spec
   traces`, whose job is to write generated files: `gen` replaces only a file that is
-  absent or carries the generated header, and `traces` replaces only the traces its
-  previous manifest lists. `init` never overwrites a registry, and `block` and `index`
-  change only the text between their markers.
+  absent or carries the generated header, and writes a spec's outputs all or none, and
+  `traces` replaces only the traces its previous manifest lists. `init` never
+  overwrites a registry, and `block` and `index` change only the text between their
+  markers.
 - Writes stay inside the repository: a path that leaves it through `..` or a
-  symlink is refused.
+  symlink is refused. `gen` and `traces` resolve every file before they write, then
+  write under a temporary name and rename it into place, so a symlink is replaced,
+  never written through. The one write outside the repository is the report a kit verb
+  writes when `AGENT_SYNC_SPEC_REPORT` names a new file (`spec accept` sets it to a
+  temporary file); an existing file or a symlink there is refused.
 - Checks run without a shell and with stdin closed, in their own process
   group, with the entry's timeout and an output cap. A process that leaves the
   group and keeps the output open does not hold up the result: a second after

@@ -77,7 +77,19 @@ version, and says `generated, do not edit`:
 
 There are no timestamps and the order is stable, so the same inputs give the same bytes.
 `gen` writes a file only when it is absent or already carries this header, so it never
-replaces a hand-written file. `--check` writes nothing.
+replaces a hand-written file. A spec's outputs are written all or none: every target is
+checked first, then all are written under temporary names and renamed into place, so a
+target that cannot be written leaves the spec's other files as they were. `--check`
+writes nothing.
+
+Names. The adapters name a class `<Name>` and a hook `use<Name>` after the id (`door-lock`
+gives `DoorLock`), so an id must start with a letter, and `Context`, `Data`, `Effect`,
+`Layer`, `Ref`, `Rejected`, `Event`, `State` and `Reducer` are refused. A model type may
+not be named like something the replay file defines or imports (`Adapter`,
+`ReplayResult`, `ItfValue` and so on), because the replay imports the model's types by
+name. A generated helper never takes a name the model or the file already uses: a model
+with a `val equalMode` gets an equality helper `equalMode_2`, and a type `Str` gets the
+decoder `decodeStr_2`.
 
 | File | Exports |
 | --- | --- |
