@@ -52,6 +52,18 @@ const GENERATED_NAMES = new Set([
   "setUnion", "setIntersect", "setExclude", "setSubset", "setMap", "setFilter", "setSome", "setEvery", "setRange", "setEqual", "mapKeys", "mapBy", "mapSetBy", "mapEqual",
 ]);
 
+/**
+ * Names the replay file defines or imports. Its decoders never take one, and a model type
+ * may not have one, because the replay imports the model's types by name.
+ */
+const REPLAY_NAMES = new Set([
+  "itfAction", "itfPicks", "parseItfTrace", "ItfState", "ItfTrace", "ItfValue", "initial", "step", "Event", "State", "Adapter", "AsyncAdapter", "core",
+  "ReplayFailure", "ReplayResult", "ReplayError", "decodeInt", "decodeBool", "decodeStr", "fields", "variantTag", "pick", "decodeState", "decodeEvent",
+  "sameValue", "firstDifference", "readTrace", "compare", "replay", "replayAsync",
+]);
+/** Class names the Effect and React adapters cannot take: <Name> is the service class, and use<Name> the hook. */
+const ADAPTER_NAMES = new Set(["Context", "Data", "Effect", "Layer", "Ref", "Rejected", "Event", "State", "Reducer"]);
+
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 
 function tsName(name: string): string {
@@ -161,6 +173,10 @@ class Builder {
   private currentDeps: Set<string> | undefined;
   private equalityNames = new Map<string, string>();
   private counter = 0;
+  /** The core's top-level names: the model's definitions, the generated ones and the helpers given out. */
+  private readonly topNames = new Set<string>(GENERATED_NAMES);
+  /** Every local name given out, so that no helper is shadowed where it is called. */
+  private readonly localNames = new Set<string>();
 
   constructor(spec: SpecDocument, view: ModelView, proof: boolean) {
     this.spec = spec;
@@ -171,7 +187,16 @@ class Builder {
       this.defsById.set(def.id, def);
       if (def.kind === "def" || def.kind === "var") this.defsByName.set(def.name, def);
       if (def.kind === "var") this.varNames.add(def.name);
+      if (def.kind === "def") this.topNames.add(tsName(def.name));
     }
+  }
+
+  /** A name for a generated helper that no definition, local or other helper of the core has. */
+  helperName(base: string): string {
+    let name = base;
+    for (let index = 2; this.topNames.has(name) || this.localNames.has(name) || this.helperCode.has(name); index += 1) name = `${base}_${index}`;
+    this.topNames.add(name);
+    return name;
   }
 
   fail(nodeId: number | undefined, message: string): never {
@@ -284,6 +309,7 @@ class Builder {
         if (def.node.type === undefined) this.fail(def.id, `the abstract type ${def.name} is outside the profile`);
         if (def.name === "State" || def.name === "Event") this.fail(def.id, `rename the type ${def.name}: the generated core defines ${def.name}`);
         const typedef: Typedef = { name: def.name, ts: RESERVED.has(def.name) ? `${def.name}_` : def.name, def };
+        if (REPLAY_NAMES.has(typedef.ts)) this.fail(def.id, `rename the type ${def.name}: the generated replay file defines or imports ${typedef.ts}, and it imports the model's types by name`);
         this.typedefs.set(def.name, typedef);
         const target: QType = def.node.type;
         if (target.kind === "sum") {
@@ -337,7 +363,7 @@ class Builder {
     }
     const alias = info.kind === "record" || info.kind === "enum" || info.kind === "union" ? (info as { alias?: string }).alias : undefined;
     this.counter += 1;
-    const name = alias !== undefined ? `equal${pascalCase(alias)}` : `equalValue${this.counter}`;
+    const name = this.helperName(alias !== undefined ? `equal${pascalCase(alias)}` : `equalValue${this.counter}`);
     this.equalityNames.set(key, name);
     const ts = this.ts(info);
     const verify = this.proof ? "  //@ verify\n" : "";
@@ -365,13 +391,14 @@ class Builder {
 
   local(ctx: Ctx, wanted: string): string {
     let name = IDENTIFIER.test(wanted) && wanted !== "_" ? tsName(wanted) : "value";
-    const taken = (candidate: string) => ctx.used.has(candidate) || this.defsByName.has(candidate) || GENERATED_NAMES.has(candidate) || this.typedefs.has(candidate);
+    const taken = (candidate: string) => ctx.used.has(candidate) || this.defsByName.has(candidate) || this.topNames.has(candidate) || this.typedefs.has(candidate);
     if (taken(name)) {
       let index = 2;
       while (taken(`${name}${index}`)) index += 1;
       name = `${name}${index}`;
     }
     ctx.used.add(name);
+    this.localNames.add(name);
     return name;
   }
 
@@ -1222,6 +1249,7 @@ class Decoders {
   readonly aliases = new Set<string>();
   private names = new Map<string, string>();
   private counter = 0;
+  private readonly taken = new Set<string>(REPLAY_NAMES);
 
   constructor(builder: Builder) {
     this.builder = builder;
@@ -1247,7 +1275,11 @@ class Decoders {
     if (known) return known;
     this.counter += 1;
     const alias = (info as { alias?: string }).alias;
-    const name = alias !== undefined ? `decode${pascalCase(alias)}` : `decodeValue${this.counter}`;
+    // A decoder never takes a name the replay file has, such as decodeStr for a type Str.
+    const base = alias !== undefined ? `decode${pascalCase(alias)}` : `decodeValue${this.counter}`;
+    let name = base;
+    for (let index = 2; this.taken.has(name); index += 1) name = `${base}_${index}`;
+    this.taken.add(name);
     this.names.set(key, name);
     collectAliases(info, this.aliases);
     const ts = this.builder.ts(info);
@@ -1589,6 +1621,10 @@ export function generate(spec: SpecDocument, ir: ModelIr, options: GenerateOptio
   if ("error" in view) return { ok: false, errors: [{ message: view.error }] };
   const ruleErrors = ruleChecks(spec, view).filter((check) => check.status === "error");
   if (ruleErrors.length > 0) return { ok: false, errors: ruleErrors.map((check) => ({ message: `${check.id}: ${check.detail}` })) };
+  // The adapters name a class <Name> and a hook use<Name> after the id.
+  const pascal = pascalCase(spec.id);
+  if (!/^[A-Za-z]/u.test(pascal)) return { ok: false, errors: [{ at: spec.file, message: `frontmatter.id: the id ${spec.id} gives the TypeScript name ${pascal}, which cannot start with a digit; start the id with a letter` }] };
+  if (ADAPTER_NAMES.has(pascal)) return { ok: false, errors: [{ at: spec.file, message: `frontmatter.id: the id ${spec.id} gives the class name ${pascal}, which the generated adapters already use; choose another id` }] };
   const builder = new Builder(spec, view, spec.proof);
   const machine = readMachine(builder, spec);
   if (machine === undefined || builder.errors.length > 0) return { ok: false, errors: dedupe(builder.errors) };

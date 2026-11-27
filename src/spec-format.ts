@@ -21,6 +21,7 @@ import {
   SPEC_KINDS,
   SPEC_STATUSES,
   TargetId,
+  Timeout,
   decodeWithIssues,
   editDistance,
   formatPath,
@@ -38,7 +39,7 @@ export const SECTION_NAMES = ["Stories", "Rules", "Notes"] as const;
 export const DEFAULT_GEN_DIR = "gen";
 export const DEFAULT_TRACES_ROOT = "test/traces";
 export const FRONTMATTER_KEYS = [
-  "id", "title", "kind", "status", "gate", "model", "gen", "gen_dir", "traces", "covers", "docs", "target", "proof", "check", "owner", "notes",
+  "id", "title", "kind", "status", "gate", "model", "gen", "gen_dir", "traces", "covers", "docs", "target", "proof", "check", "timeout_seconds", "owner", "notes",
 ] as const;
 
 export type GenTarget = (typeof GEN_TARGETS)[number];
@@ -101,6 +102,7 @@ export const SpecFrontmatterSchema = Schema.Struct({
   target: Schema.optionalKey(TargetId.annotate({ description: "A target id from the planning catalogue." })),
   proof: Schema.optionalKey(Schema.Boolean.annotate({ description: "Whether <gen_dir>/<id>.ts is proved with LemmaScript. Default false." })),
   check: Schema.optionalKey(Argv.annotate({ description: "The registry check, as an argv. Default: agentctl spec verify --only <id>." })),
+  timeout_seconds: Schema.optionalKey(Timeout.annotate({ description: "Seconds before the registry check is stopped, 1 to 86400. Default: a budget for what the default check runs." })),
   owner: Schema.optionalKey(text("Who reviews changes to this spec.")),
   notes: Schema.optionalKey(text("Assumptions and limits.")),
 }).check(

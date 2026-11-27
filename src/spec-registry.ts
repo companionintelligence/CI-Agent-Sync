@@ -90,7 +90,7 @@ export const DocRef = Schema.String.check(
 );
 export const Argv = Schema.Array(Schema.NonEmptyString).check(Schema.isMinLength(1, { message: "check needs at least the program to run" }));
 export const TargetId = Schema.String.check(Schema.isPattern(TARGET_ID, { expected: "a target id such as AS-LEDGER-1" }));
-const Timeout = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_TIMEOUT_SECONDS }));
+export const Timeout = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_TIMEOUT_SECONDS }));
 
 export type RuleIssue = { readonly path: ReadonlyArray<string | number>; readonly message: string };
 type Loose = Record<string, unknown>;

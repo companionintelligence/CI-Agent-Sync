@@ -421,6 +421,8 @@ export type CheckOptions = {
   /** Override the toolchains (tests use this); otherwise toolchains.yaml is read. */
   toolchains?: ReadonlyArray<Toolchain>;
   probeTimeoutMs?: number;
+  /** Extra environment for the checks themselves (accept passes AGENT_SYNC_SPEC_REPORT). */
+  env?: Readonly<Record<string, string>>;
 };
 
 function fails(entry: SpecEntry): "error" | "warn" {
@@ -509,7 +511,7 @@ export async function checkEntries(options: CheckOptions): Promise<{ checks: Che
       maxBuffer: CHECK_OUTPUT_LIMIT,
       // The tool's own toolchains fix their environment (telemetry opt-outs) even when
       // `requires` leaves them out.
-      env: toolchainEnvironment([...new Set([...required, ...providers])]),
+      env: { ...toolchainEnvironment([...new Set([...required, ...providers])]), ...options.env },
     });
     const run = { ...base, command: entry.check, duration_ms: result.durationMs ?? 0, exit_code: result.exitCode };
     if (result.exitCode === 0) {

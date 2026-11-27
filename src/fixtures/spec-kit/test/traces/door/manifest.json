@@ -35,8 +35,20 @@
     "description"
   ],
   "traces": [
-    "trace-0.itf.json",
-    "trace-1.itf.json",
-    "trace-2.itf.json"
+    {
+      "file": "trace-0.itf.json",
+      "states": 13,
+      "sha256": "2fb808f944e2a92ecb3eb5f7b415fa0edad2ded867c34eb68db4461d87502cb4"
+    },
+    {
+      "file": "trace-1.itf.json",
+      "states": 13,
+      "sha256": "6cac546ea2807cbea0456da5e9589a7c55c4fc49e31935b9eb9633d3f0754dbf"
+    },
+    {
+      "file": "trace-2.itf.json",
+      "states": 13,
+      "sha256": "145c6c3466845af451ebd2caa7744dcaf887ab6eb03008cdf906d91f09ff60ef"
+    }
   ]
 }
