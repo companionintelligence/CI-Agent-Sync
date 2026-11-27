@@ -16,7 +16,7 @@
 // error. Quint, TLC and lsc run with stdin closed, bounded, in temporary directories.
 
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
@@ -558,13 +558,14 @@ export function tracesFreshnessChecks(options: KitOptions): Check[] {
       }
       if (typeof recorded !== "string") problems.push(`the manifest records no sha256 for ${file}`);
       else if (sha256(readFileSync(trace.real)) !== recorded) problems.push(`${file} changed since agentctl spec traces wrote it`);
+      else if (typeof (item as { states?: unknown }).states === "number" && ((item as { states: number }).states) <= 1) problems.push(`${file} holds the initial state alone, so replaying it applies no event`);
     }
     const rerun = `run agentctl spec traces --id ${spec.id}${typeof manifest?.seed === "string" ? ` --seed ${manifest.seed}` : ""}${Number.isInteger(manifest?.n) ? ` --n ${manifest.n}` : ""}${Number.isInteger(manifest?.steps) ? ` --steps ${manifest.steps}` : ""}`;
     if (problems.length > 0) {
       checks.push({ id, status: failing, detail: `stale traces in ${spec.tracesDir}: ${problems.join("; ")}; ${rerun}` });
       continue;
     }
-    checks.push({ id, status: "ok", detail: `${traces.length} trace${traces.length === 1 ? "" : "s"} in ${spec.tracesDir} match ${spec.model} (quint ${manifest.quint}, seed ${manifest.seed})` });
+    checks.push({ id, status: "ok", detail: `${traces.length} trace${traces.length === 1 ? "" : "s"} in ${spec.tracesDir} match ${spec.model} (quint ${manifest.quint}, seed ${manifest.seed})`, ...(typeof manifest.seed === "string" ? { seed: manifest.seed } : {}), ...(Number.isInteger(manifest.steps) ? { steps: manifest.steps } : {}), ...(Number.isInteger(manifest.samples) ? { samples: manifest.samples } : {}) });
     if (manifest.quint !== QUINT_PINNED) checks.push({ id: `${id}.quint`, status: "warn", detail: `the traces were written by quint ${manifest.quint}; pinned ${QUINT_PINNED}. ${rerun} with quint ${QUINT_PINNED}` });
   }
   return checks;
@@ -1096,24 +1097,34 @@ export function acceptedFiles(repo: string, spec: SpecDocument): string[] {
 const RUN_FIELDS = ["seed", "samples", "steps", "trace_steps", "tlc_states", "tlc_depth", "command", "duration_ms"] as const;
 
 /**
- * The kit runs behind a passing entry check, from the report that AGENT_SYNC_SPEC_REPORT
- * asked it to write: each rule run with its seed, samples and steps, and the proof summary.
+ * The kit runs behind a passing entry check, from the reports that AGENT_SYNC_SPEC_REPORTS
+ * asked its verbs to write: each rule run with its seed, samples and steps, the traces and
+ * the proof summary. Undefined when the check ran no kit verb.
  */
-function acceptedRuns(file: string, id: string): Array<Record<string, unknown>> | undefined {
-  let payload: any;
-  try {
-    payload = JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    return undefined;
-  }
-  if (!Array.isArray(payload?.checks)) return undefined;
+function acceptedRuns(dir: string, id: string): Array<Record<string, unknown>> | undefined {
   const ours = (check: Check) => (check.id.startsWith(`${id}.`) && /^(always|sometimes|step|leadsTo|law)\./u.test(check.id.slice(id.length + 1))) || check.id === `proof.${id}` || check.id === `traces.${id}`;
-  return (payload.checks as Check[]).filter((check) => typeof check?.id === "string" && ours(check)).map((check) => ({
-    id: check.id,
-    status: check.status,
-    detail: String(check.detail ?? "").split("\n", 1)[0].slice(0, 400),
-    ...Object.fromEntries(RUN_FIELDS.filter((field) => check[field] !== undefined).map((field) => [field, check[field]])),
-  }));
+  const runs = new Map<string, Record<string, unknown>>();
+  let reports = 0;
+  for (const name of readdirSync(dir).filter((item) => item.endsWith(".json")).sort()) {
+    let payload: any;
+    try {
+      payload = JSON.parse(readFileSync(join(dir, name), "utf8"));
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(payload?.checks)) continue;
+    reports += 1;
+    for (const check of payload.checks as Check[]) {
+      if (typeof check?.id !== "string" || !ours(check)) continue;
+      runs.set(check.id, {
+        id: check.id,
+        status: check.status,
+        detail: String(check.detail ?? "").split("\n", 1)[0].slice(0, 400),
+        ...Object.fromEntries(RUN_FIELDS.filter((field) => check[field] !== undefined).map((field) => [field, check[field]])),
+      });
+    }
+  }
+  return reports === 0 ? undefined : [...runs.values()];
 }
 
 export type ReviewResult = { readonly checks: Check[]; readonly diffs: ReadonlyArray<{ readonly id: string; readonly file: string; readonly diff: string }> };
@@ -1194,15 +1205,14 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
       checks.push({ id, status: "error", detail: "a planned spec has no check to pass" });
       continue;
     }
-    // The check runs with AGENT_SYNC_SPEC_REPORT, so a kit check (the default, agentctl spec
+    // The check runs with AGENT_SYNC_SPEC_REPORTS, so a kit check (the default, agentctl spec
     // verify) leaves its runs behind: the record keeps their seeds, samples and steps.
     const reportDir = mkdtempSync(join(tmpdir(), "agent-sync-accept-"));
     let run: Awaited<ReturnType<typeof checkEntries>>;
     let runs: Array<Record<string, unknown>> | undefined;
     try {
-      const reportFile = join(reportDir, "report.json");
-      run = await checkEntries({ repo: options.repo, only: [spec.id], env: { [REPORT_ENV]: reportFile }, ...(options.toolchains ? { toolchains: options.toolchains } : {}) });
-      runs = acceptedRuns(reportFile, spec.id);
+      run = await checkEntries({ repo: options.repo, only: [spec.id], env: { [REPORT_ENV]: reportDir }, ...(options.toolchains ? { toolchains: options.toolchains } : {}) });
+      runs = acceptedRuns(reportDir, spec.id);
     } finally {
       rmSync(reportDir, { recursive: true, force: true });
     }
@@ -1262,18 +1272,19 @@ export function intOption(args: SpecArgs, key: string, maximum: number): number 
 // ── command ─────────────────────────────────────────────────────────────────────────
 
 /**
- * When this names a file, a kit verb also writes its JSON envelope there. accept sets it
+ * When this names a directory, each kit verb also writes its JSON envelope to a new file
+ * in it, so a check that chains several verbs leaves one report per verb. accept sets it
  * for the entry's check, so the record keeps the seeds and bounds of the runs it accepted.
- * Only a new file is written: an existing path or a symlink is refused.
  */
-export const REPORT_ENV = "AGENT_SYNC_SPEC_REPORT";
+export const REPORT_ENV = "AGENT_SYNC_SPEC_REPORTS";
 
-function kitReport(checks: ReadonlyArray<Check>, options: { json: boolean; title: string; extra?: Record<string, unknown> }): number {
-  const target = process.env[REPORT_ENV];
-  if (target !== undefined && target !== "") {
+function kitReport(subcommand: string, checks: ReadonlyArray<Check>, options: { json: boolean; title: string; extra?: Record<string, unknown> }): number {
+  const dir = process.env[REPORT_ENV];
+  if (dir !== undefined && dir !== "") {
     try {
-      if (!isAbsolute(target)) throw new Error("it is not an absolute path");
-      writeFileSync(target, `${JSON.stringify(envelope(checks, options.extra))}\n`, { flag: "wx" });
+      if (!isAbsolute(dir)) throw new Error("it is not an absolute path");
+      // "wx": always a new file, never one that exists or a symlink.
+      writeFileSync(join(dir, `${subcommand}-${process.pid}-${randomBytes(4).toString("hex")}.json`), `${JSON.stringify(envelope(checks, options.extra))}\n`, { flag: "wx" });
     } catch (error) {
       console.error(`${REPORT_ENV}: the report was not written: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1287,7 +1298,7 @@ export async function kitCommand(subcommand: string, args: SpecArgs, options: { 
   switch (subcommand) {
     case "stories": {
       const { checks, specs } = await storiesChecks({ repo: options.repo, only });
-      return kitReport(checks, { json: options.json, title: "Spec stories", extra: { specs } });
+      return kitReport(subcommand, checks, { json: options.json, title: "Spec stories", extra: { specs } });
     }
     case "traces": {
       const id = lastValue(args, "--id");
@@ -1305,7 +1316,7 @@ export async function kitCommand(subcommand: string, args: SpecArgs, options: { 
         }
       }
       const { checks, manifest } = await tracesChecks({ repo: options.repo, id, n: n as number | undefined, steps: steps as number | undefined, samples: samples as number | undefined, seed: lastValue(args, "--seed") });
-      return kitReport(checks, { json: options.json, title: "Spec traces", extra: manifest === undefined ? {} : { manifest } });
+      return kitReport(subcommand, checks, { json: options.json, title: "Spec traces", extra: manifest === undefined ? {} : { manifest } });
     }
     case "index": {
       const mode = args.flags.has("--check") ? "check" : args.flags.has("--apply") ? "apply" : "print";
@@ -1315,10 +1326,10 @@ export async function kitCommand(subcommand: string, args: SpecArgs, options: { 
         for (const check of checks) console.error(`${check.id}: ${check.detail}`);
         return 0;
       }
-      return kitReport(checks, { json: options.json, title: "Spec index", extra: region === undefined ? {} : { region } });
+      return kitReport(subcommand, checks, { json: options.json, title: "Spec index", extra: region === undefined ? {} : { region } });
     }
     case "model":
-      return kitReport(await modelChecks({ repo: options.repo, only }), { json: options.json, title: "Spec model" });
+      return kitReport(subcommand, await modelChecks({ repo: options.repo, only }), { json: options.json, title: "Spec model" });
     case "always":
     case "sometimes":
     case "verify": {
@@ -1338,7 +1349,7 @@ export async function kitCommand(subcommand: string, args: SpecArgs, options: { 
       }
       const run: RunOptions = { repo: options.repo, only, ...(samples !== undefined ? { samples: samples as number } : {}), ...(steps !== undefined ? { steps: steps as number } : {}), ...(seed !== undefined ? { seed } : {}), ...(timeout !== undefined ? { timeoutMs: (timeout as number) * 1000 } : {}) };
       const checks = subcommand === "always" ? await alwaysChecks(run) : subcommand === "sometimes" ? await sometimesChecks(run) : await verifyChecks(run);
-      return kitReport(checks, { json: options.json, title: `Spec ${subcommand}` });
+      return kitReport(subcommand, checks, { json: options.json, title: `Spec ${subcommand}` });
     }
     case "proof": {
       const timeout = intOption(args, "--timeout", 86_400);
@@ -1346,22 +1357,22 @@ export async function kitCommand(subcommand: string, args: SpecArgs, options: { 
         console.error(timeout.error);
         return 2;
       }
-      return kitReport(await proofChecks({ repo: options.repo, only, ...(timeout !== undefined ? { timeoutMs: timeout * 1000 } : {}) }), { json: options.json, title: "Spec proof" });
+      return kitReport(subcommand, await proofChecks({ repo: options.repo, only, ...(timeout !== undefined ? { timeoutMs: timeout * 1000 } : {}) }), { json: options.json, title: "Spec proof" });
     }
     case "review": {
       const { checks, diffs } = reviewChecks({ repo: options.repo, only });
       if (!options.json) {
         for (const item of diffs) console.log(`── ${item.id}: ${item.file}\n${item.diff}`);
       }
-      return kitReport(checks, { json: options.json, title: "Spec review", extra: { diffs } });
+      return kitReport(subcommand, checks, { json: options.json, title: "Spec review", extra: { diffs } });
     }
     case "accept": {
       const { checks, records } = await acceptChecks({ repo: options.repo, only, apply: args.flags.has("--apply") });
-      return kitReport(checks, { json: options.json, title: args.flags.has("--apply") ? "Spec accept" : "Spec accept (dry run)", extra: { records } });
+      return kitReport(subcommand, checks, { json: options.json, title: args.flags.has("--apply") ? "Spec accept" : "Spec accept (dry run)", extra: { records } });
     }
     case "gen": {
       const { checks, files } = await genChecks({ repo: options.repo, only, check: args.flags.has("--check"), vibe: args.flags.has("--vibe") });
-      return kitReport(checks, { json: options.json, title: args.flags.has("--check") ? "Spec gen --check" : "Spec gen", extra: { files } });
+      return kitReport(subcommand, checks, { json: options.json, title: args.flags.has("--check") ? "Spec gen --check" : "Spec gen", extra: { files } });
     }
     default:
       console.error(`unknown spec kit command: ${subcommand}`);

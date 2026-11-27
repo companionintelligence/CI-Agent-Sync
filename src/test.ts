@@ -871,6 +871,12 @@ async function tracesCommandChecks(): Promise<void> {
     assert(stale.get("traces.jobs")?.status === "warn" && String(stale.get("traces.jobs")?.detail).includes("trace-2.itf.json changed since agentctl spec traces wrote it"), `an edited trace was not reported: ${JSON.stringify(stale.get("traces.jobs"))}`);
     writeFileSync(join(repo, "spec/door.md"), readFileSync(join(repo, "spec/door.md"), "utf8").replace("gate: advisory", "gate: required"));
     assert(tracesFreshnessChecks({ repo, only: ["door"] }).some((check) => check.id === "traces.door" && check.status === "error"), "stale traces of a required entry were not an error");
+    // A committed trace of the initial state alone replays without one event.
+    const jobsManifest = join(repo, "test/traces/jobs/manifest.json");
+    const listed = JSON.parse(readFileSync(jobsManifest, "utf8"));
+    listed.traces[0].states = 1;
+    writeFileSync(jobsManifest, JSON.stringify(listed));
+    assert(tracesFreshnessChecks({ repo, only: ["jobs"] }).some((check) => check.id === "traces.jobs" && check.detail.includes("trace-0.itf.json holds the initial state alone")), "a committed trace of the initial state alone was not reported");
   });
 
   // traces writes nothing through a symlink: a trace or a manifest linked out of the
@@ -985,14 +991,17 @@ async function checkingVerbChecks(): Promise<void> {
       assert(run.exitCode === 1 && payload.summary?.error > 0 && !payload.checks.some((check: Check) => check.status === "ok" && /^(model|always|sometimes|proof)\./u.test(check.id)), `spec ${verb} without the tools did not fail: ${run.stdout}${run.stderr}`);
     }
     assert(kitCli(repo, ["always", "--seed", "x"]).exitCode === 2 && kitCli(repo, ["always", "--samples", "0"]).exitCode === 2, "a bad --seed or --samples was accepted");
-    // AGENT_SYNC_SPEC_REPORT: the verb also writes its envelope to that new file, and never
-    // replaces one that exists.
-    const reportFile = join(repo, "..", "report.json");
-    const reported = kitCli(repo, ["model", "--only", "door", "--json"], { ...bare, [REPORT_ENV]: reportFile });
-    assert(reported.exitCode === 1 && isDeepStrictEqual(JSON.parse(readFileSync(reportFile, "utf8")), JSON.parse(reported.stdout)), `the report file is not the --json envelope: ${reported.stderr}`);
-    const firstReport = readFileSync(reportFile, "utf8");
-    const again = kitCli(repo, ["model", "--only", "door"], { ...bare, [REPORT_ENV]: reportFile });
-    assert(again.stderr.includes("the report was not written") && readFileSync(reportFile, "utf8") === firstReport, "a report replaced an existing file");
+    // AGENT_SYNC_SPEC_REPORTS: each verb also writes its envelope to a new file in that
+    // directory, so chained verbs leave one report each.
+    const reports = join(repo, "..", "reports");
+    mkdirSync(reports);
+    const reported = kitCli(repo, ["model", "--only", "door", "--json"], { ...bare, [REPORT_ENV]: reports });
+    const firstReports = readdirSync(reports);
+    assert(reported.exitCode === 1 && firstReports.length === 1 && firstReports[0].startsWith("model-") && isDeepStrictEqual(JSON.parse(readFileSync(join(reports, firstReports[0]), "utf8")), JSON.parse(reported.stdout)), `the report is not the --json envelope: ${reported.stderr}`);
+    kitCli(repo, ["stories", "--only", "door"], { ...bare, [REPORT_ENV]: reports });
+    assert(readdirSync(reports).length === 2 && readdirSync(reports).some((name) => name.startsWith("stories-")), "a second verb did not leave its own report");
+    const relative = kitCli(repo, ["model", "--only", "door"], { ...bare, [REPORT_ENV]: "reports" });
+    assert(relative.stderr.includes("the report was not written: it is not an absolute path") && readdirSync(reports).length === 2, "a relative report directory was used");
 
     // proof: true with no contract to prove is not a pass: a warning here, an error for a
     // required entry. The IR has countBounded as a plain val, and the spec names no always
@@ -1104,8 +1113,13 @@ async function acceptanceChecks(): Promise<void> {
       writeFileSync(join(repo, file), text.replace("\nowner:", `\ncheck: [${node}, -e, "process.exit(${code})"]\nowner:`).replace("\nproof: false\n", `\nproof: false\ncheck: [${node}, -e, "process.exit(${code})"]\n`));
     };
     setCheck("spec/door.md", 0);
-    // door's check stands in for agentctl spec verify: it writes a kit report where accept asks.
-    writeFileSync(join(repo, "report.cjs"), `require("node:fs").writeFileSync(process.env.${REPORT_ENV}, JSON.stringify({ schema_version: 1, checks: [{ id: "door.always.countBounded", status: "ok", detail: "holds in 100 samples of 5 steps each", seed: "0x5eed", samples: 100, steps: 5, trace_steps: { min: 5, max: 5, average: 5 }, command: ["quint", "run"] }, { id: "jobs.always.other", status: "ok", detail: "not door" }] }), { flag: "wx" });\n`);
+    // door's check stands in for agentctl spec verify: it writes two kit reports where accept asks.
+    writeFileSync(join(repo, "report.cjs"), [
+      `const { writeFileSync } = require("node:fs"); const { join } = require("node:path"); const dir = process.env.${REPORT_ENV};`,
+      'writeFileSync(join(dir, "always-1.json"), JSON.stringify({ schema_version: 1, checks: [{ id: "door.always.countBounded", status: "ok", detail: "holds in 100 samples of 5 steps each", seed: "0x5eed", samples: 100, steps: 5, trace_steps: { min: 5, max: 5, average: 5 }, command: ["quint", "run"] }, { id: "jobs.always.other", status: "ok", detail: "not door" }, { id: "door.rule.countBounded", status: "ok", detail: "a format check" }] }), { flag: "wx" });',
+      'writeFileSync(join(dir, "proof-2.json"), JSON.stringify({ schema_version: 1, checks: [{ id: "proof.door", status: "ok", detail: "15 verified, 0 errors for 7 ensures contracts", command: ["lsc", "check"] }] }), { flag: "wx" });',
+      "",
+    ].join("\n"));
     writeFileSync(join(repo, "spec/door.md"), readFileSync(join(repo, "spec/door.md"), "utf8").replace(/^check: .*$/mu, `check: [${node}, report.cjs]`));
     writeFileSync(join(repo, "spec/door.md"), readFileSync(join(repo, "spec/door.md"), "utf8").replace("gate: advisory", "gate: required"));
     setCheck("spec/jobs.md", 1);
@@ -1133,7 +1147,7 @@ async function acceptanceChecks(): Promise<void> {
     assert(record.commit === head && record.accepted_by === "Test Person" && record.accepted_at === "2026-11-26T12:00:00.000Z" && !JSON.stringify(record).includes("example.invalid"), "the acceptance lost its commit or author, or recorded an email");
     assert(isDeepStrictEqual(Object.keys(record.files), ["gen/door.effect.ts", "gen/door.react.ts", "gen/door.replay.ts", "gen/door.ts", "gen/itf.ts", "spec/door.md", "spec/door.qnt", "test/traces/door/manifest.json"]) && record.files["spec/door.md"] === sha256(readFileSync(join(repo, "spec/door.md"))), `the acceptance hashes the wrong files: ${Object.keys(record.files).join(", ")}`);
     assert(record.checks.some((check: any) => check.id === "spec.door" && check.status === "ok" && Array.isArray(check.command)), "the acceptance lost its check summary");
-    assert(isDeepStrictEqual(record.runs, [{ id: "door.always.countBounded", status: "ok", detail: "holds in 100 samples of 5 steps each", seed: "0x5eed", samples: 100, steps: 5, trace_steps: { min: 5, max: 5, average: 5 }, command: ["quint", "run"] }]), `the acceptance lost the seeds of its runs: ${JSON.stringify(record.runs)}`);
+    assert(isDeepStrictEqual(record.runs, [{ id: "door.always.countBounded", status: "ok", detail: "holds in 100 samples of 5 steps each", seed: "0x5eed", samples: 100, steps: 5, trace_steps: { min: 5, max: 5, average: 5 }, command: ["quint", "run"] }, { id: "proof.door", status: "ok", detail: "15 verified, 0 errors for 7 ensures contracts", command: ["lsc", "check"] }]), `the acceptance lost the seeds of its runs: ${JSON.stringify(record.runs)}`);
     assert(git("add", "-A").exitCode === 0 && git("commit", "-qm", "accept door").exitCode === 0, "could not commit the acceptance");
     const fresh = await checkEntries({ repo, only: ["door"], toolchains: fakes });
     assert(fresh.checks.some((check) => check.id === "acceptance.door" && check.status === "ok"), "a fresh acceptance was not ok");

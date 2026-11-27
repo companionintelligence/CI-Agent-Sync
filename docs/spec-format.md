@@ -339,10 +339,10 @@ is a warning, and an error for a required entry.
 `agentctl spec accept --only door --apply` needs a clean tree (untracked files count), an
 up-to-date registry (`agentctl spec index --check`), and the entry's check passing at
 HEAD (`agentctl spec check --only door`). It runs the check with
-`AGENT_SYNC_SPEC_REPORT` set to a new temporary file, and every kit verb that sees the
-variable also writes its `--json` envelope there (only to a new file, never over one
-that exists). So when the check is `agentctl spec verify`, the record keeps each run's
-seed, samples and steps, and the proof summary, under `runs`. It then writes
+`AGENT_SYNC_SPEC_REPORTS` set to a new temporary directory, and every kit verb that sees
+the variable also writes its `--json` envelope to a new file there. So when the check
+is `agentctl spec verify`, or a script that runs kit verbs, the record keeps each run's
+seed, samples and steps, the traces and the proof summary, under `runs`. It then writes
 `.agent-configs/acceptance/door.json`:
 
 ```json

@@ -337,8 +337,8 @@ This repository keeps its own registry in `.agent-configs/specs.toml`.
   symlink is refused. `gen` and `traces` resolve every file before they write, then
   write under a temporary name and rename it into place, so a symlink is replaced,
   never written through. The one write outside the repository is the report a kit verb
-  writes when `AGENT_SYNC_SPEC_REPORT` names a new file (`spec accept` sets it to a
-  temporary file); an existing file or a symlink there is refused.
+  writes to a new file in the directory that `AGENT_SYNC_SPEC_REPORTS` names
+  (`spec accept` sets it to a temporary directory).
 - Checks run without a shell and with stdin closed, in their own process
   group, with the entry's timeout and an output cap. A process that leaves the
   group and keeps the output open does not hold up the result: a second after

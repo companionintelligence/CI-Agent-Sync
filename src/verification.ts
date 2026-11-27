@@ -421,7 +421,7 @@ export type CheckOptions = {
   /** Override the toolchains (tests use this); otherwise toolchains.yaml is read. */
   toolchains?: ReadonlyArray<Toolchain>;
   probeTimeoutMs?: number;
-  /** Extra environment for the checks themselves (accept passes AGENT_SYNC_SPEC_REPORT). */
+  /** Extra environment for the checks themselves (accept passes AGENT_SYNC_SPEC_REPORTS). */
   env?: Readonly<Record<string, string>>;
 };
 
