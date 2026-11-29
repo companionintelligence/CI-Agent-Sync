@@ -18,7 +18,7 @@ import { backupPlan, createBackup, renderArtifacts } from "./operations.ts";
 import { doctor } from "./doctor.ts";
 
 export const APP_NAME = "CI Agent Sync";
-export const APP_VERSION = "0.2.0";
+export const APP_VERSION = "0.2.1";
 const WEB_ROOT = join(ROOT, "web");
 
 function json(value: unknown): string {
