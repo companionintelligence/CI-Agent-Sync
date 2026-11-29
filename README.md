@@ -221,6 +221,18 @@ commit). Each harness has a declared install path or an explicit exemption, and
 manual and audit-first; `./bin/agentctl skills plan` shows which harnesses already
 have each skill and the reviewed install step for the rest (it never installs).
 
+Third-party skill packs are listed under `upstream_skill_packs`, each reviewed at a
+pinned commit with an explicit include list, exclusions with reasons and the edits
+to apply. `node scripts/install-skill-pack.mjs <pack> --agent claude` installs one:
+it fetches only the pinned commit, copies only the included folders, strips tool
+pre-approvals (`allowed-tools`) and model pins, appends the pack's local notes,
+writes a `PROVENANCE.md` into each skill, and never overwrites a folder it did not
+install. `--dry-run` shows the plan. The first pack is
+[unity-meta-quest-skills](https://github.com/mirzaaghazadeh/unity-meta-quest-skills)
+(30 of its 82 skills, for Unity and Meta Quest work); its Meta and Unity copies are
+left out because the vendors' own installers provide them (`metavr skills`,
+`unity skill sync`).
+
 ## Capability bundle guide
 
 | Bundle | Best for | Adds | Risk posture |

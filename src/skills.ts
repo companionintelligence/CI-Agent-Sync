@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { HOME, directoryExists, readYaml } from "./core.ts";
 
 type DefaultSkill = { id: string; pinned_commit: string; installs?: Record<string, string>; not_applicable?: string[] };
+type SkillPack = { id: string; pinned_commit: string; install?: Record<string, string>; include?: (string | { path: string })[] };
 
 // Skill folders each harness reads from; harnesses absent here are reported as manual.
 const SKILL_DIRS: Record<string, string[]> = {
@@ -32,6 +33,17 @@ export function skillsCommand(args: string[]): number {
       return { skill: skill.id, harness, status, action: present ? "" : skill.installs?.[harness] || "" };
     }),
   );
+  // Upstream skill packs: one row per included skill and harness with an install, never installing.
+  const packs: SkillPack[] = readYaml<any>("integrations/skills.yaml").upstream_skill_packs || [];
+  for (const pack of packs) {
+    for (const harness of Object.keys(pack.install || {})) {
+      const missing = (pack.include || [])
+        .map((item) => (typeof item === "string" ? item : item.path).split("/").pop() || "")
+        .filter((name) => !(SKILL_DIRS[harness] || []).some((dir) => directoryExists(join(dir, name))));
+      const status = !SKILL_DIRS[harness] ? "manual_check" : missing.length === 0 ? "present" : "missing";
+      rows.push({ skill: `${pack.id} (${(pack.include || []).length} skills${missing.length ? `, ${missing.length} missing` : ""})`, harness, status, action: status === "present" ? "" : pack.install?.[harness] || "" });
+    }
+  }
   if (args.includes("--json")) process.stdout.write(`${JSON.stringify({ schema_version: 1, rows }, null, 2)}\n`);
   else for (const row of rows) console.log(`${row.skill} @ ${row.harness}: ${row.status}${row.action ? `\n    ${row.action}` : ""}`);
   return 0;
