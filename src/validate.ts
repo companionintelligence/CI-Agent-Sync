@@ -121,6 +121,21 @@ export async function validateStore(options: { json?: boolean } = {}): Promise<{
       }
       add(checks, `default-skill.${skill.id}.pin`, /^[0-9a-f]{40}$/.test(String(skill.pinned_commit || "")) ? "ok" : "error", "pinned to a full commit SHA");
     }
+    // Upstream skill packs: installed by scripts/install-skill-pack.mjs, so their pins, paths and targets must hold.
+    const packs = readYaml<any>("integrations/skills.yaml").upstream_skill_packs || [];
+    for (const pack of packs) {
+      add(checks, `skill-pack.${pack.id}.pin`, /^[0-9a-f]{40}$/.test(String(pack.pinned_commit || "")) ? "ok" : "error", "pinned to a full commit SHA");
+      const paths: string[] = (pack.include || []).map((item: any) => String(typeof item === "string" ? item : item?.path || ""));
+      const names = paths.map((path) => path.split("/").pop());
+      const pathsOk = paths.length > 0 && paths.every((path) => /^skills\/[A-Za-z0-9_./-]+$/.test(path) && !path.includes(".."));
+      const unique = new Set(names).size === names.length;
+      add(checks, `skill-pack.${pack.id}.include`, pathsOk && unique ? "ok" : "error", !pathsOk ? "include lists only skills/ paths, without .." : unique ? `${paths.length} skills with unique folder names` : "two included skills share a folder name");
+      const reasons = (pack.exclude || []).every((item: any) => String(item?.reason || "").trim().length > 0);
+      add(checks, `skill-pack.${pack.id}.exclude`, reasons ? "ok" : "error", reasons ? "every exclusion gives a reason" : "an exclusion gives no reason");
+      const installs = Object.keys(pack.install || {});
+      const targetsOk = installs.length > 0 && installs.every((harness) => harnesses[harness] && String(pack.targets?.[harness] || "").length > 0);
+      add(checks, `skill-pack.${pack.id}.targets`, targetsOk ? "ok" : "error", targetsOk ? "each install names a declared harness with a target folder" : "an install names an undeclared harness or has no target folder");
+    }
     const routeValues = Object.values(routing.routes || {}) as any[];
     add(checks, "routing.providers", routeValues.every((route) => !route.primary || providers[route.primary]) ? "ok" : "error", "routing providers are declared");
     for (const [name, metadata] of Object.entries(onePassword.providers || {})) add(checks, `reference.onepassword.${name}`, providers[name] && String((metadata as any).reference || "").startsWith("op://") && /^[A-Z][A-Z0-9_]*$/.test(String((metadata as any).env || "")) ? "ok" : "error", providers[name] ? "reference and environment mapping are valid" : "invalid 1Password mapping");

@@ -133,6 +133,115 @@ upstream_skill_references:
     used_by: [lemmascript-proof]
     notes: No licence file and no licence statement. Link to it only; never copy or adapt its text into this repository.
 
+# Third-party skill packs, reviewed at a pinned commit. scripts/install-skill-pack.mjs installs only the folders under
+# `include`, with the `edits` applied and a PROVENANCE.md in each; it copies text and never runs anything from the
+# pack, and it leaves alone any skill folder it did not install (so hardened copies stay). Nothing from a pack is
+# copied into this repository. Before moving a pin, read the upstream diff and redo the review.
+upstream_skill_packs:
+  - id: unity-meta-quest-skills
+    repository: mirzaaghazadeh/unity-meta-quest-skills
+    pinned_commit: 0060c8d097fc2de855286984c43c104b16da7872
+    reviewed: "2026-11-29"
+    license: MIT for the author's skills (skills/custom); each community skill keeps its upstream licence (its LICENSE and SOURCE.md; all MIT, Apache-2.0 or Unlicense)
+    purpose: Unity and Meta Quest development (Quest builds, tests from the Unity CLI, XR Operator, project settings), Horizon Store preparation, XR design and comfort references, Blender clean-up
+    review: >-
+      Read through the GitHub API at the pin. No hooks, commands, agents or MCP servers; installing registers skills
+      only. Every community, Meta and Unity folder is byte-identical to the upstream commit its SOURCE.md names. The
+      risks are tool pre-approvals (allowed-tools in 16 skills), copies that would replace this fleet's hardened Meta
+      skills, a store upload with no confirmation, and an always-on Unity Editor bridge in the scenario-unity toolkit.
+    install:
+      claude: node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent claude
+      codex: node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent codex
+      gemini: node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent gemini
+      copilot: node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent copilot
+      opencode: node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent opencode
+    targets:
+      claude: ~/.claude/skills
+      codex: ~/.agents/skills
+      gemini: ~/.gemini/skills
+      copilot: ~/.copilot/skills
+      opencode: ~/.config/opencode/skills
+    edits:
+      # Pre-approved tools and model pins come out: the harness's own permission rules decide.
+      strip_front_matter: [allowed-tools, model, effort]
+      remove: [__pycache__, "*.pyc"]
+    include:
+      - path: skills/custom/horizon-launch-roadmap
+      - path: skills/custom/horizon-store-listing-assets
+      - path: skills/custom/horizon-store-publish-unity
+        note: >-
+          Ask the owner before every upload, on every channel (alpha, beta, RC and production): the bundled
+          upload-quest-build.sh asks only for production. App IDs, secrets and tokens stay in the environment; never
+          ask for them in chat and never put them on a command line in a shared log.
+      - path: skills/custom/horizon-vrc-checklist
+      - path: skills/custom/meta-vr-glasses-unity
+      - path: skills/custom/meta-xr-operator-unity
+        note: >-
+          Development builds only. The adb setprop and broadcast steps change headset settings until the next reboot:
+          ask the owner first, and undo them when the test is done.
+      - path: skills/custom/quest-asset-sourcing
+        note: Ask before downloading any asset, and record each asset's source and licence.
+      - path: skills/custom/quest-dev-workflow
+        note: >-
+          On machines whose Meta hz-* skills are user-invoked only, do the verify-first step with quest3-verify-first or
+          the metavr docs tools (vr_docs_search, vr_docs_get_page) instead of invoking hz-quest-verify-first.
+      - path: skills/custom/quest-level-blockout
+      - path: skills/custom/quest-unity-project-settings
+      - path: skills/custom/unity-quest-android-build
+      - path: skills/custom/unity-quest-dev-setup
+        note: >-
+          Do not register the metavr MCP relay and never run metavr with --update: metavr is installed from a pinned
+          npm package. Ask before every install, and before installing the Unity Pipeline package into a project.
+      - path: skills/custom/unity-test-runner-cli
+      - path: skills/community/game-gdd-author
+      - path: skills/community/game-playtest
+      - path: skills/community/prototype-fast
+      - path: skills/community/quest3-verify-first
+      - path: skills/community/review-game-trailer
+      - path: skills/community/scenario-blender-expert
+        note: Read a script before running it in Blender; BlenderMCP's execute_blender_code runs it as full Python.
+      - path: skills/community/scenario-blender-retopology
+        note: Read a script before running it in Blender; BlenderMCP's execute_blender_code runs it as full Python.
+      - path: skills/community/scenario-blender-uv-baking
+        note: Read a script before running it in Blender; BlenderMCP's execute_blender_code runs it as full Python.
+      - path: skills/community/test-designing-guide
+      - path: skills/community/unity-multiplayer
+      - path: skills/community/unity-xr
+      - path: skills/community/unity-xr-mr-ui-director
+      - path: skills/community/xr-perceptual-constraints-displays-and-tracking
+      - path: skills/community/xr-platforms-audio-and-comfort
+      - path: skills/community/xr-reference
+      - path: skills/community/xr-rendering-input-and-spatial-understanding
+      - path: skills/community/xr-ux-design-and-performance-budgeting
+    exclude:
+      - path: skills/meta-official
+        reason: >-
+          Meta's 26 skills come from Meta's own bundle (metavr skills), installed here in a hardened form. These copies
+          would bring back Bash(npx:*) and Bash(metavr:*) pre-approvals and automatic invocation, beside the hardened ones.
+      - path: skills/unity-official
+        reason: >-
+          Install Unity's skills with the Unity CLI (unity skill sync claude-code), which pins Unity's own repository.
+          These are older copies (their unity-cli pre-approves unrestricted Bash), under the Unity Companion License.
+      - path: skills/community/scenario-unity-expert
+        reason: >-
+          With the four scenario-unity specialists below: copies an always-on Editor bridge into Assets/Editor (it runs
+          static methods named in files under Library/), adds import and build hooks, and its runners are macOS-only;
+          the original upstream has no licence.
+      - path: skills/community/scenario-unity-mobile
+        reason: See scenario-unity-expert.
+      - path: skills/community/scenario-unity-performance
+        reason: See scenario-unity-expert.
+      - path: skills/community/scenario-unity-pipeline-automation
+        reason: See scenario-unity-expert.
+      - path: skills/community/scenario-unity-shaders
+        reason: See scenario-unity-expert.
+      - path: skills/community/submit-game-version
+        reason: Hard-wired to another project; uploads to the store's beta channel without asking; triggers on generic phrases such as "release a new version".
+      - path: AGENTS.md, CLAUDE.md, install.sh, mcp/, .claude-plugin/
+        reason: >-
+          Agent-directed instructions and installers. The plugin marketplace is unpinned, caches the whole repository
+          per bundle and installs the Meta and Unity copies; install.sh --user --force would replace hardened skills.
+
 sources:
   - id: companion-hub-agent-skills
     repository: companionintelligence/Companion-Hub

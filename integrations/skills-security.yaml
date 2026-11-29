@@ -51,3 +51,26 @@ reviewed_documentation_findings:
     finding: env-harvesting
     disposition: documentation-example
     rationale: The flagged text is a server-side Turnstile verification example using a named secret input.
+
+# Findings from reviewing an upstream skill pack (integrations/skills.yaml upstream_skill_packs) before installing it.
+reviewed_skill_pack_findings:
+  - id: unity-meta-quest-skills-tool-grants
+    skill: unity-meta-quest-skills (pack, 0060c8d)
+    path: skills/*/SKILL.md front matter in mirzaaghazadeh/unity-meta-quest-skills
+    finding: tool-pre-approval
+    disposition: removed-on-install
+    rationale: Sixteen skills pre-approve tools (unrestricted Bash, Bash(npx:*), Bash(metavr:*), Write). The pack installer strips allowed-tools, model and effort from every installed SKILL.md; the Meta and Unity copies that carry most of them are not installed.
+
+  - id: unity-meta-quest-skills-store-upload
+    skill: horizon-store-publish-unity, submit-game-version
+    path: skills/custom/horizon-store-publish-unity/scripts/upload-quest-build.sh, skills/community/submit-game-version/CI/upload_and_record.sh
+    finding: unconfirmed-publish
+    disposition: excluded-or-annotated
+    rationale: submit-game-version uploads to the store's beta channel without asking, so it is not installed. horizon-store-publish-unity's script asks only for production uploads; the installed copy carries a note to ask before every upload on every channel.
+
+  - id: unity-meta-quest-skills-editor-bridge
+    skill: scenario-unity-expert and four scenario-unity specialists
+    path: skills/community/scenario-unity-*/scripts/AgentKit
+    finding: persistent-code-execution
+    disposition: excluded
+    rationale: AgentBridge ([InitializeOnLoad]) polls Library/AgentKit/bridge/inbox and invokes any static method named there, in every Editor session, once copied into a project; plus import and build hooks. Not installed.
