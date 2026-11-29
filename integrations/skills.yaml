@@ -141,7 +141,7 @@ upstream_skill_packs:
   - id: unity-meta-quest-skills
     repository: mirzaaghazadeh/unity-meta-quest-skills
     pinned_commit: 0060c8d097fc2de855286984c43c104b16da7872
-    reviewed: 2026-11-29
+    reviewed: "2026-11-29"
     license: MIT for the author's skills (skills/custom); each community skill keeps its upstream licence (its LICENSE and SOURCE.md; all MIT, Apache-2.0 or Unlicense)
     purpose: Unity and Meta Quest development (Quest builds, tests from the Unity CLI, XR Operator, project settings), Horizon Store preparation, XR design and comfort references, Blender clean-up
     review: >-
