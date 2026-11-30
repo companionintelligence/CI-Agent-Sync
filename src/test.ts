@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -7,7 +7,13 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { TOKEN_HEADER, docsPath, refusal, type Boundary } from "./atlas-web.ts";
-import { HOME, ROOT, fileExists, readText, redactSecrets, runCommand, runCommandAsync, safeChildPath, safeDetail } from "./core.ts";
+import { HOME, ROOT, commandPath, fileExists, readText, redactSecrets, runCommand, runCommandAsync, safeChildPath, safeDetail } from "./core.ts";
+import * as Effect from "effect/Effect";
+import * as doorCore from "./fixtures/spec-kit/gen/door.ts";
+import { make as makeDoor, type Door as DoorService } from "./fixtures/spec-kit/gen/door.effect.ts";
+import { core as doorAdapter, replay as replayDoor, replayAsync as replayDoorAsync, type Adapter as DoorAdapter, type AsyncAdapter as DoorAsyncAdapter } from "./fixtures/spec-kit/gen/door.replay.ts";
+import * as jobsCore from "./fixtures/spec-kit/gen/jobs.ts";
+import { replay as replayJobs, type Adapter as JobsAdapter } from "./fixtures/spec-kit/gen/jobs.replay.ts";
 import { ACTION_TAKEN, ItfError, NONDET_PICKS, decodeItfValue, itfAction, itfPicks, parseItfTrace, type ItfValue } from "./itf.ts";
 import { classifyNanoKvmMcp, classifyProduct, envName, loadKvmTargets, mcpSnippet, nanoKvmKeyEnv, rowStatus } from "./kvm.ts";
 import { RENDER_MARKER, protectedOutputReason, renderArtifacts } from "./operations.ts";
@@ -16,9 +22,13 @@ import { summarizeTailscaleStatus } from "./platform.ts";
 import { credentialScanChecks } from "./credential-scan.test.ts";
 import { redactConfigChecks } from "./redact-config.test.ts";
 import { storeCommandChecks } from "./store-commands.test.ts";
-import { SPEC_GATES, SPEC_KINDS, SPEC_STATUSES, SPEC_TOOLS, parseRegistry, type SpecEntry } from "./spec-registry.ts";
+import { parseQuintJson, resolveQuint, sha256, type ModelIr } from "./quint-ir.ts";
+import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
+import { ITF_TEMPLATE, SPEC_GEN_VERSION, generate, itfTemplate } from "./spec-gen.ts";
+import { INDEX_BEGIN, INDEX_END, REPORT_ENV, acceptChecks, alwaysChecks, dafnySummary, genChecks, generateSpecs, indexChecks, modelChecks, proofChecks, quintExecution, quintResultLine, quintTraceStats, reviewChecks, sometimesChecks, specSources, storiesChecks, tlcCounterexample, tlcStats, traceExcerpt, tracesChecks, tracesFreshnessChecks, type IrProvider } from "./spec-kit.ts";
 import { entry, specRegistryChecks } from "./spec-registry.test.ts";
-import { POLICY_FILE, TOOLCHAINS_FILE, displayPath, hideHome, probeToolchain, readProbeVersion, type Toolchain } from "./toolchains.ts";
+import { SPEC_GATES, SPEC_KINDS, SPEC_STATUSES, SPEC_TOOLS, parseRegistry, type SpecEntry } from "./spec-registry.ts";
+import { POLICY_FILE, TOOLCHAINS_FILE, displayPath, hideHome, probeToolchain, readProbeVersion, resolveProbeCommand, type Toolchain } from "./toolchains.ts";
 import { verificationChecks } from "./validate.ts";
 import {
   BLOCK_BEGIN,
@@ -34,6 +44,7 @@ import {
   renderSpecBlock,
   resolveInsideRepo,
   validateChecks,
+  type Check,
 } from "./verification.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -123,6 +134,19 @@ async function withTempDir(prefix: string, run: (dir: string) => Promise<void> |
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * A PATH that holds node and nothing else, so a test can hide Quint, Java and lsc however
+ * they were installed: npm -g and version managers put their bins next to the node binary.
+ */
+let bareBinDir: string | undefined;
+function bareBin(): string {
+  if (bareBinDir === undefined) {
+    bareBinDir = mkdtempSync(join(tmpdir(), "agent-sync-bare-bin-"));
+    symlinkSync(process.execPath, join(bareBinDir, process.platform === "win32" ? "node.exe" : "node"));
+  }
+  return bareBinDir;
 }
 
 function writeRepoFile(repo: string, path: string, text: string): void {
@@ -622,6 +646,680 @@ async function redactionChecks(): Promise<void> {
   });
 }
 
+const KIT = "src/fixtures/spec-kit";
+
+function specFormatChecks(): void {
+  // The worked example parses cleanly, with its model resolved next to it.
+  const loaded = loadSpecs(join(ROOT, KIT));
+  assert(loaded.issues.length === 0, `the worked example has format issues: ${loaded.issues.map(formatSpecIssue).join("; ")}`);
+  const door = loaded.specs.find((spec) => spec.id === "door");
+  assert(door !== undefined && door.model === "spec/door.qnt" && door.genDir === "gen" && door.tracesDir === "test/traces/door" && door.proof, "the worked example lost its model, gen_dir, traces or proof");
+  assert(isDeepStrictEqual(door.gen, ["ts", "effect", "react"]) && door.stories.map((story) => story.id).join(",") === "S1,S2,S3,S4", "the worked example lost its gen list or stories");
+  assert(door.stories[2].text.endsWith("only with the same code.") && door.rules.length === 7 && door.rules[0].kind === "always" && door.rules[0].name === "countBounded" && door.rules[0].line === 32, "a wrapped story or a rule was parsed wrongly");
+
+  // Every problem in one pass, each at an exact path and line.
+  const bad = [
+    "---", "id: Door_1", "title: x", "kind: state-machin", "status: draft", "gate: required", "gen: [ts, rust, ts]", "proof: yes", "modle: door.qnt", "check: []", "---",
+    "", "## Stories", "", "- S1 no bold", "- **S2** fine", "- **S2** dup", "", "## Rule", "", "- x", "", "## Rules", "", "paragraph",
+    "- **invariant** `countBounded`: x", "- **always** `bad name`: y", "- **always** `ok`: z", "- **always** `ok`: again", "",
+  ].join("\n");
+  const parsed = parseSpecMarkdown(bad, "spec/bad.md");
+  const issues = parsed.issues.map(formatSpecIssue);
+  const expected = [
+    'spec/bad.md:2: frontmatter.id: Expected a kebab-case id such as action-ledger, got "Door_1"',
+    'spec/bad.md:4: frontmatter.kind: Expected "protocol" | "state-machine" | "invariant" | "algorithm" | "data-contract" | "ui-flow" | "component" | "agent-step" | "doc-claims", got "state-machin"',
+    'spec/bad.md:6: frontmatter.gate: gate "required" needs status "checked" or "conformance", not "draft"',
+    'spec/bad.md: frontmatter.model: model is required unless status is "planned"',
+    'spec/bad.md:7: frontmatter.gen[1]: Expected "ts" | "effect" | "react" | "vibe", got "rust"',
+    'spec/bad.md:7: frontmatter.gen[2]: "ts" is listed twice',
+    'spec/bad.md:8: frontmatter.proof: Expected boolean, got "yes"',
+    "spec/bad.md:10: frontmatter.check: check needs at least the program to run",
+    'spec/bad.md:9: frontmatter.modle: unknown key "modle" (did you mean "model"?)',
+    "spec/bad.md:15: stories[0]: a story starts with a bold id such as **S1**, then its text",
+    'spec/bad.md:17: stories[2].id: duplicate story id "S2": stories[1] already uses it',
+    'spec/bad.md:19: body: unknown section "## Rule" (did you mean "## Rules"?); a spec has ## Stories, ## Rules and optionally ## Notes',
+    'spec/bad.md:25: rules: only list items belong in ## Rules; start the line with "- "',
+    'spec/bad.md:26: rules[0].kind: "invariant" is not a rule kind; use one of always, step, sometimes, leadsTo, law',
+    'spec/bad.md:27: rules[1].name: "bad name" is not a Quint definition name',
+    'spec/bad.md:29: rules[3].name: duplicate rule "ok": rules[2] already names it',
+  ];
+  assert(!parsed.ok && isDeepStrictEqual(issues, expected), `spec format errors drifted:\n${issues.join("\n")}`);
+
+  const shapes: Array<[string, string]> = [
+    ["no frontmatter", "# Title\n"],
+    ["the frontmatter has no closing --- line", "---\nid: a\n"],
+    ["YAML:", "---\nid: [unclosed\n---\n"],
+    ["must be a YAML mapping", "---\n- a\n---\n"],
+    ["gen must list \"ts\"", "---\nid: a\ntitle: A\nkind: protocol\nstatus: draft\nmodel: a.qnt\ngen: [react]\n---\n## Stories\n- **S1** x\n## Rules\n- **always** `a`: b\n"],
+    ['"../../a.qnt" leaves the repository', "---\nid: a\ntitle: A\nkind: protocol\nstatus: draft\nmodel: ../../a.qnt\n---\n## Stories\n- **S1** x\n## Rules\n- **always** `a`: b\n"],
+    ["must name a .qnt file", "---\nid: a\ntitle: A\nkind: protocol\nstatus: draft\nmodel: a.tla\n---\n## Stories\n- **S1** x\n## Rules\n- **always** `a`: b\n"],
+    ["missing the ## Stories section", "---\nid: a\ntitle: A\nkind: protocol\nstatus: draft\nmodel: a.qnt\n---\n## Rules\n- **always** `a`: b\n"],
+  ];
+  for (const [fragment, source] of shapes) {
+    const result = parseSpecMarkdown(source, "spec/x.md");
+    assert(!result.ok && result.issues.some((issue) => formatSpecIssue(issue).includes(fragment) || (fragment === "no frontmatter" && issue.message.startsWith("a spec starts with a --- line"))), `expected "${fragment}", got: ${result.issues.map(formatSpecIssue).join("; ")}`);
+  }
+  // A planned spec needs neither a model nor rules.
+  const planned = parseSpecMarkdown("---\nid: later\ntitle: Later\nkind: protocol\nstatus: planned\n---\n## Stories\n- **S1** Some day.\n", "spec/later.md");
+  assert(planned.ok && planned.spec.model === undefined && planned.spec.rules.length === 0, `a planned spec without a model was refused: ${planned.issues.map(formatSpecIssue).join("; ")}`);
+
+  return withTempDirSync("spec-files", (repo) => {
+    const one = readText(`${KIT}/spec/door.md`);
+    writeRepoFile(repo, "spec/door.md", one);
+    writeRepoFile(repo, "spec/nested/again.md", one);
+    writeRepoFile(repo, "spec/README.md", "# Not a spec\n");
+    writeRepoFile(repo, "spec/.hidden/x.md", "not read\n");
+    const found = loadSpecs(repo);
+    assert(isDeepStrictEqual(found.files, ["spec/door.md", "spec/nested/again.md"]), `spec discovery drifted: ${found.files.join(", ")}`);
+    assert(found.specs.length === 1 && found.issues.some((issue) => issue.file === "spec/nested/again.md" && issue.message.startsWith('duplicate id "door": spec/door.md')), "a duplicate spec id across files was not caught");
+  });
+}
+
+/** IR fixtures committed next to the specs, so the tests run without Quint. */
+function fixtureIr(dir: string): IrProvider {
+  return async (spec) => {
+    const file = join(dir, "ir", `${spec.id}.ir.json`);
+    if (!existsSync(file)) return { ok: false, error: `no IR fixture at ${file}` };
+    return { ok: true, ir: parseQuintJson(readFileSync(file, "utf8")) as ModelIr };
+  };
+}
+
+/** A throwaway copy of the spec-kit fixture: a small repository with spec/, gen/ and traces. */
+async function withKitCopy(prefix: string, run: (repo: string) => Promise<void> | void): Promise<void> {
+  await withTempDir(prefix, async (dir) => {
+    const repo = join(dir, "kit");
+    cpSync(join(ROOT, KIT), repo, { recursive: true });
+    await run(repo);
+  });
+}
+
+async function storiesCrossChecks(): Promise<void> {
+  // The committed IR is the one Quint 0.34.0 writes for the committed model.
+  const ir = parseQuintJson(readText(`${KIT}/ir/door.ir.json`)) as ModelIr;
+  assert(ir.source_sha256 === sha256(readText(`${KIT}/spec/door.qnt`)) && ir.quint === "0.34.0" && isDeepStrictEqual(ir.files, ["spec/door.qnt"]), "the door IR fixture is stale; regenerate it with src/fixtures/spec-kit/regenerate.ts");
+  const clean = await storiesChecks({ repo: join(ROOT, KIT), irProvider: fixtureIr(join(ROOT, KIT)) });
+  const failing = clean.checks.filter((check) => check.status !== "ok");
+  assert(failing.length === 0 && clean.checks.filter((check) => check.id.startsWith("door.rule.")).length === 7, `the worked example does not cross-check: ${JSON.stringify(failing)}`);
+  assert(clean.checks.some((check) => check.id === "door.rule.openingsNeverDrop" && check.detail === "step: temporal openingsNeverDrop at spec/door.qnt:71:12"), "a rule check lost its definition or its location");
+
+  // Names and shapes: each wrong rule is an error on its own line, and an invariant that no
+  // rule names is a warning.
+  await withKitCopy("stories", async (repo) => {
+    const original = readFileSync(join(repo, "spec/door.md"), "utf8");
+    const crossCheck = async (rules: string[]) => {
+      writeFileSync(join(repo, "spec/door.md"), original.replace(/## Rules\n\n[\s\S]*?\n\n## Notes/u, `## Rules\n\n${rules.join("\n")}\n\n## Notes`));
+      const { checks } = await storiesChecks({ repo, irProvider: fixtureIr(repo) });
+      return { checks, errors: checks.filter((check) => check.status === "error").map((check) => `${check.id}: ${check.detail}`) };
+    };
+    const first = await crossCheck([
+      "- **always** `countBound`: a typo.",
+      "- **always** `open`: an action.",
+      "- **always** `limitReached`: an observation.",
+      "- **step** `codeKnown`: a val.",
+      "- **step** `lockedLeadsToClosed`: temporal, but no next state.",
+      "- **leadsTo** `remaining`: pure.",
+      "- **sometimes** `MAX_OPENINGS`: pure.",
+    ]);
+    const second = await crossCheck([
+      "- **law** `codeKnown`: reads state.",
+      "- **law** `remaining`: not boolean.",
+      "- **sometimes** `countBounded`: an invariant.",
+      "- **always** `lockedOnce`: fine.",
+    ]);
+    const expected = [
+      'spec/door.md:32: rules[0]: always rule "countBound" names nothing in spec/door.qnt (did you mean "countBounded"?)',
+      'spec/door.md:33: rules[1]: always rule "open" is an action; an always rule names a boolean val, a parameterless def or an invariant over state (spec/door.qnt:21:10)',
+      'spec/door.md:34: rules[2]: always rule "limitReached" is an observation; an always rule names an invariant or a val (spec/door.qnt:64:15)',
+      'spec/door.md:35: rules[3]: step rule "codeKnown" is a val, not a temporal definition; a step rule names a temporal action property such as always((next(x) >= x).orKeep(x)) (spec/door.qnt:59:7)',
+      'spec/door.md:36: rules[4]: step rule "lockedLeadsToClosed" never refers to the next state (next, orKeep or mustChange); use a leadsTo rule, or an always rule for a state property (spec/door.qnt:73:12)',
+      'spec/door.md:37: rules[5]: leadsTo rule "remaining" is a puredef, not a temporal definition; a leadsTo rule names a temporal definition (spec/door.qnt:14:12)',
+      'spec/door.md:38: rules[6]: sometimes rule "MAX_OPENINGS" is pure, so it says nothing about state; use a law rule for it (spec/door.qnt:7:12)',
+    ];
+    const expectedSecond = [
+      'spec/door.md:32: rules[0]: law rule "codeKnown" is a val, not pure; a law names a pure def or pure val that returns a boolean (spec/door.qnt:59:7)',
+      'spec/door.md:33: rules[1]: law rule "remaining" returns int, not bool (spec/door.qnt:14:12)',
+      'spec/door.md:34: rules[2]: sometimes rule "countBounded" is an invariant; a sometimes rule names an observation or a val (spec/door.qnt:57:13)',
+    ];
+    for (const [got, want] of [[first.errors, expected], [second.errors, expectedSecond]] as const) {
+      const lines = got.filter((line) => line.startsWith("spec/door.md:"));
+      assert(isDeepStrictEqual(lines, want), `cross-check errors drifted:\n${got.join("\n")}`);
+    }
+    assert(first.checks.some((check) => check.id === "spec.door" && check.status === "error"), "a spec with a mismatched rule was not an error");
+    assert(first.checks.some((check) => check.id === "door.model.countBounded" && check.status === "warn" && check.detail.startsWith("invariant countBounded (spec/door.qnt:57:13) is not named by any rule")), "an invariant that no rule names was not a warning");
+    assert(second.checks.some((check) => check.id === "door.rule.lockedOnce" && check.status === "ok") && second.checks.some((check) => check.id === "door.model.limitReached" && check.status === "warn"), "a matching rule or an unnamed observation was misreported");
+    writeFileSync(join(repo, "spec/door.md"), original);
+    // Without Quint the command says what to install and exits 1, after the format checks.
+    const cli = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "spec", "stories", "--repo", repo, "--json"], { cwd: repo, timeoutMs: 60_000, env: { PATH: bareBin() } });
+    const payload = JSON.parse(cli.stdout || "{}");
+    assert(cli.exitCode === 1 && payload.checks?.some((check: Check) => check.id === "spec.door" && check.detail.includes("@informalsystems/quint@0.34.0")), `stories without quint did not fail clearly: ${cli.stdout}${cli.stderr}`);
+  });
+}
+
+function findNode(ir: ModelIr, defName: string, match: (node: any) => boolean): any {
+  const def = ir.modules[0].declarations.find((declaration: any) => declaration.name === defName);
+  let found: any;
+  const walk = (node: any) => {
+    if (!node || found) return;
+    if (match(node)) found = node;
+    if (node.kind === "app") node.args.forEach(walk);
+    if (node.kind === "lambda") walk(node.expr);
+    if (node.kind === "let") {
+      walk(node.opdef.expr);
+      walk(node.expr);
+    }
+  };
+  walk(def?.expr);
+  return found;
+}
+
+async function generatorChecks(): Promise<void> {
+  const kit = join(ROOT, KIT);
+  // Goldens: generating from the committed IR gives the committed files, byte for byte.
+  const { checks, generated } = await generateSpecs({ repo: kit, irProvider: fixtureIr(kit) });
+  assert(checks.every((check) => check.status !== "error") && generated.length === 2, `generation failed: ${JSON.stringify(checks)}`);
+  const files = generated.flatMap((item) => item.files);
+  assert(isDeepStrictEqual(files.map((file) => file.path), ["gen/door.ts", "gen/door.effect.ts", "gen/door.react.ts", "gen/door.replay.ts", "gen/itf.ts", "gen/jobs.ts", "gen/jobs.effect.ts", "gen/jobs.react.ts", "gen/jobs.replay.ts", "gen/itf.ts"]), `generated paths drifted: ${files.map((file) => file.path).join(", ")}`);
+  for (const file of files) assert(file.content === readText(`${KIT}/${file.path}`), `${KIT}/${file.path} differs from the generator output; run src/fixtures/spec-kit/regenerate.ts`);
+  const core = files[0].content;
+  assert(core.startsWith(`// Generated by agentctl spec gen ${SPEC_GEN_VERSION} (CI-Agent-Sync): generated, do not edit.\n// Sources:\n//   spec/door.md sha256 ${sha256(readText(`${KIT}/spec/door.md`))}\n//   spec/door.qnt sha256 ${sha256(readText(`${KIT}/spec/door.qnt`))}\n`), "the core header lost its sources, hashes, version or mark");
+  assert(!/\d{4}-\d{2}-\d{2}T|Date\(|timestamp/u.test(files.map((file) => file.content).join("")), "a generated file carries a timestamp");
+  assert(core.includes("//@ ensures \\result === undefined || (countBounded(\\result) && codeKnown(\\result))") && core.includes("export function initialHolds(): boolean") && core.includes("//@ skip\nexport const invariants"), "proof: true lost a contract");
+  assert(!/^import /mu.test(core) && !files[5].content.includes("//@"), "the core imports something, or a proof: false core carries contracts");
+  assert(readText("src/itf.ts") === itfTemplate() && files[4].content.endsWith(readText("src/itf.ts")), `${ITF_TEMPLATE} must be a byte copy of src/itf.ts`);
+  const again = await generateSpecs({ repo: kit, irProvider: fixtureIr(kit) });
+  assert(isDeepStrictEqual(again.generated.flatMap((item) => item.files), files), "generation is not deterministic");
+
+  // --check: no drift on the fixture; a hand edit and a missing file are both drift.
+  await withKitCopy("gen", async (repo) => {
+    const clean = await genChecks({ repo, check: true, irProvider: fixtureIr(repo) });
+    assert(clean.checks.every((check) => check.status !== "error"), `gen --check reported drift on the fixture: ${JSON.stringify(clean.checks.filter((check) => check.status === "error"))}`);
+    writeFileSync(join(repo, "gen/door.ts"), `${readFileSync(join(repo, "gen/door.ts"), "utf8")}// a hand edit\n`);
+    rmSync(join(repo, "gen/jobs.react.ts"));
+    const drift = await genChecks({ repo, check: true, irProvider: fixtureIr(repo) });
+    const byId = new Map(drift.checks.map((check) => [check.id, check]));
+    assert(byId.get("gen.gen/door.ts")?.status === "error" && byId.get("gen.gen/door.ts")?.detail.startsWith("differs") && byId.get("gen.gen/jobs.react.ts")?.detail.startsWith("missing") && !existsSync(join(repo, "gen/jobs.react.ts")), "gen --check missed drift, or wrote a file");
+    // Writing restores door.ts, and never replaces a file without the generated header. A
+    // spec's outputs are written all or none, so jobs.react.ts waits for jobs.effect.ts.
+    writeFileSync(join(repo, "gen/jobs.effect.ts"), "// written by hand\n");
+    const write = await genChecks({ repo, irProvider: fixtureIr(repo) });
+    const written = new Map(write.checks.map((check) => [check.id, check]));
+    assert(written.get("gen.gen/door.ts")?.detail === "updated" && written.get("gen.gen/jobs.effect.ts")?.status === "error" && written.get("gen.gen/jobs.react.ts")?.status === "skipped" && written.get("gen.jobs")?.status === "error" && String(written.get("gen.jobs")?.detail).endsWith("nothing written"), `gen wrote wrongly: ${JSON.stringify(write.checks)}`);
+    assert(readFileSync(join(repo, "gen/jobs.effect.ts"), "utf8") === "// written by hand\n" && !existsSync(join(repo, "gen/jobs.react.ts")) && readFileSync(join(repo, "gen/door.ts"), "utf8") === readText(`${KIT}/gen/door.ts`), "gen overwrote a hand-written file, wrote half of a spec, or did not restore a generated one");
+    rmSync(join(repo, "gen/jobs.effect.ts"));
+    const whole = await genChecks({ repo, irProvider: fixtureIr(repo) });
+    assert(whole.checks.every((check) => check.status !== "error") && readFileSync(join(repo, "gen/jobs.react.ts"), "utf8") === readText(`${KIT}/gen/jobs.react.ts`) && !readdirSync(join(repo, "gen")).some((name) => name.endsWith(".tmp")), `gen did not write the whole spec, or left a temporary file: ${JSON.stringify(whole.checks)}`);
+  });
+
+  // Refusals name the construct and its source position, and generate nothing.
+  const doorIr = parseQuintJson(readText(`${KIT}/ir/door.ir.json`)) as ModelIr;
+  const door = loadSpecs(kit).specs.find((spec) => spec.id === "door")!;
+  const sources = specSources(kit, door);
+  const mutated = structuredClone(doorIr);
+  const plus = findNode(mutated, "open", (node) => node.kind === "app" && node.opcode === "iadd");
+  plus.opcode = "fold";
+  const fold = generate(door, mutated, { sources });
+  assert(!fold.ok && fold.errors.some((error) => error.message === "fold is outside the machine profile" && error.at === "spec/door.qnt:25:17"), `an out-of-profile operator was not refused with its location: ${JSON.stringify(!fold.ok && fold.errors)}`);
+  const listed = structuredClone(doorIr);
+  const openings = listed.modules[0].declarations.find((declaration: any) => declaration.kind === "var" && declaration.name === "openings");
+  openings.typeAnnotation = { kind: "list", elem: { kind: "int" } };
+  const list = generate(door, listed, { sources });
+  assert(!list.ok && list.errors.some((error) => error.message.startsWith("List[int] is outside the profile") && error.at === "spec/door.qnt:11:3"), `a List variable was not refused: ${JSON.stringify(!list.ok && list.errors)}`);
+  const jobsIr = parseQuintJson(readText(`${KIT}/ir/jobs.ir.json`)) as ModelIr;
+  const jobs = loadSpecs(kit).specs.find((spec) => spec.id === "jobs")!;
+  const proved = generate({ ...jobs, proof: true }, jobsIr, { sources: specSources(kit, jobs) });
+  const proofErrors = proved.ok ? [] : proved.errors.map((error) => `${error.at}: ${error.message}`);
+  const pairs = structuredClone(jobsIr);
+  const last = pairs.modules[0].declarations.find((declaration: any) => declaration.kind === "var" && declaration.name === "last");
+  last.typeAnnotation = { kind: "tup", fields: { kind: "row", fields: [{ fieldName: "0", fieldType: { kind: "int" } }, { fieldName: "1", fieldType: { kind: "int" } }], other: { kind: "empty" } } };
+  const tuple = generate({ ...jobs, proof: true }, pairs, { sources: specSources(kit, jobs) });
+  if (!tuple.ok) proofErrors.push(...tuple.errors.map((error) => `${error.at}: ${error.message}`));
+  for (const expected of [
+    "spec/jobs.qnt:25:13: Map construction with mapBy is outside the proof subset (proof: true): LemmaScript 0.6.14 has no pure form of it in code; set proof: false, or write it another way",
+    "spec/jobs.qnt:50:13: Set intersect is outside the proof subset (proof: true)",
+    "spec/jobs.qnt:79:28: Set forall is outside the proof subset (proof: true)",
+    "spec/jobs.qnt:17:3: the tuple (int, int) is outside the proof subset (proof: true): LemmaScript 0.6.14 models a tuple whose items share a type as a sequence",
+  ]) assert(proofErrors.some((line) => line.startsWith(expected)), `missing proof-subset refusal: ${expected}\ngot:\n${proofErrors.join("\n")}`);
+  assert(!proved.ok, "a proof: true spec outside the proof subset generated files");
+  // A rule that does not match the model refuses generation too.
+  const renamed = generate({ ...door, rules: [{ kind: "always", name: "countBound", text: "x", line: 32 }] }, doorIr, { sources });
+  assert(!renamed.ok && renamed.errors.some((error) => error.message.includes('names nothing in spec/door.qnt (did you mean "countBounded"?)')), "a mismatched rule did not stop generation");
+
+  // Names: the id must give a class name, and a generated helper never takes a name the
+  // model uses (a def equalStr) or the replay file has (decodeStr, for a type Str).
+  const digit = generate({ ...door, id: "2-door" }, doorIr, { sources });
+  assert(!digit.ok && digit.errors.some((error) => error.at === "spec/door.md" && error.message.includes("2Door, which cannot start with a digit")), `an id that starts with a digit was accepted: ${JSON.stringify(!digit.ok && digit.errors)}`);
+  const taken = generate({ ...door, id: "effect" }, doorIr, { sources });
+  assert(!taken.ok && taken.errors.some((error) => error.message.includes("class name Effect")), "an id whose class name the adapters use was accepted");
+  const named = JSON.parse(JSON.stringify(doorIr).replaceAll('"name":"Mode"', '"name":"Str"').replaceAll('"name":"remaining"', '"name":"equalStr"')) as ModelIr;
+  // open's guard mode == Closed becomes mode == mode, which compares two Str values.
+  const guard = findNode(named, "open", (node) => node.kind === "app" && node.opcode === "eq");
+  guard.args[1] = guard.args[0];
+  const renamedFiles = generate({ ...door, proof: false }, named, { sources });
+  const variant = renamedFiles.ok ? new Map(renamedFiles.files.map((file) => [file.kind, file.content])) : new Map<string, string>();
+  assert(variant.get("core")?.includes("export function equalStr(n: number): number") && variant.get("core")?.includes("function equalStr_2(a: Str, b: Str): boolean") && variant.get("replay")?.includes("function decodeStr_2(value: ItfValue | undefined, path: string): Str"), `generated names collided: ${JSON.stringify(!renamedFiles.ok && renamedFiles.errors)}`);
+  const reservedType = generate(door, JSON.parse(JSON.stringify(doorIr).replaceAll('"name":"Mode"', '"name":"Adapter"')) as ModelIr, { sources });
+  assert(!reservedType.ok && reservedType.errors.some((error) => error.message.startsWith("rename the type Adapter")), "a type named like a replay export was accepted");
+
+  // The goldens typecheck: the core, the Effect 4.1.6 adapter, the React hook and the replay,
+  // and so do the renamed core and replay.
+  await withTempDir("tsc", async (dir) => {
+    mkdirSync(join(dir, "variant"));
+    writeFileSync(join(dir, "variant", "package.json"), '{ "type": "module" }\n');
+    for (const [kind, name] of [["core", "door.ts"], ["replay", "door.replay.ts"], ["itf", "itf.ts"]]) writeFileSync(join(dir, "variant", name), variant.get(kind) ?? "");
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ extends: join(ROOT, "tsconfig.json"), compilerOptions: { noEmit: true, types: [] }, include: [join(ROOT, KIT, "gen", "*.ts"), join(dir, "variant", "*.ts")] }));
+    const tsc = runCommand(process.execPath, [join(ROOT, "node_modules", "typescript", "bin", "tsc"), "--project", join(dir, "tsconfig.json")], { cwd: dir, timeoutMs: 120_000 });
+    assert(tsc.exitCode === 0, `the goldens do not typecheck:\n${tsc.stdout}${tsc.stderr}`);
+  });
+}
+
+const kitCli = (repo: string, args: string[], env?: NodeJS.ProcessEnv) =>
+  runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "spec", ...args, "--repo", repo], { cwd: repo, timeoutMs: 300_000, ...(env ? { env } : {}) });
+
+/** Quint for the tests that need it: from node_modules/.bin or PATH. Without it they are skipped, visibly. */
+function testQuint(): string | undefined {
+  return resolveQuint(ROOT);
+}
+
+const skipped: string[] = [];
+
+async function tracesCommandChecks(): Promise<void> {
+  assert(quintResultLine("x\n[ok] No violation found (47ms at 1064 traces/second).\nUse --seed=0x1 to reproduce.") === "[ok] No violation found", "the ok result line was misread");
+  assert(quintResultLine("[violation] Found an issue (12ms at 83 traces/second).\nerror: Invariant violated") === "[violation] Found an issue", "a violation line was misread");
+  assert(quintResultLine("[not observed] No trace reached openings > 5 (14ms at 7143 traces/second).") === "[not observed] No trace reached openings > 5" && quintResultLine("[observed] Observed lockedOnce, which stopped the run (11ms at 91 traces/second).")?.startsWith("[observed]"), "an observation line was misread");
+  assert(quintResultLine("[warning] No violation found, but no trace reached limitReached (123ms at 16260 traces/second).") === "[warning] No violation found, but no trace reached limitReached", "a warning line was misread");
+  assert(quintResultLine("Error: something else\n") === undefined, "output without a result line produced one");
+  // What --verbosity 3 adds: the trace lengths, and the execution before the result line.
+  const run = "An example execution:\n\n[State 0] { mode: Closed, openings: 0 }\n\n[State 1]\n{\n  mode: Open,\n  openings: 1\n}\n\n[violation] Found an issue (14ms at 714 traces/second).\n  ❌ countBounded\nUse --seed=0x618e --backend=rust to reproduce.\nerror: Invariant violated\n";
+  assert(isDeepStrictEqual(quintExecution(run), ["[State 0] { mode: Closed, openings: 0 }", "[State 1]\n{\n  mode: Open,\n  openings: 1\n}"]) && quintExecution("[ok] No violation found").length === 0, `the execution was misread: ${JSON.stringify(quintExecution(run))}`);
+  assert(isDeepStrictEqual(quintTraceStats("Checked invariants: x\nTrace length statistics: max=13, min=4, average=9.50\n"), { max: 13, min: 4, average: 9.5 }) && quintTraceStats("[ok] No violation found") === undefined, "the trace length statistics were misread");
+  const tlc = 'Error: Action property openingsNeverDrop is violated.\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n/\\ mode = [Closed |-> [tag |-> "UNIT"]]\n/\\ openings = 0\n\nState 2: <open line 133, col 3 to line 136, col 32 of module door>\n/\\ mode = [Open |-> [tag |-> "UNIT"]]\n/\\ openings = 1\n\nState 3: Stuttering\nWarning: The stuttering counterexample above may be caused by the absence of a behavior specification.\n9 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n';
+  assert(isDeepStrictEqual(tlcCounterexample(tlc), ['State 1: init\n/\\ mode = [Closed |-> [tag |-> "UNIT"]]\n/\\ openings = 0', 'State 2: open\n/\\ mode = [Open |-> [tag |-> "UNIT"]]\n/\\ openings = 1', "State 3: Stuttering"]) && isDeepStrictEqual(tlcStats(tlc), { distinct: 5, depth: 2 }), `the TLC counterexample or statistics were misread: ${JSON.stringify(tlcCounterexample(tlc))}`);
+  const long = traceExcerpt(Array.from({ length: 200 }, (_, index) => `[State ${index}] { x: ${"y".repeat(50)} }`), 2_000);
+  assert(long.steps === 199 && long.states[0].startsWith("[State 0]") && long.states.at(-1)!.startsWith("[State 199]") && long.omitted > 0 && long.omitted + long.states.length === 200, `a long trace was excerpted wrongly: ${long.states.length} states, ${long.omitted} omitted`);
+
+  // The committed traces: a manifest that records the command, the seed, the Quint version,
+  // and the length and sha256 of every trace.
+  for (const id of ["door", "jobs"]) {
+    const manifest = JSON.parse(readText(`${KIT}/test/traces/${id}/manifest.json`));
+    assert(manifest.quint === "0.34.0" && manifest.seed === "0x5eed" && manifest.model_sha256 === sha256(readText(`${KIT}/spec/${id}.qnt`)), `the ${id} traces are stale; regenerate them with src/fixtures/spec-kit/regenerate.ts --traces`);
+    assert(manifest.command.includes("--max-samples") && manifest.command.includes("--seed") && manifest.command.includes("--mbt") && manifest.result === "[ok] No violation found", `the ${id} manifest lost the command or the result line`);
+    for (const item of manifest.traces) {
+      const text = readText(`${KIT}/test/traces/${id}/${item.file}`);
+      const trace = parseItfTrace(text);
+      assert(trace.states.length === 13 && item.states === 13 && item.sha256 === sha256(text) && itfAction(trace.states[0]) === "init" && trace.meta.timestamp === undefined && trace.meta.description === undefined, `${id}/${item.file} is not a 12-step MBT trace without time stamps, as its manifest says`);
+    }
+  }
+  assert(tracesFreshnessChecks({ repo: join(ROOT, KIT) }).every((check) => check.status === "ok"), `the committed traces are not fresh: ${JSON.stringify(tracesFreshnessChecks({ repo: join(ROOT, KIT) }))}`);
+
+  // Stale traces: another model, or a trace edited since. A warning for an advisory entry
+  // and an error for a required one.
+  await withKitCopy("traces-stale", async (repo) => {
+    writeFileSync(join(repo, "spec/door.qnt"), `${readFileSync(join(repo, "spec/door.qnt"), "utf8")}// edited\n`);
+    const edited = join(repo, "test/traces/jobs/trace-2.itf.json");
+    writeFileSync(edited, readFileSync(edited, "utf8").replace('"#meta":{', '"#meta":{"note":"edited",'));
+    const stale = new Map(tracesFreshnessChecks({ repo }).map((check) => [check.id, check]));
+    assert(stale.get("traces.door")?.status === "warn" && String(stale.get("traces.door")?.detail).includes("written for another version of spec/door.qnt") && String(stale.get("traces.door")?.detail).includes("agentctl spec traces --id door --seed 0x5eed --n 3 --steps 12"), `stale door traces were not reported: ${JSON.stringify(stale.get("traces.door"))}`);
+    assert(stale.get("traces.jobs")?.status === "warn" && String(stale.get("traces.jobs")?.detail).includes("trace-2.itf.json changed since agentctl spec traces wrote it"), `an edited trace was not reported: ${JSON.stringify(stale.get("traces.jobs"))}`);
+    writeFileSync(join(repo, "spec/door.md"), readFileSync(join(repo, "spec/door.md"), "utf8").replace("gate: advisory", "gate: required"));
+    assert(tracesFreshnessChecks({ repo, only: ["door"] }).some((check) => check.id === "traces.door" && check.status === "error"), "stale traces of a required entry were not an error");
+    // A committed trace of the initial state alone replays without one event.
+    const jobsManifest = join(repo, "test/traces/jobs/manifest.json");
+    const listed = JSON.parse(readFileSync(jobsManifest, "utf8"));
+    listed.traces[0].states = 1;
+    writeFileSync(jobsManifest, JSON.stringify(listed));
+    assert(tracesFreshnessChecks({ repo, only: ["jobs"] }).some((check) => check.id === "traces.jobs" && check.detail.includes("trace-0.itf.json holds the initial state alone")), "a committed trace of the initial state alone was not reported");
+  });
+
+  // traces writes nothing through a symlink: a trace or a manifest linked out of the
+  // repository is refused before anything is written, with or without Quint.
+  await withTempDir("traces-link", async (dir) => {
+    const repo = join(dir, "kit");
+    cpSync(join(ROOT, KIT), repo, { recursive: true });
+    writeFileSync(join(dir, "victim.json"), '{"traces":["trace-0.itf.json"]}\n');
+    for (const name of ["trace-1.itf.json", "manifest.json"]) {
+      const link = join(repo, "test/traces/door", name);
+      const before = readFileSync(link, "utf8");
+      rmSync(link);
+      symlinkSync(join(dir, "victim.json"), link);
+      const linked = await tracesChecks({ repo, id: "door", n: 3, steps: 12, seed: "0x5eed" });
+      assert(linked.checks.some((check) => check.status === "error" && check.detail.startsWith(`test/traces/door/${name} resolves outside the repository; no traces were written`)) && readFileSync(join(dir, "victim.json"), "utf8") === '{"traces":["trace-0.itf.json"]}\n' && existsSync(join(repo, "test/traces/door/trace-0.itf.json")), `traces wrote through a symlink out of the repository: ${JSON.stringify(linked.checks)}`);
+      rmSync(link);
+      writeFileSync(link, before);
+    }
+  });
+
+  await withKitCopy("traces", async (repo) => {
+    // Usage errors exit 2; a missing Quint is an error that says what to install.
+    assert(kitCli(repo, ["traces"]).exitCode === 2 && kitCli(repo, ["traces", "--id", "door", "--n", "0"]).exitCode === 2, "traces accepted a missing --id or --n 0");
+    const missing = kitCli(repo, ["traces", "--id", "door", "--json"], { PATH: bareBin() });
+    assert(missing.exitCode === 1 && JSON.parse(missing.stdout).checks.some((check: Check) => check.detail.includes("@informalsystems/quint@0.34.0")), `traces without quint did not fail clearly: ${missing.stdout}`);
+    const badSeed = await tracesChecks({ repo, id: "door", seed: "--x" });
+    assert(badSeed.checks.some((check) => check.status === "error" && check.detail.includes("is not a decimal or 0x hex number")), "a bad seed was accepted");
+    if (testQuint() === undefined) {
+      skipped.push("spec traces against Quint (quint is not installed)");
+      return;
+    }
+    // Same seed, same Quint: the same files. A planted bug stops the run and writes nothing.
+    rmSync(join(repo, "test/traces/door"), { recursive: true });
+    const again = await tracesChecks({ repo, id: "door", n: 3, steps: 12, seed: "0x5eed" });
+    assert(again.checks.every((check) => check.status !== "error"), `traces failed: ${JSON.stringify(again.checks)}`);
+    for (const name of ["manifest.json", "trace-0.itf.json", "trace-1.itf.json", "trace-2.itf.json"]) {
+      assert(readFileSync(join(repo, "test/traces/door", name), "utf8") === readText(`${KIT}/test/traces/door/${name}`), `seeded traces are not reproducible: ${name}`);
+    }
+    // An observation of the model that no sampled run reaches is a warning, not a failure:
+    // three steps can never use up three openings.
+    const few = await tracesChecks({ repo, id: "door", n: 2, steps: 3, seed: "0x1" });
+    const fewById = new Map(few.checks.map((check) => [check.id, check]));
+    assert(fewById.get("traces.door")?.status === "ok" && fewById.get("traces.door.observation")?.status === "warn" && String(fewById.get("traces.door.observation")?.detail).includes("no trace reached limitReached") && few.manifest?.result === "[warning] No violation found, but no trace reached limitReached" && !existsSync(join(repo, "test/traces/door/trace-2.itf.json")), `traces failed on an unreached observation: ${JSON.stringify(few.checks)}`);
+    // A model that never steps writes no trace: a trace of the initial state alone tests nothing.
+    const before = readFileSync(join(repo, "test/traces/door/manifest.json"), "utf8");
+    writeFileSync(join(repo, "spec/door.qnt"), readText(`${KIT}/bugs/door-stuck.qnt`));
+    const stuck = await tracesChecks({ repo, id: "door", n: 3, steps: 12, seed: "0x5eed" });
+    assert(stuck.checks.some((check) => check.status === "error" && check.detail.startsWith("no step was taken: all 3 traces hold the initial state alone")) && readFileSync(join(repo, "test/traces/door/manifest.json"), "utf8") === before, `traces of a model that never steps were written: ${JSON.stringify(stuck.checks)}`);
+    writeFileSync(join(repo, "spec/door.qnt"), readText(`${KIT}/bugs/door-unbounded.qnt`));
+    rmSync(join(repo, "test/traces/door"), { recursive: true });
+    const violated = await tracesChecks({ repo, id: "door", n: 3, steps: 12, seed: "0x5eed", samples: 2000 });
+    assert(violated.checks.some((check) => check.status === "error" && check.detail.startsWith("quint run --mbt [violation] Found an issue; no traces were written")) && !existsSync(join(repo, "test/traces/door")), `traces of a broken model were written: ${JSON.stringify(violated.checks)}`);
+  });
+}
+
+async function indexCommandChecks(): Promise<void> {
+  const committed = indexChecks(join(ROOT, KIT), "check");
+  assert(committed.checks.every((check) => check.status !== "error"), `the fixture registry is out of date: ${JSON.stringify(committed.checks)}`);
+  const decoded = parseRegistry(readText(`${KIT}/.agent-configs/specs.toml`));
+  const door = decoded.ok ? decoded.registry.spec?.find((entry) => entry.id === "door") : undefined;
+  assert(door !== undefined && isDeepStrictEqual(door.requires, ["node", "quint", "java", "lemmascript", "dafny"]) && isDeepStrictEqual(door.check, ["agentctl", "spec", "verify", "--only", "door"]) && door.notes?.startsWith("Generated by agentctl spec index from spec/door.md"), "a generated entry lost its requires, default check or generated note");
+  assert(isDeepStrictEqual(door.artefacts, ["spec/door.md", "spec/door.qnt", "gen/door.ts", "gen/door.effect.ts", "gen/door.react.ts", "gen/door.replay.ts", "gen/itf.ts"]) && door.properties?.length === 7, "a generated entry lost its artefacts or properties");
+  // The default check gets room for verify's own limits: 300 s, 120 s per TLC rule, 600 s for the proof.
+  const jobsEntry = decoded.ok ? decoded.registry.spec?.find((entry) => entry.id === "jobs") : undefined;
+  assert(door.timeout_seconds === 300 + 2 * 120 + 600 && jobsEntry?.timeout_seconds === 300 + 120, `a generated entry has the wrong timeout: ${door.timeout_seconds}, ${jobsEntry?.timeout_seconds}`);
+
+  await withKitCopy("index", async (repo) => {
+    const registry = join(repo, ".agent-configs/specs.toml");
+    const before = readFileSync(registry, "utf8");
+    const handWritten = before.slice(0, before.indexOf(INDEX_BEGIN));
+    writeFileSync(join(repo, "spec/jobs.md"), readFileSync(join(repo, "spec/jobs.md"), "utf8").replace("title: Job board with owners, limits and a finished set", "title: Job board, renamed"));
+    const drift = indexChecks(repo, "check");
+    assert(drift.checks.some((check) => check.id === "index" && check.status === "error" && check.detail.includes("out of date")) && readFileSync(registry, "utf8") === before, "index --check missed drift or wrote");
+    assert(indexChecks(repo, "apply").checks.some((check) => check.id === "index" && check.status === "ok"), "index --apply failed");
+    const after = readFileSync(registry, "utf8");
+    assert(after.startsWith(handWritten) && after.includes('title = "Job board, renamed"') && after.endsWith(`${INDEX_END}\n`), "index --apply changed a hand-written entry or lost the region");
+    // timeout_seconds in the frontmatter is the entry's timeout.
+    writeFileSync(join(repo, "spec/jobs.md"), readFileSync(join(repo, "spec/jobs.md"), "utf8").replace("\nproof: false\n", "\nproof: false\ntimeout_seconds: 1800\n"));
+    assert(indexChecks(repo, "apply").checks.some((check) => check.id === "index" && check.status === "ok") && readFileSync(registry, "utf8").includes('check = ["agentctl", "spec", "verify", "--only", "jobs"]\ntimeout_seconds = 1800\n'), "timeout_seconds in the frontmatter did not reach the entry");
+    writeFileSync(join(repo, "spec/jobs.md"), readFileSync(join(repo, "spec/jobs.md"), "utf8").replace("\ntimeout_seconds: 1800\n", "\n"));
+    assert(indexChecks(repo, "apply").checks.some((check) => check.id === "index" && check.status === "ok") && readFileSync(registry, "utf8") === after, "index --apply did not restore the entry");
+    assert(indexChecks(repo, "check").checks.every((check) => check.status !== "error") && indexChecks(repo, "apply").checks.some((check) => check.detail.startsWith("already up to date")), "index is not idempotent");
+    // A generated id that a hand-written entry already uses is refused, and nothing is written.
+    writeFileSync(registry, after.replace('id = "door-ui"', 'id = "door"'));
+    const clash = indexChecks(repo, "apply");
+    assert(clash.checks.some((check) => check.status === "error" && check.detail.includes('duplicate id "door"')) && readFileSync(registry, "utf8") === after.replace('id = "door-ui"', 'id = "door"'), "a clashing id was written");
+    // Without markers the region is appended; with two begin markers it is refused.
+    writeFileSync(registry, handWritten);
+    assert(indexChecks(repo, "apply").checks.some((check) => check.id === "index" && check.status === "ok") && readFileSync(registry, "utf8").startsWith(handWritten), "index --apply did not append the region");
+    writeFileSync(registry, `${handWritten}${INDEX_BEGIN}\n${INDEX_BEGIN}\n${INDEX_END}\n`);
+    assert(indexChecks(repo, "apply").checks.some((check) => check.status === "error" && check.detail.includes("2 begin and 1 end markers")), "duplicate markers were accepted");
+    rmSync(registry);
+    assert(indexChecks(repo, "check").checks.some((check) => check.status === "error" && check.detail.includes("run agentctl spec init")) && indexChecks(repo, "print").region?.startsWith(INDEX_BEGIN), "a missing registry was not reported, or print failed");
+  });
+}
+
+/** Replace the ## Rules list of a spec file with `rules`, keeping everything else. */
+function setRules(file: string, rules: string[]): void {
+  const text = readFileSync(file, "utf8");
+  writeFileSync(file, text.replace(/## Rules\n\n[\s\S]*?\n\n## Notes/u, `## Rules\n\n${rules.join("\n")}\n\n## Notes`));
+}
+
+async function checkingVerbChecks(): Promise<void> {
+  assert(isDeepStrictEqual(dafnySummary("Running dafny verify...\n\nDafny program verifier finished with 15 verified, 0 errors\n"), { verified: 15, errors: 0 }) && dafnySummary("nothing") === undefined && dafnySummary("finished with 13 verified, 2 errors")?.errors === undefined, "the Dafny summary line was misread");
+  assert(dafnySummary("Dafny program verifier finished with 13 verified, 2 errors")?.errors === 2 && dafnySummary("Dafny program verifier finished with 1 verified, 1 error")?.errors === 1, "the Dafny error count was misread");
+  await withKitCopy("verbs", async (repo) => {
+    // Without the tools, every verb is an error that names the missing tool, never a pass.
+    const bare = { PATH: bareBin() };
+    for (const verb of ["model", "always", "sometimes", "proof", "verify"]) {
+      const run = kitCli(repo, [verb, "--only", "door", "--json"], bare);
+      const payload = JSON.parse(run.stdout || "{}");
+      assert(run.exitCode === 1 && payload.summary?.error > 0 && !payload.checks.some((check: Check) => check.status === "ok" && /^(model|always|sometimes|proof)\./u.test(check.id)), `spec ${verb} without the tools did not fail: ${run.stdout}${run.stderr}`);
+    }
+    assert(kitCli(repo, ["always", "--seed", "x"]).exitCode === 2 && kitCli(repo, ["always", "--samples", "0"]).exitCode === 2, "a bad --seed or --samples was accepted");
+    // AGENT_SYNC_SPEC_REPORTS: each verb also writes its envelope to a new file in that
+    // directory, so chained verbs leave one report each.
+    const reports = join(repo, "..", "reports");
+    mkdirSync(reports);
+    const reported = kitCli(repo, ["model", "--only", "door", "--json"], { ...bare, [REPORT_ENV]: reports });
+    const firstReports = readdirSync(reports);
+    assert(reported.exitCode === 1 && firstReports.length === 1 && firstReports[0].startsWith("model-") && isDeepStrictEqual(JSON.parse(readFileSync(join(reports, firstReports[0]), "utf8")), JSON.parse(reported.stdout)), `the report is not the --json envelope: ${reported.stderr}`);
+    kitCli(repo, ["stories", "--only", "door"], { ...bare, [REPORT_ENV]: reports });
+    assert(readdirSync(reports).length === 2 && readdirSync(reports).some((name) => name.startsWith("stories-")), "a second verb did not leave its own report");
+    const relative = kitCli(repo, ["model", "--only", "door"], { ...bare, [REPORT_ENV]: "reports" });
+    assert(relative.stderr.includes("the report was not written: it is not an absolute path") && readdirSync(reports).length === 2, "a relative report directory was used");
+
+    // proof: true with no contract to prove is not a pass: a warning here, an error for a
+    // required entry. The IR has countBounded as a plain val, and the spec names no always
+    // rule and no law.
+    const noContracts: IrProvider = async (spec) => {
+      const run = await fixtureIr(repo)(spec);
+      if (!run.ok || spec.id !== "door") return run;
+      const ir = structuredClone(run.ir);
+      ir.modules[0].declarations.find((declaration: any) => declaration.name === "countBounded").qualifier = "val";
+      return { ok: true, ir };
+    };
+    setRules(join(repo, "spec/door.md"), ["- **sometimes** `limitReached`: x", "- **sometimes** `lockedOnce`: y"]);
+    assert((await genChecks({ repo, only: ["door"], irProvider: noContracts })).checks.every((check) => check.status !== "error"), "gen failed for the spec without contracts");
+    const empty = (await proofChecks({ repo, only: ["door"], irProvider: noContracts })).find((check) => check.id === "proof.door");
+    assert(empty?.status === "warn" && empty.detail.includes("carries no //@ ensures contract"), `a proof with nothing to prove passed: ${JSON.stringify(empty)}`);
+    writeFileSync(join(repo, "spec/door.md"), readFileSync(join(repo, "spec/door.md"), "utf8").replace("gate: advisory", "gate: required"));
+    assert((await proofChecks({ repo, only: ["door"], irProvider: noContracts })).some((check) => check.id === "proof.door" && check.status === "error"), "a required proof with nothing to prove was not an error");
+    writeFileSync(join(repo, "spec/door.md"), readText(`${KIT}/spec/door.md`));
+    await genChecks({ repo, only: ["door"], irProvider: fixtureIr(repo) });
+    assert(readFileSync(join(repo, "gen/door.ts"), "utf8") === readText(`${KIT}/gen/door.ts`), "the door core was not restored");
+
+    const quint = testQuint();
+    if (quint === undefined) {
+      skipped.push("spec model, always and sometimes against Quint, and the planted model bugs (quint is not installed)");
+    } else {
+      const fast = { repo, samples: 2_000, steps: 12, seed: "0x5eed" };
+      const always = await alwaysChecks({ ...fast, only: ["door"] });
+      const status = (checks: Check[], id: string) => checks.find((check) => check.id === id)?.status;
+      const byId = (checks: Check[], id: string) => checks.find((check) => check.id === id);
+      assert(status(always, "door.always.countBounded") === "ok" && status(always, "door.always.codeKnown") === "ok" && always.some((check) => check.id === "door.deadlock" && check.status === "info"), `always failed on the worked example: ${JSON.stringify(always.filter((check) => check.status !== "ok"))}`);
+      assert(isDeepStrictEqual(byId(always, "door.always.countBounded")?.trace_steps, { min: 12, max: 12, average: 12 }) && byId(always, "door.always.countBounded")?.detail.startsWith("holds in 2000 samples of 12 steps each"), `always did not report the steps it took: ${JSON.stringify(byId(always, "door.always.countBounded"))}`);
+      if (commandPath("java") !== null) assert(status(always, "door.step.openingsNeverDrop") === "ok" && status(always, "door.leadsTo.lockedLeadsToClosed") === "ok" && byId(always, "door.step.openingsNeverDrop")?.tlc_depth === 8, "TLC failed on the worked example, or lost its state count");
+      else skipped.push("TLC step and leadsTo rules (java is not installed)");
+      const sometimes = await sometimesChecks({ ...fast, only: ["door"] });
+      assert(status(sometimes, "door.sometimes.limitReached") === "ok" && status(sometimes, "door.sometimes.lockedOnce") === "ok" && ((byId(sometimes, "door.sometimes.limitReached")?.witness as any)?.steps ?? 0) >= 5, `sometimes failed on the worked example, or lost its witness: ${JSON.stringify(sometimes)}`);
+      assert((await modelChecks({ repo, only: ["door"] })).some((check) => check.id === "model.door" && check.status === "ok"), "model failed on the worked example");
+      // Planted bugs: each one is caught by the verb that owns the rule.
+      const planted: Array<[string, string[], "always" | "sometimes", string, string]> = [
+        ["door-unbounded", ["- **always** `countBounded`: x"], "always", "door.always.countBounded", "[violation]"],
+        ["door-anycode", ["- **always** `codeKnown`: x"], "always", "door.always.codeKnown", "[violation]"],
+        ["door-unreachable", ["- **sometimes** `limitReached`: x"], "sometimes", "door.sometimes.limitReached", "[not observed]"],
+        ...(commandPath("java") !== null ? [["door-reset", ["- **step** `openingsNeverDrop`: x"], "always", "door.step.openingsNeverDrop", "[violation]"] as [string, string[], "always", string, string]] : []),
+      ];
+      const original = readFileSync(join(repo, "spec/door.qnt"), "utf8");
+      for (const [bug, rules, verb, id, line] of planted) {
+        writeFileSync(join(repo, "spec/door.qnt"), readText(`${KIT}/bugs/${bug}.qnt`));
+        setRules(join(repo, "spec/door.md"), rules);
+        const checks = verb === "always" ? await alwaysChecks({ ...fast, only: ["door"] }) : await sometimesChecks({ ...fast, only: ["door"] });
+        const found = checks.find((check) => check.id === id);
+        assert(found?.status === "error" && found.detail.startsWith(line), `the planted bug ${bug} was not caught: ${JSON.stringify(found)}`);
+        // A violation carries its counterexample, in the detail and for --json.
+        if (line === "[violation]") assert(found.detail.includes("\nCounterexample, ") && ((found.counterexample as any)?.states?.length ?? 0) > 1, `the planted bug ${bug} lost its counterexample: ${JSON.stringify(found)}`);
+      }
+      // A model that never steps: every rule would hold on the initial state alone, so each is an error.
+      writeFileSync(join(repo, "spec/door.qnt"), readText(`${KIT}/bugs/door-stuck.qnt`));
+      setRules(join(repo, "spec/door.md"), ["- **always** `countBounded`: x", ...(commandPath("java") !== null ? ["- **step** `openingsNeverDrop`: y"] : [])]);
+      const stuck = await alwaysChecks({ ...fast, only: ["door"] });
+      assert(status(stuck, "door.always.countBounded") === "error" && String(byId(stuck, "door.always.countBounded")?.detail).startsWith("no step was taken in 2000 samples"), `a model that never steps passed always: ${JSON.stringify(stuck)}`);
+      if (commandPath("java") !== null) assert(status(stuck, "door.step.openingsNeverDrop") === "error" && String(byId(stuck, "door.step.openingsNeverDrop")?.detail).includes("(1 distinct, depth 1)"), `a model that never steps passed TLC: ${JSON.stringify(stuck)}`);
+      // A model that can deadlock: after an open nothing is enabled. The rule holds, with a warning.
+      writeFileSync(join(repo, "spec/door.qnt"), original.replace("  action close = all {\n    mode == Open,", "  action close = all {\n    mode == Open and false,"));
+      setRules(join(repo, "spec/door.md"), ["- **always** `countBounded`: x"]);
+      const deadlocking = byId(await alwaysChecks({ ...fast, only: ["door"] }), "door.always.countBounded");
+      assert(deadlocking?.status === "warn" && deadlocking.detail.includes("some runs stopped early") && (deadlocking.trace_steps as any)?.min < 12, `a deadlocking model was not a warning: ${JSON.stringify(deadlocking)}`);
+      // A witness that is the initial state is a warning: reaching it takes no step.
+      writeFileSync(join(repo, "spec/door.qnt"), original);
+      setRules(join(repo, "spec/door.md"), ["- **sometimes** `codeKnown`: x"]);
+      const initial = byId(await sometimesChecks({ ...fast, only: ["door"] }), "door.sometimes.codeKnown");
+      assert(initial?.status === "warn" && initial.detail.startsWith("holds in the initial state"), `a witness in the initial state passed: ${JSON.stringify(initial)}`);
+      writeFileSync(join(repo, "spec/door.qnt"), original);
+      writeFileSync(join(repo, "spec/door.md"), readText(`${KIT}/spec/door.md`));
+    }
+
+    const lsc = resolveProbeCommand(["lsc"], ROOT);
+    const dafny = resolveProbeCommand(["dafny"], ROOT);
+    if (quint === undefined || lsc === undefined || dafny === undefined) {
+      skipped.push("spec proof with LemmaScript and Dafny (quint, lsc or dafny is not installed)");
+      return;
+    }
+    const proved = await proofChecks({ repo, only: ["door"] });
+    const proof = proved.find((check) => check.id === "proof.door");
+    assert(proof?.status === "ok" && /^\d+ verified, 0 errors for 7 ensures contracts/u.test(proof.detail), `the worked example did not prove: ${JSON.stringify(proved)}`);
+    // The gate: hand additions next to the core, a flags column, drift and a false invariant all fail.
+    const core = readFileSync(join(repo, "gen/door.ts"), "utf8");
+    writeFileSync(join(repo, "gen/door.dfy"), 'include "helper.dfy"\nlemma {:axiom} Anything() ensures false\n');
+    const cheated = (await proofChecks({ repo, only: ["door"] })).find((check) => check.id === "proof.door");
+    assert(cheated?.status === "error" && cheated.detail.includes("including an include"), `a hand-written .dfy with an include passed: ${JSON.stringify(cheated)}`);
+    rmSync(join(repo, "gen/door.dfy"));
+    writeFileSync(join(repo, "LemmaScript-files.txt"), "gen/door.ts 60 --filter-symbol=NoSuchSymbol\n");
+    const flagged = (await proofChecks({ repo, only: ["door"] })).find((check) => check.id === "proof.door");
+    assert(flagged?.status === "error" && flagged.detail.includes("passes flags"), "a flags column passed");
+    rmSync(join(repo, "LemmaScript-files.txt"));
+    writeFileSync(join(repo, "gen/door.ts"), core.replace("openings: state.openings + 1", "openings: state.openings + 2"));
+    const drifted = (await proofChecks({ repo, only: ["door"] })).find((check) => check.id === "proof.door");
+    assert(drifted?.status === "error" && drifted.detail.includes("differs from the generator output"), "a hand-edited core was proved");
+    writeFileSync(join(repo, "spec/door.qnt"), readText(`${KIT}/bugs/door-unbounded.qnt`));
+    await genChecks({ repo, only: ["door"] });
+    const broken = (await proofChecks({ repo, only: ["door"] })).find((check) => check.id === "proof.door");
+    assert(broken?.status === "error" && /\d+ verified, [1-9]\d* errors?/u.test(broken.detail) && broken.detail.includes("postcondition could not be proved"), `a core that breaks its invariant was proved: ${JSON.stringify(broken)}`);
+  });
+}
+
+async function acceptanceChecks(): Promise<void> {
+  const fakes = ["node", "quint", "java", "lemmascript", "dafny"].map((id) => fakeToolchain({ id, kind: "runtime", ring: "adopt", minimum: "1", probe: { kind: "command", commands: [process.execPath], args: ["--version"], stream: "stdout", pattern: "^v(\\d+\\.\\d+\\.\\d+)" } }));
+  await withKitCopy("accept", async (repo) => {
+    const node = JSON.stringify(process.execPath);
+    const setCheck = (file: string, code: number) => {
+      const text = readFileSync(join(repo, file), "utf8").replace(/^check: .*\n/mu, "");
+      writeFileSync(join(repo, file), text.replace("\nowner:", `\ncheck: [${node}, -e, "process.exit(${code})"]\nowner:`).replace("\nproof: false\n", `\nproof: false\ncheck: [${node}, -e, "process.exit(${code})"]\n`));
+    };
+    setCheck("spec/door.md", 0);
+    // door's check stands in for agentctl spec verify: it writes two kit reports where accept asks.
+    writeFileSync(join(repo, "report.cjs"), [
+      `const { writeFileSync } = require("node:fs"); const { join } = require("node:path"); const dir = process.env.${REPORT_ENV};`,
+      'writeFileSync(join(dir, "always-1.json"), JSON.stringify({ schema_version: 1, checks: [{ id: "door.always.countBounded", status: "ok", detail: "holds in 100 samples of 5 steps each", seed: "0x5eed", samples: 100, steps: 5, trace_steps: { min: 5, max: 5, average: 5 }, command: ["quint", "run"] }, { id: "jobs.always.other", status: "ok", detail: "not door" }, { id: "door.rule.countBounded", status: "ok", detail: "a format check" }] }), { flag: "wx" });',
+      'writeFileSync(join(dir, "proof-2.json"), JSON.stringify({ schema_version: 1, checks: [{ id: "proof.door", status: "ok", detail: "15 verified, 0 errors for 7 ensures contracts", command: ["lsc", "check"] }] }), { flag: "wx" });',
+      "",
+    ].join("\n"));
+    writeFileSync(join(repo, "spec/door.md"), readFileSync(join(repo, "spec/door.md"), "utf8").replace(/^check: .*$/mu, `check: [${node}, report.cjs]`));
+    writeFileSync(join(repo, "spec/door.md"), readFileSync(join(repo, "spec/door.md"), "utf8").replace("gate: advisory", "gate: required"));
+    setCheck("spec/jobs.md", 1);
+    assert(indexChecks(repo, "apply").checks.some((check) => check.id === "index" && check.status === "ok"), "index --apply failed in the accept test");
+    const git = (...args: string[]) => runCommand("git", ["-C", repo, "-c", "user.email=test@example.invalid", ...args], { timeoutMs: 30_000 });
+    assert(git("init", "-q", "-b", "main").exitCode === 0 && git("config", "user.name", "Test Person").exitCode === 0 && git("add", "-A").exitCode === 0 && git("commit", "-qm", "kit").exitCode === 0, "could not commit the kit copy");
+    const now = () => new Date("2026-11-26T12:00:00.000Z");
+
+    // Dry run: what would be recorded, and nothing written.
+    const dry = await acceptChecks({ repo, only: ["door"], apply: false, toolchains: fakes, now });
+    assert(dry.checks.some((check) => check.id === "accept.door" && check.status === "info") && !existsSync(join(repo, ".agent-configs/acceptance")), `accept without --apply wrote or failed: ${JSON.stringify(dry.checks)}`);
+    // A dirty tree and a failing check are refused.
+    writeFileSync(join(repo, "scratch.txt"), "not committed\n");
+    const dirty = await acceptChecks({ repo, only: ["door"], apply: true, toolchains: fakes, now });
+    assert(dirty.checks.some((check) => check.id === "accept" && check.status === "error" && check.detail.startsWith("the tree is not clean")) && !existsSync(join(repo, ".agent-configs/acceptance")), "accept took a dirty tree");
+    rmSync(join(repo, "scratch.txt"));
+    const failing = await acceptChecks({ repo, only: ["jobs"], apply: true, toolchains: fakes, now });
+    assert(failing.checks.some((check) => check.id === "accept.jobs" && check.status === "error" && check.detail.includes("did not pass at HEAD")) && !existsSync(join(repo, ".agent-configs/acceptance/jobs.json")), "accept took a failing check");
+
+    // Accepted: the hashes of the .md, the .qnt and the generated files, the commit, the checks.
+    const accepted = await acceptChecks({ repo, only: ["door"], apply: true, toolchains: fakes, now });
+    assert(accepted.checks.some((check) => check.id === "accept.door" && check.status === "ok"), `accept failed: ${JSON.stringify(accepted.checks)}`);
+    const record = JSON.parse(readFileSync(join(repo, ".agent-configs/acceptance/door.json"), "utf8"));
+    const head = git("rev-parse", "HEAD").stdout.trim();
+    assert(record.commit === head && record.accepted_by === "Test Person" && record.accepted_at === "2026-11-26T12:00:00.000Z" && !JSON.stringify(record).includes("example.invalid"), "the acceptance lost its commit or author, or recorded an email");
+    assert(isDeepStrictEqual(Object.keys(record.files), ["gen/door.effect.ts", "gen/door.react.ts", "gen/door.replay.ts", "gen/door.ts", "gen/itf.ts", "spec/door.md", "spec/door.qnt", "test/traces/door/manifest.json"]) && record.files["spec/door.md"] === sha256(readFileSync(join(repo, "spec/door.md"))), `the acceptance hashes the wrong files: ${Object.keys(record.files).join(", ")}`);
+    assert(record.checks.some((check: any) => check.id === "spec.door" && check.status === "ok" && Array.isArray(check.command)), "the acceptance lost its check summary");
+    assert(isDeepStrictEqual(record.runs, [{ id: "door.always.countBounded", status: "ok", detail: "holds in 100 samples of 5 steps each", seed: "0x5eed", samples: 100, steps: 5, trace_steps: { min: 5, max: 5, average: 5 }, command: ["quint", "run"] }, { id: "proof.door", status: "ok", detail: "15 verified, 0 errors for 7 ensures contracts", command: ["lsc", "check"] }]), `the acceptance lost the seeds of its runs: ${JSON.stringify(record.runs)}`);
+    assert(git("add", "-A").exitCode === 0 && git("commit", "-qm", "accept door").exitCode === 0, "could not commit the acceptance");
+    const fresh = await checkEntries({ repo, only: ["door"], toolchains: fakes });
+    assert(fresh.checks.some((check) => check.id === "acceptance.door" && check.status === "ok"), "a fresh acceptance was not ok");
+    assert(reviewChecks({ repo, only: ["door"] }).checks.some((check) => check.id === "review.door" && check.status === "ok" && check.detail.includes("nothing changed")), "review of a fresh acceptance was not ok");
+
+    // A changed .md makes it stale: an error for this required entry, with a diff to review.
+    writeFileSync(join(repo, "spec/door.md"), readFileSync(join(repo, "spec/door.md"), "utf8").replace("- **S2** As a resident, I can close an open door.", "- **S2** As a resident, I can close an open door quietly."));
+    const stale = await checkEntries({ repo, only: ["door"], toolchains: fakes });
+    const staleCheck = stale.checks.find((check) => check.id === "acceptance.door");
+    assert(staleCheck?.status === "error" && staleCheck.detail.startsWith(`stale: accepted at ${head.slice(0, 12)} by Test Person, since then changed: spec/door.md`), `a changed .md did not make the acceptance stale: ${JSON.stringify(staleCheck)}`);
+    const review = reviewChecks({ repo, only: ["door"] });
+    assert(review.checks.some((check) => check.id === "review.door" && check.status === "error") && review.diffs.some((item) => item.file === "spec/door.md" && item.diff.includes("+- **S2** As a resident, I can close an open door quietly.")), `review did not show the change: ${JSON.stringify(review)}`);
+    // An advisory entry's stale acceptance is a warning.
+    writeFileSync(join(repo, ".agent-configs/acceptance/jobs.json"), JSON.stringify({ ...record, id: "jobs", files: { "spec/jobs.md": "0".repeat(64) } }));
+    const advisory = await checkEntries({ repo, only: ["jobs"], toolchains: fakes });
+    assert(advisory.checks.some((check) => check.id === "acceptance.jobs" && check.status === "warn" && check.detail.includes("changed: spec/jobs.md")), "an advisory stale acceptance was not a warning");
+    // accepted_by is a name, never an email.
+    rmSync(join(repo, ".agent-configs/acceptance/jobs.json"));
+    git("checkout", "--", "spec/door.md");
+    git("config", "user.name", "someone@example.invalid");
+    const email = await acceptChecks({ repo, only: ["door"], apply: true, toolchains: fakes, now });
+    assert(email.checks.some((check) => check.id === "accept" && check.status === "error" && check.detail.includes("looks like an email address")), "accept recorded an email as accepted_by");
+  });
+}
+
+type DoorState = doorCore.State;
+type JobsState = jobsCore.State;
+type DoorEffectService = DoorService["Service"];
+
+async function replayChecks(): Promise<void> {
+  const traceText = (id: string, index: number) => readText(`${KIT}/test/traces/${id}/trace-${index}.itf.json`);
+  // The committed traces replay against the generated cores, 12 steps each.
+  for (const index of [0, 1, 2]) {
+    const door = replayDoor(traceText("door", index));
+    const jobs = replayJobs(traceText("jobs", index));
+    assert(isDeepStrictEqual(door, { ok: true, steps: 12 }) && isDeepStrictEqual(jobs, { ok: true, steps: 12 }), `a committed trace did not replay: ${JSON.stringify([door, jobs])}`);
+  }
+  assert(replayDoor(parseItfTrace(traceText("door", 0))).ok, "replay refused an already-parsed trace");
+
+  // A planted implementation bug: open counts twice. Replay stops at the first open, names
+  // the variable and shows both states.
+  const doubleCount: DoorAdapter<DoorState> = { init: () => doorCore.initial, apply: (state, event) => (event.type === "open" ? (doorCore.open(state) === undefined ? undefined : { ...doorCore.open(state)!, openings: state.openings + 2 }) : doorCore.step(state, event)), project: (state) => state };
+  const caught = [0, 1, 2].map((index) => replayDoor(traceText("door", index), doubleCount)).find((result) => !result.ok);
+  assert(caught !== undefined && !caught.ok && caught.failure.field === "openings" && caught.failure.action === "open" && caught.failure.reason === "openings differs after open" && caught.failure.expected?.openings === caught.failure.actual!.openings - 1, `replay missed a planted bug: ${JSON.stringify(caught)}`);
+  // An implementation that refuses what the model took, and one that starts wrong.
+  const strictLock: DoorAdapter<DoorState> = { init: () => doorCore.initial, apply: (state, event) => (event.type === "lock" && event.code === 2 ? undefined : doorCore.step(state, event)), project: (state) => state };
+  const refusedResults = [0, 1, 2].map((index) => replayDoor(traceText("door", index), strictLock));
+  assert(refusedResults.some((result) => !result.ok && result.failure.reason === "the implementation refused lock, which the model took" && isDeepStrictEqual(result.failure.event, { type: "lock", code: 2 })), `a refused event was not reported: ${JSON.stringify(refusedResults)}`);
+  const wrongStart = replayDoor(traceText("door", 0), { ...doorAdapter, init: () => ({ ...doorCore.initial, openings: 1 }) });
+  assert(!wrongStart.ok && wrongStart.failure.index === 0 && wrongStart.failure.field === "openings", "a wrong initial state was not reported");
+  // jobs: finish forgets the finished set.
+  const forgetful: JobsAdapter<JobsState> = { init: () => jobsCore.initial, apply: (state, event) => (event.type === "finish" ? (jobsCore.finish(state, event.id) === undefined ? undefined : { ...jobsCore.finish(state, event.id)!, done: state.done }) : jobsCore.step(state, event)), project: (state) => state };
+  const jobsCaught = [0, 1, 2].map((index) => replayJobs(traceText("jobs", index), forgetful)).find((result) => !result.ok);
+  assert(jobsCaught !== undefined && !jobsCaught.ok && jobsCaught.failure.field === "done" && jobsCaught.failure.action === "finish", `replay missed the jobs bug: ${JSON.stringify(jobsCaught)}`);
+  // Broken input is a structured failure, never an exception.
+  const notItf = replayDoor("{ nope");
+  const unknown = replayDoor(traceText("door", 0).replace('"mbt::actionTaken":"lock"', '"mbt::actionTaken":"kick"'));
+  assert(!notItf.ok && notItf.failure.reason.startsWith("not an ITF trace") && !unknown.ok && unknown.failure.reason.includes("kick is not an event of door"), "broken traces were not reported as failures");
+
+  // The Effect 4 adapter at run time, driven through replayAsync: the same 12 steps.
+  const service: DoorAsyncAdapter<DoorEffectService> = {
+    init: () => Effect.runPromise(makeDoor()),
+    apply: (door, event) => Effect.runPromise(Effect.match(door.dispatch(event), { onFailure: () => undefined, onSuccess: () => door })),
+    project: (door) => Effect.runPromise(door.get),
+  };
+  const viaEffect = await replayDoorAsync(traceText("door", 1), service);
+  assert(isDeepStrictEqual(viaEffect, { ok: true, steps: 12 }), `the Effect adapter did not follow the trace: ${JSON.stringify(viaEffect)}`);
+  const door = await Effect.runPromise(makeDoor());
+  const rejected = await Effect.runPromise(Effect.flip(door.dispatch({ type: "close" })));
+  assert(rejected._tag === "DoorRejected" && isDeepStrictEqual(rejected.event, { type: "close" }) && isDeepStrictEqual(rejected.state, doorCore.initial) && isDeepStrictEqual(await Effect.runPromise(door.get), doorCore.initial), "a refused event was not a DoorRejected that leaves the state alone");
+}
+
+function withTempDirSync(prefix: string, run: (dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), `agent-sync-${prefix}-`));
+  try {
+    run(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function encodingChecks(): void {
   // Ruby must read the store's UTF-8 files as UTF-8 even when the caller has no UTF-8 locale.
   const probe = runCommand("ruby", ["-e", "print Encoding.default_external.name"], { env: { LANG: "", LC_ALL: "", LC_CTYPE: "" } });
@@ -873,6 +1571,14 @@ async function main(): Promise<void> {
   await checkRunnerChecks();
   await blockAndInitChecks();
   specCliChecks();
+  specFormatChecks();
+  await storiesCrossChecks();
+  await generatorChecks();
+  await tracesCommandChecks();
+  await indexCommandChecks();
+  await checkingVerbChecks();
+  await acceptanceChecks();
+  await replayChecks();
   encodingChecks();
   await redactionChecks();
   containmentChecks();
@@ -941,6 +1647,8 @@ async function main(): Promise<void> {
   } finally {
     child.kill("SIGTERM");
   }
+  if (bareBinDir !== undefined) rmSync(bareBinDir, { recursive: true, force: true });
+  for (const note of skipped) console.log(`skipped: ${note}`);
   console.log("CI Agent Sync TypeScript checks passed");
 }
 

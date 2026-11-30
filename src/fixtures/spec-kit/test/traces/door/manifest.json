@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "generated_by": "agentctl spec traces 0.1.0 (CI-Agent-Sync)",
+  "spec": "door",
+  "spec_file": "spec/door.md",
+  "model": "spec/door.qnt",
+  "model_sha256": "b64e4818e9f25e51df5018b6e89228c69364b9883835705180a60cad4f0bad02",
+  "quint": "0.34.0",
+  "cwd": "spec",
+  "command": [
+    "quint",
+    "run",
+    "door.qnt",
+    "--mbt",
+    "--out-itf",
+    "trace-{seq}.itf.json",
+    "--n-traces",
+    "3",
+    "--max-samples",
+    "3",
+    "--max-steps",
+    "12",
+    "--seed",
+    "0x5eed",
+    "--verbosity",
+    "1"
+  ],
+  "seed": "0x5eed",
+  "n": 3,
+  "steps": 12,
+  "samples": 3,
+  "result": "[ok] No violation found",
+  "dropped_meta": [
+    "timestamp",
+    "description"
+  ],
+  "traces": [
+    {
+      "file": "trace-0.itf.json",
+      "states": 13,
+      "sha256": "2fb808f944e2a92ecb3eb5f7b415fa0edad2ded867c34eb68db4461d87502cb4"
+    },
+    {
+      "file": "trace-1.itf.json",
+      "states": 13,
+      "sha256": "6cac546ea2807cbea0456da5e9589a7c55c4fc49e31935b9eb9633d3f0754dbf"
+    },
+    {
+      "file": "trace-2.itf.json",
+      "states": 13,
+      "sha256": "145c6c3466845af451ebd2caa7744dcaf887ab6eb03008cdf906d91f09ff60ef"
+    }
+  ]
+}

@@ -8,6 +8,10 @@
 //   block       render the managed AGENTS.md / CLAUDE.md section from the registry
 //   schema      print, write or check integrations/verification/specs.schema.json
 //
+// The spec kit verbs for spec/**/*.md (stories, gen, traces, index, model, always,
+// sometimes, proof, verify, review, accept) live in src/spec-kit.ts and are loaded on
+// demand.
+//
 // Every subcommand takes --json and then prints the standard envelope
 // {schema_version, summary, checks}. Nothing is written without --apply or --write, and
 // nothing is written outside the repository, even through a symlink.
@@ -15,6 +19,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { ROOT, readText, readYaml, runCommand, runCommandAsync, safeDetail } from "./core.ts";
+import { acceptanceCheck } from "./spec-acceptance.ts";
 import {
   DEFAULT_TIMEOUT_SECONDS,
   REGISTRY_FILE,
@@ -48,7 +53,7 @@ export function envelope(checks: ReadonlyArray<Check>, extra: Record<string, unk
 
 const ICON: Record<Status, string> = { ok: "✓", warn: "!", error: "✗", info: "·", skipped: "-", "not-installed": "-" };
 
-function report(checks: ReadonlyArray<Check>, options: { json: boolean; title: string; extra?: Record<string, unknown> }): number {
+export function report(checks: ReadonlyArray<Check>, options: { json: boolean; title: string; extra?: Record<string, unknown> }): number {
   const result = envelope(checks, options.extra);
   if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   else {
@@ -61,8 +66,8 @@ function report(checks: ReadonlyArray<Check>, options: { json: boolean; title: s
 
 // ── arguments ───────────────────────────────────────────────────────────────────────
 
-const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write"]);
-const VALUE_FLAGS = new Set(["--repo", "--only", "--tool", "--changed-from", "--timeout", "--name"]);
+const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write", "--vibe"]);
+const VALUE_FLAGS = new Set(["--repo", "--only", "--tool", "--changed-from", "--timeout", "--name", "--id", "--n", "--steps", "--seed", "--samples"]);
 
 export type SpecArgs = { flags: Set<string>; values: Map<string, string[]>; positional: string[]; problems: string[] };
 
@@ -101,11 +106,11 @@ export function parseSpecArgs(args: ReadonlyArray<string>): SpecArgs {
 }
 
 /** Comma-separated and repeated values of one option, in order, without blanks. */
-function listValue(args: SpecArgs, key: string): string[] {
+export function listValue(args: SpecArgs, key: string): string[] {
   return (args.values.get(key) || []).flatMap((value) => value.split(",")).map((value) => value.trim()).filter(Boolean);
 }
 
-function lastValue(args: SpecArgs, key: string): string | undefined {
+export function lastValue(args: SpecArgs, key: string): string | undefined {
   return args.values.get(key)?.at(-1);
 }
 
@@ -416,6 +421,8 @@ export type CheckOptions = {
   /** Override the toolchains (tests use this); otherwise toolchains.yaml is read. */
   toolchains?: ReadonlyArray<Toolchain>;
   probeTimeoutMs?: number;
+  /** Extra environment for the checks themselves (accept passes AGENT_SYNC_SPEC_REPORTS). */
+  env?: Readonly<Record<string, string>>;
 };
 
 function fails(entry: SpecEntry): "error" | "warn" {
@@ -504,7 +511,7 @@ export async function checkEntries(options: CheckOptions): Promise<{ checks: Che
       maxBuffer: CHECK_OUTPUT_LIMIT,
       // The tool's own toolchains fix their environment (telemetry opt-outs) even when
       // `requires` leaves them out.
-      env: toolchainEnvironment([...new Set([...required, ...providers])]),
+      env: { ...toolchainEnvironment([...new Set([...required, ...providers])]), ...options.env },
     });
     const run = { ...base, command: entry.check, duration_ms: result.durationMs ?? 0, exit_code: result.exitCode };
     if (result.exitCode === 0) {
@@ -520,6 +527,11 @@ export async function checkEntries(options: CheckOptions): Promise<{ checks: Che
           : `failed with exit ${result.exitCode}`;
     const tail = hideHome(safeDetail([result.stdout, result.stderr].filter(Boolean).join("\n"), 2_000));
     checks.push({ id: `spec.${entry.id}`, status: fails(entry), detail: tail ? `${why}\n${tail}` : why, ...run });
+  }
+  // An acceptance (agentctl spec accept) whose files changed since is stale.
+  for (const entry of selected) {
+    const acceptance = acceptanceCheck(options.repo, entry);
+    if (acceptance !== undefined) checks.push(acceptance);
   }
   return { checks, selection };
 }
@@ -703,8 +715,22 @@ const USAGE = `Usage:
   agentctl spec block [--repo DIR] [--check | --apply] [--json]
   agentctl spec schema [--check | --write] [--json]
 
+Spec kit (spec/**/*.md with Quint models; docs/spec-format.md, docs/spec-gen.md):
+  agentctl spec stories [--repo DIR] [--only IDS] [--json]
+  agentctl spec gen [--repo DIR] [--only IDS] [--check] [--vibe] [--json]
+  agentctl spec traces [--repo DIR] --id ID [--n N] [--steps K] [--seed S] [--samples M] [--json]
+  agentctl spec index [--repo DIR] [--check | --apply] [--json]
+  agentctl spec model [--repo DIR] [--only IDS] [--json]
+  agentctl spec always [--repo DIR] [--only IDS] [--samples N] [--steps K] [--seed S] [--timeout SECONDS] [--json]
+  agentctl spec sometimes [--repo DIR] [--only IDS] [--samples N] [--steps K] [--seed S] [--timeout SECONDS] [--json]
+  agentctl spec proof [--repo DIR] [--only IDS] [--timeout SECONDS] [--json]
+  agentctl spec verify [--repo DIR] [--only IDS] [--samples N] [--steps K] [--seed S] [--timeout SECONDS] [--json]
+  agentctl spec review [--repo DIR] [--only IDS] [--json]
+  agentctl spec accept [--repo DIR] --only IDS [--apply] [--json]
+
 --repo defaults to the current directory. Lists take commas or repeated flags.
-Nothing is written without --apply or --write.`;
+Nothing is written without --apply or --write, except by gen and traces, which
+write only generated files.`;
 
 const ALLOWED: Record<string, ReadonlyArray<string>> = {
   toolchains: ["--json", "--repo", "--only", "--timeout"],
@@ -714,7 +740,20 @@ const ALLOWED: Record<string, ReadonlyArray<string>> = {
   init: ["--json", "--repo", "--name", "--apply"],
   block: ["--json", "--repo", "--check", "--apply"],
   schema: ["--json", "--check", "--write"],
+  stories: ["--json", "--repo", "--only"],
+  gen: ["--json", "--repo", "--only", "--check", "--vibe"],
+  traces: ["--json", "--repo", "--id", "--n", "--steps", "--seed", "--samples"],
+  index: ["--json", "--repo", "--check", "--apply"],
+  model: ["--json", "--repo", "--only"],
+  always: ["--json", "--repo", "--only", "--samples", "--steps", "--seed", "--timeout"],
+  sometimes: ["--json", "--repo", "--only", "--samples", "--steps", "--seed", "--timeout"],
+  proof: ["--json", "--repo", "--only", "--timeout"],
+  verify: ["--json", "--repo", "--only", "--samples", "--steps", "--seed", "--timeout"],
+  review: ["--json", "--repo", "--only"],
+  accept: ["--json", "--repo", "--only", "--apply"],
 };
+
+const KIT_COMMANDS = new Set(["stories", "gen", "traces", "index", "model", "always", "sometimes", "proof", "verify", "review", "accept"]);
 
 export async function specCommand(argv: ReadonlyArray<string>): Promise<number> {
   const [subcommand, ...rest] = argv;
@@ -741,6 +780,8 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
     console.error(`--repo ${displayPath(repo)} does not exist`);
     return 2;
   }
+
+  if (KIT_COMMANDS.has(subcommand)) return (await import("./spec-kit.ts")).kitCommand(subcommand, args, { json, repo });
 
   switch (subcommand) {
     case "toolchains": {

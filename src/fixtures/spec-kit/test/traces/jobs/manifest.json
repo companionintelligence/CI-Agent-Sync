@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "generated_by": "agentctl spec traces 0.1.0 (CI-Agent-Sync)",
+  "spec": "jobs",
+  "spec_file": "spec/jobs.md",
+  "model": "spec/jobs.qnt",
+  "model_sha256": "fb8c7f49e044c075a198a5bb57128a1cf2e84139f8871809c098ae57a512a340",
+  "quint": "0.34.0",
+  "cwd": "spec",
+  "command": [
+    "quint",
+    "run",
+    "jobs.qnt",
+    "--mbt",
+    "--out-itf",
+    "trace-{seq}.itf.json",
+    "--n-traces",
+    "3",
+    "--max-samples",
+    "3",
+    "--max-steps",
+    "12",
+    "--seed",
+    "0x5eed",
+    "--verbosity",
+    "1"
+  ],
+  "seed": "0x5eed",
+  "n": 3,
+  "steps": 12,
+  "samples": 3,
+  "result": "[ok] No violation found",
+  "dropped_meta": [
+    "timestamp",
+    "description"
+  ],
+  "traces": [
+    {
+      "file": "trace-0.itf.json",
+      "states": 13,
+      "sha256": "b1219a5db732704921921255c339926c70049b1e87793cf024c1c26b012bf2c7"
+    },
+    {
+      "file": "trace-1.itf.json",
+      "states": 13,
+      "sha256": "af18148d5a6b9a00c44061d4b6c551fe599483aa107bef8bcdfa543496f39ae9"
+    },
+    {
+      "file": "trace-2.itf.json",
+      "states": 13,
+      "sha256": "bad4e3ab594aeacc425e0df531dac59a937c74e6fb35265b5d8da9521ea58ee1"
+    }
+  ]
+}
