@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { commandPath } from "./core.ts";
 import {
   deriveModuleName,
   extractStateGraph,
@@ -15,6 +16,7 @@ import {
   auditTestCitations,
   runSpecPipeline,
   saveCounterexample,
+  synthesizeLiterateQuintModule,
   validateJsonlTrace,
 } from "./spec-pipeline.ts";
 import { STUDIO_TOKEN_HEADER, createStudioServer } from "./spec-studio.ts";
@@ -259,6 +261,115 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
       assert(acceptRes.status === 200 && acceptJson.ok && readLockFile(repo) !== undefined, "studio /api/accept failed");
     } finally {
       await new Promise<void>((resolveClose) => studio.server.close(() => resolveClose()));
+    }
+  });
+
+  // 4. Synthesized Quint module, real quint typecheck/run (passing + planted failures), monorepo citations & explore targets.
+  const synth = synthesizeLiterateQuintModule(parsed.spec);
+  assert(synth.includes("module billing {"), "synthesizeLiterateQuintModule missing module header");
+  assert(synth.includes("var __state: Order"), "synthesizeLiterateQuintModule missing __state");
+  assert(synth.includes("action init = { __state' = initial }"), "synthesizeLiterateQuintModule missing init");
+  assert(synth.includes("val __always_alwaysNonNegative: bool = alwaysNonNegative(__state)"), "missing __always_*");
+  assert(synth.includes("val __not_sometimes_sometimesPaid: bool = not(sometimesPaid(__state))"), "missing __not_sometimes_*");
+
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/hono/index.md", `# Hono Billing
+
+## Story: Billing counter
+
+### Increments safely
+
+\`\`\`quint
+type CounterState = { count: int, active: bool }
+pure val initial: CounterState = { count: 0, active: false }
+pure def canBump(c: CounterState, delta: int): bool = delta > 0
+pure def bump(c: CounterState, delta: int): CounterState = { ...c, count: c.count + delta, active: true }
+pure def alwaysNonNegativeCount(c: CounterState): bool = c.count >= 0
+pure def sometimesActiveCount(c: CounterState): bool = c.active
+\`\`\`
+`);
+    writeRel(repo, "apps/hono-app/test/billing.spec.ts", "export const ok = true;\n");
+    writeRel(repo, "apps/web-app/test/bombadil.ts", "export const explore = true;\n");
+
+    const loadedMono = loadLiterateSpecs(repo);
+    const uncitedAudit = auditTestCitations(repo, loadedMono.specs);
+    assert(
+      uncitedAudit.checkedFiles === 1 && uncitedAudit.citedFiles === 0,
+      `monorepo auditTestCitations failed: ${JSON.stringify(uncitedAudit)}`,
+    );
+
+    const monoPipeline = await runSpecPipeline(repo);
+    const testsStage = monoPipeline.stages.find((s) => s.stage === "tests");
+    assert(
+      testsStage?.status === "warn" && testsStage.reason.includes("0 of 1 test file(s) cite any spec rule"),
+      `expected tests warn when citedFiles===0, got ${JSON.stringify(testsStage)}`,
+    );
+
+    const exploreStage = monoPipeline.stages.find((s) => s.stage === "explore");
+    assert(
+      exploreStage?.reason.includes("apps/web-app/test/bombadil.ts"),
+      `expected explore to detect apps/web-app/test/bombadil.ts, got ${JSON.stringify(exploreStage)}`,
+    );
+
+    if (commandPath("quint")) {
+      assert(
+        monoPipeline.stages.find((s) => s.stage === "model")?.status === "ok",
+        `expected quint model stage ok, got ${JSON.stringify(monoPipeline.stages.find((s) => s.stage === "model"))}`,
+      );
+      assert(
+        monoPipeline.stages.find((s) => s.stage === "always")?.status === "ok",
+        `expected quint always stage ok, got ${JSON.stringify(monoPipeline.stages.find((s) => s.stage === "always"))}`,
+      );
+      assert(
+        monoPipeline.stages.find((s) => s.stage === "sometimes")?.status === "ok",
+        `expected quint sometimes stage ok, got ${JSON.stringify(monoPipeline.stages.find((s) => s.stage === "sometimes"))}`,
+      );
+
+      // Plant a broken always invariant and verify stage.always fails
+      writeRel(repo, "spec/hono/index.md", `# Hono Billing
+
+## Story: Billing counter
+
+### Broken invariant
+
+\`\`\`quint
+type CounterState = { count: int }
+pure val initial: CounterState = { count: 0 }
+pure def inc(c: CounterState): CounterState = { count: c.count + 1 }
+pure def alwaysZero(c: CounterState): bool = c.count == 0
+pure def sometimesImpossible(c: CounterState): bool = c.count < 0
+\`\`\`
+`);
+      const brokenAlways = await runSpecPipeline(repo);
+      const alwaysStage = brokenAlways.stages.find((s) => s.stage === "always");
+      assert(
+        alwaysStage?.status === "error" && alwaysStage.reason.includes("alwaysZero"),
+        `planted broken always invariant must fail stage.always, got ${JSON.stringify(alwaysStage)}`,
+      );
+      const sometimesStage = brokenAlways.stages.find((s) => s.stage === "sometimes");
+      assert(
+        sometimesStage?.status === "warn" && sometimesStage.reason.includes("witness sometimesImpossible not reached"),
+        `unreached sometimes witness must warn, got ${JSON.stringify(sometimesStage)}`,
+      );
+
+      // Plant a Quint type error and verify stage.model fails
+      writeRel(repo, "spec/hono/index.md", `# Bad Types
+
+## Story: Bad type
+
+### Type mismatch
+
+\`\`\`quint
+type BadState = { count: int }
+pure val initial: BadState = { count: "wrong" }
+\`\`\`
+`);
+      const brokenModel = await runSpecPipeline(repo);
+      const modelStage = brokenModel.stages.find((s) => s.stage === "model");
+      assert(
+        modelStage?.status === "error" && modelStage.reason.includes("quint typecheck failed"),
+        `broken Quint type must fail stage.model, got ${JSON.stringify(modelStage)}`,
+      );
     }
   });
 }
