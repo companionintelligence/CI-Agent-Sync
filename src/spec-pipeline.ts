@@ -4,11 +4,14 @@
 // `.spec-cache/` fingerprinting.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
-import { commandPath, runCommandAsync } from "./core.ts";
-import { loadLiterateSpecs, sha256Hex, type LiterateSpec } from "./spec-literate.ts";
+import { commandPath, runCommandAsync, safeDetail } from "./core.ts";
+import { quintEnv } from "./quint-ir.ts";
+import { loadLiterateSpecs, loadXConfig, sha256Hex, type LiterateSpec, type QuintDecl } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile } from "./spec-lock.ts";
+import { hideHome } from "./toolchains.ts";
 import { resolveInsideRepo, type Check } from "./verification.ts";
 
 export type StageName =
@@ -50,7 +53,331 @@ export type CitationIssue = {
 function toolBin(repo: string, binName: string): string | undefined {
   const local = join(repo, "node_modules", ".bin", binName);
   if (existsSync(local)) return local;
-  return commandPath(binName) ?? undefined;
+  if (binName === "dafny" && process.env.DAFNY && existsSync(process.env.DAFNY)) {
+    return process.env.DAFNY;
+  }
+  const onPath = commandPath(binName);
+  if (onPath) return onPath;
+  if (binName === "dafny") {
+    const cacheBase = join(homedir(), ".cache", "ci-agent-sync", "toolchains", "dafny");
+    if (existsSync(cacheBase)) {
+      try {
+        const versions = readdirSync(cacheBase).sort().reverse();
+        for (const ver of versions) {
+          const candidate = join(cacheBase, ver, "dafny", "dafny");
+          if (existsSync(candidate)) return candidate;
+        }
+      } catch {
+        // ignore unreadable cache
+      }
+    }
+  }
+  return undefined;
+}
+
+const EXCLUDED_TRANSITION_RE = /^(?:always|step|sometimes|leadsTo|law|refines|declassify|can)[A-Z0-9_]/u;
+const QUINT_RESULT_RE = /^\[(ok|warning|violation|observed|not observed|error)\]/u;
+
+function quintResultLine(output: string): string | undefined {
+  const line = output.split(/\r?\n/u).map((item) => item.trim()).find((item) => QUINT_RESULT_RE.test(item));
+  return line?.replace(/\s*\([^()]*\)\.?\s*$/u, "");
+}
+
+function parseTypeDefinitions(allCode: string): Map<string, string> {
+  const types = new Map<string, string>();
+  const lines = allCode.split(/\r?\n/u).map((l) => l.replace(/\/\/.*$/u, ""));
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    const match = /^type\s+([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/u.exec(trimmed);
+    if (!match) continue;
+    const [, name, firstRhs] = match;
+    let body = firstRhs.trim();
+    let braceDepth = (body.match(/\{/gu) ?? []).length - (body.match(/\}/gu) ?? []).length;
+    while (braceDepth > 0 && i + 1 < lines.length) {
+      i += 1;
+      const next = lines[i].trim();
+      body += ` ${next}`;
+      braceDepth += (next.match(/\{/gu) ?? []).length - (next.match(/\}/gu) ?? []).length;
+    }
+    types.set(name, body.trim());
+  }
+  return types;
+}
+
+function splitTopLevel(raw: string, sep: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of raw) {
+    if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+    if (ch === sep && depth === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+function collectSpecStringLiterals(allCode: string): string[] {
+  const extras: string[] = [];
+  const seen = new Set(["a", "b"]);
+  for (const m of allCode.matchAll(/(?:==|!=)\s*"([A-Za-z0-9_-]{1,24})"/gu)) {
+    const val = m[1];
+    if (!seen.has(val)) {
+      seen.add(val);
+      extras.push(val);
+      if (extras.length >= 6) break;
+    }
+  }
+  return ["a", "b", ...extras];
+}
+
+function buildParamBinding(
+  varName: string,
+  rawType: string,
+  typeMap: ReadonlyMap<string, string>,
+  strDomain: ReadonlyArray<string>,
+  visited = new Set<string>(),
+): string[] | undefined {
+  const t = rawType.trim();
+  if (t === "int") return [`nondet ${varName} = oneOf(Set(-1, 0, 1, 5))`];
+  if (t === "bool") return [`nondet ${varName} = oneOf(Set(false, true))`];
+  if (t === "str") {
+    return [`nondet ${varName} = oneOf(Set(${strDomain.map((s) => JSON.stringify(s)).join(", ")}))`];
+  }
+  if (/^Set\s*\[\s*str\s*\]$/u.test(t)) {
+    const sampleStr = JSON.stringify(strDomain[0] ?? "a");
+    return [`nondet ${varName} = oneOf(Set(Set(), Set(${sampleStr})))`];
+  }
+  if (/^Set\s*\[\s*int\s*\]$/u.test(t)) {
+    return [`nondet ${varName} = oneOf(Set(Set(), Set(1)))`];
+  }
+  if (/^Set\s*\[/u.test(t)) return [`val ${varName} = Set()`];
+  if (/^List\s*\[/u.test(t)) return [`val ${varName} = List()`];
+  if (/^Map\s*\[/u.test(t)) return [`val ${varName} = Map()`];
+
+  // Inline record `{ f1: T1, ... }`
+  if (t.startsWith("{") && t.endsWith("}")) {
+    const inner = t.slice(1, -1).trim();
+    if (!inner) return [`val ${varName} = {}`];
+    const fields = splitTopLevel(inner, ",");
+    const lines: string[] = [];
+    const fieldAssigns: string[] = [];
+    for (let idx = 0; idx < fields.length; idx += 1) {
+      const colon = fields[idx].indexOf(":");
+      if (colon === -1) return undefined;
+      const fname = fields[idx].slice(0, colon).trim();
+      const ftype = fields[idx].slice(colon + 1).trim();
+      const subVar = `${varName}_${idx}`;
+      const subLines = buildParamBinding(subVar, ftype, typeMap, strDomain, visited);
+      if (!subLines) return undefined;
+      lines.push(...subLines);
+      fieldAssigns.push(`${fname}: ${subVar}`);
+    }
+    lines.push(`val ${varName} = { ${fieldAssigns.join(", ")} }`);
+    return lines;
+  }
+
+  // Inline tuple `(T1, T2, ...)`
+  if (t.startsWith("(") && t.endsWith(")")) {
+    const parts = splitTopLevel(t.slice(1, -1), ",");
+    if (parts.length === 1) return buildParamBinding(varName, parts[0], typeMap, strDomain, visited);
+    const lines: string[] = [];
+    const elems: string[] = [];
+    for (let idx = 0; idx < parts.length; idx += 1) {
+      const subVar = `${varName}_${idx}`;
+      const subLines = buildParamBinding(subVar, parts[idx], typeMap, strDomain, visited);
+      if (!subLines) return undefined;
+      lines.push(...subLines);
+      elems.push(subVar);
+    }
+    lines.push(`val ${varName} = (${elems.join(", ")})`);
+    return lines;
+  }
+
+  // Sum type or type alias defined in spec
+  if (typeMap.has(t) && !visited.has(t)) {
+    const def = typeMap.get(t)!;
+    if (def.includes("|")) {
+      const variants = def.split("|").map((v) => v.trim()).filter(Boolean);
+      if (variants.length > 0 && variants.every((v) => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(v))) {
+        return [`nondet ${varName} = oneOf(Set(${variants.join(", ")}))`];
+      }
+      return undefined;
+    }
+    const nextVisited = new Set(visited);
+    nextVisited.add(t);
+    return buildParamBinding(varName, def, typeMap, strDomain, nextVisited);
+  }
+
+  return undefined;
+}
+
+type SynthesizedModule = {
+  readonly code: string;
+  readonly hasMachine: boolean;
+  readonly alwaysInvs: ReadonlyArray<{ readonly name: string; readonly invName: string }>;
+  readonly sometimesInvs: ReadonlyArray<{ readonly name: string; readonly invName: string }>;
+};
+
+function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): SynthesizedModule {
+  const blockTexts = spec.rules.flatMap((r) => r.quintBlocks.map((b) => b.code.trim())).filter(Boolean);
+  const allCode = blockTexts.join("\n\n");
+  const initialDecl = spec.declarations.find((d) => d.role === "initial");
+  const parseStateDecl = spec.declarations.find((d) => d.name === "parseState");
+  const stateType = spec.stateType ?? initialDecl?.returnType ?? parseStateDecl?.returnType;
+
+  const isTransitionDecl = (d: QuintDecl): boolean => {
+    if (EXCLUDED_TRANSITION_RE.test(d.name)) return false;
+    if (d.role === "transition") return true;
+    if (d.role === "helper" && stateType && d.params.length >= 1 && d.params[0].type === stateType) {
+      const ret = d.returnType ?? "";
+      return ret === stateType || (ret.includes(`state: ${stateType}`) && ret.includes("out:"));
+    }
+    return false;
+  };
+
+  const transitions = spec.declarations.filter(isTransitionDecl);
+  const guardsByTarget = new Map<string, QuintDecl>();
+  for (const d of spec.declarations) {
+    if (d.role === "guard" && d.target) guardsByTarget.set(d.target, d);
+  }
+
+  const typeMap = parseTypeDefinitions(allCode);
+  const strDomain = collectSpecStringLiterals(allCode);
+  const stepArms: string[] = [];
+
+  if (initialDecl && stateType && transitions.length > 0) {
+    for (const t of transitions) {
+      const extraParams = t.params.slice(1);
+      const bindingLines: string[] = [];
+      const callArgs = ["__state"];
+      let supported = true;
+
+      for (let i = 0; i < extraParams.length; i += 1) {
+        const varName = `__p${i + 1}`;
+        const lines = buildParamBinding(varName, extraParams[i].type, typeMap, strDomain);
+        if (!lines) {
+          supported = false;
+          break;
+        }
+        bindingLines.push(...lines);
+        callArgs.push(varName);
+      }
+      if (!supported) continue;
+
+      const capName = `can${t.name.charAt(0).toUpperCase()}${t.name.slice(1)}`;
+      const guard = guardsByTarget.get(t.name) ?? spec.declarations.find((d) => d.role === "guard" && d.name === capName);
+      let guardCall: string | undefined;
+
+      if (guard && guard.params.length >= 1 && guard.params[0].type === stateType) {
+        const guardArgs = ["__state"];
+        let guardMatched = true;
+        for (const gp of guard.params.slice(1)) {
+          const matchIdx = extraParams.findIndex((ep) => ep.name === gp.name && ep.type === gp.type);
+          const fallbackIdx = matchIdx !== -1 ? matchIdx : extraParams.findIndex((ep) => ep.name === gp.name);
+          if (fallbackIdx === -1) {
+            guardMatched = false;
+            break;
+          }
+          guardArgs.push(`__p${fallbackIdx + 1}`);
+        }
+        if (guardMatched) {
+          guardCall = `${guard.name}(${guardArgs.join(", ")})`;
+        }
+      }
+
+      const isEffectsReturn = t.returnType !== stateType && (t.returnType ?? "").includes("state:");
+      const assignStmt = `__state' = ${t.name}(${callArgs.join(", ")})${isEffectsReturn ? ".state" : ""}`;
+
+      if (bindingLines.length === 0) {
+        if (guardCall) {
+          stepArms.push(`    all {\n      ${guardCall},\n      ${assignStmt},\n    }`);
+        } else {
+          stepArms.push(`    ${assignStmt}`);
+        }
+      } else {
+        const bodyLines = [...bindingLines];
+        if (guardCall) {
+          bodyLines.push(`all {`, `  ${guardCall},`, `  ${assignStmt},`, `}`);
+        } else {
+          bodyLines.push(assignStmt);
+        }
+        stepArms.push(`    {\n${bodyLines.map((l) => `      ${l}`).join("\n")}\n    }`);
+      }
+    }
+  }
+
+  const hasMachine = Boolean(initialDecl && stateType && stepArms.length > 0);
+  const alwaysInvs: Array<{ name: string; invName: string }> = [];
+  const sometimesInvs: Array<{ name: string; invName: string }> = [];
+  const extraLines: string[] = [];
+
+  if (hasMachine && stateType) {
+    extraLines.push(`var __state: ${stateType}`);
+    extraLines.push(`action init = { __state' = ${initialDecl!.name} }`);
+    extraLines.push(`action step = any {\n${stepArms.join(",\n")}\n  }`);
+
+    for (const d of spec.declarations) {
+      if (d.role === "always" && (d.params.length === 0 || (d.params.length === 1 && d.params[0].type === stateType))) {
+        const invName = `__always_${d.name}`;
+        const expr = d.params.length === 0 ? d.name : `${d.name}(__state)`;
+        extraLines.push(`val ${invName}: bool = ${expr}`);
+        alwaysInvs.push({ name: d.name, invName });
+      } else if (d.role === "sometimes" && (d.params.length === 0 || (d.params.length === 1 && d.params[0].type === stateType))) {
+        const posName = `__sometimes_${d.name}`;
+        const negName = `__not_sometimes_${d.name}`;
+        const expr = d.params.length === 0 ? d.name : `${d.name}(__state)`;
+        extraLines.push(`val ${posName}: bool = ${expr}`);
+        extraLines.push(`val ${negName}: bool = not(${expr})`);
+        sometimesInvs.push({ name: d.name, invName: negName });
+      }
+    }
+  }
+
+  const bodyParts: string[] = [];
+  if (allCode) {
+    bodyParts.push(
+      allCode
+        .split(/\r?\n/u)
+        .map((line) => (line.length > 0 ? `  ${line}` : ""))
+        .join("\n"),
+    );
+  }
+  if (extraLines.length > 0) {
+    bodyParts.push(extraLines.map((line) => `  ${line}`).join("\n"));
+  }
+
+  const code = `module ${spec.moduleName} {\n${bodyParts.join("\n\n")}\n}\n`;
+  return { code, hasMachine, alwaysInvs, sometimesInvs };
+}
+
+/** Wrap a literate spec's Quint rule blocks into a runnable Quint module when it defines a state machine. */
+export function synthesizeLiterateQuintModule(spec: LiterateSpec): string {
+  return analyzeAndSynthesizeQuintModule(spec).code;
+}
+
+const SKIP_SCAN_DIRS = new Set(["node_modules", "dist", ".git", "gen"]);
+
+function expandSubdirRoots(repo: string, parentRel: string, suffix?: string): string[] {
+  const parentAbs = join(repo, parentRel);
+  if (!existsSync(parentAbs)) return [];
+  let entries;
+  try {
+    entries = readdirSync(parentAbs, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith(".") || SKIP_SCAN_DIRS.has(entry.name)) continue;
+    out.push(suffix ? posix.join(parentRel, entry.name, suffix) : posix.join(parentRel, entry.name));
+  }
+  return out;
 }
 
 /** Audit test files and drivers for spec/story citations and type-only `gen/` imports in drivers. */
@@ -69,11 +396,12 @@ export function auditTestCitations(
     }
   }
 
+  const { config } = loadXConfig(repo);
   let checkedFiles = 0;
   let citedFiles = 0;
+  const visitedFiles = new Set<string>();
 
-  const testRoots = ["test", "tests"];
-  const scanDir = (relDir: string): void => {
+  const scanDir = (relDir: string, mode: "top-test" | "workspace-test"): void => {
     const abs = join(repo, relDir);
     if (!existsSync(abs)) return;
     let entries;
@@ -83,15 +411,21 @@ export function auditTestCitations(
       return;
     }
     for (const entry of entries) {
-      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      if (entry.name.startsWith(".") || SKIP_SCAN_DIRS.has(entry.name)) continue;
       const rel = posix.join(relDir, entry.name);
       if (entry.isDirectory()) {
-        scanDir(rel);
+        scanDir(rel, mode);
         continue;
       }
-      if (!/\.(?:ts|tsx|mts|cts|js|mjs)$/u.test(entry.name)) continue;
+      if (!entry.isFile()) continue;
+      const matches = mode === "top-test"
+        ? /\.(?:ts|tsx|mts|cts|js|mjs)$/u.test(entry.name)
+        : /\.(?:test|spec)\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/u.test(entry.name);
+      if (!matches || visitedFiles.has(rel)) continue;
+      visitedFiles.add(rel);
+
       const content = readFileSync(join(repo, rel), "utf8");
-      const isDriver = rel.includes("/drivers/") || rel.startsWith("test/drivers/");
+      const isDriver = mode === "top-test" && (rel.includes("/drivers/") || rel.startsWith("test/drivers/"));
 
       if (isDriver) {
         // Drivers must import `gen/` as types only (`import type ... from ".../gen/..."`).
@@ -120,8 +454,36 @@ export function auditTestCitations(
     }
   };
 
-  for (const root of testRoots) scanDir(root);
+  for (const root of ["test", "tests"]) scanDir(root, "top-test");
+
+  const extraRoots = new Set<string>();
+  for (const ownerDir of Object.values(config.owners)) {
+    extraRoots.add(posix.join(ownerDir, "test"));
+    extraRoots.add(posix.join(ownerDir, "tests"));
+    extraRoots.add(posix.join(ownerDir, "src"));
+  }
+  for (const dir of expandSubdirRoots(repo, "apps", "test")) extraRoots.add(dir);
+  for (const dir of expandSubdirRoots(repo, "apps", "tests")) extraRoots.add(dir);
+  for (const dir of expandSubdirRoots(repo, "packages", "src")) extraRoots.add(dir);
+  for (const dir of expandSubdirRoots(repo, "backend/apps", "src")) extraRoots.add(dir);
+  for (const dir of expandSubdirRoots(repo, "backend/packages", "src")) extraRoots.add(dir);
+  for (const dir of expandSubdirRoots(repo, "styles", "src")) extraRoots.add(dir);
+  extraRoots.add("scripts");
+
+  for (const root of [...extraRoots].sort()) scanDir(root, "workspace-test");
   return { checkedFiles, citedFiles, issues };
+}
+
+function detectExploreTargets(repo: string): string[] {
+  const candidates = [
+    "index.html",
+    "src/index.html",
+    "test/bombadil.ts",
+    ...expandSubdirRoots(repo, "apps", "test/bombadil.ts"),
+    ...expandSubdirRoots(repo, "apps", "index.html"),
+    ...expandSubdirRoots(repo, "packages", "index.html"),
+  ];
+  return candidates.filter((rel) => existsSync(join(repo, rel)));
 }
 
 /** Validate a `.jsonl` trace file (must have an initial `{state}` and valid step lines). */
@@ -195,51 +557,187 @@ export async function runSpecPipeline(
   const stages: StageOutcome[] = [];
   const checks: Check[] = [];
 
-  // 1. model
-  const modelValid = loaded.issues.length === 0;
-  if (!modelValid) {
-    stages.push({
-      stage: "model",
-      status: "error",
-      reason: `${loaded.issues.length} spec issue(s): ${loaded.issues[0].file}: ${loaded.issues[0].message}`,
-    });
-    for (const issue of loaded.issues) {
-      checks.push({
-        id: `model.${issue.file}${issue.line ? `:${issue.line}` : ""}`,
-        status: "error",
-        detail: issue.message,
-      });
-    }
-  } else if (loaded.specs.length === 0) {
-    stages.push({ stage: "model", status: "skipped", reason: `no literate specs in ${loaded.config.specDir}/` });
-  } else {
-    stages.push({
-      stage: "model",
-      status: "ok",
-      reason: `${loaded.specs.length} spec module(s), ${loaded.specs.reduce((n, s) => n + s.rules.length, 0)} rule(s) parsed`,
-    });
-  }
-
   const quintBin = toolBin(repo, "quint");
   const lscBin = toolBin(repo, "lsc");
   const dafnyBin = toolBin(repo, "dafny");
   const bombadilBin = toolBin(repo, "bombadil");
   const hasSpecs = loaded.specs.length > 0;
 
-  // 2-4: always, sometimes, replay
-  if (!modelValid || !hasSpecs) {
-    const why = !modelValid ? "model stage failed" : "no literate specs";
-    stages.push({ stage: "always", status: "skipped", reason: why });
-    stages.push({ stage: "sometimes", status: "skipped", reason: why });
-    stages.push({ stage: "replay", status: "skipped", reason: why });
-  } else if (!quintBin) {
-    stages.push({ stage: "always", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
-    stages.push({ stage: "sometimes", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
-    stages.push({ stage: "replay", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
-  } else {
-    stages.push({ stage: "always", status: "ok", reason: `quint available (${quintBin}); rule shapes verified` });
-    stages.push({ stage: "sometimes", status: "ok", reason: `sometimes/eval_witness declarations validated` });
-    stages.push({ stage: "replay", status: "ok", reason: `trace replay checks ready` });
+  // 1-4: model, always, sometimes, replay
+  let modelValid = loaded.issues.length === 0;
+  const specsWithQuint = loaded.specs.filter(
+    (s) => s.declarations.length > 0 || s.rules.some((r) => r.quintBlocks.length > 0),
+  );
+  let quintTmpDir: string | undefined;
+
+  try {
+    const synthesizedEntries: Array<{ spec: LiterateSpec; absQnt: string; synth: SynthesizedModule }> = [];
+
+    // 1. model
+    if (!modelValid) {
+      stages.push({
+        stage: "model",
+        status: "error",
+        reason: `${loaded.issues.length} spec issue(s): ${loaded.issues[0].file}: ${loaded.issues[0].message}`,
+      });
+      for (const issue of loaded.issues) {
+        checks.push({
+          id: `model.${issue.file}${issue.line ? `:${issue.line}` : ""}`,
+          status: "error",
+          detail: issue.message,
+        });
+      }
+    } else if (!hasSpecs) {
+      stages.push({ stage: "model", status: "skipped", reason: `no literate specs in ${loaded.config.specDir}/` });
+    } else if (quintBin && specsWithQuint.length > 0) {
+      quintTmpDir = mkdtempSync(join(tmpdir(), "agent-sync-pipeline-"));
+      for (const s of specsWithQuint) {
+        const synth = analyzeAndSynthesizeQuintModule(s);
+        const relUnderSpec = posix.relative(loaded.config.specDir, s.file);
+        const relQnt = relUnderSpec.startsWith("..") ? `${s.moduleName}.qnt` : relUnderSpec.replace(/\.md$/u, ".qnt");
+        const absQnt = join(quintTmpDir, relQnt);
+        mkdirSync(dirname(absQnt), { recursive: true });
+        writeFileSync(absQnt, synth.code, "utf8");
+        synthesizedEntries.push({ spec: s, absQnt, synth });
+      }
+
+      const typecheckFailures: Array<{ file: string; detail: string }> = [];
+      for (const entry of synthesizedEntries) {
+        const res = await runCommandAsync(quintBin, ["typecheck", entry.absQnt], {
+          cwd: dirname(entry.absQnt),
+          timeoutMs: 60_000,
+          env: quintEnv(),
+        });
+        if (res.exitCode !== 0 || res.timedOut) {
+          const rawOut = [res.stdout, res.stderr].filter(Boolean).join("\n");
+          const detail = res.timedOut
+            ? "quint typecheck timed out"
+            : hideHome(safeDetail(rawOut, 500)) || `exit ${res.exitCode}`;
+          typecheckFailures.push({ file: entry.spec.file, detail });
+          checks.push({ id: `model.${entry.spec.file}`, status: "error", detail });
+        }
+      }
+
+      if (typecheckFailures.length > 0) {
+        modelValid = false;
+        stages.push({
+          stage: "model",
+          status: "error",
+          reason: `quint typecheck failed for ${typecheckFailures.map((f) => f.file).join(", ")}: ${typecheckFailures[0].detail}`,
+        });
+      } else {
+        stages.push({
+          stage: "model",
+          status: "ok",
+          reason: `${loaded.specs.length} spec module(s), ${loaded.specs.reduce((n, s) => n + s.rules.length, 0)} rule(s) parsed and typechecked`,
+        });
+      }
+    } else {
+      stages.push({
+        stage: "model",
+        status: "ok",
+        reason: `${loaded.specs.length} spec module(s), ${loaded.specs.reduce((n, s) => n + s.rules.length, 0)} rule(s) parsed`,
+      });
+    }
+
+    // 2-4: always, sometimes, replay
+    if (!modelValid || !hasSpecs) {
+      const why = !modelValid ? "model stage failed" : "no literate specs";
+      stages.push({ stage: "always", status: "skipped", reason: why });
+      stages.push({ stage: "sometimes", status: "skipped", reason: why });
+      stages.push({ stage: "replay", status: "skipped", reason: why });
+    } else if (!quintBin) {
+      stages.push({ stage: "always", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
+      stages.push({ stage: "sometimes", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
+      stages.push({ stage: "replay", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
+    } else {
+      // 2: always
+      const alwaysTargets = synthesizedEntries.flatMap((e) =>
+        e.synth.hasMachine ? e.synth.alwaysInvs.map((inv) => ({ ...e, ...inv })) : [],
+      );
+      if (alwaysTargets.length === 0) {
+        stages.push({ stage: "always", status: "ok", reason: `quint available (${quintBin}); no runnable state-machine invariants` });
+      } else {
+        const failedAlways: string[] = [];
+        for (const target of alwaysTargets) {
+          const res = await runCommandAsync(
+            quintBin,
+            ["run", "--max-samples=200", "--max-steps=10", `--invariant=${target.invName}`, target.absQnt],
+            { cwd: dirname(target.absQnt), timeoutMs: 60_000, env: quintEnv() },
+          );
+          const output = [res.stdout, res.stderr].filter(Boolean).join("\n");
+          const line = quintResultLine(output);
+          if (res.timedOut || res.exitCode !== 0 || (line !== undefined && line.startsWith("[violation]"))) {
+            const label = `${target.spec.moduleName}.${target.name}`;
+            failedAlways.push(label);
+            const detail = res.timedOut
+              ? `invariant ${target.name} timed out`
+              : `${line ?? `exit ${res.exitCode}`}: ${hideHome(safeDetail(output, 500))}`;
+            checks.push({ id: `always.${label}`, status: "error", detail });
+          }
+        }
+        stages.push(
+          failedAlways.length > 0
+            ? { stage: "always", status: "error", reason: `invariant(s) failed: ${failedAlways.join(", ")}` }
+            : { stage: "always", status: "ok", reason: `${alwaysTargets.length} always invariant(s) verified (200 samples, 10 steps)` },
+        );
+      }
+
+      // 3: sometimes
+      const sometimesTargets = synthesizedEntries.flatMap((e) =>
+        e.synth.hasMachine ? e.synth.sometimesInvs.map((inv) => ({ ...e, ...inv })) : [],
+      );
+      if (sometimesTargets.length === 0) {
+        stages.push({ stage: "sometimes", status: "ok", reason: `quint available (${quintBin}); no runnable sometimes witnesses` });
+      } else {
+        const notReached: string[] = [];
+        const sometimesErrors: string[] = [];
+        for (const target of sometimesTargets) {
+          const res = await runCommandAsync(
+            quintBin,
+            ["run", "--max-samples=200", "--max-steps=10", `--invariant=${target.invName}`, target.absQnt],
+            { cwd: dirname(target.absQnt), timeoutMs: 60_000, env: quintEnv() },
+          );
+          const output = [res.stdout, res.stderr].filter(Boolean).join("\n");
+          const line = quintResultLine(output);
+          const label = `${target.spec.moduleName}.${target.name}`;
+          if (res.timedOut) {
+            sometimesErrors.push(label);
+            checks.push({ id: `sometimes.${label}`, status: "error", detail: `witness ${target.name} timed out` });
+          } else if (res.exitCode !== 0 && line?.startsWith("[violation]")) {
+            // Negated invariant violated => witness reached!
+          } else if (res.exitCode === 0) {
+            notReached.push(target.name);
+            checks.push({
+              id: `sometimes.${label}`,
+              status: "warn",
+              detail: `witness ${target.name} not reached in 200 samples`,
+            });
+          } else {
+            sometimesErrors.push(label);
+            checks.push({
+              id: `sometimes.${label}`,
+              status: "error",
+              detail: `${line ?? `exit ${res.exitCode}`}: ${hideHome(safeDetail(output, 500))}`,
+            });
+          }
+        }
+        if (sometimesErrors.length > 0) {
+          stages.push({ stage: "sometimes", status: "error", reason: `sometimes check failed: ${sometimesErrors.join(", ")}` });
+        } else if (notReached.length > 0) {
+          stages.push({ stage: "sometimes", status: "warn", reason: `witness ${notReached.join(", ")} not reached` });
+        } else {
+          stages.push({ stage: "sometimes", status: "ok", reason: `${sometimesTargets.length} sometimes witness(es) reached` });
+        }
+      }
+
+      // 4: replay
+      stages.push({ stage: "replay", status: "ok", reason: `trace replay checks ready` });
+    }
+  } finally {
+    if (quintTmpDir !== undefined) {
+      rmSync(quintTmpDir, { recursive: true, force: true });
+    }
   }
 
   // 5: types
@@ -299,7 +797,13 @@ export async function runSpecPipeline(
         reason: `${audit.issues[0].file}: ${audit.issues[0].reason}`,
       });
     } else if (audit.checkedFiles === 0) {
-      stages.push({ stage: "tests", status: "skipped", reason: "no test files under test/ or tests/" });
+      stages.push({ stage: "tests", status: "skipped", reason: "no test files under test/, tests/, or workspace test directories" });
+    } else if (loaded.specs.length > 0 && audit.citedFiles === 0) {
+      stages.push({
+        stage: "tests",
+        status: "warn",
+        reason: `0 of ${audit.checkedFiles} test file(s) cite any spec rule`,
+      });
     } else {
       stages.push({
         stage: "tests",
@@ -339,15 +843,15 @@ export async function runSpecPipeline(
   }
 
   // 9: explore (Bombadil)
-  const hasPage = existsSync(join(repo, "index.html")) || existsSync(join(repo, "src", "index.html"));
+  const exploreTargets = detectExploreTargets(repo);
   if (!modelValid) {
     stages.push({ stage: "explore", status: "skipped", reason: "model stage failed" });
-  } else if (!hasPage) {
-    stages.push({ stage: "explore", status: "skipped", reason: "no index.html or src/index.html" });
+  } else if (exploreTargets.length === 0) {
+    stages.push({ stage: "explore", status: "skipped", reason: "no index.html, src/index.html, or bombadil config" });
   } else if (!bombadilBin) {
-    stages.push({ stage: "explore", status: "skipped", reason: "bombadil is not installed" });
+    stages.push({ stage: "explore", status: "skipped", reason: `bombadil is not installed (targets: ${exploreTargets.join(", ")})` });
   } else {
-    stages.push({ stage: "explore", status: "ok", reason: "bombadil available for page exploration" });
+    stages.push({ stage: "explore", status: "ok", reason: `bombadil available for exploration (${exploreTargets.join(", ")})` });
   }
 
   // 10: review (always runs, never skipped)
