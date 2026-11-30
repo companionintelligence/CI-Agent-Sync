@@ -245,5 +245,4 @@ conformance = "test/retryQueue.replay.test.ts replays quint run --mbt traces aga
 - AI docs: https://quint.sh/llms.txt (no llms-full.txt). Manual: https://quint.sh/docs/quint and
   https://quint.sh/docs/model-based-testing. Registry and loop: `spec-first`.
 - Upstream skills (Apache-2.0): `quint-lang` and `quint-modeling` in quint-co/quint `skills/` at
-  95141d4691cce7e60104bdfcbc1d1b074f1cb789. They predate 0.34.0 (`--witnesses`, piped-REPL advice).
-  The LLM kit ships older skills with the same names: do not install both.
+  95141d4691cce7e60104bdfcbc1d1b074f1cb789 (pre-0.34.0). For literate `spec/**/*.md` inline Quint (`eval_witness_*`, `eval_refuse_*`, `Secret*`, `by`, `{ state, out }`), see `sync`.

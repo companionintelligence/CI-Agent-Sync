@@ -32,6 +32,7 @@ Usage:
   agentctl redact < TEXT | redact-config INPUT OUTPUT
   agentctl render [--agent NAME] [--machine NAME] [--output PATH] [--force]
   agentctl spec toolchains|validate|list|check|init|block|schema [options]
+  agentctl spec stories|gen|traces|index|model|always|sometimes|proof|verify|review|accept [options]
   agentctl <compatibility command> [...]
 
 The TypeScript control plane owns the wizard, doctor, validation, profile,

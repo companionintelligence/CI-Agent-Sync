@@ -134,6 +134,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/react": "19.3.0",
     "ajv": "8.20.0",
     "esbuild": "^0.25.0",
     "lemmascript": "0.6.14",

@@ -83,6 +83,15 @@ first_party_skills:
     - id: doc-claim-binding
       path: skills/doc-claim-binding/SKILL.md
       purpose: Never type a product fact by hand. Cite a spec id, claim id or test, and check claims before a docs push.
+    - id: sync
+      path: skills/sync/SKILL.md
+      purpose: Iterate on literate spec/**/*.md files, x.json monorepo owners, the 10-stage check pipeline, and spec/lock.json review/accept.
+    - id: shell
+      path: skills/shell/SKILL.md
+      purpose: Wire generated state machines into src/ shells with parseEvent/parseState, authenticated by senders, secret hygiene, and typescript vs vibelang sandbox mode.
+    - id: spec-studio
+      path: skills/spec-studio/SKILL.md
+      purpose: Launch and use the loopback Spec Studio workbench to inspect/edit Stories & Rules, live Layout previews, and interactive States graphs side by side.
 
 # Upstream skills worth reading beside the first-party ones, recorded at the commit that was read.
 # Reference only: none is a default skill and none is copied into this repository. Review the

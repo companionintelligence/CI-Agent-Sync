@@ -192,4 +192,4 @@ over all of `LemmaScript-files.txt` runs by dispatch or nightly.
 - Upstream skills: midspiral/lemmascript-skills has no licence. Link to it, never copy from it.
 - The reusable upstream workflow clones LemmaScript `main` and builds lsc from source; do not call it
   as-is. Run the local gate instead.
-- Registry and loop: `spec-first`. Backend details and the audit ratchet: `dafny-reference-model`.
+- Registry and loop: `spec-first` and `sync` (`spec/lock.json` tracks `//@` contracts in `src/` and `unproved` exceptions). Backend details and the audit ratchet: `dafny-reference-model`.

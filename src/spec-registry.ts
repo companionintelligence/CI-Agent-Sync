@@ -32,7 +32,7 @@ const ENTRY_KEYS = [
 ] as const;
 
 // Every pattern carries the `u` flag: Effect exports a pattern to JSON Schema only then.
-const KEBAB_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+export const KEBAB_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const REPO_NAME = /^[A-Za-z0-9._-]+$/u;
 const TARGET_ID = /^[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*$/u;
 const ONE_LINE = /^[^\r\n]+$/u;
@@ -68,11 +68,12 @@ const withValue = (problem: (value: string) => string | undefined) => (value: st
 };
 
 // Descriptions go on the base schema, before the checks, so the JSON Schema shows them on
-// the property itself.
-const KebabId = Schema.String.check(Schema.isPattern(KEBAB_ID, { expected: "a kebab-case id such as action-ledger" }));
-const OneLine = Schema.String.check(Schema.isPattern(ONE_LINE, { expected: "one non-empty line" }));
-const text = (description: string) => Schema.String.annotate({ description }).check(Schema.isMinLength(1));
-const repoPath = (description?: string) =>
+// the property itself. The field schemas are exported for the spec Markdown format
+// (src/spec-format.ts), which shares the registry's vocabulary and path rules.
+export const KebabId = Schema.String.check(Schema.isPattern(KEBAB_ID, { expected: "a kebab-case id such as action-ledger" }));
+export const OneLine = Schema.String.check(Schema.isPattern(ONE_LINE, { expected: "one non-empty line" }));
+export const text = (description: string) => Schema.String.annotate({ description }).check(Schema.isMinLength(1));
+export const repoPath = (description?: string) =>
   Schema.String.annotate(description === undefined ? {} : { description }).check(
     Schema.isMinLength(1),
     Schema.makeFilter(withValue(repoPathProblem), {
@@ -80,21 +81,22 @@ const repoPath = (description?: string) =>
       toJsonSchema: () => ({ allOf: [notAbsolute, noBackslash, noParentSegment] }),
     }),
   );
-const DocRef = Schema.String.check(
+export const DocRef = Schema.String.check(
   Schema.isMinLength(1),
   Schema.makeFilter(withValue(docRefProblem), {
     expected: "a repo-relative path or <Repo>:<path>[#anchor]",
     toJsonSchema: () => [{ allOf: [{ not: { pattern: "^(?:[A-Za-z0-9][A-Za-z0-9._-]+:)?/" } }, noBackslash] }, true],
   }),
 );
-const Argv = Schema.Array(Schema.NonEmptyString).check(Schema.isMinLength(1, { message: "check needs at least the program to run" }));
-const Timeout = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_TIMEOUT_SECONDS }));
+export const Argv = Schema.Array(Schema.NonEmptyString).check(Schema.isMinLength(1, { message: "check needs at least the program to run" }));
+export const TargetId = Schema.String.check(Schema.isPattern(TARGET_ID, { expected: "a target id such as AS-LEDGER-1" }));
+export const Timeout = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_TIMEOUT_SECONDS }));
 
 export type RuleIssue = { readonly path: ReadonlyArray<string | number>; readonly message: string };
 type Loose = Record<string, unknown>;
 
-const isLoose = (value: unknown): value is Loose => typeof value === "object" && value !== null && !Array.isArray(value);
-const isOneOf = <T extends string>(values: ReadonlyArray<T>, value: unknown): value is T => typeof value === "string" && (values as ReadonlyArray<string>).includes(value);
+export const isLoose = (value: unknown): value is Loose => typeof value === "object" && value !== null && !Array.isArray(value);
+export const isOneOf = <T extends string>(values: ReadonlyArray<T>, value: unknown): value is T => typeof value === "string" && (values as ReadonlyArray<string>).includes(value);
 
 /**
  * The per-entry rules of section 3.1 that a field schema cannot express. Each rule reads
@@ -206,7 +208,7 @@ export function formatPath(path: ReadonlyArray<PropertyKey>): string {
   return out;
 }
 
-function editDistance(a: string, b: string): number {
+export function editDistance(a: string, b: string): number {
   const row = Array.from({ length: b.length + 1 }, (_, index) => index);
   for (let i = 1; i <= a.length; i += 1) {
     let previous = row[0];
@@ -224,9 +226,8 @@ function keysAt(path: ReadonlyArray<PropertyKey>): ReadonlyArray<string> {
   return path.length === 1 ? REGISTRY_KEYS : path.length === 3 && path[0] === "spec" ? ENTRY_KEYS : [];
 }
 
-function unknownKeyMessage(path: ReadonlyArray<PropertyKey>): string {
-  const key = String(path.at(-1));
-  const known = keysAt(path);
+/** "unknown key" with a suggestion when a known key is within two edits. */
+export function unknownKeyMessageFor(key: string, known: ReadonlyArray<string>): string {
   const nearest = known
     .map((candidate) => ({ candidate, distance: editDistance(key.toLowerCase(), candidate) }))
     .filter((item) => item.distance <= 2)
@@ -242,15 +243,16 @@ const formatter = SchemaIssue.makeFormatterStandardSchemaV1({
 
 const FIELD_ORDER: ReadonlyArray<string> = [...REGISTRY_KEYS, ...ENTRY_KEYS];
 
-function comparePaths(left: ReadonlyArray<PropertyKey>, right: ReadonlyArray<PropertyKey>): number {
+/** Order issue paths: by index, then by the order fields are documented in. */
+export function comparePaths(left: ReadonlyArray<PropertyKey>, right: ReadonlyArray<PropertyKey>, fieldOrder: ReadonlyArray<string> = FIELD_ORDER): number {
   for (let index = 0; index < Math.min(left.length, right.length); index += 1) {
     const a = left[index];
     const b = right[index];
     if (a === b) continue;
     if (typeof a === "number" && typeof b === "number") return a - b;
     const rank = (value: PropertyKey) => {
-      const found = FIELD_ORDER.indexOf(String(value));
-      return found === -1 ? FIELD_ORDER.length : found;
+      const found = fieldOrder.indexOf(String(value));
+      return found === -1 ? fieldOrder.length : found;
     };
     return rank(a) - rank(b) || String(a).localeCompare(String(b));
   }
@@ -265,25 +267,45 @@ function rawRuleIssues(input: unknown): RuleIssue[] {
   return [...perEntry, ...duplicates];
 }
 
-/** Decode an already-parsed registry. Every problem is reported, each at an exact path. */
-export function decodeRegistry(input: unknown): DecodeResult {
-  const result = Schema.decodeUnknownResult(SpecRegistrySchema, { errors: "all", onExcessProperty: "error", reportInput: true })(input);
-  if (Result.isSuccess(result)) return { ok: true, registry: result.success, issues: [] };
+export type PathIssue = { readonly path: ReadonlyArray<PropertyKey>; readonly message: string };
+export type SchemaDecode<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly issues: ReadonlyArray<PathIssue> };
+
+/**
+ * Decode `input` with every problem reported once, each at an exact path, sorted. Unknown
+ * keys get a suggestion from `keysAt`, and `rawIssues` (cross-field rules run over the raw
+ * input) are merged in without duplicates.
+ */
+export function decodeWithIssues<S extends Schema.ConstraintDecoder<unknown>>(
+  schema: S,
+  input: unknown,
+  options: { keysAt: (path: ReadonlyArray<PropertyKey>) => ReadonlyArray<string>; fieldOrder: ReadonlyArray<string>; rawIssues?: ReadonlyArray<RuleIssue> },
+): SchemaDecode<S["Type"]> {
+  const result = Schema.decodeUnknownResult(schema, { errors: "all", onExcessProperty: "error", reportInput: true })(input);
+  if (Result.isSuccess(result)) return { ok: true, value: result.success };
   const flattened = formatter(result.failure.issue).issues.map((issue) => {
     const path = (issue.path ?? []).map((segment) => (typeof segment === "object" && segment !== null && "key" in segment ? segment.key : segment)) as PropertyKey[];
-    const message = issue.message === UNKNOWN_KEY ? unknownKeyMessage(path) : issue.message === MISSING_KEY ? `missing required key "${String(path.at(-1))}"` : issue.message;
+    const message = issue.message === UNKNOWN_KEY
+      ? unknownKeyMessageFor(String(path.at(-1)), options.keysAt(path))
+      : issue.message === MISSING_KEY ? `missing required key "${String(path.at(-1))}"` : issue.message;
     return { path, message };
   });
   const seen = new Set(flattened.map((issue) => `${formatPath(issue.path)}\u0000${issue.message}`));
-  for (const issue of rawRuleIssues(input)) {
+  for (const issue of options.rawIssues ?? []) {
     const key = `${formatPath(issue.path)}\u0000${issue.message}`;
     if (!seen.has(key)) {
       seen.add(key);
       flattened.push({ path: [...issue.path], message: issue.message });
     }
   }
-  flattened.sort((left, right) => comparePaths(left.path, right.path));
-  return { ok: false, issues: flattened.map((issue) => ({ path: formatPath(issue.path), message: issue.message })) };
+  flattened.sort((left, right) => comparePaths(left.path, right.path, options.fieldOrder));
+  return { ok: false, issues: flattened };
+}
+
+/** Decode an already-parsed registry. Every problem is reported, each at an exact path. */
+export function decodeRegistry(input: unknown): DecodeResult {
+  const decoded = decodeWithIssues(SpecRegistrySchema, input, { keysAt, fieldOrder: FIELD_ORDER, rawIssues: rawRuleIssues(input) });
+  if (decoded.ok) return { ok: true, registry: decoded.value, issues: [] };
+  return { ok: false, issues: decoded.issues.map((issue) => ({ path: formatPath(issue.path), message: issue.message })) };
 }
 
 /** Parse TOML text and decode it as a registry. A syntax error is one issue at the root. */

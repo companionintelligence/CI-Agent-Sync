@@ -1,0 +1,1040 @@
+// Literate `spec/**/*.md` parser, `x.json` configuration loader, and state-graph extractor.
+//
+// Supports the v2 literate format ("Build formally verified full-stack applications in English"):
+//   - `# Title` and introduction with navigation links (`[Payments](./payments/)`, etc.)
+//   - `## ...` stories or rule groups, each requiring at least one `###` rule
+//   - `### ...` rules, keyed `<story> / <heading>`, unique in the spec, each requiring a ```quint block
+//   - `pure val initial`, transitions, `can<Event>` guards, `always*`, `step*`, `sometimes*`,
+//     `leadsTo*`, `law*`, `refines*`, `const` opaque functions, `Secret*` / `declassify*`,
+//     `by` sender, `{ state, out }` effects, `eval_witness_*`, `eval_refuse_*`, `weight_*`,
+//     `fair_*`, `within_*`, relative imports and `std/net`.
+//
+// Coexists with v1 frontmatter+sibling `.qnt` specs (`src/spec-format.ts`).
+
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
+import { resolveInsideRepo } from "./verification.ts";
+
+export type ToolchainMode = "vibelang" | "typescript" | "specs-only";
+
+export type XConfig = {
+  readonly specDir: string;
+  readonly exclude: ReadonlyArray<string>;
+  readonly owners: Readonly<Record<string, string>>;
+  readonly mode: ToolchainMode;
+  readonly cacheDir: string;
+  readonly stages: Readonly<Record<string, unknown>>;
+  readonly source: "x.json" | "package.json" | "default";
+};
+
+export type LiterateIssue = {
+  readonly file: string;
+  readonly path: string;
+  readonly line?: number;
+  readonly column?: number;
+  readonly message: string;
+};
+
+export type QuintRole =
+  | "type"
+  | "secret-type"
+  | "initial"
+  | "transition"
+  | "guard"
+  | "always"
+  | "step"
+  | "sometimes"
+  | "leadsTo"
+  | "law"
+  | "refines"
+  | "opaque"
+  | "declassify"
+  | "values"
+  | "weight"
+  | "eval-witness"
+  | "eval-refuse"
+  | "fair"
+  | "within"
+  | "import"
+  | "helper";
+
+export type QuintDecl = {
+  readonly name: string;
+  readonly role: QuintRole;
+  readonly line: number;
+  readonly column: number;
+  readonly signature: string;
+  readonly params: ReadonlyArray<{ readonly name: string; readonly type: string }>;
+  readonly returnType?: string;
+  readonly target?: string;
+  readonly raw: string;
+};
+
+export type LiterateRule = {
+  readonly story: string;
+  readonly heading: string;
+  readonly key: string;
+  readonly prose: string;
+  readonly quintBlocks: ReadonlyArray<{ readonly code: string; readonly startLine: number }>;
+  readonly declarations: ReadonlyArray<QuintDecl>;
+  readonly mentions: ReadonlyArray<string>;
+  readonly line: number;
+};
+
+export type LiterateStory = {
+  readonly title: string;
+  readonly text: string;
+  readonly line: number;
+  readonly rules: ReadonlyArray<LiterateRule>;
+};
+
+export type LiterateLink = {
+  readonly label: string;
+  readonly href: string;
+  readonly line: number;
+  readonly resolvedPath?: string;
+  readonly isExcluded?: boolean;
+};
+
+export type LiterateSpec = {
+  readonly file: string;
+  readonly moduleName: string;
+  readonly owner?: string;
+  readonly title: string;
+  readonly intro: string;
+  readonly links: ReadonlyArray<LiterateLink>;
+  readonly stories: ReadonlyArray<LiterateStory>;
+  readonly rules: ReadonlyArray<LiterateRule>;
+  readonly declarations: ReadonlyArray<QuintDecl>;
+  readonly imports: ReadonlyArray<{ readonly module: string; readonly from: string; readonly alias?: string; readonly line: number }>;
+  readonly stateType?: string;
+  readonly hasSender: boolean;
+  readonly hasEffects: boolean;
+  readonly secrets: ReadonlyArray<string>;
+  readonly declassifiers: ReadonlyArray<string>;
+  readonly raw: string;
+};
+
+export type StateGraphNode = {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: "initial" | "mode" | "goal" | "rule";
+  readonly ruleKey?: string;
+};
+
+export type StateGraphEdge = {
+  readonly id: string;
+  readonly from: string;
+  readonly to: string;
+  readonly label: string;
+  readonly guard?: string;
+  readonly ruleKey: string;
+  readonly hasEffects: boolean;
+  readonly hasSender: boolean;
+};
+
+export type StateGraph = {
+  readonly moduleName: string;
+  readonly file: string;
+  readonly stateType?: string;
+  readonly nodes: ReadonlyArray<StateGraphNode>;
+  readonly edges: ReadonlyArray<StateGraphEdge>;
+  readonly invariants: ReadonlyArray<{ readonly name: string; readonly ruleKey: string }>;
+  readonly goals: ReadonlyArray<{ readonly name: string; readonly kind: "sometimes" | "leadsTo"; readonly ruleKey: string }>;
+};
+
+const SEGMENT_RE = /^[a-z][A-Za-z0-9]*$/u;
+
+const RESERVED_NAMES = new Set([
+  "init",
+  "step",
+  "inv",
+  "enabled",
+  "parseEvent",
+  "parseState",
+  "Event",
+  "current",
+  "event",
+  "state",
+  "ProofLib",
+  "Number",
+  "String",
+  "Boolean",
+  "Object",
+  "Array",
+  "Map",
+  "Set",
+  "Error",
+  "RangeError",
+  "delete",
+  "function",
+  "return",
+  "const",
+  "let",
+  "var",
+  "class",
+  "to",
+  "next",
+  "all",
+  "any",
+  "size",
+  "oneOf",
+  "Rejected",
+  "NotAnEvent",
+  "NotAState",
+  "NotASender",
+  "Machine",
+  "machine",
+  "machineOver",
+  "stored",
+  "apply",
+  "decodeEvent",
+  "decodeState",
+  "decodeSender",
+  "__proto__",
+]);
+
+const RESERVED_PREFIXES = ["std_", "nth_", "get_"];
+
+const NEAR_MISS_RE = /^(?:alwayspaid|always[a-z]|can[a-z]|step[a-z]|sometimes[a-z]|leadsto[A-Za-z]|law[a-z]|refines[a-z]|declassify[a-z]|Can[A-Z]|Always[A-Z]|Sometimes[A-Z]|LeadsTo[A-Z]|Law[A-Z]|Refines[A-Z]|Declassify[A-Z])/u;
+
+/** Load `x.json` or `package.json#x` (plus `package.json#specOwners`) from a repo. */
+export function loadXConfig(repo: string): { config: XConfig; issues: LiterateIssue[] } {
+  const issues: LiterateIssue[] = [];
+  let rawX: Record<string, unknown> | undefined;
+  let source: XConfig["source"] = "default";
+
+  const xPath = join(repo, "x.json");
+  if (existsSync(xPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(xPath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        rawX = parsed as Record<string, unknown>;
+        source = "x.json";
+      } else {
+        issues.push({ file: "x.json", path: "", message: "x.json must be a JSON object" });
+      }
+    } catch (error) {
+      issues.push({ file: "x.json", path: "", message: `invalid JSON: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  }
+
+  let pkgJson: Record<string, unknown> | undefined;
+  const pkgPath = join(repo, "package.json");
+  if (existsSync(pkgPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(pkgPath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        pkgJson = parsed as Record<string, unknown>;
+        if (!rawX && pkgJson.x && typeof pkgJson.x === "object" && !Array.isArray(pkgJson.x)) {
+          rawX = pkgJson.x as Record<string, unknown>;
+          source = "package.json";
+        }
+      }
+    } catch {
+      // Ignore malformed package.json here; other tooling validates it.
+    }
+  }
+
+  const specSection = rawX?.spec && typeof rawX.spec === "object" && !Array.isArray(rawX.spec)
+    ? (rawX.spec as Record<string, unknown>)
+    : {};
+
+  const specDirRaw = typeof specSection.dir === "string" && specSection.dir.trim().length > 0 ? specSection.dir.trim() : "spec";
+  const specDir = posix.normalize(specDirRaw.replace(/\\/gu, "/")).replace(/\/+$/u, "");
+
+  const exclude: string[] = [];
+  if (Array.isArray(specSection.exclude)) {
+    for (const item of specSection.exclude) {
+      if (typeof item === "string" && item.trim().length > 0) {
+        exclude.push(posix.normalize(item.trim().replace(/\\/gu, "/")).replace(/\/+$/u, ""));
+      }
+    }
+  }
+
+  const owners: Record<string, string> = {};
+  if (pkgJson?.specOwners && typeof pkgJson.specOwners === "object" && !Array.isArray(pkgJson.specOwners)) {
+    for (const [key, val] of Object.entries(pkgJson.specOwners as Record<string, unknown>)) {
+      if (typeof val === "string" && val.trim().length > 0) owners[key] = posix.normalize(val.trim().replace(/\\/gu, "/")).replace(/\/+$/u, "");
+    }
+  }
+  if (specSection.owners && typeof specSection.owners === "object" && !Array.isArray(specSection.owners)) {
+    for (const [key, val] of Object.entries(specSection.owners as Record<string, unknown>)) {
+      if (typeof val === "string" && val.trim().length > 0) owners[key] = posix.normalize(val.trim().replace(/\\/gu, "/")).replace(/\/+$/u, "");
+    }
+  }
+
+  const modeRaw = rawX?.mode;
+  let mode: ToolchainMode = "typescript";
+  if (modeRaw === "vibelang" || modeRaw === "typescript" || modeRaw === "specs-only") {
+    mode = modeRaw;
+  } else if (modeRaw !== undefined) {
+    issues.push({ file: source === "package.json" ? "package.json" : "x.json", path: "mode", message: `expected "vibelang" | "typescript" | "specs-only", got ${JSON.stringify(modeRaw)}` });
+  }
+
+  const cacheDir = typeof rawX?.cacheDir === "string" && rawX.cacheDir.trim().length > 0 ? rawX.cacheDir.trim() : ".spec-cache";
+  const stages = rawX?.stages && typeof rawX.stages === "object" && !Array.isArray(rawX.stages)
+    ? (rawX.stages as Record<string, unknown>)
+    : {};
+
+  return {
+    config: { specDir, exclude, owners, mode, cacheDir, stages, source },
+    issues,
+  };
+}
+
+/** Whether a spec file uses v1 YAML frontmatter (`---` on line 1). */
+export function isFrontmatterSpec(content: string): boolean {
+  const first = content.split(/\r?\n/u, 1)[0]?.trim();
+  return first === "---";
+}
+
+function isExcludedRel(relUnderSpec: string, exclude: ReadonlyArray<string>): boolean {
+  const normalized = posix.normalize(relUnderSpec).replace(/^\.\//u, "");
+  return exclude.some((ex) => normalized === ex || normalized.startsWith(`${ex}/`));
+}
+
+/** Walk `specDir` for non-excluded literate `.md` files (excluding frontmatter v1 files and README.md). */
+export function findLiterateSpecFiles(repo: string, config: XConfig = loadXConfig(repo).config): string[] {
+  const baseAbs = join(repo, config.specDir);
+  try {
+    if (!lstatSync(baseAbs).isDirectory()) return [];
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  const walk = (relDir: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(join(repo, relDir), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      const child = posix.join(relDir, entry.name);
+      const underSpec = posix.relative(config.specDir, child);
+      if (isExcludedRel(underSpec, config.exclude)) continue;
+      if (entry.isDirectory()) {
+        walk(child);
+      } else if (entry.isFile() && entry.name.endsWith(".md") && entry.name.toLowerCase() !== "readme.md") {
+        try {
+          const text = readFileSync(join(repo, child), "utf8");
+          if (!isFrontmatterSpec(text)) out.push(child);
+        } catch {
+          out.push(child);
+        }
+      }
+    }
+  };
+  walk(config.specDir);
+  return out.sort();
+}
+
+/** Convert `spec/billing/payments.md` -> `billing__payments`, `spec/index.md` -> `index`, `spec/billing/index.md` -> `billing`. */
+export function deriveModuleName(file: string, specDir = "spec"): { moduleName?: string; error?: string } {
+  const rel = posix.relative(specDir, file);
+  if (rel.startsWith("..")) return { error: `${file} is outside ${specDir}/` };
+  let stripped = rel.replace(/\.md$/u, "");
+  if (stripped === "index") {
+    return { moduleName: "index" };
+  }
+  if (stripped.endsWith("/index")) {
+    stripped = stripped.slice(0, -"/index".length);
+  }
+  const parts = stripped.split("/").filter(Boolean);
+  if (parts.length === 0) return { moduleName: "index" };
+  for (const part of parts) {
+    if (!SEGMENT_RE.test(part)) {
+      return { error: `path component "${part}" in ${file} must match [a-z][A-Za-z0-9]*` };
+    }
+  }
+  return { moduleName: parts.join("__") };
+}
+
+/** Resolve the owning package directory for `spec/<area>/...`, if an owner exists. */
+export function resolveSpecOwner(repo: string, file: string, config: XConfig): string | undefined {
+  const rel = posix.relative(config.specDir, file);
+  const parts = rel.split("/");
+  if (parts.length < 2) return undefined;
+  const area = parts[0];
+  if (config.owners[area]) return config.owners[area];
+  const appCandidate = join(repo, "apps", area);
+  if (existsSync(appCandidate) && !existsSync(join(appCandidate, config.specDir))) {
+    return `apps/${area}`;
+  }
+  const pkgCandidate = join(repo, "packages", area);
+  if (existsSync(pkgCandidate) && !existsSync(join(pkgCandidate, config.specDir))) {
+    return `packages/${area}`;
+  }
+  return undefined;
+}
+
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/gu, " ").trim();
+}
+
+function splitParams(raw: string): Array<{ name: string; type: string }> {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const params: Array<{ name: string; type: string }> = [];
+  let depth = 0;
+  let current = "";
+  for (const ch of trimmed) {
+    if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+    if (ch === "," && depth === 0) {
+      if (current.trim()) params.push(parseParam(current));
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) params.push(parseParam(current));
+  return params;
+}
+
+function parseParam(part: string): { name: string; type: string } {
+  const idx = part.indexOf(":");
+  if (idx === -1) return { name: part.trim(), type: "unknown" };
+  return { name: part.slice(0, idx).trim(), type: part.slice(idx + 1).trim() };
+}
+
+function checkReservedName(name: string, file: string, line: number, column: number, issues: LiterateIssue[]): void {
+  if (RESERVED_NAMES.has(name)) {
+    issues.push({ file, path: `quint.${name}`, line, column, message: `reserved identifier "${name}" cannot be defined in a spec` });
+    return;
+  }
+  for (const prefix of RESERVED_PREFIXES) {
+    if (name.startsWith(prefix)) {
+      issues.push({ file, path: `quint.${name}`, line, column, message: `reserved prefix "${prefix}" in "${name}" is reserved for generated code` });
+      return;
+    }
+  }
+  if (/^lookup\d+_/u.test(name)) {
+    issues.push({ file, path: `quint.${name}`, line, column, message: `reserved prefix "lookup<n>_" in "${name}" is reserved for generated code` });
+    return;
+  }
+  if (NEAR_MISS_RE.test(name) && !/^(?:always|can|step|sometimes|leadsTo|law|refines|declassify)[A-Z0-9_]/u.test(name)) {
+    issues.push({ file, path: `quint.${name}`, line, column, message: `"${name}" looks like a near-miss of a spec naming convention (e.g. alwaysX, canX, stepX, sometimesX, leadsToX, lawX, refinesX, declassifyX)` });
+  }
+}
+
+function extractQuintDeclarations(
+  code: string,
+  startLine: number,
+  file: string,
+  issues: LiterateIssue[],
+): {
+  declarations: QuintDecl[];
+  imports: Array<{ module: string; from: string; alias?: string; line: number }>;
+  mentions: string[];
+} {
+  const declarations: QuintDecl[] = [];
+  const imports: Array<{ module: string; from: string; alias?: string; line: number }> = [];
+  const mentionSet = new Set<string>();
+  const lines = code.split(/\r?\n/u);
+
+  // Strip comments and check for disallowed Quint top-level keywords (`var`, `action`, `init`, `step`).
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i];
+    const lineNo = startLine + i;
+    const stripped = rawLine.replace(/\/\/.*$/u, "").trim();
+    if (!stripped) continue;
+
+    if (/^(?:var|action)\s+/u.test(stripped)) {
+      const kw = stripped.split(/\s+/u)[0];
+      issues.push({ file, path: "quint", line: lineNo, column: 1, message: `"${kw}" is not allowed in literate specs; write pure val / pure def and the state machine is synthesized` });
+      continue;
+    }
+
+    // import <mod>.* from "./..." or import <mod> as <Alias> from "./..."
+    const importMatch = /^import\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*\*|\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s+from\s+"([^"]+)"/u.exec(stripped);
+    if (importMatch) {
+      const [, mod, alias, from] = importMatch;
+      imports.push({ module: mod, from, ...(alias ? { alias } : {}), line: lineNo });
+      declarations.push({
+        name: alias ?? mod,
+        role: "import",
+        line: lineNo,
+        column: 1,
+        signature: stripped,
+        params: [],
+        raw: rawLine,
+      });
+      continue;
+    }
+
+    // type Name = ...
+    const typeMatch = /^type\s+([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/u.exec(stripped);
+    if (typeMatch) {
+      const [, name, rhs] = typeMatch;
+      const col = rawLine.indexOf(name) + 1;
+      checkReservedName(name, file, lineNo, col, issues);
+      if (/\btag\s*:/u.test(rhs)) {
+        issues.push({ file, path: `quint.${name}`, line: lineNo, column: col, message: `variant or record field cannot be named "tag"` });
+      }
+      declarations.push({
+        name,
+        role: name.startsWith("Secret") ? "secret-type" : "type",
+        line: lineNo,
+        column: col,
+        signature: stripped,
+        params: [],
+        raw: rawLine,
+      });
+      for (const tok of rhs.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/gu)) mentionSet.add(tok[1]);
+      continue;
+    }
+
+    // const name: (A, B) => R
+    const constMatch = /^const\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+)$/u.exec(stripped);
+    if (constMatch) {
+      const [, name, sig] = constMatch;
+      const col = rawLine.indexOf(name) + 1;
+      checkReservedName(name, file, lineNo, col, issues);
+      declarations.push({
+        name,
+        role: "opaque",
+        line: lineNo,
+        column: col,
+        signature: sig,
+        params: [],
+        raw: rawLine,
+      });
+      continue;
+    }
+
+    // pure val name(: Type)? = ...
+    const valMatch = /^pure\s+val\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*([^=]+))?\s*=(.*)$/u.exec(stripped);
+    if (valMatch) {
+      const [, name, typeAnn, rhs] = valMatch;
+      const col = rawLine.indexOf(name) + 1;
+      checkReservedName(name, file, lineNo, col, issues);
+      let role: QuintRole = "helper";
+      let target: string | undefined;
+      if (name === "initial") role = "initial";
+      else if (name.endsWith("Values") && name.length > "Values".length) {
+        role = "values";
+        target = name.slice(0, -"Values".length);
+      } else if (name.startsWith("weight_")) {
+        role = "weight";
+        target = name.slice("weight_".length);
+      } else if (name.startsWith("eval_witness_")) {
+        role = "eval-witness";
+        target = name.slice("eval_witness_".length);
+      } else if (name.startsWith("eval_refuse_")) {
+        role = "eval-refuse";
+        target = name.slice("eval_refuse_".length);
+      } else if (name.startsWith("fair_")) {
+        role = "fair";
+        target = name.slice("fair_".length);
+      } else if (name.startsWith("within_")) {
+        role = "within";
+        target = name.slice("within_".length);
+      }
+      declarations.push({
+        name,
+        role,
+        line: lineNo,
+        column: col,
+        signature: stripped,
+        params: [],
+        ...(typeAnn ? { returnType: typeAnn.trim() } : {}),
+        ...(target ? { target } : {}),
+        raw: rawLine,
+      });
+      for (const tok of `${typeAnn ?? ""} ${rhs}`.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/gu)) mentionSet.add(tok[1]);
+      continue;
+    }
+
+    // pure def name(params): ReturnType = ...
+    const defMatch = /^pure\s+def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*(?::\s*([^=]+))?\s*=(.*)$/u.exec(stripped);
+    if (defMatch) {
+      const [, name, paramStr, retTypeRaw, rhs] = defMatch;
+      const col = rawLine.indexOf(name) + 1;
+      checkReservedName(name, file, lineNo, col, issues);
+      const params = splitParams(paramStr);
+      const retType = retTypeRaw?.trim();
+      let role: QuintRole = "helper";
+      let target: string | undefined;
+      if (/^always[A-Z0-9_]/u.test(name)) role = "always";
+      else if (/^step[A-Z0-9_]/u.test(name)) role = "step";
+      else if (/^sometimes[A-Z0-9_]/u.test(name)) role = "sometimes";
+      else if (/^leadsTo[A-Z0-9_]/u.test(name)) role = "leadsTo";
+      else if (/^law[A-Z0-9_]/u.test(name)) role = "law";
+      else if (/^refines[A-Z0-9_]/u.test(name)) {
+        role = "refines";
+        target = name.slice("refines".length);
+      } else if (/^declassify[A-Z0-9_]/u.test(name)) role = "declassify";
+      else if (/^can[A-Z]/u.test(name) && retType === "bool") {
+        role = "guard";
+        const rest = name.slice(3);
+        target = rest.charAt(0).toLowerCase() + rest.slice(1);
+      }
+      declarations.push({
+        name,
+        role,
+        line: lineNo,
+        column: col,
+        signature: `${name}(${paramStr})${retType ? `: ${retType}` : ""}`,
+        params,
+        ...(retType ? { returnType: retType } : {}),
+        ...(target ? { target } : {}),
+        raw: rawLine,
+      });
+      for (const tok of `${paramStr} ${retTypeRaw ?? ""} ${rhs}`.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/gu)) mentionSet.add(tok[1]);
+      continue;
+    }
+
+    for (const tok of stripped.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/gu)) {
+      mentionSet.add(tok[1]);
+    }
+  }
+
+  return { declarations, imports, mentions: [...mentionSet] };
+}
+
+// Parse a single literate `spec/**/*.md` file.
+export function parseLiterateSpec(
+  content: string,
+  file: string,
+  options: { specDir?: string; exclude?: ReadonlyArray<string>; owner?: string } = {},
+): { ok: boolean; spec?: LiterateSpec; issues: LiterateIssue[] } {
+  const specDir = options.specDir ?? "spec";
+  const exclude = options.exclude ?? [];
+  const issues: LiterateIssue[] = [];
+
+  const modInfo = deriveModuleName(file, specDir);
+  if (modInfo.error) {
+    issues.push({ file, path: "path", line: 1, message: modInfo.error });
+  }
+  const moduleName = modInfo.moduleName ?? posix.basename(file, ".md");
+
+  const lines = content.split(/\r?\n/u);
+  let title = "";
+  const introLines: string[] = [];
+  const links: LiterateLink[] = [];
+
+  type MutableRule = {
+    story: string;
+    heading: string;
+    key: string;
+    line: number;
+    proseLines: string[];
+    quintBlocks: Array<{ code: string; startLine: number }>;
+  };
+  type MutableStory = {
+    title: string;
+    line: number;
+    textLines: string[];
+    rules: MutableRule[];
+  };
+
+  const stories: MutableStory[] = [];
+  let currentStory: MutableStory | undefined;
+  let currentRule: MutableRule | undefined;
+
+  let fenceChar: "`" | "~" | undefined;
+  let fenceLen = 0;
+  let fenceInfo = "";
+  let fenceStartLine = 0;
+  let fenceLines: string[] = [];
+
+  const extractLinks = (lineText: string, lineNo: number): void => {
+    for (const match of lineText.matchAll(/\[([^\]]+)\]\(([^)]+)\)/gu)) {
+      const label = match[1];
+      const href = match[2].trim();
+      if (/^[a-z]+:/iu.test(href) || href.startsWith("#")) continue;
+      const noAnchor = href.split("#")[0];
+      if (!noAnchor) continue;
+      let targetRel = posix.normalize(posix.join(posix.dirname(file), noAnchor));
+      if (noAnchor.endsWith("/") || (!posix.extname(targetRel) && !targetRel.endsWith(".md"))) {
+        targetRel = posix.join(targetRel, "index.md");
+      }
+      const underSpec = posix.relative(specDir, targetRel);
+      const isExcluded = isExcludedRel(underSpec, exclude);
+      if (targetRel === ".." || targetRel.startsWith("../") || (!targetRel.startsWith(`${specDir}/`) && targetRel !== specDir)) {
+        issues.push({ file, path: "links", line: lineNo, message: `link "${href}" leaves ${specDir}/` });
+      }
+      links.push({ label, href, line: lineNo, resolvedPath: targetRel, isExcluded });
+    }
+  };
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx];
+    const lineNo = idx + 1;
+
+    if (fenceChar !== undefined) {
+      const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`, "u");
+      if (closeRe.test(line)) {
+        const firstWord = fenceInfo.trim().split(/\s+/u)[0] ?? "";
+        if (firstWord === "quint") {
+          if (!currentRule) {
+            issues.push({ file, path: "quint", line: fenceStartLine, message: "```quint block is only allowed under a ### rule heading" });
+          } else {
+            currentRule.quintBlocks.push({ code: fenceLines.join("\n"), startLine: fenceStartLine + 1 });
+          }
+        } else if (currentRule) {
+          currentRule.proseLines.push(`\`\`\`${fenceInfo}\n${fenceLines.join("\n")}\n\`\`\``);
+        } else if (currentStory) {
+          currentStory.textLines.push(line);
+        } else {
+          introLines.push(line);
+        }
+        fenceChar = undefined;
+        fenceLen = 0;
+        fenceInfo = "";
+        fenceLines = [];
+      } else {
+        fenceLines.push(line);
+      }
+      continue;
+    }
+
+    const openMatch = /^\s*(`{3,}|~{3,})(.*)$/u.exec(line);
+    if (openMatch) {
+      fenceChar = openMatch[1][0] as "`" | "~";
+      fenceLen = openMatch[1].length;
+      fenceInfo = openMatch[2].trim();
+      fenceStartLine = lineNo;
+      fenceLines = [];
+      continue;
+    }
+
+    if (line.startsWith("# ") && !title && !currentStory && !currentRule) {
+      title = line.slice(2).trim();
+      continue;
+    }
+
+    if (line.startsWith("## ")) {
+      const storyTitle = line.slice(3).trim();
+      currentRule = undefined;
+      currentStory = { title: storyTitle, line: lineNo, textLines: [], rules: [] };
+      stories.push(currentStory);
+      extractLinks(line, lineNo);
+      continue;
+    }
+
+    if (line.startsWith("### ")) {
+      const ruleHeading = line.slice(4).trim();
+      if (!currentStory) {
+        issues.push({ file, path: "rules", line: lineNo, message: `rule "### ${ruleHeading}" must be under a ## story heading` });
+        continue;
+      }
+      const key = `${currentStory.title} / ${ruleHeading}`;
+      currentRule = { story: currentStory.title, heading: ruleHeading, key, line: lineNo, proseLines: [], quintBlocks: [] };
+      currentStory.rules.push(currentRule);
+      extractLinks(line, lineNo);
+      continue;
+    }
+
+    extractLinks(line, lineNo);
+    if (currentRule) currentRule.proseLines.push(line);
+    else if (currentStory) currentStory.textLines.push(line);
+    else introLines.push(line);
+  }
+
+  if (fenceChar !== undefined) {
+    issues.push({ file, path: "quint", line: fenceStartLine, message: "unclosed code fence" });
+  }
+
+  const seenRuleKeys = new Set<string>();
+  const allRules: LiterateRule[] = [];
+  const allDecls: QuintDecl[] = [];
+  const allImports: Array<{ module: string; from: string; alias?: string; line: number }> = [];
+
+  for (const story of stories) {
+    if (story.rules.length === 0) {
+      issues.push({ file, path: `stories.${story.title}`, line: story.line, message: `story "## ${story.title}" needs at least one ### rule` });
+    }
+    for (const rule of story.rules) {
+      if (seenRuleKeys.has(rule.key)) {
+        issues.push({ file, path: `rules.${rule.key}`, line: rule.line, message: `duplicate rule "${rule.key}"` });
+      }
+      seenRuleKeys.add(rule.key);
+      if (rule.quintBlocks.length === 0) {
+        issues.push({ file, path: `rules.${rule.key}`, line: rule.line, message: `rule "### ${rule.heading}" needs a \`\`\`quint block` });
+      }
+      const ruleDecls: QuintDecl[] = [];
+      const mentionSet = new Set<string>();
+      for (const block of rule.quintBlocks) {
+        const extracted = extractQuintDeclarations(block.code, block.startLine, file, issues);
+        ruleDecls.push(...extracted.declarations);
+        allImports.push(...extracted.imports);
+        for (const m of extracted.mentions) mentionSet.add(m);
+      }
+      allDecls.push(...ruleDecls);
+      allRules.push({
+        story: rule.story,
+        heading: rule.heading,
+        key: rule.key,
+        prose: collapseWhitespace(rule.proseLines.join("\n")),
+        quintBlocks: rule.quintBlocks,
+        declarations: ruleDecls,
+        mentions: [...mentionSet],
+        line: rule.line,
+      });
+    }
+  }
+
+  // Determine stateType from `pure val initial: State = ...` and classify transitions (first param === stateType, return === stateType or `{ state: StateType, out: ... }`).
+  const initialDecl = allDecls.find((d) => d.role === "initial");
+  const stateType = initialDecl?.returnType;
+  const classifiedDecls = allDecls.map((decl) => {
+    if (decl.role === "helper" && stateType && decl.params.length >= 1 && decl.params[0].type === stateType) {
+      const ret = decl.returnType ?? "";
+      if (ret === stateType || (ret.includes(`state: ${stateType}`) && ret.includes("out:"))) {
+        return { ...decl, role: "transition" as const };
+      }
+    }
+    return decl;
+  });
+
+  const classifiedRules = allRules.map((rule) => ({
+    ...rule,
+    declarations: rule.declarations.map((d) => classifiedDecls.find((c) => c.name === d.name && c.line === d.line) ?? d),
+  }));
+
+  const hasSender = classifiedDecls.some((d) => d.role === "transition" && d.params.some((p) => p.name === "by"));
+  const hasEffects = classifiedDecls.some((d) => d.role === "transition" && (d.returnType ?? "").includes("out:"));
+  const secrets = classifiedDecls.filter((d) => d.role === "secret-type").map((d) => d.name);
+  const declassifiers = classifiedDecls.filter((d) => d.role === "declassify").map((d) => d.name);
+
+  // Build finalized stories
+  let cursor = 0;
+  const finalStories: LiterateStory[] = stories.map((story) => {
+    const storyRules = classifiedRules.slice(cursor, cursor + story.rules.length);
+    cursor += story.rules.length;
+    return {
+      title: story.title,
+      text: collapseWhitespace(story.textLines.join("\n")),
+      line: story.line,
+      rules: storyRules,
+    };
+  });
+
+  const spec: LiterateSpec = {
+    file,
+    moduleName,
+    ...(options.owner ? { owner: options.owner } : {}),
+    title,
+    intro: collapseWhitespace(introLines.join("\n")),
+    links,
+    stories: finalStories,
+    rules: classifiedRules,
+    declarations: classifiedDecls,
+    imports: allImports,
+    ...(stateType ? { stateType } : {}),
+    hasSender,
+    hasEffects,
+    secrets,
+    declassifiers,
+    raw: content,
+  };
+
+  return { ok: issues.length === 0, spec, issues };
+}
+
+export type LoadedLiterateSpecs = {
+  readonly config: XConfig;
+  readonly specs: ReadonlyArray<LiterateSpec>;
+  readonly issues: ReadonlyArray<LiterateIssue>;
+  readonly files: ReadonlyArray<string>;
+};
+
+// Load and cross-validate all literate `spec/**/*.md` files in `repo`.
+export function loadLiterateSpecs(repo: string): LoadedLiterateSpecs {
+  const { config, issues: configIssues } = loadXConfig(repo);
+  const issues: LiterateIssue[] = [...configIssues];
+  const files = findLiterateSpecFiles(repo, config);
+  const specs: LiterateSpec[] = [];
+  const moduleOwners = new Map<string, string>();
+
+  for (const file of files) {
+    let raw: string;
+    try {
+      raw = readFileSync(join(repo, file), "utf8");
+    } catch (error) {
+      issues.push({ file, path: "", message: `could not read: ${error instanceof Error ? error.message : String(error)}` });
+      continue;
+    }
+    const owner = resolveSpecOwner(repo, file, config);
+    const parsed = parseLiterateSpec(raw, file, { specDir: config.specDir, exclude: config.exclude, owner });
+    issues.push(...parsed.issues);
+    if (parsed.spec) {
+      const existing = moduleOwners.get(parsed.spec.moduleName);
+      if (existing) {
+        issues.push({
+          file,
+          path: "module",
+          message: `duplicate module name "${parsed.spec.moduleName}" (already defined by ${existing}); use either <name>.md or <name>/index.md`,
+        });
+      } else {
+        moduleOwners.set(parsed.spec.moduleName, file);
+      }
+      // Verify non-excluded relative links resolve on disk.
+      for (const link of parsed.spec.links) {
+        if (link.isExcluded || !link.resolvedPath) continue;
+        if (!existsSync(join(repo, link.resolvedPath))) {
+          issues.push({ file, path: "links", line: link.line, message: `broken spec link "${link.href}" -> ${link.resolvedPath} does not exist` });
+        }
+      }
+      specs.push(parsed.spec);
+    }
+  }
+
+  return { config, specs, issues, files };
+}
+
+/** Build an interactive state/transition graph from a parsed literate spec (for Spec Studio). */
+export function extractStateGraph(spec: LiterateSpec): StateGraph {
+  const nodes: StateGraphNode[] = [];
+  const edges: StateGraphEdge[] = [];
+  const nodeIds = new Set<string>();
+  const addNode = (node: StateGraphNode): void => {
+    if (nodeIds.has(node.id)) return;
+    nodeIds.add(node.id);
+    nodes.push(node);
+  };
+
+  const initialDecl = spec.declarations.find((d) => d.role === "initial");
+  if (initialDecl) {
+    addNode({ id: "initial", label: `initial : ${spec.stateType ?? "State"}`, kind: "initial" });
+  }
+
+  // Look for sum-type variants on Status/Mode/State types to synthesize state nodes when present.
+  for (const decl of spec.declarations) {
+    if (decl.role === "type" && decl.raw.includes("|")) {
+      const rhs = decl.raw.split("=").slice(1).join("=");
+      for (const variant of rhs.split("|").map((v) => v.trim().split("(")[0].trim()).filter(Boolean)) {
+        addNode({ id: `mode:${variant}`, label: variant, kind: "mode" });
+      }
+    }
+  }
+
+  const guardsByTarget = new Map<string, QuintDecl>();
+  for (const decl of spec.declarations) {
+    if (decl.role === "guard" && decl.target) guardsByTarget.set(decl.target, decl);
+  }
+
+  const ruleByDecl = new Map<string, string>();
+  for (const rule of spec.rules) {
+    for (const d of rule.declarations) ruleByDecl.set(`${d.name}:${d.line}`, rule.key);
+  }
+
+  const transitions = spec.declarations.filter((d) => d.role === "transition");
+  if (transitions.length > 0 && !nodeIds.has("state")) {
+    addNode({ id: "state", label: spec.stateType ?? "State", kind: "mode" });
+    if (initialDecl) {
+      edges.push({
+        id: "edge:init",
+        from: "initial",
+        to: "state",
+        label: "init",
+        ruleKey: ruleByDecl.get(`${initialDecl.name}:${initialDecl.line}`) ?? "initial",
+        hasEffects: false,
+        hasSender: false,
+      });
+    }
+  }
+
+  for (const t of transitions) {
+    const guard = guardsByTarget.get(t.name);
+    const ruleKey = ruleByDecl.get(`${t.name}:${t.line}`) ?? t.name;
+    // Heuristic: if transition body assigns a known mode variant (`status: Pending` or `mode: Open`), connect to that node.
+    const modeHits = [...nodeIds].filter((id) => id.startsWith("mode:") && t.raw.includes(id.slice(5)));
+    const toNode = modeHits.at(-1) ?? (nodeIds.has("state") ? "state" : "initial");
+    const fromNode = guard
+      ? ([...nodeIds].find((id) => id.startsWith("mode:") && guard.raw.includes(id.slice(5))) ?? (nodeIds.has("state") ? "state" : "initial"))
+      : (nodeIds.has("state") ? "state" : "initial");
+    edges.push({
+      id: `edge:${t.name}:${t.line}`,
+      from: fromNode,
+      to: toNode,
+      label: t.name,
+      ...(guard ? { guard: guard.name } : {}),
+      ruleKey,
+      hasEffects: (t.returnType ?? "").includes("out:"),
+      hasSender: t.params.some((p) => p.name === "by"),
+    });
+  }
+
+  const invariants = spec.declarations
+    .filter((d) => d.role === "always" || d.role === "step")
+    .map((d) => ({ name: d.name, ruleKey: ruleByDecl.get(`${d.name}:${d.line}`) ?? d.name }));
+
+  const goals = spec.declarations
+    .filter((d): d is QuintDecl & { role: "sometimes" | "leadsTo" } => d.role === "sometimes" || d.role === "leadsTo")
+    .map((d) => ({ name: d.name, kind: d.role, ruleKey: ruleByDecl.get(`${d.name}:${d.line}`) ?? d.name }));
+
+  for (const goal of goals) {
+    addNode({ id: `goal:${goal.name}`, label: `${goal.kind}: ${goal.name}`, kind: "goal", ruleKey: goal.ruleKey });
+  }
+
+  return { moduleName: spec.moduleName, file: spec.file, stateType: spec.stateType, nodes, edges, invariants, goals };
+}
+
+export function starterSpecMarkdown(titleName: string): string {
+  const safe = titleName.replace(/[^A-Za-z0-9_-]/gu, " ").trim() || "App";
+  const pascal = safe.charAt(0).toUpperCase() + safe.slice(1);
+  return `# ${pascal} Specification
+
+## Story: ${pascal} lifecycle
+
+> As a user, I want the ${safe.toLowerCase()} state to start idle and advance safely.
+
+### Starts idle and transitions cleanly
+
+\`\`\`quint
+type Status = Idle | Active
+type State = { status: Status, count: int }
+
+pure val initial: State = { status: Idle, count: 0 }
+
+pure def canActivate(s: State): bool = s.status == Idle
+pure def activate(s: State): State = { status: Active, count: s.count + 1 }
+
+pure def alwaysNonNegative(s: State): bool = s.count >= 0
+pure def sometimesActive(s: State): bool = s.status == Active
+\`\`\`
+`;
+}
+
+/** `agentctl spec new [<name>]`: write starter literate spec without overwriting a non-empty file. */
+export function scaffoldNewSpec(repo: string, name?: string): { ok: boolean; file?: string; message: string } {
+  const { config } = loadXConfig(repo);
+  let targetRel: string;
+  let titleName: string;
+  if (!name || name.trim() === "") {
+    targetRel = posix.join(config.specDir, "index.md");
+    titleName = "Product";
+  } else {
+    const clean = name.trim().replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, "");
+    const parts = clean.split("/").filter(Boolean);
+    for (const part of parts) {
+      if (!SEGMENT_RE.test(part)) {
+        return { ok: false, message: `path component "${part}" must match [a-z][A-Za-z0-9]*` };
+      }
+    }
+    targetRel = posix.join(config.specDir, ...parts, "index.md");
+    titleName = parts.at(-1) ?? "Area";
+  }
+
+  const resolved = resolveInsideRepo(repo, targetRel);
+  if ("error" in resolved) return { ok: false, message: resolved.error };
+  if (resolved.exists) {
+    const current = readFileSync(resolved.real, "utf8");
+    if (current.trim().length > 0) {
+      return { ok: false, file: targetRel, message: `${targetRel} already exists and is non-empty` };
+    }
+  }
+  mkdirSync(dirname(resolved.real), { recursive: true });
+  writeFileSync(resolved.real, starterSpecMarkdown(titleName), "utf8");
+  return { ok: true, file: targetRel, message: `wrote starter spec ${targetRel}` };
+}
+
+export function sha256Hex(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}

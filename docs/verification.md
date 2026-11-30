@@ -15,8 +15,21 @@ a managed section of `AGENTS.md` and `CLAUDE.md`.
 | Toolchains | `integrations/verification/toolchains.yaml` |
 | Commands | `agentctl spec toolchains`, `validate`, `list`, `check`, `init`, `block`, `schema` (`src/verification.ts`) |
 | Trace replay | `src/itf.ts`, a decoder for Quint's ITF traces |
+| Spec kit | `spec/**/*.md` stories and rules with Quint models: the format in [spec-format.md](spec-format.md), the generator in [spec-gen.md](spec-gen.md), commands in `src/spec-kit.ts` |
 | Distribution | the opt-in `verification` group in `sync/manifest.yaml` |
 | Workflow packs | `spec-first-change`, `doc-claim-audit` and `counterexample-to-regression` in `integrations/workflow-packs.yaml` |
+
+## Specs in Markdown
+
+The registry lists what a repository checks; the spec kit is one way to fill it. A spec
+is a `spec/**/*.md` file with user stories and named rules over a Quint model.
+`agentctl spec stories` checks the rules against the model, `agentctl spec gen` writes a
+TypeScript core and adapters from the model, `agentctl spec traces` writes seeded ITF
+traces for replay, and `agentctl spec index --apply` writes one registry entry per spec
+into a marked region of `.agent-configs/specs.toml`, next to the hand-written entries.
+`agentctl spec verify` is the default check of those entries, and `agentctl spec accept`
+records a reviewed version. See [spec-format.md](spec-format.md) and
+[spec-gen.md](spec-gen.md).
 
 ## The registry
 
@@ -117,6 +130,11 @@ the committed file in a strict validator (Ajv) against good and bad registries.
 `planned` names no toolchain that provides its `tool` (`tool = "storybook"`
 without `storybook`, say), because then the tool is not probed before the check
 runs.
+
+The spec kit adds `stories`, `gen`, `traces`, `index`, `model`, `always`, `sometimes`,
+`proof`, `verify`, `review` and `accept`; [spec-format.md](spec-format.md) describes
+them. `check` also reports an acceptance (`.agent-configs/acceptance/<id>.json`) whose
+files changed since it was recorded: an error for a required entry, a warning otherwise.
 
 Every command takes `--json` and prints the standard envelope,
 `{schema_version, summary, checks}`, where each check has an `id`, a `status`
@@ -250,9 +268,12 @@ Some runs exit 0 having checked less than they seem. On Quint 0.34.0:
 
 So a gate script passes explicit sample counts (`--max-samples` whenever it
 passes `--seed`), checks temporal and action properties with `--backend tlc`,
-requires the tool's result line in the output, keeps a planted-bug variant
-that must fail, and treats any exit code it does not expect as a failure. A
-protocol model also gets a progress test. Bombadil 0.8.0 needs the same care: a
+requires the tool's result line in the output, checks that the runs took steps
+(a model whose events are never enabled passes every invariant in its initial
+state), keeps a planted-bug variant that must fail, and treats any exit code it
+does not expect as a failure. For the models of `spec/**/*.md`, the spec kit's
+verbs do the first four ([spec-format.md](spec-format.md#the-loop-check-review-accept)).
+A protocol model also gets a progress test. Bombadil 0.8.0 needs the same care: a
 usage error and a violation both exit 2.
 
 ## Replaying Quint traces
@@ -279,7 +300,11 @@ hand-written fixture under `src/fixtures/` when a test needs one.
 The npm package ships only the compiled `dist/itf.js`, with no type
 declarations, so it is not an importable library. To replay traces in another
 repository, copy `src/itf.ts` into its test helpers. It has no dependencies and
-uses only erasable TypeScript, so Node's type stripping runs it as it is.
+uses only erasable TypeScript, so Node's type stripping runs it as it is. With the
+spec kit, `agentctl spec gen` writes that copy as `<gen_dir>/itf.ts`, next to a
+generated `<id>.replay.ts` that maps each step to an event and compares every state
+([spec-gen.md](spec-gen.md#replay)). Commit the traces that `agentctl spec traces`
+writes when the tests should replay them without Quint.
 
 ## Opting a repository in
 
@@ -302,10 +327,18 @@ This repository keeps its own registry in `.agent-configs/specs.toml`.
 
 ## Safety boundary
 
-- Nothing is written without `--apply` or `--write`. `init` never overwrites a
-  registry, and `block` changes only the text between its markers.
+- Nothing is written without `--apply` or `--write`, except by `spec gen` and `spec
+  traces`, whose job is to write generated files: `gen` replaces only a file that is
+  absent or carries the generated header, and writes a spec's outputs all or none, and
+  `traces` replaces only the traces its previous manifest lists. `init` never
+  overwrites a registry, and `block` and `index` change only the text between their
+  markers.
 - Writes stay inside the repository: a path that leaves it through `..` or a
-  symlink is refused.
+  symlink is refused. `gen` and `traces` resolve every file before they write, then
+  write under a temporary name and rename it into place, so a symlink is replaced,
+  never written through. The one write outside the repository is the report a kit verb
+  writes to a new file in the directory that `AGENT_SYNC_SPEC_REPORTS` names
+  (`spec accept` sets it to a temporary directory).
 - Checks run without a shell and with stdin closed, in their own process
   group, with the entry's timeout and an output cap. A process that leaves the
   group and keeps the output open does not hold up the result: a second after
@@ -327,3 +360,6 @@ This repository keeps its own registry in `.agent-configs/specs.toml`.
   other agents' checkouts.
 - Models, proofs, tests and counterexamples that describe an unfixed security
   defect stay private until the fix is published. Fixtures are synthetic.
+- **Spec Studio (`agentctl spec studio`)** binds strictly to `127.0.0.1`, refuses
+  non-loopback `Host` headers, enforces same-origin + `x-spec-studio-token` on mutations,
+  and restricts spec saves to `.md` files inside the configured `spec/` directory.

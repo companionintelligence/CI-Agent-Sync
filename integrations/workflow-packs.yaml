@@ -68,3 +68,17 @@ packs:
     sequence: [capture-counterexample, record-seed-bound-depth, write-regression-test, confirm-test-fails, fix-code, spec-check, verification-block]
     writes: false_until_confirmed
     output: regression-test
+  spec-v2-sync:
+    profile: engineering
+    bundle: development
+    sequence: [spec-stories, spec-gen, spec-check-10-stages, test-citations, spec-review, spec-accept-lock]
+    command: ./bin/agentctl spec check --repo .
+    writes: false_until_confirmed
+    output: spec-lock-acceptance
+  spec-studio-review:
+    profile: engineering
+    bundle: development
+    sequence: [launch-studio, inspect-stories-layout-states, run-10-stage-check, sign-off-lock]
+    command: ./bin/agentctl spec studio --repo .
+    writes: false_until_confirmed
+    output: spec-lock-acceptance
