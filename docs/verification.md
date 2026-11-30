@@ -360,3 +360,6 @@ This repository keeps its own registry in `.agent-configs/specs.toml`.
   other agents' checkouts.
 - Models, proofs, tests and counterexamples that describe an unfixed security
   defect stay private until the fix is published. Fixtures are synthetic.
+- **Spec Studio (`agentctl spec studio`)** binds strictly to `127.0.0.1`, refuses
+  non-loopback `Host` headers, enforces same-origin + `x-spec-studio-token` on mutations,
+  and restricts spec saves to `.md` files inside the configured `spec/` directory.

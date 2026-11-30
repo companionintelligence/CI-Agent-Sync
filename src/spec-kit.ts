@@ -23,7 +23,10 @@ import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { commandPath, runCommand, runCommandAsync, safeDetail } from "./core.ts";
 import { ACCEPTANCE_SCHEMA_VERSION, acceptanceFile, describeStaleness, fileHashes, isStale, readAcceptance, staleness } from "./spec-acceptance.ts";
 import { parseItfTrace } from "./itf.ts";
-import { loadSpecs, type SpecDocument, type SpecIssue } from "./spec-format.ts";
+import { findSpecFiles, loadSpecs, type SpecDocument, type SpecIssue } from "./spec-format.ts";
+import { isFrontmatterSpec, loadLiterateSpecs, loadXConfig, type LiterateSpec } from "./spec-literate.ts";
+import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
+import { runSpecPipeline } from "./spec-pipeline.ts";
 import { QUINT_MISSING, QUINT_PINNED, loadModelIr, quintEnv, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
 import { HEADER_PREFIX, SPEC_GEN_VERSION, generate, plannedOutputs, type GenFile, type GenSources } from "./spec-gen.ts";
 import { DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, REGISTRY_FILE, parseRegistry } from "./spec-registry.ts";
@@ -75,22 +78,46 @@ function issueCheck(issue: SpecIssue): Check {
   return { id: `${issue.file}${issue.line === undefined ? "" : `:${issue.line}`}`, status: "error", detail: `${issue.path ? `${issue.path}: ` : ""}${issue.message}`, file: issue.file, ...(issue.line !== undefined ? { line: issue.line } : {}), path: issue.path };
 }
 
-/** Load and select the specs, with one error check per format problem. */
+function isLiterateFile(repo: string, file: string, hasXOrLock: boolean): boolean {
+  try {
+    const content = readFileSync(join(repo, file), "utf8");
+    if (isFrontmatterSpec(content)) return false;
+    if (hasXOrLock) return true;
+    return /(?:^|\n)##\s+/u.test(content) || /```quint/u.test(content) || file === "spec/index.md" || file.endsWith("/index.md");
+  } catch {
+    return false;
+  }
+}
+
+/** Load and select v1 frontmatter specs, filtering out v2 literate specs and `spec.exclude`. */
 export function selectSpecs(repo: string, only: ReadonlyArray<string> = []): { specs: SpecDocument[]; checks: Check[] } {
-  const loaded = loadSpecs(repo);
+  const { config } = loadXConfig(repo);
+  const hasXOrLock = config.source !== "default" || existsSync(join(repo, "spec/lock.json"));
+  const allFiles = findSpecFiles(repo).filter((file) => {
+    const under = posix.relative(config.specDir, file);
+    if (!under.startsWith("..") && config.exclude.some((ex) => under === ex || under.startsWith(`${ex}/`))) return false;
+    return !isLiterateFile(repo, file, hasXOrLock);
+  });
+  const loaded = loadSpecs(repo, allFiles);
+  const lit = loadLiterateSpecs(repo);
   const checks = loaded.issues.map(issueCheck);
-  if (loaded.files.length === 0) checks.push({ id: "specs", status: "info", detail: "no spec/**/*.md files" });
+  if (loaded.files.length === 0 && lit.specs.length === 0) checks.push({ id: "specs", status: "info", detail: "no spec/**/*.md files" });
   for (const id of only) {
-    if (!loaded.specs.some((spec) => spec.id === id) && !loaded.issues.some((issue) => issue.path === "frontmatter.id")) checks.push({ id: `selection.only.${id}`, status: "error", detail: "no spec has this id" });
+    if (!loaded.specs.some((spec) => spec.id === id) && !lit.specs.some((spec) => spec.moduleName === id) && !loaded.issues.some((issue) => issue.path === "frontmatter.id")) {
+      checks.push({ id: `selection.only.${id}`, status: "error", detail: "no spec has this id" });
+    }
   }
   return { specs: loaded.specs.filter((spec) => only.length === 0 || only.includes(spec.id)), checks };
 }
 
 export type StoriesResult = { readonly checks: Check[]; readonly specs: ReadonlyArray<Record<string, unknown>> };
 
-/** `agentctl spec stories`: the format, then the rules against each model. */
+/** `agentctl spec stories`: the format, then the rules against each model (both v1 and v2 literate). */
 export async function storiesChecks(options: KitOptions): Promise<StoriesResult> {
   const { specs, checks } = selectSpecs(options.repo, options.only);
+  const lit = loadLiterateSpecs(options.repo);
+  const only = options.only ?? [];
+  const selectedLit = lit.specs.filter((s) => only.length === 0 || only.includes(s.moduleName));
   const provider = options.irProvider ?? quintIrProvider(options.repo);
   const summaries: Array<Record<string, unknown>> = [];
   for (const spec of specs) {
@@ -115,6 +142,24 @@ export async function storiesChecks(options: KitOptions): Promise<StoriesResult>
     checks.push({ id: `spec.${spec.id}`, status: failed ? "error" : "ok", detail: `${spec.file}: ${spec.stories.length} stories, ${spec.rules.length} rules, model ${spec.model} (quint ${run.ir.quint})${failed ? "; a rule does not match the model" : ""}` });
     if (run.ir.quint !== QUINT_PINNED) checks.push({ id: `spec.${spec.id}.quint`, status: "warn", detail: `quint ${run.ir.quint}; pinned ${QUINT_PINNED}` });
     checks.push(...rules);
+  }
+  for (const issue of lit.issues) {
+    checks.push({ id: `literate.${issue.file}${issue.line === undefined ? "" : `:${issue.line}`}`, status: "error", detail: `${issue.path ? `${issue.path}: ` : ""}${issue.message}`, file: issue.file, ...(issue.line !== undefined ? { line: issue.line } : {}) });
+  }
+  for (const lspec of selectedLit) {
+    summaries.push({
+      id: lspec.moduleName,
+      file: lspec.file,
+      title: lspec.title,
+      owner: lspec.owner ?? null,
+      stories: lspec.stories.map((s) => ({ title: s.title, text: s.text })),
+      rules: lspec.rules.map((r) => ({ key: r.key, declarations: r.declarations.map((d) => ({ name: d.name, role: d.role })) })),
+    });
+    checks.push({
+      id: `literate.${lspec.moduleName}`,
+      status: "ok",
+      detail: `${lspec.file}: ${lspec.stories.length} stories, ${lspec.rules.length} rules, ${lspec.declarations.length} Quint declarations`,
+    });
   }
   return { checks, specs: summaries };
 }
@@ -1165,11 +1210,23 @@ export function reviewChecks(options: KitOptions): ReviewResult {
       diffs.push({ id: spec.id, file, diff: hideHome(text) });
     }
   }
+  const lit = loadLiterateSpecs(options.repo);
+  if (lit.specs.length > 0 || readLockFile(options.repo) !== undefined) {
+    const lockDiff = diffAgainstLock(options.repo);
+    if (lockDiff.findings.length === 0) {
+      checks.push({ id: "review.lock", status: "ok", detail: "spec/lock.json matches all literate specs and contracts" });
+    } else {
+      for (const finding of lockDiff.findings) {
+        checks.push({ id: `review.lock.${finding.kind}`, status: "warn", detail: finding.detail });
+      }
+    }
+  }
   return { checks, diffs };
 }
 
 export type AcceptOptions = KitOptions & {
   readonly apply: boolean;
+  readonly unproved?: boolean;
   readonly now?: () => Date;
   /** Override the toolchains the entry's check probes (tests use this). */
   readonly toolchains?: ReadonlyArray<Toolchain>;
@@ -1177,12 +1234,39 @@ export type AcceptOptions = KitOptions & {
 
 /**
  * `agentctl spec accept`: record that a reviewer accepted the current version of a spec.
- * With --apply it needs a clean tree, an up-to-date registry and the entry's check passing
- * at HEAD, then writes .agent-configs/acceptance/<id>.json.
+ * Supports both v1 per-spec `.agent-configs/acceptance/<id>.json` (with `--only ID`)
+ * and v2 literate `spec/lock.json`.
  */
 export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Check[]; records: Record<string, unknown>[] }> {
   const only = options.only ?? [];
   const records: Record<string, unknown>[] = [];
+  const lit = loadLiterateSpecs(options.repo);
+  if (only.length === 0 && (lit.specs.length > 0 || lit.issues.length > 0)) {
+    if (lit.issues.length > 0) {
+      return { checks: lit.issues.map((i) => ({ id: `accept.${i.file}`, status: "error", detail: i.message })), records };
+    }
+    const pipeline = await runSpecPipeline(options.repo);
+    const failed = pipeline.stages.filter((s) => s.status === "error");
+    if (failed.length > 0) {
+      return { checks: pipeline.checks, records };
+    }
+    if (!options.apply) {
+      const diff = diffAgainstLock(options.repo);
+      return {
+        checks: [{ id: "accept.lock", status: "info", detail: `would record ${lit.specs.length} spec(s) into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write` }],
+        records,
+      };
+    }
+    const saved = writeLockFile(options.repo, { allowUnproved: options.unproved === true });
+    if (!saved.ok) {
+      return { checks: [{ id: "accept.lock", status: "error", detail: saved.error ?? "failed to write spec/lock.json" }], records };
+    }
+    if (saved.lock) records.push(saved.lock as unknown as Record<string, unknown>);
+    return {
+      checks: [{ id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${lit.specs.length} spec(s)` }],
+      records,
+    };
+  }
   if (only.length === 0) return { checks: [{ id: "accept", status: "error", detail: "name the spec to accept with --only ID" }], records };
   const { specs, checks } = selectSpecs(options.repo, only);
   if (checks.some((check) => check.status === "error")) return { checks: [...checks, { id: "accept", status: "error", detail: "fix the spec files first; nothing was accepted" }], records };
@@ -1367,7 +1451,7 @@ export async function kitCommand(subcommand: string, args: SpecArgs, options: { 
       return kitReport(subcommand, checks, { json: options.json, title: "Spec review", extra: { diffs } });
     }
     case "accept": {
-      const { checks, records } = await acceptChecks({ repo: options.repo, only, apply: args.flags.has("--apply") });
+      const { checks, records } = await acceptChecks({ repo: options.repo, only, apply: args.flags.has("--apply"), unproved: args.flags.has("--unproved") });
       return kitReport(subcommand, checks, { json: options.json, title: args.flags.has("--apply") ? "Spec accept" : "Spec accept (dry run)", extra: { records } });
     }
     case "gen": {

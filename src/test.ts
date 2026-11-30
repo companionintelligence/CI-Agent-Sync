@@ -21,6 +21,7 @@ import { childWithin } from "./path-containment.ts";
 import { summarizeTailscaleStatus } from "./platform.ts";
 import { credentialScanChecks } from "./credential-scan.test.ts";
 import { redactConfigChecks } from "./redact-config.test.ts";
+import { specLiterateChecks } from "./spec-literate.test.ts";
 import { storeCommandChecks } from "./store-commands.test.ts";
 import { parseQuintJson, resolveQuint, sha256, type ModelIr } from "./quint-ir.ts";
 import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
@@ -1647,6 +1648,7 @@ async function main(): Promise<void> {
   } finally {
     child.kill("SIGTERM");
   }
+  await specLiterateChecks();
   if (bareBinDir !== undefined) rmSync(bareBinDir, { recursive: true, force: true });
   for (const note of skipped) console.log(`skipped: ${note}`);
   console.log("CI Agent Sync TypeScript checks passed");

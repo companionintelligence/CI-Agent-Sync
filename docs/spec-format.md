@@ -419,3 +419,21 @@ for (const name of readdirSync("test/traces/door").filter((file) => file.endsWit
   });
 }
 ```
+
+## Literate `spec/**/*.md` (v2), `x.json`, and `spec/lock.json`
+
+Alongside frontmatter+`.qnt` specs, repositories can write literate `spec/**/*.md` files
+with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` headings:
+
+- Scaffold with `agentctl spec new [--name area/sub]` (writes `spec/<name>/index.md`, never
+  overwriting non-empty files).
+- Configure monorepo owners (`spec.owners`), excluded subdirectories (`spec.exclude`),
+  toolchain mode (`"typescript"` default, `"vibelang"` experimental sandbox, or `"specs-only"`),
+  and cache directory (`.spec-cache`) in `x.json` or `package.json#x`.
+- `agentctl spec check` reports all 10 stages (`model`, `always`, `sometimes`, `replay`,
+  `types`, `proof`, `tests`, `traces`, `explore`, `review`), validates test citations and
+  type-only `gen/` imports in `test/drivers/*.ts`, and validates `test/traces/*.jsonl`.
+- `agentctl spec review` and `agentctl spec accept --apply` track per-document, per-story,
+  per-rule (prose + Quint + transitive dependencies), and `//@` contract fingerprints in
+  `spec/lock.json`.
+- `agentctl spec studio` launches the loopback-only Stories · Live Layout · States Graph UI.

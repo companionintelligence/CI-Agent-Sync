@@ -206,4 +206,4 @@ Bombadil 0.8.0 has no seed: record the time limits and keep the trace files for 
   `bombadil skill setup` write into agent folders that CI-Agent-Sync manages.
 - Upstream's contribution policy forbids LLM-written issues and pull request descriptions: report
   upstream bugs through a person.
-- Registry and loop: `spec-first`. Single components: `storybook-contract`.
+- Registry and loop: `spec-first` and `sync` (`test/bombadil.ts` runs during the `explore` stage against `start`/`dev`). Single components: `storybook-contract`.

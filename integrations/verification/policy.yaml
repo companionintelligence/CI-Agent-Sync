@@ -150,3 +150,12 @@ cost:
   heavy_checks: dispatch_only
   hosted_runners: An owner decision, per repository.
   caches: Share QUINT_HOME keyed on the Quint and Apalache versions, and unpack the Dafny zip once per version.
+
+literate_pipeline:
+  config_file: x.json
+  lock_file: spec/lock.json
+  default_mode: typescript
+  experimental_mode: vibelang
+  stages: [model, always, sometimes, replay, types, proof, tests, traces, explore, review]
+  test_citations: Tests covering spec behaviour cite the spec path and rule heading; test/drivers/*.ts import gen/ as types only.
+  studio: Loopback-only UI (`agentctl spec studio`) with Host/Origin/CSRF token enforcement.

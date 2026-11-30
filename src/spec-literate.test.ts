@@ -1,0 +1,264 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import {
+  deriveModuleName,
+  extractStateGraph,
+  loadLiterateSpecs,
+  loadXConfig,
+  parseLiterateSpec,
+  scaffoldNewSpec,
+} from "./spec-literate.ts";
+import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
+import {
+  STAGES,
+  auditTestCitations,
+  runSpecPipeline,
+  saveCounterexample,
+  validateJsonlTrace,
+} from "./spec-pipeline.ts";
+import { STUDIO_TOKEN_HEADER, createStudioServer } from "./spec-studio.ts";
+
+function assert(cond: unknown, msg: string): asserts cond {
+  if (!cond) throw new Error(msg);
+}
+
+function writeRel(root: string, rel: string, text: string): void {
+  const abs = join(root, rel);
+  mkdirSync(dirname(abs), { recursive: true });
+  writeFileSync(abs, text, "utf8");
+}
+
+function withTemp(fn: (dir: string) => Promise<void> | void): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), "agent-sync-v2-"));
+  return Promise.resolve()
+    .then(() => fn(dir))
+    .finally(() => rmSync(dir, { recursive: true, force: true }));
+}
+
+const SAMPLE_BILLING_SPEC = `# Billing
+
+## Story: Checkout
+
+> As a shopper, I want to pay an order safely.
+
+### Drafts become paid once authorized
+
+\`\`\`quint
+type Status = Draft | Paid
+type SecretCard = str
+type Order = { status: Status, amount: int, card: SecretCard }
+
+pure val initial: Order = { status: Draft, amount: 0, card: "x" }
+
+pure def canPay(o: Order, by: str, amount: int): bool = o.status == Draft and amount > 0
+pure def pay(o: Order, by: str, amount: int): { state: Order, out: List[str] } = { state: { ...o, status: Paid, amount: amount }, out: List("charged") }
+pure def declassifyLast4(c: SecretCard): str = c
+pure def alwaysNonNegative(o: Order): bool = o.amount >= 0
+pure def sometimesPaid(o: Order): bool = o.status == Paid
+pure val eval_witness_sometimesPaid = (("pay", "alice", 10))
+\`\`\`
+`;
+
+export async function specLiterateChecks(): Promise<void> {
+  // 1. Module name derivation & path component rules.
+  assert(deriveModuleName("spec/index.md").moduleName === "index", "spec/index.md -> index");
+  assert(deriveModuleName("spec/billing/index.md").moduleName === "billing", "spec/billing/index.md -> billing");
+  assert(deriveModuleName("spec/billing/payments.md").moduleName === "billing__payments", "spec/billing/payments.md -> billing__payments");
+  assert(deriveModuleName("spec/BadDir/index.md").error !== undefined, "uppercase path segment must fail");
+
+  // 2. Literate parser: fence nesting, role classification, reserved/near-miss rejections.
+  const parsed = parseLiterateSpec(SAMPLE_BILLING_SPEC, "spec/billing/index.md");
+  assert(parsed.ok && parsed.spec !== undefined, `valid literate spec failed: ${parsed.issues.map((i) => i.message).join("; ")}`);
+  assert(parsed.spec.stateType === "Order", "stateType inferred from initial");
+  assert(parsed.spec.hasSender, "by sender detected");
+  assert(parsed.spec.hasEffects, "{ state, out } effects detected");
+  assert(parsed.spec.secrets.includes("SecretCard"), "SecretCard detected");
+  assert(parsed.spec.declassifiers.includes("declassifyLast4"), "declassifyLast4 detected");
+  assert(parsed.spec.declarations.some((d) => d.name === "pay" && d.role === "transition"), "pay classified as transition");
+  assert(parsed.spec.declarations.some((d) => d.name === "canPay" && d.role === "guard" && d.target === "pay"), "canPay classified as guard for pay");
+
+  const graph = extractStateGraph(parsed.spec);
+  assert(graph.nodes.some((n) => n.kind === "initial") && graph.edges.some((e) => e.label === "pay" && e.guard === "canPay"), "state graph extraction missed pay/canPay");
+
+  // Four-backtick prose fence hiding ## and ### and ```quint
+  const fencedProse = [
+    "# Docs",
+    "",
+    "````markdown",
+    "## Not a story",
+    "### Not a rule",
+    "```quint",
+    "var bad: int",
+    "```",
+    "````",
+    "",
+    "## Story: Real",
+    "",
+    "### Real rule",
+    "",
+    "```quint",
+    "pure val initial: int = 0",
+    "```",
+  ].join("\n");
+  const fencedRes = parseLiterateSpec(fencedProse, "spec/index.md");
+  assert(fencedRes.ok && fencedRes.spec?.stories.length === 1, `outer fence failed: ${fencedRes.issues.map((i) => i.message).join("; ")}`);
+
+  const badSpec = `# Bad
+
+## Story: Empty story
+
+## Story: Bad Quint
+
+### Reserved and var
+
+\`\`\`quint
+var x: int
+pure val step: int = 1
+pure def alwayspaid(x: int): bool = true
+\`\`\`
+`;
+  const badRes = parseLiterateSpec(badSpec, "spec/bad.md");
+  assert(!badRes.ok, "bad literate spec must fail");
+  assert(badRes.issues.some((i) => i.message.includes("needs at least one ### rule")), "empty story not flagged");
+  assert(badRes.issues.some((i) => i.message.includes('"var" is not allowed')), "var not flagged");
+  assert(badRes.issues.some((i) => i.message.includes('reserved identifier "step"')), "reserved name not flagged");
+  assert(badRes.issues.some((i) => i.message.includes("near-miss")), "near-miss alwayspaid not flagged");
+
+  // 3. Temp repo tests: x.json, spec.exclude, spec.owners, spec/lock.json transitive deps, citations, JSONL traces, Studio.
+  await withTemp(async (repo) => {
+    writeRel(repo, "x.json", JSON.stringify({
+      mode: "typescript",
+      spec: { exclude: ["quint", "product"], owners: { billing: "apps/billing" } },
+      cacheDir: ".spec-cache",
+    }));
+    writeRel(repo, "apps/billing/package.json", '{"name":"billing"}\n');
+    writeRel(repo, "spec/quint/legacy.md", "# Ignored legacy prose\n");
+    writeRel(repo, "spec/index.md", "# Product\n\n- [Billing](./billing/)\n- [Legacy](./quint/legacy.md)\n");
+    writeRel(repo, "spec/billing/index.md", SAMPLE_BILLING_SPEC);
+    writeRel(repo, "spec/billing/audit.md", `# Billing Audit
+
+## Story: Audit
+
+### Checks paid status
+
+\`\`\`quint
+import billing.* from "./index"
+pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status == Paid
+\`\`\`
+`);
+    writeRel(repo, "apps/billing/src/policy.ts", `//@ verify\nexport function ok(n: number): boolean { return n >= 0; }\n`);
+    writeRel(repo, "test/billing.test.ts", `// spec/billing/index.md, "Drafts become paid once authorized"\nexport const ok = true;\n`);
+    writeRel(repo, "test/drivers/billing.ts", `import type { Order } from "../gen/billing.ts";\nexport const driver = {} as unknown as Order;\n`);
+    writeRel(repo, "test/traces/billing.jsonl", '{"state":{"status":"Draft","amount":0}}\n{"event":{"type":"pay","amount":10},"state":{"status":"Paid","amount":10}}\n');
+
+    const { config, issues: cfgIssues } = loadXConfig(repo);
+    assert(cfgIssues.length === 0 && config.mode === "typescript" && config.owners.billing === "apps/billing", "x.json load failed");
+
+    const loaded = loadLiterateSpecs(repo);
+    assert(loaded.issues.length === 0 && loaded.specs.length === 3, `loadLiterateSpecs failed: ${loaded.issues.map((i) => i.message).join("; ")}`);
+    assert(loaded.specs.find((s) => s.moduleName === "billing")?.owner === "apps/billing", "owner resolution failed");
+
+    // scaffoldNewSpec refuses non-empty spec/index.md and writes empty new nested spec
+    const refuseNew = scaffoldNewSpec(repo);
+    assert(!refuseNew.ok, "spec new must not overwrite non-empty spec/index.md");
+    const okNew = scaffoldNewSpec(repo, "billing/refunds");
+    assert(okNew.ok && existsSync(join(repo, "spec/billing/refunds/index.md")), "spec new failed for nested area");
+    rmSync(join(repo, "spec/billing/refunds"), { recursive: true, force: true });
+
+    // Lockfile write & transitive dependency diff check
+    const initialDiff = diffAgainstLock(repo);
+    assert(!initialDiff.lockPresent && initialDiff.findings.some((f) => f.kind === "declassify"), "missing lock diff should flag declassify");
+    const written = writeLockFile(repo);
+    assert(written.ok && existsSync(join(repo, "spec/lock.json")), `writeLockFile failed: ${written.error}`);
+    const cleanDiff = diffAgainstLock(repo);
+    assert(cleanDiff.lockPresent && cleanDiff.findings.length === 0, `expected clean lock diff, got: ${cleanDiff.findings.map((f) => f.detail).join("; ")}`);
+
+    // Mutate Order in spec/billing/index.md and verify transitive finding in spec/billing/audit.md
+    writeRel(repo, "spec/billing/index.md", SAMPLE_BILLING_SPEC.replace("amount: int", "amount: int, note: str").replace('card: "x" }', 'card: "x", note: "" }'));
+    const transDiff = diffAgainstLock(repo);
+    assert(
+      transDiff.findings.some((f) => f.kind === "transitive-changed" && f.specFile === "spec/billing/audit.md" && (f.detail.includes("Order") || f.detail.includes("Draft"))),
+      `transitive dependency change not detected: ${JSON.stringify(transDiff.findings)}`,
+    );
+    // Restore original for pipeline & studio tests
+    writeRel(repo, "spec/billing/index.md", SAMPLE_BILLING_SPEC);
+
+    // Driver runtime import rejection & JSONL trace validation & counterexample persistence
+    const citationClean = auditTestCitations(repo, loaded.specs);
+    assert(citationClean.issues.length === 0 && citationClean.citedFiles === 1, "clean citation audit failed");
+    writeRel(repo, "test/drivers/bad.ts", `import { pay } from "../gen/billing.ts";\nexport { pay };\n`);
+    const citationBad = auditTestCitations(repo, loaded.specs);
+    assert(citationBad.issues.some((i) => i.file === "test/drivers/bad.ts" && i.reason.includes("types only")), "runtime driver import not caught");
+    rmSync(join(repo, "test/drivers/bad.ts"));
+
+    const traceOk = validateJsonlTrace(readFileSync(join(repo, "test/traces/billing.jsonl"), "utf8"), "test/traces/billing.jsonl");
+    assert(traceOk.ok && traceOk.steps === 1, "valid jsonl trace rejected");
+    assert(!validateJsonlTrace('{"event":{"type":"pay"}}\n', "bad.jsonl").ok, "jsonl without initial state must fail");
+
+    const savedCx = saveCounterexample(repo, "billing", { steps: [{ type: "pay", amount: -1 }] });
+    assert(savedCx.ok && savedCx.path && savedCx.path.startsWith("test/counterexamples/billing/"), "saveCounterexample failed");
+
+    // 10-stage pipeline
+    const pipeline = await runSpecPipeline(repo);
+    assert(pipeline.stages.length === STAGES.length, "expected all 10 stages");
+    assert(pipeline.stages.find((s) => s.stage === "model")?.status === "ok", "model stage failed");
+    assert(pipeline.stages.find((s) => s.stage === "tests")?.status === "ok", "tests stage failed");
+    assert(pipeline.stages.find((s) => s.stage === "traces")?.status === "ok", "traces stage failed");
+    assert(pipeline.stages.find((s) => s.stage === "review")?.status === "ok", "review stage failed");
+
+    // Spec Studio loopback + CSRF security + save/check/accept
+    const studio = createStudioServer(repo, { port: 0, previewUrl: "http://127.0.0.1:6006" });
+    const started = await studio.start();
+    try {
+      const origin = started.url;
+      const htmlRes = await fetch(`${origin}/`);
+      assert(htmlRes.status === 200 && (await htmlRes.text()).includes("Spec Studio"), "studio HTML failed");
+
+      const specsRes = await fetch(`${origin}/api/specs`);
+      const specsJson = (await specsRes.json()) as { specs: unknown[] };
+      assert(specsRes.status === 200 && specsJson.specs.length === 3, "studio /api/specs failed");
+
+      // Host / CSRF refusals
+      const badOrigin = await fetch(`${origin}/api/check`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://evil.test", [STUDIO_TOKEN_HEADER]: studio.token },
+        body: "{}",
+      });
+      assert(badOrigin.status === 403, "cross-origin POST must return 403");
+
+      const noToken = await fetch(`${origin}/api/check`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin },
+        body: "{}",
+      });
+      assert(noToken.status === 403, "POST without studio token must return 403");
+
+      // Traversal save refusal
+      const escapeSave = await fetch(`${origin}/api/spec/save`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin, [STUDIO_TOKEN_HEADER]: studio.token },
+        body: JSON.stringify({ file: "spec/../../outside.md", content: "hack" }),
+      });
+      assert(escapeSave.status === 400 || escapeSave.status === 403, "traversal save must be refused");
+
+      const checkRes = await fetch(`${origin}/api/check`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin, [STUDIO_TOKEN_HEADER]: studio.token },
+        body: "{}",
+      });
+      const checkJson = (await checkRes.json()) as { ok: boolean; stages: unknown[] };
+      assert(checkRes.status === 200 && checkJson.ok && checkJson.stages.length === 10, "studio /api/check failed");
+
+      const acceptRes = await fetch(`${origin}/api/accept`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin, [STUDIO_TOKEN_HEADER]: studio.token },
+        body: "{}",
+      });
+      const acceptJson = (await acceptRes.json()) as { ok: boolean };
+      assert(acceptRes.status === 200 && acceptJson.ok && readLockFile(repo) !== undefined, "studio /api/accept failed");
+    } finally {
+      await new Promise<void>((resolveClose) => studio.server.close(() => resolveClose()));
+    }
+  });
+}

@@ -66,8 +66,8 @@ export function report(checks: ReadonlyArray<Check>, options: { json: boolean; t
 
 // ── arguments ───────────────────────────────────────────────────────────────────────
 
-const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write", "--vibe"]);
-const VALUE_FLAGS = new Set(["--repo", "--only", "--tool", "--changed-from", "--timeout", "--name", "--id", "--n", "--steps", "--seed", "--samples"]);
+const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write", "--vibe", "--unproved"]);
+const VALUE_FLAGS = new Set(["--repo", "--only", "--tool", "--changed-from", "--timeout", "--name", "--id", "--n", "--steps", "--seed", "--samples", "--port", "--preview-url"]);
 
 export type SpecArgs = { flags: Set<string>; values: Map<string, string[]>; positional: string[]; problems: string[] };
 
@@ -726,7 +726,9 @@ Spec kit (spec/**/*.md with Quint models; docs/spec-format.md, docs/spec-gen.md)
   agentctl spec proof [--repo DIR] [--only IDS] [--timeout SECONDS] [--json]
   agentctl spec verify [--repo DIR] [--only IDS] [--samples N] [--steps K] [--seed S] [--timeout SECONDS] [--json]
   agentctl spec review [--repo DIR] [--only IDS] [--json]
-  agentctl spec accept [--repo DIR] --only IDS [--apply] [--json]
+  agentctl spec accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]
+  agentctl spec new [--repo DIR] [--name AREA] [--json]
+  agentctl spec studio [--repo DIR] [--port PORT] [--preview-url URL]
 
 --repo defaults to the current directory. Lists take commas or repeated flags.
 Nothing is written without --apply or --write, except by gen and traces, which
@@ -740,6 +742,8 @@ const ALLOWED: Record<string, ReadonlyArray<string>> = {
   init: ["--json", "--repo", "--name", "--apply"],
   block: ["--json", "--repo", "--check", "--apply"],
   schema: ["--json", "--check", "--write"],
+  new: ["--json", "--repo", "--name"],
+  studio: ["--repo", "--port", "--preview-url"],
   stories: ["--json", "--repo", "--only"],
   gen: ["--json", "--repo", "--only", "--check", "--vibe"],
   traces: ["--json", "--repo", "--id", "--n", "--steps", "--seed", "--samples"],
@@ -750,7 +754,7 @@ const ALLOWED: Record<string, ReadonlyArray<string>> = {
   proof: ["--json", "--repo", "--only", "--timeout"],
   verify: ["--json", "--repo", "--only", "--samples", "--steps", "--seed", "--timeout"],
   review: ["--json", "--repo", "--only"],
-  accept: ["--json", "--repo", "--only", "--apply"],
+  accept: ["--json", "--repo", "--only", "--apply", "--unproved"],
 };
 
 const KIT_COMMANDS = new Set(["stories", "gen", "traces", "index", "model", "always", "sometimes", "proof", "verify", "review", "accept"]);
@@ -799,7 +803,44 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
       return report(listChecks(repo), { json, title: "Spec entries" });
     case "check": {
       const { checks, selection } = await checkEntries({ repo, only: listValue(args, "--only"), tools: listValue(args, "--tool"), changedFrom: lastValue(args, "--changed-from") });
+      const { loadLiterateSpecs } = await import("./spec-literate.ts");
+      const lit = loadLiterateSpecs(repo);
+      if (lit.specs.length > 0 || lit.issues.length > 0) {
+        const { runSpecPipeline } = await import("./spec-pipeline.ts");
+        const pipeline = await runSpecPipeline(repo);
+        return report([...checks, ...pipeline.checks], { json, title: "Spec checks", extra: { selection, stages: pipeline.stages } });
+      }
       return report(checks, { json, title: "Spec checks", extra: { selection } });
+    }
+    case "new": {
+      const { scaffoldNewSpec } = await import("./spec-literate.ts");
+      const nameArg = lastValue(args, "--name");
+      const created = scaffoldNewSpec(repo, nameArg);
+      return report(
+        [{ id: "new", status: created.ok ? "ok" : "error", detail: created.message, ...(created.file ? { file: created.file } : {}) }],
+        { json, title: "Spec new" },
+      );
+    }
+    case "studio": {
+      const { createStudioServer } = await import("./spec-studio.ts");
+      const portRaw = lastValue(args, "--port");
+      const port = portRaw === undefined ? 4321 : Number(portRaw);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        console.error("--port must be an integer between 0 and 65535");
+        return 2;
+      }
+      const previewUrl = lastValue(args, "--preview-url") ?? "http://127.0.0.1:6006";
+      const studio = createStudioServer(repo, { port, previewUrl });
+      const started = await studio.start();
+      console.log(`Spec Studio listening at ${started.url} (loopback-only, repo=${displayPath(repo)})`);
+      await new Promise<void>((resolveStop) => {
+        const stop = () => {
+          studio.server.close(() => resolveStop());
+        };
+        process.once("SIGINT", stop);
+        process.once("SIGTERM", stop);
+      });
+      return 0;
     }
     case "init": {
       const { checks, template } = initRegistry(repo, { apply: args.flags.has("--apply"), name: lastValue(args, "--name") });
