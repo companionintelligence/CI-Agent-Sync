@@ -147,6 +147,73 @@ upstream_skill_references:
 # pack, and it leaves alone any skill folder it did not install (so hardened copies stay). Nothing from a pack is
 # copied into this repository. Before moving a pin, read the upstream diff and redo the review.
 upstream_skill_packs:
+  - id: turbotap-skills
+    repository: Maxteabag/turbotap
+    pinned_commit: 2636a0162773049ef53db2fbc4b91cf9c25bc24f
+    reviewed: "2026-11-30"
+    license: MIT (copyright 2026 Maxteabag)
+    purpose: Driving a physical iPhone over Wi-Fi through a patched WebDriverAgent. The skill covers taps, typing, scrolls, screenshots, OCR and the stop-file and app-allowlist guards.
+    review: >-
+      Reviewed at the pin from a fresh clone on 2026-11-30, then adversarially reviewed. The skill is agent instructions
+      for device control, so the installed copy is edited: the steps that unlock or deploy the device, the OTP step, the
+      upstream install-skill command, the unpinned install lines and the retro review step each become a line that waits
+      for the owner's approval or points at scripts/setup-turbotap.sh. Each replacement must match the pinned text exactly
+      once, and the install stops if a forbidden form survives. turbotap-retro is excluded. The device control port is
+      plain HTTP with no authentication, so the skill's guards hold only on an isolated network.
+    install:
+      claude: node scripts/install-skill-pack.mjs turbotap-skills --agent claude
+      codex: node scripts/install-skill-pack.mjs turbotap-skills --agent codex
+    targets:
+      claude: ~/.claude/skills
+      codex: ~/.agents/skills
+    edits:
+      replace:
+        - find: |-
+            Do the one recovery it names (`turbotap unlock` once using your configured `passcode_cmd`, or `turbotap deploy` once for an empty capture or no answer), run preflight once more, and stop with its reason if it is still not ready.
+          with: |-
+            Stop with the `not_ready` reason and report it to the owner. Do not run the unlock or deploy commands unless the owner approves that step in this conversation.
+        - find: |-
+            run `turbotap deploy` or fall back to `read:ocr`.
+          with: |-
+            fall back to `read:ocr` and report it; a deploy step needs the owner's approval first.
+        - find: |-
+            Use `turbotap --device NAME unlock` with a configured `passcode_cmd` or a securely supplied `WDA_PASSCODE`.
+          with: |-
+            Run the unlock step only when the owner approves it in this conversation, using a configured `passcode_cmd` or a securely supplied `WDA_PASSCODE`.
+        - find: |-
+            `turbotap otp-type --pattern '%code%' --after-rowid <N>` polls macOS `Messages/chat.db` (read-only) over SSH and types paced OTP digits.
+          with: |-
+            the OTP step reads macOS `Messages/chat.db` over SSH and types the code; run it only when the owner approves it.
+        - find: |-
+            (see `turbotap-retro`)
+          with: |-
+            (the retro review is not installed with this copy)
+        - find: |-
+            Install or upgrade: `curl -fsSL https://raw.githubusercontent.com/Maxteabag/turbotap/main/scripts/install.sh | sh` (Apple Silicon macOS / Linux x86-64) or `cargo install --force --git https://github.com/Maxteabag/turbotap.git`, then `turbotap install-skill` (installed skill copies refresh themselves after upgrades)
+          with: |-
+            Install or upgrade with `scripts/setup-turbotap.sh install --apply` from the agent-sync repository. It builds one reviewed commit with cargo --locked. Do not use an installer script from the upstream main branch, an unpinned source install, or the upstream skill-install command.
+        - find: |-
+            deploy/restart with `turbotap deploy [--no-build]`.
+          with: |-
+            deploy/restart is a device-changing step; run it only when the owner approves it.
+        - find: |-
+            run [`turbotap-retro`](../turbotap-retro/SKILL.md): fix what slowed you down once, in `turbotap` itself, with generic primitives only.
+          with: |-
+            the retro review step is not part of this copy.
+      forbid:
+        - 'curl[^\n]*\|\s*(sh|bash)\b'
+        - 'cargo install[^\n]*--git'
+        - 'turbotap(\s+--device\s+\S+)?\s+(unlock|deploy|otp-type|install-skill)\b'
+        - 'turbotap-retro'
+    include:
+      - path: skills/turbotap
+        note: >-
+          Edited by CI-Agent-Sync. The steps that unlock or deploy the device, the OTP step, the upstream install-skill
+          command and the retro review step now wait for the owner's approval. Install and upgrade with
+          scripts/setup-turbotap.sh. Read docs/phone-agent-tools.md before any device step.
+    exclude:
+      - path: skills/turbotap-retro
+        reason: Tells agents to edit turbotap's own source, compile-check, commit, push and open pull requests. Not installed here.
   - id: unity-meta-quest-skills
     repository: mirzaaghazadeh/unity-meta-quest-skills
     pinned_commit: 0060c8d097fc2de855286984c43c104b16da7872

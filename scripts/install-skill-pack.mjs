@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Installs one reviewed upstream skill pack from integrations/skills.yaml (upstream_skill_packs) at its pinned
-// commit: it fetches that commit, copies only the folders the pack lists, applies the pack's edits (front-matter keys
+// commit: it fetches that commit, copies only the folders the pack lists, applies the pack's edits (exact-match replacements, front-matter keys
 // stripped, caches removed, local notes appended), writes PROVENANCE.md into each skill, and never runs anything
 // from the pack. It refuses to overwrite a skill folder it did not install, so hand-hardened copies stay put.
 //
@@ -14,6 +14,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
+import { applyTextEdits } from "./skill-pack-edits.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MARKER = "Installed by CI-Agent-Sync scripts/install-skill-pack.mjs";
@@ -93,6 +94,7 @@ try {
         continue;
       }
     }
+    applyTextEdits(readFileSync(skillFile, "utf8"), pack.edits || {}, `${item.path}/SKILL.md`);
     console.log(`  ${existsSync(to) ? "update" : "add"} ${name}${item.note ? " (with a local note)" : ""}`);
     if (dryRun) continue;
 
@@ -100,7 +102,13 @@ try {
     mkdirSync(dirname(to), { recursive: true });
     cpSync(source, to, { recursive: true });
     removeMatching(to);
-    const edits = editSkill(join(to, "SKILL.md"), item.note);
+    let edits;
+    try {
+      edits = editSkill(join(to, "SKILL.md"), item.note);
+    } catch (error) {
+      rmSync(to, { recursive: true, force: true });
+      throw error;
+    }
     writeFileSync(join(to, "PROVENANCE.md"), provenanceText(item, edits));
     installed.push(name);
   }
@@ -139,6 +147,9 @@ function editSkill(file, note) {
     }
     out = `---\n${kept.join("\n")}\n---\n` + text.slice(match[0].length);
   }
+  const applied = applyTextEdits(out, pack.edits || {}, file);
+  out = applied.text;
+  edits.push(...applied.applied);
   if (note) {
     out = out.replace(/\s*$/, "\n") + `\n## Local notes (CI-Agent-Sync)\n\n${note.trim()}\n`;
     edits.push("appended a local note");
