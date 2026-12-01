@@ -40,6 +40,8 @@ identity remain local to each app.
 | Check the fleet | `./bin/agentctl fleet smoke --json --strict` | Verifies Tailscale and Hub liveness for named targets |
 | Set up NanoKVM MCP | `./scripts/setup-nanokvm-mcp.sh` | Adds the six KVM servers to Claude Code and Codex CLI while keeping API keys local. Set `CI_TAILNET_DNS_SUFFIX` first. |
 | Manage Android MCP connectors | `./scripts/setup-android-mcp.sh status` | Shows each device's 1Password token and Claude Code connector. See [docs/android-mcp.md](docs/android-mcp.md) |
+| Set up turbotap | `./scripts/setup-turbotap.sh status` | Builds turbotap from one pinned commit and installs its skill. Device steps stay manual. See [docs/phone-agent-tools.md](docs/phone-agent-tools.md) |
+| Set up phone-harness | `./scripts/setup-phone-harness.sh status` | Installs phone-harness 0.3.3 from PyPI with telemetry off. See [docs/phone-agent-tools.md](docs/phone-agent-tools.md) |
 | Check the IP-KVM dongles | `./bin/agentctl kvm status` | GET-only probe of NanoKVM and PiKVM MCP readiness. See [docs/kvm-mcp.md](docs/kvm-mcp.md) |
 | Local coding pool | [docs/local-coding-pool.md](docs/local-coding-pool.md) | Hub pool route for coding agents |
 | Preflight the whole platform | `./bin/agentctl platform preflight --json` | Read-only repo, provider, service, 1Password, Tailscale, and promotion evidence |
