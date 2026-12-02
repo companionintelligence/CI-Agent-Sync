@@ -27,6 +27,9 @@ identity remain local to each app.
 | Check Hub + Memory CLIs | `./bin/agentctl companion status --json` | Runs the native `cihub` and `ci` checks through one stable bridge |
 | Use a terminal menu | `./bin/agentctl companion tui` | Launches a small read-oriented TUI for Hub, Memory, readiness, and backup |
 | Check the fleet | `./bin/agentctl fleet smoke --json --strict` | Verifies Tailscale and Hub liveness for named targets |
+| Check iPhone readiness | `./bin/agentctl phone doctor --json` | Read-only Turbotap/WebDriverAgent preflight. See [docs/phone-control.md](docs/phone-control.md) |
+| Check the IP-KVM dongles | `./bin/agentctl kvm status` | GET-only probe of NanoKVM and PiKVM MCP readiness. See [docs/kvm-mcp.md](docs/kvm-mcp.md) |
+| Local coding pool status | [docs/local-coding-pool.md](docs/local-coding-pool.md) | Hub pool route for coding agents, and what still blocks it |
 | Audit Marketplace apps | `./bin/agentctl marketplace audit --strict` | Checks release tags, Hub/Memory wiring, and image pins |
 | Generate portable config | `./bin/agentctl render --agent all` | Writes ignored cross-harness artifacts under `local/rendered/` |
 | Back up agent configs | `./bin/agentctl backup` | Creates a redacted snapshot under `local/backups/` |

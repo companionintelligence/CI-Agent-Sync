@@ -100,3 +100,12 @@ harnesses:
       windows: "${USERPROFILE}/.ollama"
     capabilities: [local-models, coding]
     smoke: runtime
+  turbotap:
+    command: turbotap
+    config_paths:
+      macos: "${HOME}/.config/turbotap/config.json"
+      linux: "${HOME}/.config/turbotap/config.json"
+    capabilities: [ios, mobile, ui-automation]
+    smoke: version
+    portable_state: command_and_reviewed_flows_only
+    notes: "Controls a physical iPhone through a locally signed WebDriverAgent. Keep device IDs, signing details, WDA endpoints, app allowlists, and stop files in local config; agentctl phone doctor runs read-only preflight."
