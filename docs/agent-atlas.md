@@ -170,6 +170,7 @@ npm run build:console    # only the console: typecheck web/console/src, then bun
 ./bin/agent-atlas --check
 ./bin/agentctl check
 ./bin/agentctl contrast check  # every token pair with its ratio, in both themes
+./bin/agentctl docs check      # every link, path, script and command in the docs
 ```
 
 `web/app.js` and `web/console/console.js` are committed build output;
@@ -190,6 +191,28 @@ also fails on a colour literal (a hex value, a colour function or a named
 colour) in `web/console/console.css` or `web/styles.css` outside a custom
 property definition. When the console or the wizard paints a new pair, add it
 to the pairs file.
+
+### Docs check
+
+`./bin/agentctl docs check` reads `docs/**/*.md`, `README.md`, `AGENTS.md` when
+there is one, `skills/README.md` and each `blueprints/*/README.md`. It fails
+when:
+
+- a relative link or image names a missing file, or an anchor that matches no
+  heading in the target under GitHub's slug rules;
+- a backticked path that starts with a top-level entry of this repository does
+  not exist;
+- `npm run <script>` names no script in `package.json`;
+- `./bin/<name>` does not exist, or `agentctl <command>` names a command the CLI
+  does not dispatch.
+
+It fetches nothing, and it skips placeholders and globs (`<id>`, `*`, `{a,b}`,
+`$VAR`, `~`), generated or per-machine folders (`gen/`, `local/`,
+`node_modules/`, `dist/`) and paths that `.gitignore` covers. A blueprint's
+README resolves inside its blueprint folder. Qualify a file that lives in
+another repository, as in `../Some-Repo/.agent-configs/sync.yml`, so it does not
+read as a path here. `npm test` and `scripts/verify.sh` run both gates; `--json`
+gives tools the same report.
 
 The TypeScript check compiles the control plane and browser source, validates
 the store manifests, and checks the vendored CI-Common assets. Use the

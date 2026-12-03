@@ -16,6 +16,7 @@ import { profileCommand } from "./profile.ts";
 import { platformCommand } from "./platform.ts";
 import { decoderLoadProblem, validateStore } from "./validate.ts";
 import { contrastCommand } from "./contrast.ts";
+import { docsCommand } from "./docs-check.ts";
 
 function usage(): void {
   console.log(`CI Agent Sync — portable Companion Intelligence control plane
@@ -25,6 +26,7 @@ Usage:
   agentctl doctor [--json] [--strict]
   agentctl validate [--json]
   agentctl contrast check [--json]
+  agentctl docs check [--json]
   agentctl profile list|show NAME [--json]
   agentctl companion status|hub|memory|tui [options]
   agentctl kvm status|targets|mcp <target> [options]
@@ -123,6 +125,7 @@ async function agentctlCommand(args: string[]): Promise<number> {
     case "doctor": return (await doctor({ json: args.includes("--json"), strict: args.includes("--strict") })).exitCode;
     case "validate": return (await validateStore({ json: args.includes("--json") })).exitCode;
     case "contrast": return contrastCommand(args);
+    case "docs": return docsCommand(args);
     case "profile":
     case "profiles": return profileCommand(args);
     case "skills": return skillsCommand(args);

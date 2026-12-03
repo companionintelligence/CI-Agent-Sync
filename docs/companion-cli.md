@@ -38,7 +38,7 @@ health-check job:
 
 | Surface | Native command | CI Agent Sync behavior |
 | --- | --- | --- |
-| Companion Hub | `cihub` | Finds the installed CLI, then falls back to a local `Companion-Hub` checkout and runs `bin/cihub.cjs`. |
+| Companion Hub | `cihub` | Finds the installed CLI, then falls back to a local `Companion-Hub` checkout and runs `Companion-Hub/bin/cihub.cjs`. |
 | Companion Memory | `ci` | Finds the installed CLI, a built `@ci/cli`, or runs the source checkout entry point. Use the separate full CLI credential for GraphQL checks. |
 | Combined status | Hub `status` + Memory `doctor --graphql` | Runs both with bounded timeouts and emits a stable JSON envelope. |
 | Terminal UI | The same native commands | Provides a read-oriented menu for status, pool, Memory inference, readiness, and an explicitly confirmed redacted backup. |

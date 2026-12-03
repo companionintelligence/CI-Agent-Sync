@@ -328,10 +328,11 @@ writes when the tests should replay them without Quint.
 3. Add the managed section: `./bin/agentctl spec block --repo ../Some-Repo --apply`.
    Run `--check` in a gate to catch drift.
 4. Optionally receive the policy, the toolchains, the JSON Schema and the
-   template: add `verification` to `groups` in the target's
-   `.agent-configs/sync.yml`, then run `./bin/agentctl sync` and review the plan
-   before `--apply`. The files land in `.agent-configs/verification/`. The sync
-   never writes the target's own `.agent-configs/specs.toml`.
+   template: add `verification` to `groups` in
+   `../Some-Repo/.agent-configs/sync.yml`, then run `./bin/agentctl sync` and
+   review the plan before `--apply`. The files land in
+   `../Some-Repo/.agent-configs/verification/`. The sync never writes the
+   target's own `.agent-configs/specs.toml`.
 5. When CI Agent Sync carries `skills/`, install them with
    `npx skills add companionintelligence/CI-Agent-Sync`. The managed section
    links to them only then.

@@ -343,7 +343,7 @@ HEAD (`agentctl spec check --only door`). It runs the check with
 the variable also writes its `--json` envelope to a new file there. So when the check
 is `agentctl spec verify`, or a script that runs kit verbs, the record keeps each run's
 seed, samples and steps, the traces and the proof summary, under `runs`. It then writes
-`.agent-configs/acceptance/door.json`:
+`.agent-configs/acceptance/<id>.json`, here `door.json`:
 
 ```json
 {

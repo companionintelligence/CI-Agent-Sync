@@ -51,6 +51,8 @@ zsh -n scripts/bootstrap-machine.zsh
 zsh -n scripts/sync-repos.zsh
 # Store validation, with the WCAG AA contrast gate over integrations/contrast-pairs.yaml.
 quiet node --experimental-strip-types --no-warnings src/cli.ts check
+# Every relative link, anchor, backticked path, npm script, bin/ file and agentctl command in the docs exists.
+quiet node --experimental-strip-types --no-warnings src/cli.ts docs check
 # This repository's own spec registry: every non-planned entry's check, as a pre-push gate runs it.
 quiet node --experimental-strip-types --no-warnings src/cli.ts spec check --repo .
 quiet node --experimental-strip-types --no-warnings src/test.ts
