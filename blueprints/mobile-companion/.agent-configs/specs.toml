@@ -1,0 +1,15 @@
+#:schema https://raw.githubusercontent.com/companionintelligence/CI-Agent-Sync/main/integrations/verification/specs.schema.json
+version = 1
+repo = "{{name}}"
+
+[[spec]]
+id = "pairing"
+title = "Pairing: a phone joins with a short-lived code from the computer and can be revoked"
+kind = "state-machine"
+tool = "quint"
+status = "draft"
+artefacts = ["spec/pairing/index.md", "src/pairing.ts", "test/pairing.test.ts", "test/server.test.ts"]
+covers = ["src/pairing.ts", "src/server.ts"]
+requires = ["node", "quint"]
+check = ["npm", "test"]
+notes = "Move to checked once `npm test` and `agentctl spec check --repo .` pass on the default branch."

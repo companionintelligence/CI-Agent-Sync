@@ -1,0 +1,11 @@
+{
+  "name": "{{name}}",
+  "short_name": "{{name}}",
+  "description": "A phone companion that pairs with your computer and keeps your jots on the phone.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f7faf9",
+  "theme_color": "#0a6358",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

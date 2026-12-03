@@ -1,0 +1,6 @@
+node_modules/
+data/
+.spec-cache/
+.quint/
+_apalache-out/
+.DS_Store

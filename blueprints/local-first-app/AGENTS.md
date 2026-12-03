@@ -32,3 +32,4 @@ links its skills into this project.
 | Types | `npm run typecheck` |
 | All 10 stages | `agentctl spec check --repo .` |
 | CI gate | `agentctl spec check --repo . --frozen` |
+| CI workflow upgrade | `agentctl skills upgrade --repo .` |

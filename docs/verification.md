@@ -511,7 +511,8 @@ automatic triggers to the owner. `ci init --triggers pr --apply` adds pull reque
 pushes to `main`; `--triggers manual` takes them away again. Either way the file stays
 managed: `ci init --apply` and `agentctl skills upgrade --repo . --apply` replace it with
 a newer template only while it still matches the recorded sha256. Once someone edits it,
-it is kept, and `--diff` shows what the newer template would change.
+it is kept, and `--diff` shows what the newer template would change. Every blueprint
+(`agentctl new`) ships with the workflow and its manifest.
 
 ## Safety boundary
 
