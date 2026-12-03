@@ -151,6 +151,66 @@ function manifestChecks(repo: string): void {
   assert(diff === "--- old\n+++ new\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n", `the unified diff is wrong:\n${diff}`);
 }
 
+/**
+ * Git for Windows checks text files out with CRLF (core.autocrlf), and that is no edit: a CRLF
+ * copy of a managed file or block is present or upgraded like the LF one, a write keeps the
+ * file's line ending, and the diff shows only the lines that differ.
+ */
+function crlfChecks(repo: string): void {
+  const crlf = (text: string) => text.replace(/\n/gu, "\r\n");
+  const read = (path: string) => readFileSync(path, "utf8");
+  const file = (content: string, version: number): FileTarget => ({ ...fileTarget(content, version), path: "conf/crlf.txt" });
+  const path = join(repo, "conf", "crlf.txt");
+  const manifest = emptyManifest();
+  run(repo, file("one\ntwo\n", 1), manifest);
+  writeFileSync(path, crlf("one\ntwo\n"));
+  let step = run(repo, file("one\ntwo\n", 1), manifest);
+  assert(step.planned.status === "present" && !step.planned.record, `a CRLF checkout of a managed file is not present: ${step.planned.detail}`);
+  step = run(repo, file("one\nthree\n", 2), manifest);
+  assert(step.applied.status === "upgrade" && read(path) === crlf("one\nthree\n") && manifest.managed["conf/crlf.txt"]?.sha256 === sha256Text("one\nthree\n"), `a CRLF checkout of an unedited file was not upgraded in its own line ending: ${step.applied.detail}`);
+  writeFileSync(path, crlf("one\nthree\nmine\n"));
+  step = run(repo, file("one\nfour\n", 3), manifest);
+  assert(step.planned.status === "kept" && read(path) === crlf("one\nthree\nmine\n"), "an edited CRLF file was not kept");
+  const diff = diffManaged(repo, file("one\nfour\n", 3));
+  assert(diff.includes("\n one\n-three\n-mine\n+four\n") && !diff.includes("\r"), `the diff of a CRLF file shows more than its edit:\n${diff}`);
+
+  // A block in a CRLF checkout: present, then replaced in place, in CRLF.
+  const notes = join(repo, "crlf-notes.txt");
+  const block = (body: string, version: number): BlockTarget => ({ ...blockTarget(body, version), path: "crlf-notes.txt" });
+  writeFileSync(notes, crlf("top\n# sample:begin\none\n# sample:end\nbottom\n"));
+  const blocks = emptyManifest();
+  blocks.managed["crlf-notes.txt#sample:block"] = { kind: "block", template: "sample-block", version: 1, sha256: sha256Text("# sample:begin\none\n# sample:end") };
+  assert(run(repo, block("one", 1), blocks).planned.status === "present", "a CRLF checkout of a managed block is not present");
+  step = run(repo, block("two", 2), blocks);
+  assert(step.applied.status === "upgrade" && read(notes) === crlf("top\n# sample:begin\ntwo\n# sample:end\nbottom\n"), `a CRLF block was not replaced in place in CRLF: ${JSON.stringify(read(notes))}`);
+  // Appended to a CRLF file, a block is CRLF too.
+  writeFileSync(notes, "mine\r\n");
+  step = run(repo, block("A", 1), emptyManifest());
+  assert(step.applied.status === "create" && read(notes) === crlf("mine\n\n# sample:begin\nA\n# sample:end\n"), `a block appended to a CRLF file mixes line endings: ${JSON.stringify(read(notes))}`);
+
+  // The reported case: ci init in a CRLF checkout of the workflow it wrote, and of its manifest.
+  const project = tempDir("managed-crlf-");
+  try {
+    const workflow = join(project, CI_WORKFLOW);
+    const record = join(project, MANIFEST_FILE);
+    applyCiInit(planCiInit(project));
+    const template = read(workflow);
+    writeFileSync(workflow, crlf(template));
+    writeFileSync(record, crlf(read(record)));
+    const present = applyCiInit(planCiInit(project));
+    assert(present.ops[0].status === "present" && read(record).includes("\r\n"), `ci init in a CRLF checkout: ${present.ops[0].status} (${present.ops[0].detail}), manifest rewritten: ${!read(record).includes("\r\n")}`);
+    const older = template.replace("timeout-minutes: 20", "timeout-minutes: 15");
+    const raw = JSON.parse(read(record));
+    raw.managed[CI_WORKFLOW] = { ...raw.managed[CI_WORKFLOW], version: 0, sha256: sha256Text(older) };
+    writeFileSync(record, crlf(`${JSON.stringify(raw, null, 2)}\n`));
+    writeFileSync(workflow, crlf(older));
+    const upgraded = applyCiInit(planCiInit(project));
+    assert(upgraded.ops[0].status === "upgrade" && read(workflow) === crlf(template), `ci init did not upgrade a CRLF checkout of an unedited workflow: ${upgraded.ops[0].detail}`);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+}
+
 /** `skills link --apply` records the manifest; `skills upgrade` replaces only unedited files. */
 function linkChecks(repo: string): void {
   writeFileSync(join(repo, "AGENTS.md"), "# Agents\n");
@@ -386,6 +446,7 @@ export function managedFileChecks(): void {
     fileChecks(repo);
     blockChecks(repo);
     manifestChecks(repo);
+    crlfChecks(repo);
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

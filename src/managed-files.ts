@@ -9,6 +9,10 @@
 //   - anything else                      -> kept: a local edit, or a file never recorded
 //
 // Kept means nothing is written, ever; the caller's hint says how to see the difference.
+// Line endings do not count: Git for Windows checks text files out with CRLF by default
+// (core.autocrlf), so content is compared, hashed and diffed with LF, and a write keeps the
+// line ending the file already uses.
+//
 // Planning only reads. Applying checks each file again first, so an edit made after the plan
 // is kept too, and writes through a temporary file renamed into place. Paths stay inside the
 // repository and out of .git, and a symlink is never written through. Saving the manifest
@@ -19,6 +23,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { childWithin } from "./path-containment.ts";
+import { lineEnding } from "./spec-sections.ts";
 
 export const MANIFEST_FILE = ".agent-configs/managed.json";
 export const MANIFEST_SCHEMA_VERSION = 1;
@@ -59,6 +64,12 @@ export type ManagedOp = {
 export function sha256Text(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
+
+/** The text with CRLF line endings made LF: a CRLF checkout of what was written is the same content. */
+const lfText = (text: string): string => text.replace(/\r\n/gu, "\n");
+
+/** LF `content` in the line ending `text` mostly uses (LF when there is no text), so a write never mixes them. */
+const inLineEndingOf = (text: string | null, content: string): string => (text !== null && lineEnding(text) === "\r\n" ? lfText(content).replace(/\n/gu, "\r\n") : content);
 
 export function managedKey(target: ManagedTarget): string {
   return target.kind === "file" ? target.path : `${target.path}#${target.block}`;
@@ -201,7 +212,8 @@ export function writeManifest(repo: string, manifest: Manifest): boolean {
   const text = renderManifest(merged);
   let wrote = false;
   try {
-    if (!existsSync(file) || readFileSync(file, "utf8") !== text) {
+    // A CRLF checkout of the same manifest is left as it is.
+    if (!existsSync(file) || lfText(readFileSync(file, "utf8")) !== text) {
       writeAtomic(file, text, { exclusive: false });
       wrote = true;
     }
@@ -319,13 +331,15 @@ export function findBlock(text: string, target: BlockTarget): { start: number; e
   return { start, end, text: text.slice(start, end) };
 }
 
-/** The file with the block replaced, or appended after a blank line when it has none. */
+/** The file with the block replaced, or appended after a blank line when it has none, in the file's line ending. */
 function withBlock(text: string | null, target: BlockTarget): string {
   const current = text ?? "";
+  const content = inLineEndingOf(text, target.content);
+  const newline = inLineEndingOf(text, "\n");
   const found = findBlock(current, target);
-  if (typeof found === "object") return `${current.slice(0, found.start)}${target.content}${current.slice(found.end)}`;
-  const separator = current === "" ? "" : current.endsWith("\n") ? "\n" : "\n\n";
-  return `${current}${separator}${target.content}\n`;
+  if (typeof found === "object") return `${current.slice(0, found.start)}${content}${current.slice(found.end)}`;
+  const separator = current === "" ? "" : current.endsWith("\n") ? newline : `${newline}${newline}`;
+  return `${current}${separator}${content}${newline}`;
 }
 
 export type PlanOptions = {
@@ -363,9 +377,11 @@ function planOne(repo: string, target: ManagedTarget, manifest: Manifest, option
   if (current === null) {
     return op("create", target.kind === "file" ? `create (${label})` : `${text === null ? "create the file with" : "add"} the managed block (${label})`, observed, true);
   }
-  const hash = sha256Text(current);
+  // Compared as LF, so a CRLF checkout is neither an edit nor out of date.
+  const lf = lfText(current);
+  const hash = sha256Text(lf);
   const what = target.kind === "file" ? "the file" : "the block";
-  if (current === target.content) {
+  if (lf === target.content) {
     const fresh = !recorded || recorded.sha256 !== hash || recorded.version !== target.version || recorded.template !== target.template || recorded.kind !== target.kind;
     return op("present", fresh ? `up to date (${label}); recorded as managed` : `up to date (${label})`, observed, fresh);
   }
@@ -400,7 +416,7 @@ export function applyManaged(repo: string, ops: ReadonlyArray<ManagedOp>, manife
     }
     let detail = op.detail;
     if (op.status === "create" || op.status === "upgrade") {
-      const next = op.target.kind === "file" ? op.target.content : withBlock(text, op.target);
+      const next = op.target.kind === "file" ? inLineEndingOf(text, op.target.content) : withBlock(text, op.target);
       try {
         writeAtomic(path, next, { exclusive: text === null, mode: text === null ? undefined : statSync(path).mode & 0o777 });
       } catch (error) {
@@ -443,8 +459,10 @@ export function diffManaged(repo: string, target: ManagedTarget): string {
   // Each problem names the file already.
   if (current !== null && typeof current === "object") return `${current.problem}; nothing is compared, and applying writes nothing there.\n`;
   if (current === null) return `${where} is absent; applying would create it from ${target.template} v${target.version}.\n`;
-  if (current === target.content) return `${where} matches ${target.template} v${target.version}.\n`;
-  return unifiedDiff(current, target.content, `${where} (this repository)`, `${where} (${target.template} v${target.version})`);
+  // As LF, so a CRLF checkout shows only the lines that differ.
+  const lf = lfText(current);
+  if (lf === target.content) return `${where} matches ${target.template} v${target.version}.\n`;
+  return unifiedDiff(lf, target.content, `${where} (this repository)`, `${where} (${target.template} v${target.version})`);
 }
 
 type Edit = { readonly kind: " " | "-" | "+"; readonly line: string };
