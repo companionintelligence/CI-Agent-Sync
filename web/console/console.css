@@ -315,6 +315,74 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .state-graph .node-goal:hover rect, .state-graph .node-goal:focus-visible rect { stroke-width: 2; }
 .state-graph .goal-label { fill: var(--foreground); font-size: 11px; }
 
+/* ---- rule editor, review diffs, prototypes ---- */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+.rule-tools { display: inline-flex; align-items: center; gap: .4rem; margin-left: auto; }
+.draft-marker:empty { display: none; }
+.rule.editing { border-color: var(--primary); }
+.rule-editor { display: grid; gap: .5rem; }
+.rule-source { width: 100%; resize: vertical; border: 1px solid var(--border); border-radius: var(--radius-control); padding: .65rem .75rem; background: var(--card); font-family: var(--mono); font-size: .78rem; line-height: 1.6; tab-size: 2; }
+.rule-editor-bar, .proto-save-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; }
+.rule-notice { display: grid; gap: .45rem; margin: 0; border: 1px solid color-mix(in srgb, var(--tone) 40%, var(--border)); border-left: 3px solid var(--tone); border-radius: var(--radius-control); padding: .55rem .7rem; background: color-mix(in srgb, var(--tone) 7%, var(--card)); font-size: .82rem; }
+.rule-notice p { margin: 0; }
+.diff { display: grid; gap: .35rem; min-width: 0; }
+.diff-legend { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem 1rem; color: var(--muted-foreground); font-size: .74rem; }
+.diff-key { display: inline-flex; align-items: center; gap: .2rem; }
+.diff-count { margin-left: auto; font-family: var(--mono); font-size: .68rem; }
+.diff-body { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--background); font-family: var(--mono); font-size: .74rem; line-height: 1.55; }
+.diff-line { display: grid; grid-template-columns: 2.6rem 2.6rem 1.2rem minmax(max-content, 1fr); }
+.diff-line.add { background: color-mix(in srgb, var(--success) 12%, transparent); }
+.diff-line.del { background: color-mix(in srgb, var(--destructive) 10%, transparent); }
+.diff-num { padding: 0 .4rem; color: var(--muted-foreground); text-align: right; user-select: none; }
+.diff-mark { font-family: var(--mono); font-weight: 700; text-align: center; }
+.diff-line .diff-mark { user-select: none; }
+.diff-line.add .diff-mark, .diff-key.add .diff-mark { color: var(--success); }
+.diff-line.del .diff-mark, .diff-key.del .diff-mark { color: var(--destructive); }
+.diff-text { padding-right: .6rem; white-space: pre; }
+.diff-skip { border-block: 1px dashed var(--border); padding: .1rem .6rem; color: var(--muted-foreground); font-size: .7rem; }
+.diff-same { margin: 0; }
+.review-source { margin: 0; }
+.finding-diff-slot { flex-basis: 100%; min-width: 0; }
+.finding-diff-slot:empty { display: none; }
+.finding-diff summary { color: var(--link); font-size: .8rem; font-weight: 600; cursor: pointer; }
+.finding-diff[open] summary { margin-bottom: .4rem; }
+.finding-diff p { margin: 0 0 .35rem; }
+.prototypes { display: grid; gap: .75rem; min-width: 0; }
+.proto-picker { display: flex; flex-wrap: wrap; gap: .35rem; }
+.prototypes button[aria-pressed="true"] { border-color: var(--primary); background: var(--accent); box-shadow: inset 0 0 0 1px var(--primary); }
+.mode-state { border-radius: 999px; padding: 0 .4rem; background: var(--muted); color: var(--muted-foreground); font-family: var(--mono); font-size: .66rem; }
+[aria-pressed="true"] > .mode-state { background: var(--primary); color: var(--primary-foreground); }
+.proto-picker .chip { gap: .35rem; }
+.proto-picker .chip.active { border-color: var(--primary); background: var(--accent); }
+.proto-picker .count { border-radius: 999px; padding: 0 .35rem; background: color-mix(in srgb, var(--info) 18%, transparent); color: var(--info); font-family: var(--mono); font-size: .64rem; }
+.proto-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .6rem 1rem; }
+.proto-head h3 { font-size: 1rem; }
+.proto-head p { margin: .15rem 0 0; }
+.proto-head small { margin-top: .2rem; }
+/* A prototype draws on the browser's default light canvas, as it would in a tab of its own. */
+.proto-stage { position: relative; height: 38rem; min-height: 14rem; overflow: hidden; resize: vertical; border: 1px solid var(--border); border-radius: var(--radius-card); color-scheme: light; background: Canvas; }
+.proto-stage.commenting { border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
+.proto-frame { display: block; width: 100%; height: 100%; border: 0; }
+.proto-markers { position: absolute; inset: 0; pointer-events: none; }
+.proto-marker { position: absolute; display: grid; place-items: center; min-width: 1.5rem; height: 1.5rem; margin: -.75rem 0 0 -.75rem; border: 2px solid var(--background); border-radius: 999px; padding: 0 .3rem; background: var(--primary); color: var(--primary-foreground); box-shadow: var(--shadow-md); font-family: var(--mono); font-size: .7rem; font-weight: 700; pointer-events: auto; }
+.proto-marker.done { background: var(--muted-foreground); color: var(--background); }
+.proto-marker.new { background: var(--warning); color: var(--background); pointer-events: none; }
+.proto-composer { display: grid; gap: .45rem; border: 1px solid var(--primary); border-radius: var(--radius-card); padding: .7rem .8rem; background: var(--background); }
+.proto-composer p { margin: 0; }
+.proto-comment { width: 100%; resize: vertical; border: 1px solid var(--border); border-radius: var(--radius-control); padding: .5rem .6rem; background: var(--card); font-size: .84rem; }
+.proto-notes { display: grid; gap: .5rem; }
+.proto-notes header h3 { font-size: .92rem; }
+.proto-note-list { display: grid; gap: .4rem; margin: 0; padding: 0; list-style: none; }
+.proto-note { display: grid; grid-template-columns: 1.6rem minmax(0, 1fr); gap: .55rem; border: 1px solid var(--border); border-radius: var(--radius-card); padding: .55rem .65rem; background: var(--background); }
+.proto-note:focus-visible, .proto-note:focus { outline: 2px solid var(--ring); outline-offset: 1px; }
+.proto-note.done p { color: var(--muted-foreground); text-decoration: line-through; }
+.proto-num { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 999px; background: var(--primary); color: var(--primary-foreground); font-family: var(--mono); font-size: .7rem; font-weight: 700; }
+.proto-note.done .proto-num { background: var(--muted-foreground); color: var(--background); }
+.proto-note-body { display: grid; gap: .3rem; min-width: 0; }
+.proto-note-body p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.proto-note-body small.mono { overflow-wrap: anywhere; }
+.proto-save { display: grid; gap: .5rem; border-top: 1px solid var(--border); padding-top: .7rem; }
+
 /* ---- tables ---- */
 .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--card); }
 .table { width: 100%; border-collapse: collapse; font-size: .82rem; }

@@ -27,6 +27,11 @@ import { phoneToolChecks } from "./phone-tools.test.ts";
 import { skillsApplyChecks } from "./skills-apply.test.ts";
 import { contrastGateChecks } from "./contrast.test.ts";
 import { docsCheckChecks } from "./docs-check.test.ts";
+import { lineDiffChecks } from "./line-diff.test.ts";
+import { specRuleEditChecks } from "./spec-rule-edit.test.ts";
+import { reviewDiffChecks } from "./spec-review-diff.test.ts";
+import { prototypeChecks } from "./prototypes.test.ts";
+import { specConsoleRouteChecks } from "./spec-console-routes.test.ts";
 import { parseQuintJson, resolveQuint, sha256, type ModelIr } from "./quint-ir.ts";
 import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
 import { ITF_TEMPLATE, SPEC_GEN_VERSION, generate, itfTemplate } from "./spec-gen.ts";
@@ -1701,6 +1706,12 @@ async function main(): Promise<void> {
     child.kill("SIGTERM");
   }
   await specLiterateChecks();
+  // The Specs view's rule editors, review diffs and Prototypes lens.
+  await lineDiffChecks();
+  await specRuleEditChecks();
+  await reviewDiffChecks();
+  await prototypeChecks();
+  await specConsoleRouteChecks();
   if (bareBinDir !== undefined) rmSync(bareBinDir, { recursive: true, force: true });
   for (const note of skipped) console.log(`skipped: ${note}`);
   console.log("CI Agent Sync TypeScript checks passed");

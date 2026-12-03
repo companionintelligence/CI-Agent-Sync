@@ -1,0 +1,399 @@
+// The Prototypes lens: the repository's prototype/<name>.html mocks in a sandboxed frame, with
+// click-to-comment notes saved to prototype/notes.json for an agent to apply.
+//
+// The frame runs someone else's HTML and script, so its sandbox allows scripts and nothing
+// else: it has an opaque origin, cannot read this page or the console's token, and the
+// server's response loads nothing from the network. In comment mode the server's
+// script in the frame posts the clicked element; the console takes a message only from that
+// frame's window and only in the expected shape.
+
+import { confirmDialog, copy, emptyState, h, mount, pill, toast, type Child } from "../dom.ts";
+import { ApiError, act, get } from "../api.ts";
+import { currentRepo, store, track } from "../store.ts";
+import { COMMENT_MODE_MESSAGE, NOTE_LIMITS, NOTES_FILE, isCommentPoint, mergeNotes, validateNotes, type CommentPoint, type PrototypeNote } from "../../../../src/prototype-notes.ts";
+
+type PrototypeEntry = { name: string; file: string; bytes: number; modified: string; title?: string; question?: string };
+type PrototypesPayload = { status: string; repo: string; folder: boolean; prototypes: PrototypeEntry[]; skipped: number; notes: PrototypeNote[]; base: string; issue?: string };
+type NotesSaved = { kind: string; status: string; message?: string; base: string; count: number };
+
+/** The notes of one repository: as the file held them, and as edited here. */
+type Working = { loaded: PrototypeNote[]; notes: PrototypeNote[]; base: string; issue?: string };
+
+const working = new Map<string, Working>();
+let commentMode = false;
+/** A clicked point waiting for its comment, with what has been typed for it so far. */
+let pending: { repo: string; prototype: string; point: CommentPoint; draft: string } | null = null;
+/** The one frame whose messages count, and what to do with a point from it. */
+let active: { frame: HTMLIFrameElement; onPoint: (point: CommentPoint) => void } | null = null;
+let listening = false;
+
+function onMessage(event: MessageEvent): void {
+  const current = active;
+  // Only the frame on screen, which has an opaque origin, and only a well-formed point.
+  if (!current || !current.frame.isConnected || event.source !== current.frame.contentWindow) return;
+  if (event.origin !== "null" || !commentMode || !isCommentPoint(event.data)) return;
+  const { selector, text, x, y } = event.data;
+  current.onPoint({ selector, text, x, y });
+}
+
+function clone(notes: ReadonlyArray<PrototypeNote>): PrototypeNote[] {
+  return notes.map((note) => ({ ...note }));
+}
+
+function same(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** The working copy for a repository: unsaved edits stay; otherwise the file's notes. */
+function workingFor(repo: string, payload: PrototypesPayload): Working {
+  const held = working.get(repo);
+  if (held && !same(held.notes, held.loaded)) {
+    held.issue = payload.issue;
+    return held;
+  }
+  const fresh: Working = { loaded: clone(payload.notes), notes: clone(payload.notes), base: payload.base, issue: payload.issue };
+  working.set(repo, fresh);
+  return fresh;
+}
+
+function changes(state: Working): { added: number; changed: number; removed: number } {
+  const before = new Map(state.loaded.map((note) => [note.id, note]));
+  const now = new Set(state.notes.map((note) => note.id));
+  let added = 0;
+  let changed = 0;
+  for (const note of state.notes) {
+    const old = before.get(note.id);
+    if (!old) added += 1;
+    else if (!same(old, note)) changed += 1;
+  }
+  const removed = state.loaded.filter((note) => !now.has(note.id)).length;
+  return { added, changed, removed };
+}
+
+function noteId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  return `n${Date.now().toString(36)}${[...bytes].map((byte) => byte.toString(36).padStart(2, "0")).join("").slice(0, 8)}`;
+}
+
+function size(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** The prompt that hands a prototype's open notes to an agent. */
+export function notesPrompt(name: string, open: number): string {
+  return [
+    `Apply the open review notes to the prototype prototype/${name}.html.`,
+    `1. Read ${NOTES_FILE}. Each note names its prototype, the clicked element (a CSS selector and up to 120 characters of its text), where the click was (x and y as fractions of the frame's width and height) and a comment saying what to change.`,
+    `2. For each note with "prototype": "${name}" and "status": "open" (${open} now), make the change in prototype/${name}.html.`,
+    `3. After each change, set that note's "status" to "done" in ${NOTES_FILE}. Keep its other fields and every other note as they are, and keep the file valid JSON with "schema_version": 1.`,
+    "4. Change nothing outside prototype/. The prototype stays one self-contained HTML file that loads nothing from the network.",
+    "5. When you are done, list each note id with what you changed, then stop for my review.",
+  ].join("\n");
+}
+
+function frameUrl(repo: string, name: string): string {
+  return `/api/console/prototype?repo=${encodeURIComponent(repo)}&name=${encodeURIComponent(name)}`;
+}
+
+/** The Prototypes lens for the chosen repository; `params` is the view's hash query. */
+export async function prototypesLens(params: URLSearchParams): Promise<HTMLElement> {
+  const repo = store.repo;
+  const payload = await get<PrototypesPayload>(`/api/console/prototypes?repo=${encodeURIComponent(repo)}`);
+  if (!listening) {
+    window.addEventListener("message", onMessage);
+    listening = true;
+  }
+  if (!payload.folder || !payload.prototypes.length) {
+    active = null;
+    return h(
+      "div",
+      { class: "prototypes" },
+      emptyState(
+        payload.folder ? "No prototypes yet" : "No prototype/ folder",
+        h("span", null, "The prototype skill writes one self-contained ", h("code", null, "prototype/<flow>.html"), " per question; this lens shows them and collects notes on them."),
+      ),
+      payload.skipped ? h("p", { class: "muted small" }, `${payload.skipped} file${payload.skipped === 1 ? " is" : "s are"} not shown: names use letters, digits, - and _, links must stay in prototype/ and files over 5 MB are skipped.`) : null,
+    );
+  }
+
+  const state = workingFor(repo, payload);
+  const selected = payload.prototypes.find((item) => item.name === params.get("proto")) ?? payload.prototypes[0];
+  const name = selected.name;
+  const link = (target: string) => {
+    const next = new URLSearchParams(params);
+    next.set("lens", "prototypes");
+    next.set("proto", target);
+    return `#/specs?${next.toString()}`;
+  };
+
+  const frame = h("iframe", { sandbox: "allow-scripts", referrerpolicy: "no-referrer", class: "proto-frame", title: `Prototype ${selected.title ?? name}` }) as HTMLIFrameElement;
+  const stage = h("div", { class: "proto-stage" }, frame);
+  const markers = h("div", { class: "proto-markers" });
+  stage.appendChild(markers);
+  const composer = h("div", { class: "proto-composer-slot" });
+  const notesList = h("div", { class: "proto-notes" });
+  const footer = h("div", { class: "proto-save" });
+  const picker = h("nav", { class: "proto-picker", "aria-label": "Prototypes" });
+  let editing: string | null = null;
+
+  const postMode = () => frame.contentWindow?.postMessage({ type: COMMENT_MODE_MESSAGE, on: commentMode }, "*");
+  frame.addEventListener("load", postMode);
+  frame.src = frameUrl(repo, name);
+
+  // A toggle: its name stays "Comment mode" and aria-pressed carries the state.
+  const modeState = h("span", { class: "mode-state", "aria-hidden": "true" });
+  const modeButton = h("button", { class: "secondary-button", type: "button" }, "Comment mode", modeState) as HTMLButtonElement;
+  const hint = h("p", { class: "muted small" });
+  const showMode = () => {
+    modeButton.setAttribute("aria-pressed", commentMode ? "true" : "false");
+    modeState.textContent = commentMode ? "on" : "off";
+    stage.classList.toggle("commenting", commentMode);
+    hint.textContent = commentMode
+      ? "Click any element in the prototype to note what should change there. Clicks do not reach the prototype while comment mode is on."
+      : "The prototype runs in a sandbox: its own scripts, no network and no access to this console. Turn on comment mode to note changes.";
+  };
+  modeButton.addEventListener("click", () => {
+    commentMode = !commentMode;
+    if (!commentMode && pending) pending = null;
+    showMode();
+    postMode();
+    draw();
+  });
+  showMode();
+
+  const visible = () => state.notes.filter((note) => note.prototype === name);
+
+  const focusNote = (id: string) => {
+    const item = notesList.querySelector<HTMLElement>(`[data-note="${CSS.escape(id)}"]`);
+    item?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    item?.focus({ preventScroll: true });
+  };
+
+  const drawMarkers = () => {
+    const items: Child[] = visible().map((note, index) =>
+      h("button", {
+        class: `proto-marker${note.status === "done" ? " done" : ""}`,
+        type: "button",
+        style: `left: ${(note.x * 100).toFixed(2)}%; top: ${(note.y * 100).toFixed(2)}%`,
+        "aria-label": `Note ${index + 1}${note.status === "done" ? " (done)" : ""}: ${note.comment.slice(0, 80)}`,
+        title: note.comment.slice(0, 200),
+        onclick: () => focusNote(note.id),
+      }, String(index + 1)),
+    );
+    if (pending && pending.repo === repo && pending.prototype === name) {
+      items.push(h("span", { class: "proto-marker new", style: `left: ${(pending.point.x * 100).toFixed(2)}%; top: ${(pending.point.y * 100).toFixed(2)}%`, "aria-hidden": "true" }, "+"));
+    }
+    mount(markers, items);
+  };
+
+  const drawComposer = () => {
+    if (!pending || pending.repo !== repo || pending.prototype !== name) {
+      mount(composer);
+      return;
+    }
+    const waiting = pending;
+    const point = waiting.point;
+    const area = h("textarea", { class: "proto-comment", rows: "3", maxlength: String(NOTE_LIMITS.comment), placeholder: "What should change here?", "aria-label": "What should change here?", oninput: () => { waiting.draft = area.value; } }, waiting.draft) as HTMLTextAreaElement;
+    const add = () => {
+      const comment = area.value.trim();
+      if (!comment) {
+        area.focus();
+        return toast("Write what should change first", "muted");
+      }
+      state.notes.push({ id: noteId(), prototype: name, selector: point.selector, text: point.text, x: point.x, y: point.y, comment, status: "open", created_at: new Date().toISOString() });
+      pending = null;
+      draw();
+    };
+    area.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        add();
+      }
+    });
+    mount(
+      composer,
+      h(
+        "div",
+        { class: "proto-composer", role: "group", "aria-label": "New note" },
+        h("p", { class: "small" }, "New note on ", h("code", null, point.selector), point.text ? h("span", { class: "muted" }, ` “${point.text}”`) : null),
+        area,
+        h("div", { class: "row" },
+          h("button", { class: "secondary-button", type: "button", onclick: () => { pending = null; draw(); } }, "Cancel"),
+          h("button", { class: "primary-button", type: "button", onclick: add }, "Add note")),
+      ),
+    );
+    area.focus({ preventScroll: true });
+  };
+
+  const noteItem = (note: PrototypeNote, index: number): HTMLElement => {
+    const update = (next: Partial<PrototypeNote>) => {
+      const at = state.notes.findIndex((item) => item.id === note.id);
+      if (at >= 0) state.notes[at] = { ...state.notes[at], ...next };
+      draw();
+    };
+    const remove = () => {
+      state.notes = state.notes.filter((item) => item.id !== note.id);
+      draw();
+    };
+    if (editing === note.id) {
+      const area = h("textarea", { class: "proto-comment", rows: "3", maxlength: String(NOTE_LIMITS.comment), "aria-label": `Comment of note ${index + 1}` }, note.comment) as HTMLTextAreaElement;
+      queueMicrotask(() => area.focus({ preventScroll: true }));
+      return h(
+        "li",
+        { class: "proto-note editing", "data-note": note.id, tabindex: "-1" },
+        h("span", { class: "proto-num", "aria-hidden": "true" }, String(index + 1)),
+        h("div", { class: "proto-note-body" },
+          area,
+          h("div", { class: "row" },
+            h("button", { class: "secondary-button", type: "button", onclick: () => { editing = null; draw(); } }, "Cancel"),
+            h("button", { class: "primary-button", type: "button", onclick: () => { const comment = area.value.trim(); if (!comment) return toast("A note needs a comment; delete it instead", "muted"); editing = null; update({ comment }); } }, "Done"))),
+      );
+    }
+    return h(
+      "li",
+      { class: `proto-note${note.status === "done" ? " done" : ""}`, "data-note": note.id, tabindex: "-1" },
+      h("span", { class: "proto-num", "aria-hidden": "true" }, String(index + 1)),
+      h(
+        "div",
+        { class: "proto-note-body" },
+        h("div", { class: "row wrap" }, h("strong", { class: "sr-only" }, `Note ${index + 1}`), pill(note.status === "done" ? "done" : "open", note.status === "done" ? "ok" : "info"), h("small", { class: "mono" }, note.selector)),
+        h("p", null, note.comment),
+        note.text ? h("small", null, `Clicked text: “${note.text}”`) : null,
+        h("div", { class: "row wrap" },
+          h("button", { class: "link-button", type: "button", onclick: () => { editing = note.id; draw(); } }, "Edit"),
+          h("button", { class: "link-button", type: "button", onclick: () => update({ status: note.status === "done" ? "open" : "done" }) }, note.status === "done" ? "Reopen" : "Mark done"),
+          h("button", { class: "link-button", type: "button", onclick: remove }, "Delete")),
+      ),
+    );
+  };
+
+  const save = async () => {
+    const checked = validateNotes(state.notes);
+    if (!checked.ok) return toast(`These notes cannot be saved: ${checked.message}`, "error");
+    const counts = changes(state);
+    const ok = await confirmDialog(
+      "Save the notes?",
+      h("p", null, "Writes ", h("code", null, NOTES_FILE), " in ", h("strong", null, currentRepo()?.name ?? "the repository"), `: ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed. An agent applies the open ones from there.`),
+      "Save notes",
+    );
+    if (!ok) return;
+    try {
+      const result = await track("Save prototype notes", () => act<NotesSaved>("prototype-notes", { repo, notes: state.notes, base: state.base }));
+      state.loaded = clone(state.notes);
+      state.base = result.base;
+      toast(result.message ?? "Saved the notes", "ok");
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        // The file changed on disk (an agent marked notes done, or another tab saved): merge by id.
+        try {
+          const fresh = await get<PrototypesPayload>(`/api/console/prototypes?repo=${encodeURIComponent(repo)}`);
+          state.issue = fresh.issue;
+          if (!fresh.issue) {
+            state.notes = mergeNotes(state.loaded, state.notes, fresh.notes);
+            state.loaded = clone(fresh.notes);
+            state.base = fresh.base;
+            toast(`${NOTES_FILE} changed on disk. Your edits are merged into it; check them and save again.`, "warn");
+          } else {
+            toast(fresh.issue, "error");
+          }
+        } catch (reload) {
+          toast(reload instanceof Error ? reload.message : String(reload), "error");
+        }
+      } else {
+        toast(error instanceof Error ? error.message : String(error), "error");
+      }
+    }
+    draw();
+  };
+
+  const drawFooter = () => {
+    const counts = changes(state);
+    const unsaved = counts.added + counts.changed + counts.removed;
+    const open = state.loaded.filter((note) => note.prototype === name && note.status === "open").length;
+    const prompt = notesPrompt(name, open);
+    const copyButton = h("button", {
+      class: "secondary-button",
+      type: "button",
+      disabled: unsaved > 0 || open === 0,
+      title: unsaved ? "Save the notes first: an agent reads the file" : open ? undefined : "No open notes on this prototype in the file",
+      onclick: () => copy(prompt, copyButton),
+    }, "Copy prompt");
+    const discard = h("button", { class: "secondary-button", type: "button", disabled: !unsaved, onclick: async () => {
+      if (!(await confirmDialog("Discard unsaved notes?", h("p", null, `${unsaved} unsaved change${unsaved === 1 ? "" : "s"} to the notes are dropped.`), "Discard", "danger"))) return;
+      state.notes = clone(state.loaded);
+      editing = null;
+      draw();
+    } }, "Discard");
+    mount(
+      footer,
+      state.issue ? h("p", { class: "rule-notice tone-warn", role: "alert" }, state.issue) : null,
+      h("div", { class: "proto-save-bar" },
+        h("span", { class: "muted small", "aria-live": "polite" }, unsaved ? `${unsaved} unsaved change${unsaved === 1 ? "" : "s"} · ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed` : `Saved in ${NOTES_FILE}`),
+        h("div", { class: "row wrap" }, discard, h("button", { class: "primary-button", type: "button", disabled: !unsaved || Boolean(state.issue), onclick: () => void save() }, "Save notes"), copyButton)),
+    );
+  };
+
+  const drawNotes = () => {
+    const notes = visible();
+    const open = notes.filter((note) => note.status === "open").length;
+    mount(
+      notesList,
+      h("header", { class: "row wrap" }, h("h3", null, `Notes on ${name}`), h("span", { class: "muted small" }, `${notes.length} note${notes.length === 1 ? "" : "s"}, ${open} open`)),
+      notes.length
+        ? h("ol", { class: "proto-note-list" }, notes.map(noteItem))
+        : h("p", { class: "muted small" }, "Turn on comment mode and click the prototype where something should change."),
+    );
+  };
+
+  const drawPicker = () => {
+    mount(
+      picker,
+      payload.prototypes.map((item) => {
+        const open = state.notes.filter((note) => note.prototype === item.name && note.status === "open").length;
+        return h("a", { class: `chip${item.name === name ? " active" : ""}`, href: link(item.name), "aria-current": item.name === name ? "page" : undefined }, item.name, open ? h("span", { class: "count", "aria-label": `${open} open notes` }, String(open)) : null);
+      }),
+    );
+  };
+
+  function draw(): void {
+    drawPicker();
+    drawMarkers();
+    drawComposer();
+    drawNotes();
+    drawFooter();
+  }
+
+  active = {
+    frame,
+    onPoint: (point) => {
+      // A new click moves the note being written; its text stays.
+      pending = { repo, prototype: name, point, draft: pending?.repo === repo && pending.prototype === name ? pending.draft : "" };
+      draw();
+    },
+  };
+  draw();
+
+  return h(
+    "div",
+    { class: "prototypes" },
+    picker,
+    h(
+      "header",
+      { class: "proto-head" },
+      h("div", null, h("h3", null, selected.title ?? name), selected.question ? h("p", { class: "muted" }, selected.question) : null, h("small", { class: "mono" }, `${selected.file} · ${size(selected.bytes)} · changed ${new Date(selected.modified).toLocaleString()}`)),
+      h(
+        "div",
+        { class: "row wrap" },
+        modeButton,
+        h("button", { class: "secondary-button", type: "button", onclick: () => { frame.src = frameUrl(repo, name); } }, "Reload"),
+        h("a", { class: "secondary-button", href: frameUrl(repo, name), target: "_blank", rel: "noopener noreferrer" }, "Open in a tab"),
+      ),
+    ),
+    hint,
+    stage,
+    composer,
+    notesList,
+    footer,
+    payload.skipped ? h("p", { class: "muted small" }, `${payload.skipped} file${payload.skipped === 1 ? " is" : "s are"} not shown: names use letters, digits, - and _, links must stay in prototype/ and files over 5 MB are skipped.`) : null,
+  );
+}

@@ -2,6 +2,9 @@ import { commandLine, confirmDialog, emptyState, h, mount, pill, prose, toast, t
 import { api, type LiterateSpec, type Rule, type SpecsPayload } from "../api.ts";
 import { currentRepo, emit, loadSpecs, store, track } from "../store.ts";
 import { stateGraphSvg } from "../graph.ts";
+import { draftCount, editableRule, strayDrafts } from "./rule-editor.ts";
+import { showReviewDiffs } from "./review-diff.ts";
+import { prototypesLens } from "./prototypes.ts";
 
 /** One glyph per rule role, so a rule's kind reads at a glance. */
 const ROLE_GLYPHS: [string, string, string][] = [
@@ -17,9 +20,9 @@ const ROLE_GLYPHS: [string, string, string][] = [
   ["helper", "◇", "helper"],
 ];
 
-const LENSES = ["stories", "states", "split", "source", "review"] as const;
+const LENSES = ["stories", "states", "split", "source", "review", "prototypes"] as const;
 type Lens = (typeof LENSES)[number];
-const LENS_TITLES: Record<Lens, string> = { stories: "Stories", states: "States", split: "Split", source: "Source", review: "Review" };
+const LENS_TITLES: Record<Lens, string> = { stories: "Stories", states: "States", split: "Split", source: "Source", review: "Review", prototypes: "Prototypes" };
 
 let showQuint = localStorage.getItem("ci-agent-sync.console.quint") === "1";
 
@@ -37,15 +40,18 @@ function specState(spec: LiterateSpec, payload: SpecsPayload): { tone: "ok" | "w
   return { tone: "ok", label: "signed off" };
 }
 
-function ruleCard(rule: Rule, highlight: string | null): HTMLElement {
-  return h(
-    "article",
-    { class: `rule${highlight === rule.key ? " highlight" : ""}`, id: `rule-${encodeURIComponent(rule.key)}` },
-    h("header", null, glyphs(rule), h("h4", null, rule.heading)),
-    rule.prose ? h("p", null, prose(rule.prose)) : null,
-    showQuint ? rule.quintBlocks.map((block) => h("pre", { class: "quint" }, h("code", null, block.code))) : null,
-    rule.declarations.length ? h("div", { class: "decls" }, rule.declarations.filter((decl) => decl.role !== "type").map((decl) => h("code", { title: decl.signature }, decl.name))) : null,
-  );
+function ruleCard(file: string, rule: Rule, highlight: string | null): HTMLElement {
+  // The card's Edit control opens an editor of just this rule's section (rule-editor.ts).
+  return editableRule(file, rule, {
+    className: `rule${highlight === rule.key ? " highlight" : ""}`,
+    id: `rule-${encodeURIComponent(rule.key)}`,
+    header: [glyphs(rule), h("h4", null, rule.heading)],
+    body: () => [
+      rule.prose ? h("p", null, prose(rule.prose)) : null,
+      showQuint ? rule.quintBlocks.map((block) => h("pre", { class: "quint" }, h("code", null, block.code))) : null,
+      rule.declarations.length ? h("div", { class: "decls" }, rule.declarations.filter((decl) => decl.role !== "type").map((decl) => h("code", { title: decl.signature }, decl.name))) : null,
+    ],
+  });
 }
 
 function storiesLens(spec: LiterateSpec, highlight: string | null): HTMLElement {
@@ -53,13 +59,14 @@ function storiesLens(spec: LiterateSpec, highlight: string | null): HTMLElement 
   return h(
     "div",
     { class: "stories" },
+    strayDrafts(spec.file, spec.rules),
     spec.stories.map((story) =>
       h(
         "section",
         { class: "story" },
         h("header", null, h("span", { class: "kicker" }, "Story"), h("h3", null, story.title.replace(/^Story:\s*/iu, ""))),
         story.text ? h("blockquote", null, prose(story.text.replace(/^>\s?/gmu, "").trim())) : null,
-        story.rules.map((rule) => ruleCard(rule, highlight)),
+        story.rules.map((rule) => ruleCard(spec.file, rule, highlight)),
       ),
     ),
   );
@@ -126,6 +133,10 @@ async function sourceLens(spec: LiterateSpec): Promise<HTMLElement> {
 
 function reviewLens(spec: LiterateSpec, payload: SpecsPayload): HTMLElement {
   const findings = payload.review.findings.filter((finding) => finding.specFile === spec.file || finding.key.startsWith(spec.file));
+  // Each finding's diff against the signed-off text arrives from git after the lens is drawn.
+  const source = h("p", { class: "review-source muted small", "aria-live": "polite" });
+  const slots = findings.map((finding) => [finding, h("div", { class: "finding-diff-slot" })] as const);
+  showReviewDiffs(store.repo, payload, source, slots);
   const all = payload.review.findings;
   const signOff = h("button", {
     class: "primary-button",
@@ -156,8 +167,9 @@ function reviewLens(spec: LiterateSpec, payload: SpecsPayload): HTMLElement {
     "div",
     { class: "review" },
     h("div", { class: "review-head" }, h("p", null, payload.review.lockPresent ? `${all.length} change${all.length === 1 ? "" : "s"} in this repository await sign-off; ${findings.length} in this spec.` : "No spec/lock.json yet: the first sign-off creates it."), signOff),
+    findings.length ? source : null,
     findings.length
-      ? h("ul", { class: "finding-list" }, findings.map((finding) => h("li", null, pill(finding.kind, finding.kind === "declassify" ? "error" : "warn"), h("span", null, finding.detail))))
+      ? h("ul", { class: "finding-list" }, slots.map(([finding, slot]) => h("li", null, pill(finding.kind, finding.kind === "declassify" ? "error" : "warn"), h("span", null, finding.detail), slot)))
       : emptyState("Nothing to review here", "Every story, rule and contract in this spec matches its signed-off fingerprint."),
     commandLine("./bin/agentctl spec review --repo ."),
   );
@@ -186,11 +198,13 @@ export async function specsView(params: URLSearchParams): Promise<Child> {
     h("div", null, h("span", { class: "kicker" }, "Specs"), h("h1", null, `${payload.specs.length} literate spec${payload.specs.length === 1 ? "" : "s"}`), h("p", { class: "lede" }, `${repo?.name ?? payload.repo.name} · ${payload.config.specDir}/ · mode ${payload.config.mode} (${payload.config.source})`)),
     h("div", { class: "head-actions" }, h("button", { class: "secondary-button", type: "button", onclick: () => void newSpecButton() }, "New spec")),
   );
+  const lens = (LENSES as readonly string[]).includes(params.get("lens") ?? "") ? (params.get("lens") as Lens) : "stories";
   if (!payload.specs.length) {
-    return h("div", { class: "view" }, head, emptyState("No literate specs in this repository", h("span", null, "Create one with New spec, or run ", h("code", null, "agentctl spec new --repo . --name <area>"), ". Pick another repository in the sidebar to browse its specs.")), registryPanel(payload));
+    // Prototypes come before specs in the pipeline, so the lens works without any spec.
+    if (lens === "prototypes") return h("div", { class: "view" }, head, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Prototypes")), await prototypesLens(params)), registryPanel(payload));
+    return h("div", { class: "view" }, head, emptyState("No literate specs in this repository", h("span", null, "Create one with New spec, or run ", h("code", null, "agentctl spec new --repo . --name <area>"), ". Pick another repository in the sidebar to browse its specs."), h("a", { class: "secondary-button", href: "#/specs?lens=prototypes" }, "Open prototypes")), registryPanel(payload));
   }
   const selected = payload.specs.find((spec) => spec.file === params.get("spec")) ?? payload.specs[0];
-  const lens = (LENSES as readonly string[]).includes(params.get("lens") ?? "") ? (params.get("lens") as Lens) : "stories";
   let highlight = params.get("rule");
   const go = (next: Record<string, string>) => {
     const query = new URLSearchParams({ spec: selected.file, lens, ...(highlight ? { rule: highlight } : {}), ...next });
@@ -217,7 +231,11 @@ export async function specsView(params: URLSearchParams): Promise<Child> {
   const tabs = h(
     "div",
     { class: "lens-tabs", role: "tablist" },
-    LENSES.map((item) => h("button", { type: "button", role: "tab", "aria-selected": item === lens ? "true" : "false", class: item === lens ? "active" : "", onclick: () => go({ lens: item }) }, item === "review" ? `Review${payload.review.findings.length ? ` ${payload.review.findings.length}` : ""}` : LENS_TITLES[item])),
+    LENSES.map((item) => {
+      const drafted = item === "stories" ? draftCount(store.repo, selected.file) : 0;
+      const label = item === "review" ? `Review${payload.review.findings.length ? ` ${payload.review.findings.length}` : ""}` : drafted ? `Stories · ${drafted} unsaved` : LENS_TITLES[item];
+      return h("button", { type: "button", role: "tab", "aria-selected": item === lens ? "true" : "false", class: item === lens ? "active" : "", onclick: () => go({ lens: item }) }, label);
+    }),
     h("label", { class: "toggle" }, h("input", { type: "checkbox", checked: showQuint, onchange: (event: Event) => { showQuint = (event.target as HTMLInputElement).checked; localStorage.setItem("ci-agent-sync.console.quint", showQuint ? "1" : "0"); emit(); } }), "Show Quint"),
   );
 
@@ -225,6 +243,7 @@ export async function specsView(params: URLSearchParams): Promise<Child> {
   else if (lens === "states") mount(body, statesLens(selected, pick));
   else if (lens === "split") mount(body, h("div", { class: "split" }, storiesLens(selected, highlight), statesLens(selected, (key) => { highlight = key; pick(key); })));
   else if (lens === "source") mount(body, await sourceLens(selected));
+  else if (lens === "prototypes") mount(body, await prototypesLens(params));
   else mount(body, reviewLens(selected, payload));
 
   if (highlight) queueMicrotask(() => document.getElementById(`rule-${encodeURIComponent(highlight!)}`)?.scrollIntoView({ block: "center", behavior: "smooth" }));

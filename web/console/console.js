@@ -129,13 +129,13 @@
       confirmButton.focus();
     });
   }
-  function toast(message, tone = "info") {
+  function toast(message2, tone = "info") {
     let host = document.getElementById("toasts");
     if (!host) {
       host = h("div", { id: "toasts", class: "toasts", "aria-live": "polite" });
       document.body.appendChild(host);
     }
-    const item = h("div", { class: `toast tone-${tone}` }, message);
+    const item = h("div", { class: `toast tone-${tone}` }, message2);
     host.appendChild(item);
     window.setTimeout(() => item.remove(), 5200);
   }
@@ -143,8 +143,8 @@
   // web/console/src/api.ts
   var TOKEN = document.querySelector('meta[name="agent-atlas-token"]')?.content ?? "";
   var ApiError = class extends Error {
-    constructor(message, status) {
-      super(message);
+    constructor(message2, status) {
+      super(message2);
       this.status = status;
     }
   };
@@ -706,6 +706,874 @@
     return svg;
   }
 
+  // src/line-diff.ts
+  var MAX_EXACT_EDITS = 1500;
+  function splitLines(text2) {
+    if (text2 === "") return [];
+    const lines = text2.replace(/\r\n?/gu, "\n").split("\n");
+    if (lines[lines.length - 1] === "") lines.pop();
+    return lines;
+  }
+  function myers(a, b, limit) {
+    const n = a.length;
+    const m = b.length;
+    const max = Math.min(n + m, limit);
+    const offset = max + 1;
+    const v = new Int32Array(2 * max + 3);
+    const trace = [];
+    for (let d = 0; d <= max; d += 1) {
+      trace.push(v.slice(offset - d, offset + d + 1));
+      for (let k = -d; k <= d; k += 2) {
+        let x = k === -d || k !== d && v[offset + k - 1] < v[offset + k + 1] ? v[offset + k + 1] : v[offset + k - 1] + 1;
+        let y = x - k;
+        while (x < n && y < m && a[x] === b[y]) {
+          x += 1;
+          y += 1;
+        }
+        v[offset + k] = x;
+        if (x >= n && y >= m) return backtrack(trace, n, m);
+      }
+    }
+    return null;
+  }
+  function backtrack(trace, n, m) {
+    const ops = [];
+    let x = n;
+    let y = m;
+    for (let d = trace.length - 1; d >= 0; d -= 1) {
+      const row = trace[d];
+      const at = (k2) => row[k2 + d];
+      const k = x - y;
+      const down = k === -d || k !== d && at(k - 1) < at(k + 1);
+      const prevK = down ? k + 1 : k - 1;
+      const prevX = d === 0 ? 0 : at(prevK);
+      const prevY = d === 0 ? 0 : prevX - prevK;
+      while (x > prevX && y > prevY) {
+        ops.push(" ");
+        x -= 1;
+        y -= 1;
+      }
+      if (d > 0) ops.push(down ? "+" : "-");
+      x = prevX;
+      y = prevY;
+    }
+    return ops.reverse();
+  }
+  function lineDiff(before, after, limit = MAX_EXACT_EDITS) {
+    const a = typeof before === "string" ? splitLines(before) : before;
+    const b = typeof after === "string" ? splitLines(after) : after;
+    let start = 0;
+    while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
+    let endA = a.length;
+    let endB = b.length;
+    while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+      endA -= 1;
+      endB -= 1;
+    }
+    const middleA = a.slice(start, endA);
+    const middleB = b.slice(start, endB);
+    const middle = myers(middleA, middleB, limit) ?? [...middleA.map(() => "-"), ...middleB.map(() => "+")];
+    const out = [];
+    let i = 0;
+    let j = 0;
+    for (; i < start; i += 1, j += 1) out.push({ op: " ", text: a[i], a: i + 1, b: j + 1 });
+    for (const op of middle) {
+      if (op === " ") {
+        out.push({ op, text: a[i], a: i + 1, b: j + 1 });
+        i += 1;
+        j += 1;
+      } else if (op === "-") {
+        out.push({ op, text: a[i], a: i + 1 });
+        i += 1;
+      } else {
+        out.push({ op, text: b[j], b: j + 1 });
+        j += 1;
+      }
+    }
+    for (; i < a.length; i += 1, j += 1) out.push({ op: " ", text: a[i], a: i + 1, b: j + 1 });
+    return out;
+  }
+  function diffStats(lines) {
+    let added = 0;
+    let removed = 0;
+    for (const line2 of lines) {
+      if (line2.op === "+") added += 1;
+      else if (line2.op === "-") removed += 1;
+    }
+    return { added, removed };
+  }
+  function diffHunks(lines, context = 3) {
+    const changed = [];
+    lines.forEach((line2, index) => {
+      if (line2.op !== " ") changed.push(index);
+    });
+    if (changed.length === 0) return [];
+    const hunks = [];
+    let from = Math.max(0, changed[0] - context);
+    let to = Math.min(lines.length, changed[0] + context + 1);
+    let previousEnd = 0;
+    for (const index of changed.slice(1)) {
+      if (index - context <= to) {
+        to = Math.min(lines.length, index + context + 1);
+        continue;
+      }
+      hunks.push({ lines: lines.slice(from, to), skippedBefore: from - previousEnd });
+      previousEnd = to;
+      from = index - context;
+      to = Math.min(lines.length, index + context + 1);
+    }
+    hunks.push({ lines: lines.slice(from, to), skippedBefore: from - previousEnd });
+    return hunks;
+  }
+
+  // web/console/src/diff-view.ts
+  var DEFAULT_LABELS = { removed: "before", added: "after" };
+  function unchanged(count) {
+    return h("div", { class: "diff-skip" }, `\u22EF ${count} unchanged line${count === 1 ? "" : "s"}`);
+  }
+  function lineRow(line2) {
+    const kind = line2.op === "+" ? "add" : line2.op === "-" ? "del" : "ctx";
+    return h(
+      "div",
+      { class: `diff-line ${kind}` },
+      h("span", { class: "diff-num", "aria-hidden": "true" }, line2.a === void 0 ? "" : String(line2.a)),
+      h("span", { class: "diff-num", "aria-hidden": "true" }, line2.b === void 0 ? "" : String(line2.b)),
+      h("span", { class: "diff-mark", "aria-hidden": "true" }, line2.op === " " ? "" : line2.op),
+      h("span", { class: "diff-text" }, line2.op === "+" ? h("span", { class: "sr-only" }, "Added: ") : line2.op === "-" ? h("span", { class: "sr-only" }, "Removed: ") : null, line2.text || " ")
+    );
+  }
+  function diffView(lines, labels = DEFAULT_LABELS, context = 3) {
+    const { added, removed } = diffStats(lines);
+    const legend = h(
+      "div",
+      { class: "diff-legend" },
+      h("span", { class: "diff-key del" }, h("span", { class: "diff-mark", "aria-hidden": "true" }, "-"), ` ${labels.removed}`),
+      h("span", { class: "diff-key add" }, h("span", { class: "diff-mark", "aria-hidden": "true" }, "+"), ` ${labels.added}`),
+      h("span", { class: "diff-count" }, `${removed} line${removed === 1 ? "" : "s"} removed, ${added} added`)
+    );
+    if (!added && !removed) return h("div", { class: "diff" }, legend, h("p", { class: "diff-same muted small" }, "No line differs: only line endings or the final line break changed."));
+    const hunks = diffHunks(lines, context);
+    const body = h("div", { class: "diff-body", role: "group", "aria-label": `Changes: ${removed} removed, ${added} added` });
+    let shown = 0;
+    for (const hunk of hunks) {
+      if (hunk.skippedBefore) body.appendChild(unchanged(hunk.skippedBefore));
+      for (const line2 of hunk.lines) body.appendChild(lineRow(line2));
+      shown += hunk.skippedBefore + hunk.lines.length;
+    }
+    if (lines.length > shown) body.appendChild(unchanged(lines.length - shown));
+    return h("div", { class: "diff" }, legend, body);
+  }
+
+  // web/console/src/views/rule-editor.ts
+  var drafts = /* @__PURE__ */ new Map();
+  function draftKey(repo, file, rule) {
+    return `${repo}\0${file}\0${rule}`;
+  }
+  function dirty(draft) {
+    return draft.text !== draft.loaded;
+  }
+  function message(error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  function draftCount(repo, file) {
+    let count = 0;
+    for (const draft of drafts.values()) if (draft.repo === repo && draft.file === file && dirty(draft)) count += 1;
+    return count;
+  }
+  function loadRule(repo, file, rule) {
+    return get(`/api/console/spec-rule?repo=${encodeURIComponent(repo)}&file=${encodeURIComponent(file)}&rule=${encodeURIComponent(rule)}`);
+  }
+  function saveKeys() {
+    return navigator.platform.includes("Mac") ? "\u2318 Enter" : "Ctrl Enter";
+  }
+  function editableRule(file, rule, view) {
+    const card2 = h("article", { class: view.className, id: view.id });
+    const repo = store.repo;
+    const key = draftKey(repo, file, rule.key);
+    const open2 = async (button) => {
+      button.disabled = true;
+      button.textContent = "Loading\u2026";
+      try {
+        const source = await loadRule(repo, file, rule.key);
+        drafts.set(key, { repo, file, rule: rule.key, heading: rule.heading, line: source.line, eol: source.eol, loaded: source.content, base: source.base, text: source.content });
+        render(true);
+      } catch (error) {
+        toast(`Could not open the rule: ${message(error)}`, "error");
+        button.disabled = false;
+        button.textContent = "Edit";
+      }
+    };
+    const close = async () => {
+      const draft = drafts.get(key);
+      if (draft && dirty(draft)) {
+        const ok = await confirmDialog("Discard this draft?", h("p", null, "Your changes to ", h("strong", null, rule.heading), " are not saved. Closing the editor drops them."), "Discard draft", "danger");
+        if (!ok) return;
+      }
+      drafts.delete(key);
+      render(false);
+      card2.querySelector(".rule-edit")?.focus();
+    };
+    const reload = async (keepText) => {
+      const draft = drafts.get(key);
+      if (!draft) return;
+      if (!keepText && dirty(draft)) {
+        const ok = await confirmDialog("Use the file's version?", h("p", null, "Your text is replaced by the rule as it is in ", h("code", null, file), " now."), "Use the file's version", "danger");
+        if (!ok) return;
+      }
+      try {
+        const source = await loadRule(repo, file, rule.key);
+        draft.loaded = source.content;
+        draft.base = source.base;
+        draft.line = source.line;
+        draft.eol = source.eol;
+        if (!keepText) draft.text = source.content;
+        draft.notice = keepText ? { tone: "info", message: "Your text now applies to the rule as it is in the file. Save shows what it changes there." } : void 0;
+      } catch (error) {
+        draft.notice = { tone: "error", message: `${message(error)}. Copy your text before you close the editor.` };
+      }
+      render(true);
+    };
+    const save = async () => {
+      const draft = drafts.get(key);
+      if (!draft) return;
+      if (!dirty(draft)) {
+        toast("No changes to save", "muted");
+        return;
+      }
+      const ok = await confirmDialog(
+        "Save this rule?",
+        h(
+          "div",
+          null,
+          h("p", null, "Writes only this rule's section of ", h("code", null, file), " in ", h("strong", null, currentRepo()?.name ?? "the repository"), ". The rest of the file keeps its bytes, and the changed rule shows up in Review until someone signs off."),
+          diffView(lineDiff(draft.loaded, draft.text), { removed: "in the file", added: "your edit" })
+        ),
+        "Save rule"
+      );
+      if (!ok) return;
+      try {
+        const result = await track("Save rule", () => act("spec-rule-save", { repo, file, rule: draft.rule, base: draft.base, content: draft.text }));
+        drafts.delete(key);
+        store.specs.delete(repo);
+        toast(result.message ?? `Saved ${draft.heading}`, "ok");
+        if (result.rule !== draft.rule) {
+          const [path, query = ""] = window.location.hash.replace(/^#/u, "").split("?");
+          const params = new URLSearchParams(query);
+          params.set("rule", result.rule);
+          window.location.hash = `${path}?${params.toString()}`;
+        }
+        emit();
+      } catch (error) {
+        const status = error instanceof ApiError ? error.status : 0;
+        draft.notice = status === 409 ? { tone: "warn", conflict: true, message: message(error) } : { tone: "error", message: message(error) };
+        if (status !== 409 && status !== 400) toast(message(error), "error");
+        render(true);
+      }
+    };
+    const noticeView = (draft) => {
+      const notice = draft.notice;
+      if (!notice) return null;
+      const copyButton = h("button", { class: "ghost-button", type: "button", onclick: () => copy(draft.text, copyButton) }, "Copy my text");
+      return h(
+        "div",
+        { class: `rule-notice tone-${notice.tone}`, role: notice.tone === "info" ? "status" : "alert" },
+        h("p", null, notice.message),
+        notice.conflict ? h(
+          "div",
+          { class: "row wrap" },
+          h("button", { class: "secondary-button", type: "button", onclick: () => void reload(true) }, "Keep my text"),
+          h("button", { class: "secondary-button", type: "button", onclick: () => void reload(false) }, "Use the file's version"),
+          copyButton
+        ) : notice.tone === "error" ? h("div", { class: "row wrap" }, copyButton) : null
+      );
+    };
+    const editor = (draft, marker) => {
+      const status = h("span", { class: "muted small" });
+      const describe = () => {
+        status.textContent = `${file} \xB7 line ${draft.line} \xB7 ${draft.eol === "crlf" ? "CRLF" : "LF"} line endings kept \xB7 ${dirty(draft) ? "unsaved changes" : "no changes"} \xB7 ${saveKeys()} saves`;
+        mount(marker, dirty(draft) ? pill("unsaved draft", "warn", "This rule has edits that are not saved") : null);
+      };
+      const lines = draft.text.split("\n").length;
+      const area = h("textarea", {
+        class: "rule-source",
+        spellcheck: "false",
+        rows: String(Math.min(30, Math.max(6, lines + 1))),
+        "aria-label": `Markdown of the rule ${draft.heading}, from its ### heading to the next heading`,
+        oninput: () => {
+          draft.text = area.value;
+          describe();
+        },
+        onkeydown: (event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            void save();
+          }
+        }
+      }, draft.text);
+      describe();
+      return h(
+        "div",
+        { class: "rule-editor" },
+        noticeView(draft),
+        area,
+        h("div", { class: "rule-editor-bar" }, status, h(
+          "div",
+          { class: "row" },
+          h("button", { class: "secondary-button", type: "button", onclick: () => void close() }, "Cancel"),
+          h("button", { class: "primary-button", type: "button", onclick: () => void save() }, "Save rule")
+        ))
+      );
+    };
+    function render(focus) {
+      const draft = drafts.get(key);
+      const marker = h("span", { class: "draft-marker" });
+      const edit = h("button", { class: "ghost-button rule-edit", type: "button", "aria-label": `Edit rule ${rule.heading}`, onclick: () => void open2(edit) }, "Edit");
+      card2.classList.toggle("editing", Boolean(draft));
+      mount(
+        card2,
+        h("header", null, ...view.header, h("span", { class: "rule-tools" }, marker, draft ? null : edit)),
+        draft ? editor(draft, marker) : view.body()
+      );
+      if (focus) card2.querySelector(".rule-source")?.focus({ preventScroll: true });
+    }
+    render(false);
+    return card2;
+  }
+  function strayDrafts(file, rules) {
+    const keys = new Set(rules.map((rule) => rule.key));
+    const stray = [...drafts.entries()].filter(([, draft]) => draft.repo === store.repo && draft.file === file && !keys.has(draft.rule));
+    if (!stray.length) return null;
+    const list = h("ul", { class: "plain" });
+    for (const [key, draft] of stray) {
+      const copyButton = h("button", { class: "ghost-button", type: "button", onclick: () => copy(draft.text, copyButton) }, "Copy text");
+      const discard = h("button", { class: "ghost-button", type: "button", onclick: () => {
+        drafts.delete(key);
+        item.remove();
+        if (!list.children.length) notice.remove();
+      } }, "Discard");
+      const item = h("li", { class: "row wrap" }, h("strong", null, draft.heading), dirty(draft) ? pill("unsaved draft", "warn") : null, copyButton, discard);
+      list.appendChild(item);
+    }
+    const notice = h("div", { class: "rule-notice tone-warn", role: "status" }, h("p", null, "These rules are no longer in the file under the same heading, so their editors closed. Copy your text and paste it into the rule where it belongs."), list);
+    return notice;
+  }
+
+  // web/console/src/views/review-diff.ts
+  var cache = /* @__PURE__ */ new WeakMap();
+  function reviewDiffs(repo, payload) {
+    let pending3 = cache.get(payload);
+    if (!pending3) {
+      pending3 = get(`/api/console/review-diff?repo=${encodeURIComponent(repo)}`);
+      cache.set(payload, pending3);
+      pending3.catch(() => cache.delete(payload));
+    }
+    return pending3;
+  }
+  function sourceLine(diffs) {
+    if (diffs.reason || !diffs.lock.commit) return h("span", null, diffs.reason ?? "The signed-off text is not available.");
+    const date = diffs.lock.date ? new Date(diffs.lock.date) : void 0;
+    return h(
+      "span",
+      null,
+      "Each change is shown against ",
+      h("code", null, diffs.lock.file),
+      " as committed in ",
+      h("code", null, diffs.lock.commit),
+      date && !Number.isNaN(date.getTime()) ? ` on ${date.toLocaleDateString()}` : "",
+      diffs.lock.subject ? ` (\u201C${diffs.lock.subject}\u201D)` : "",
+      "."
+    );
+  }
+  function findingDiff(diffs, finding, open2) {
+    const diff = diffs.diffs.find((item) => item.key === finding.key && item.spec === finding.specFile);
+    if (!diff) return null;
+    return h(
+      "details",
+      { class: "finding-diff", open: open2 },
+      h("summary", null, "Changes since sign-off", h("span", { class: "muted" }, ` \xB7 ${diff.removed} removed, ${diff.added} added`)),
+      diff.reason ? h("p", { class: "muted small" }, diff.reason) : null,
+      diffView(diff.lines, { removed: "signed off", added: "now" }),
+      diff.truncated ? h("p", { class: "muted small" }, "Each side shows its first 1,000 lines.") : null
+    );
+  }
+  function showReviewDiffs(repo, payload, source, slots) {
+    if (!slots.length) return;
+    source.textContent = "Reading the signed-off text from git\u2026";
+    reviewDiffs(repo, payload).then(
+      (diffs) => {
+        mount(source, sourceLine(diffs));
+        for (const [finding, slot] of slots) mount(slot, findingDiff(diffs, finding, slots.length <= 3));
+      },
+      (error) => {
+        source.textContent = `The diffs could not load: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    );
+  }
+
+  // src/prototype-notes.ts
+  var PROTOTYPE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
+  var NOTES_FILE = "prototype/notes.json";
+  var NOTE_LIMITS = { notes: 500, selector: 300, text: 120, comment: 2e3, fileBytes: 128 * 1024 };
+  var COMMENT_MESSAGE = "agent-atlas:comment";
+  var COMMENT_MODE_MESSAGE = "agent-atlas:comment-mode";
+  var NOTE_FIELDS = ["id", "prototype", "selector", "text", "x", "y", "comment", "status", "created_at"];
+  var NOTE_ID = /^[A-Za-z0-9_-]{1,64}$/u;
+  var ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u;
+  var CONTROL = /[\u0000-\u001f\u007f]/u;
+  var COMMENT_CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/u;
+  function fraction(value) {
+    return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+  }
+  function line(value, max, empty) {
+    return typeof value === "string" && value.length <= max && (empty || value.length > 0) && !CONTROL.test(value);
+  }
+  function isCommentPoint(data) {
+    if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+    const record = data;
+    return Object.keys(record).length === 5 && record.type === COMMENT_MESSAGE && line(record.selector, NOTE_LIMITS.selector, false) && line(record.text, NOTE_LIMITS.text, true) && fraction(record.x) && fraction(record.y);
+  }
+  function checkNote(item, at) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return { ok: false, message: `${at} is not an object` };
+    const note = item;
+    const unknown = Object.keys(note).find((key) => !NOTE_FIELDS.includes(key));
+    if (unknown !== void 0) return { ok: false, message: `${at} has an unknown field "${unknown.slice(0, 40)}"` };
+    if (typeof note.id !== "string" || !NOTE_ID.test(note.id)) return { ok: false, message: `${at}: id must be 1 to 64 letters, digits, - or _` };
+    if (typeof note.prototype !== "string" || !PROTOTYPE_NAME.test(note.prototype)) return { ok: false, message: `${at}: prototype must name a prototype/<name>.html file` };
+    if (!line(note.selector, NOTE_LIMITS.selector, false)) return { ok: false, message: `${at}: selector must be one line of 1 to ${NOTE_LIMITS.selector} characters` };
+    if (!line(note.text, NOTE_LIMITS.text, true)) return { ok: false, message: `${at}: text must be one line of at most ${NOTE_LIMITS.text} characters` };
+    if (!fraction(note.x) || !fraction(note.y)) return { ok: false, message: `${at}: x and y must be numbers from 0 to 1` };
+    if (typeof note.comment !== "string" || note.comment.trim() === "" || note.comment.length > NOTE_LIMITS.comment || COMMENT_CONTROL.test(note.comment)) {
+      return { ok: false, message: `${at}: comment must be 1 to ${NOTE_LIMITS.comment} characters of text` };
+    }
+    if (note.status !== "open" && note.status !== "done") return { ok: false, message: `${at}: status must be "open" or "done"` };
+    if (typeof note.created_at !== "string" || !ISO_TIME.test(note.created_at) || Number.isNaN(Date.parse(note.created_at))) {
+      return { ok: false, message: `${at}: created_at must be an ISO 8601 UTC time` };
+    }
+    return { ok: true, value: { id: note.id, prototype: note.prototype, selector: note.selector, text: note.text, x: note.x, y: note.y, comment: note.comment, status: note.status, created_at: note.created_at } };
+  }
+  function serializeNotes(notes) {
+    return `${JSON.stringify({ schema_version: 1, notes }, null, 2)}
+`;
+  }
+  function validateNotes(value) {
+    if (!Array.isArray(value)) return { ok: false, message: "notes must be a list" };
+    if (value.length > NOTE_LIMITS.notes) return { ok: false, message: `at most ${NOTE_LIMITS.notes} notes fit in one file` };
+    const notes = [];
+    const ids = /* @__PURE__ */ new Set();
+    for (const [index, item] of value.entries()) {
+      const checked = checkNote(item, `note ${index + 1}`);
+      if (!checked.ok) return checked;
+      if (ids.has(checked.value.id)) return { ok: false, message: `note ${index + 1}: id ${checked.value.id} is used twice` };
+      ids.add(checked.value.id);
+      notes.push(checked.value);
+    }
+    const bytes = new TextEncoder().encode(serializeNotes(notes)).length;
+    if (bytes > NOTE_LIMITS.fileBytes) return { ok: false, message: `notes.json would be ${Math.ceil(bytes / 1024)} KB; the limit is ${NOTE_LIMITS.fileBytes / 1024} KB` };
+    return { ok: true, notes };
+  }
+  function sameNote(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+  function mergeNotes(loaded, mine, theirs) {
+    const base = new Map(loaded.map((note) => [note.id, note]));
+    const local = new Map(mine.map((note) => [note.id, note]));
+    const remote = new Set(theirs.map((note) => note.id));
+    const merged = [];
+    for (const note of theirs) {
+      const before = base.get(note.id);
+      const here = local.get(note.id);
+      if (before && !here) continue;
+      if (!before || !here || sameNote(before, here)) {
+        merged.push(note);
+        continue;
+      }
+      const fields = { ...note };
+      const ours = here;
+      const old = before;
+      for (const field of NOTE_FIELDS) if (JSON.stringify(ours[field]) !== JSON.stringify(old[field])) fields[field] = ours[field];
+      merged.push(fields);
+    }
+    for (const note of mine) {
+      const before = base.get(note.id);
+      if (!remote.has(note.id) && (!before || !sameNote(before, note))) merged.push(note);
+    }
+    return merged;
+  }
+
+  // web/console/src/views/prototypes.ts
+  var working = /* @__PURE__ */ new Map();
+  var commentMode = false;
+  var pending = null;
+  var active = null;
+  var listening = false;
+  function onMessage(event) {
+    const current = active;
+    if (!current || !current.frame.isConnected || event.source !== current.frame.contentWindow) return;
+    if (event.origin !== "null" || !commentMode || !isCommentPoint(event.data)) return;
+    const { selector, text: text2, x, y } = event.data;
+    current.onPoint({ selector, text: text2, x, y });
+  }
+  function clone(notes) {
+    return notes.map((note) => ({ ...note }));
+  }
+  function same(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+  function workingFor(repo, payload) {
+    const held = working.get(repo);
+    if (held && !same(held.notes, held.loaded)) {
+      held.issue = payload.issue;
+      return held;
+    }
+    const fresh = { loaded: clone(payload.notes), notes: clone(payload.notes), base: payload.base, issue: payload.issue };
+    working.set(repo, fresh);
+    return fresh;
+  }
+  function changes(state) {
+    const before = new Map(state.loaded.map((note) => [note.id, note]));
+    const now = new Set(state.notes.map((note) => note.id));
+    let added = 0;
+    let changed = 0;
+    for (const note of state.notes) {
+      const old = before.get(note.id);
+      if (!old) added += 1;
+      else if (!same(old, note)) changed += 1;
+    }
+    const removed = state.loaded.filter((note) => !now.has(note.id)).length;
+    return { added, changed, removed };
+  }
+  function noteId() {
+    const bytes = crypto.getRandomValues(new Uint8Array(6));
+    return `n${Date.now().toString(36)}${[...bytes].map((byte) => byte.toString(36).padStart(2, "0")).join("").slice(0, 8)}`;
+  }
+  function size(bytes) {
+    return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  }
+  function notesPrompt(name, open2) {
+    return [
+      `Apply the open review notes to the prototype prototype/${name}.html.`,
+      `1. Read ${NOTES_FILE}. Each note names its prototype, the clicked element (a CSS selector and up to 120 characters of its text), where the click was (x and y as fractions of the frame's width and height) and a comment saying what to change.`,
+      `2. For each note with "prototype": "${name}" and "status": "open" (${open2} now), make the change in prototype/${name}.html.`,
+      `3. After each change, set that note's "status" to "done" in ${NOTES_FILE}. Keep its other fields and every other note as they are, and keep the file valid JSON with "schema_version": 1.`,
+      "4. Change nothing outside prototype/. The prototype stays one self-contained HTML file that loads nothing from the network.",
+      "5. When you are done, list each note id with what you changed, then stop for my review."
+    ].join("\n");
+  }
+  function frameUrl(repo, name) {
+    return `/api/console/prototype?repo=${encodeURIComponent(repo)}&name=${encodeURIComponent(name)}`;
+  }
+  async function prototypesLens(params) {
+    const repo = store.repo;
+    const payload = await get(`/api/console/prototypes?repo=${encodeURIComponent(repo)}`);
+    if (!listening) {
+      window.addEventListener("message", onMessage);
+      listening = true;
+    }
+    if (!payload.folder || !payload.prototypes.length) {
+      active = null;
+      return h(
+        "div",
+        { class: "prototypes" },
+        emptyState(
+          payload.folder ? "No prototypes yet" : "No prototype/ folder",
+          h("span", null, "The prototype skill writes one self-contained ", h("code", null, "prototype/<flow>.html"), " per question; this lens shows them and collects notes on them.")
+        ),
+        payload.skipped ? h("p", { class: "muted small" }, `${payload.skipped} file${payload.skipped === 1 ? " is" : "s are"} not shown: names use letters, digits, - and _, links must stay in prototype/ and files over 5 MB are skipped.`) : null
+      );
+    }
+    const state = workingFor(repo, payload);
+    const selected = payload.prototypes.find((item) => item.name === params.get("proto")) ?? payload.prototypes[0];
+    const name = selected.name;
+    const link = (target) => {
+      const next = new URLSearchParams(params);
+      next.set("lens", "prototypes");
+      next.set("proto", target);
+      return `#/specs?${next.toString()}`;
+    };
+    const frame = h("iframe", { sandbox: "allow-scripts", referrerpolicy: "no-referrer", class: "proto-frame", title: `Prototype ${selected.title ?? name}` });
+    const stage = h("div", { class: "proto-stage" }, frame);
+    const markers = h("div", { class: "proto-markers" });
+    stage.appendChild(markers);
+    const composer = h("div", { class: "proto-composer-slot" });
+    const notesList = h("div", { class: "proto-notes" });
+    const footer = h("div", { class: "proto-save" });
+    const picker = h("nav", { class: "proto-picker", "aria-label": "Prototypes" });
+    let editing = null;
+    const postMode = () => frame.contentWindow?.postMessage({ type: COMMENT_MODE_MESSAGE, on: commentMode }, "*");
+    frame.addEventListener("load", postMode);
+    frame.src = frameUrl(repo, name);
+    const modeState = h("span", { class: "mode-state", "aria-hidden": "true" });
+    const modeButton = h("button", { class: "secondary-button", type: "button" }, "Comment mode", modeState);
+    const hint = h("p", { class: "muted small" });
+    const showMode = () => {
+      modeButton.setAttribute("aria-pressed", commentMode ? "true" : "false");
+      modeState.textContent = commentMode ? "on" : "off";
+      stage.classList.toggle("commenting", commentMode);
+      hint.textContent = commentMode ? "Click any element in the prototype to note what should change there. Clicks do not reach the prototype while comment mode is on." : "The prototype runs in a sandbox: its own scripts, no network and no access to this console. Turn on comment mode to note changes.";
+    };
+    modeButton.addEventListener("click", () => {
+      commentMode = !commentMode;
+      if (!commentMode && pending) pending = null;
+      showMode();
+      postMode();
+      draw();
+    });
+    showMode();
+    const visible = () => state.notes.filter((note) => note.prototype === name);
+    const focusNote = (id) => {
+      const item = notesList.querySelector(`[data-note="${CSS.escape(id)}"]`);
+      item?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      item?.focus({ preventScroll: true });
+    };
+    const drawMarkers = () => {
+      const items2 = visible().map(
+        (note, index) => h("button", {
+          class: `proto-marker${note.status === "done" ? " done" : ""}`,
+          type: "button",
+          style: `left: ${(note.x * 100).toFixed(2)}%; top: ${(note.y * 100).toFixed(2)}%`,
+          "aria-label": `Note ${index + 1}${note.status === "done" ? " (done)" : ""}: ${note.comment.slice(0, 80)}`,
+          title: note.comment.slice(0, 200),
+          onclick: () => focusNote(note.id)
+        }, String(index + 1))
+      );
+      if (pending && pending.repo === repo && pending.prototype === name) {
+        items2.push(h("span", { class: "proto-marker new", style: `left: ${(pending.point.x * 100).toFixed(2)}%; top: ${(pending.point.y * 100).toFixed(2)}%`, "aria-hidden": "true" }, "+"));
+      }
+      mount(markers, items2);
+    };
+    const drawComposer = () => {
+      if (!pending || pending.repo !== repo || pending.prototype !== name) {
+        mount(composer);
+        return;
+      }
+      const waiting = pending;
+      const point = waiting.point;
+      const area = h("textarea", { class: "proto-comment", rows: "3", maxlength: String(NOTE_LIMITS.comment), placeholder: "What should change here?", "aria-label": "What should change here?", oninput: () => {
+        waiting.draft = area.value;
+      } }, waiting.draft);
+      const add = () => {
+        const comment = area.value.trim();
+        if (!comment) {
+          area.focus();
+          return toast("Write what should change first", "muted");
+        }
+        state.notes.push({ id: noteId(), prototype: name, selector: point.selector, text: point.text, x: point.x, y: point.y, comment, status: "open", created_at: (/* @__PURE__ */ new Date()).toISOString() });
+        pending = null;
+        draw();
+      };
+      area.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+          event.preventDefault();
+          add();
+        }
+      });
+      mount(
+        composer,
+        h(
+          "div",
+          { class: "proto-composer", role: "group", "aria-label": "New note" },
+          h("p", { class: "small" }, "New note on ", h("code", null, point.selector), point.text ? h("span", { class: "muted" }, ` \u201C${point.text}\u201D`) : null),
+          area,
+          h(
+            "div",
+            { class: "row" },
+            h("button", { class: "secondary-button", type: "button", onclick: () => {
+              pending = null;
+              draw();
+            } }, "Cancel"),
+            h("button", { class: "primary-button", type: "button", onclick: add }, "Add note")
+          )
+        )
+      );
+      area.focus({ preventScroll: true });
+    };
+    const noteItem = (note, index) => {
+      const update = (next) => {
+        const at = state.notes.findIndex((item) => item.id === note.id);
+        if (at >= 0) state.notes[at] = { ...state.notes[at], ...next };
+        draw();
+      };
+      const remove = () => {
+        state.notes = state.notes.filter((item) => item.id !== note.id);
+        draw();
+      };
+      if (editing === note.id) {
+        const area = h("textarea", { class: "proto-comment", rows: "3", maxlength: String(NOTE_LIMITS.comment), "aria-label": `Comment of note ${index + 1}` }, note.comment);
+        queueMicrotask(() => area.focus({ preventScroll: true }));
+        return h(
+          "li",
+          { class: "proto-note editing", "data-note": note.id, tabindex: "-1" },
+          h("span", { class: "proto-num", "aria-hidden": "true" }, String(index + 1)),
+          h(
+            "div",
+            { class: "proto-note-body" },
+            area,
+            h(
+              "div",
+              { class: "row" },
+              h("button", { class: "secondary-button", type: "button", onclick: () => {
+                editing = null;
+                draw();
+              } }, "Cancel"),
+              h("button", { class: "primary-button", type: "button", onclick: () => {
+                const comment = area.value.trim();
+                if (!comment) return toast("A note needs a comment; delete it instead", "muted");
+                editing = null;
+                update({ comment });
+              } }, "Done")
+            )
+          )
+        );
+      }
+      return h(
+        "li",
+        { class: `proto-note${note.status === "done" ? " done" : ""}`, "data-note": note.id, tabindex: "-1" },
+        h("span", { class: "proto-num", "aria-hidden": "true" }, String(index + 1)),
+        h(
+          "div",
+          { class: "proto-note-body" },
+          h("div", { class: "row wrap" }, h("strong", { class: "sr-only" }, `Note ${index + 1}`), pill(note.status === "done" ? "done" : "open", note.status === "done" ? "ok" : "info"), h("small", { class: "mono" }, note.selector)),
+          h("p", null, note.comment),
+          note.text ? h("small", null, `Clicked text: \u201C${note.text}\u201D`) : null,
+          h(
+            "div",
+            { class: "row wrap" },
+            h("button", { class: "link-button", type: "button", onclick: () => {
+              editing = note.id;
+              draw();
+            } }, "Edit"),
+            h("button", { class: "link-button", type: "button", onclick: () => update({ status: note.status === "done" ? "open" : "done" }) }, note.status === "done" ? "Reopen" : "Mark done"),
+            h("button", { class: "link-button", type: "button", onclick: remove }, "Delete")
+          )
+        )
+      );
+    };
+    const save = async () => {
+      const checked = validateNotes(state.notes);
+      if (!checked.ok) return toast(`These notes cannot be saved: ${checked.message}`, "error");
+      const counts = changes(state);
+      const ok = await confirmDialog(
+        "Save the notes?",
+        h("p", null, "Writes ", h("code", null, NOTES_FILE), " in ", h("strong", null, currentRepo()?.name ?? "the repository"), `: ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed. An agent applies the open ones from there.`),
+        "Save notes"
+      );
+      if (!ok) return;
+      try {
+        const result = await track("Save prototype notes", () => act("prototype-notes", { repo, notes: state.notes, base: state.base }));
+        state.loaded = clone(state.notes);
+        state.base = result.base;
+        toast(result.message ?? "Saved the notes", "ok");
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 409) {
+          try {
+            const fresh = await get(`/api/console/prototypes?repo=${encodeURIComponent(repo)}`);
+            state.issue = fresh.issue;
+            if (!fresh.issue) {
+              state.notes = mergeNotes(state.loaded, state.notes, fresh.notes);
+              state.loaded = clone(fresh.notes);
+              state.base = fresh.base;
+              toast(`${NOTES_FILE} changed on disk. Your edits are merged into it; check them and save again.`, "warn");
+            } else {
+              toast(fresh.issue, "error");
+            }
+          } catch (reload) {
+            toast(reload instanceof Error ? reload.message : String(reload), "error");
+          }
+        } else {
+          toast(error instanceof Error ? error.message : String(error), "error");
+        }
+      }
+      draw();
+    };
+    const drawFooter = () => {
+      const counts = changes(state);
+      const unsaved = counts.added + counts.changed + counts.removed;
+      const open2 = state.loaded.filter((note) => note.prototype === name && note.status === "open").length;
+      const prompt = notesPrompt(name, open2);
+      const copyButton = h("button", {
+        class: "secondary-button",
+        type: "button",
+        disabled: unsaved > 0 || open2 === 0,
+        title: unsaved ? "Save the notes first: an agent reads the file" : open2 ? void 0 : "No open notes on this prototype in the file",
+        onclick: () => copy(prompt, copyButton)
+      }, "Copy prompt");
+      const discard = h("button", { class: "secondary-button", type: "button", disabled: !unsaved, onclick: async () => {
+        if (!await confirmDialog("Discard unsaved notes?", h("p", null, `${unsaved} unsaved change${unsaved === 1 ? "" : "s"} to the notes are dropped.`), "Discard", "danger")) return;
+        state.notes = clone(state.loaded);
+        editing = null;
+        draw();
+      } }, "Discard");
+      mount(
+        footer,
+        state.issue ? h("p", { class: "rule-notice tone-warn", role: "alert" }, state.issue) : null,
+        h(
+          "div",
+          { class: "proto-save-bar" },
+          h("span", { class: "muted small", "aria-live": "polite" }, unsaved ? `${unsaved} unsaved change${unsaved === 1 ? "" : "s"} \xB7 ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed` : `Saved in ${NOTES_FILE}`),
+          h("div", { class: "row wrap" }, discard, h("button", { class: "primary-button", type: "button", disabled: !unsaved || Boolean(state.issue), onclick: () => void save() }, "Save notes"), copyButton)
+        )
+      );
+    };
+    const drawNotes = () => {
+      const notes = visible();
+      const open2 = notes.filter((note) => note.status === "open").length;
+      mount(
+        notesList,
+        h("header", { class: "row wrap" }, h("h3", null, `Notes on ${name}`), h("span", { class: "muted small" }, `${notes.length} note${notes.length === 1 ? "" : "s"}, ${open2} open`)),
+        notes.length ? h("ol", { class: "proto-note-list" }, notes.map(noteItem)) : h("p", { class: "muted small" }, "Turn on comment mode and click the prototype where something should change.")
+      );
+    };
+    const drawPicker = () => {
+      mount(
+        picker,
+        payload.prototypes.map((item) => {
+          const open2 = state.notes.filter((note) => note.prototype === item.name && note.status === "open").length;
+          return h("a", { class: `chip${item.name === name ? " active" : ""}`, href: link(item.name), "aria-current": item.name === name ? "page" : void 0 }, item.name, open2 ? h("span", { class: "count", "aria-label": `${open2} open notes` }, String(open2)) : null);
+        })
+      );
+    };
+    function draw() {
+      drawPicker();
+      drawMarkers();
+      drawComposer();
+      drawNotes();
+      drawFooter();
+    }
+    active = {
+      frame,
+      onPoint: (point) => {
+        pending = { repo, prototype: name, point, draft: pending?.repo === repo && pending.prototype === name ? pending.draft : "" };
+        draw();
+      }
+    };
+    draw();
+    return h(
+      "div",
+      { class: "prototypes" },
+      picker,
+      h(
+        "header",
+        { class: "proto-head" },
+        h("div", null, h("h3", null, selected.title ?? name), selected.question ? h("p", { class: "muted" }, selected.question) : null, h("small", { class: "mono" }, `${selected.file} \xB7 ${size(selected.bytes)} \xB7 changed ${new Date(selected.modified).toLocaleString()}`)),
+        h(
+          "div",
+          { class: "row wrap" },
+          modeButton,
+          h("button", { class: "secondary-button", type: "button", onclick: () => {
+            frame.src = frameUrl(repo, name);
+          } }, "Reload"),
+          h("a", { class: "secondary-button", href: frameUrl(repo, name), target: "_blank", rel: "noopener noreferrer" }, "Open in a tab")
+        )
+      ),
+      hint,
+      stage,
+      composer,
+      notesList,
+      footer,
+      payload.skipped ? h("p", { class: "muted small" }, `${payload.skipped} file${payload.skipped === 1 ? " is" : "s are"} not shown: names use letters, digits, - and _, links must stay in prototype/ and files over 5 MB are skipped.`) : null
+    );
+  }
+
   // web/console/src/views/specs.ts
   var ROLE_GLYPHS = [
     ["transition", "\u2192", "transition"],
@@ -719,8 +1587,8 @@
     ["declassify", "\u21E5", "declassifies a secret"],
     ["helper", "\u25C7", "helper"]
   ];
-  var LENSES = ["stories", "states", "split", "source", "review"];
-  var LENS_TITLES = { stories: "Stories", states: "States", split: "Split", source: "Source", review: "Review" };
+  var LENSES = ["stories", "states", "split", "source", "review", "prototypes"];
+  var LENS_TITLES = { stories: "Stories", states: "States", split: "Split", source: "Source", review: "Review", prototypes: "Prototypes" };
   var showQuint = localStorage.getItem("ci-agent-sync.console.quint") === "1";
   function glyphs(rule) {
     const roles = new Set(rule.declarations.map((decl) => decl.role));
@@ -730,32 +1598,35 @@
   }
   function specState(spec, payload) {
     if (payload.issues.some((issue) => issue.file === spec.file)) return { tone: "error", label: "has issues" };
-    const pending2 = payload.review.findings.filter((finding) => finding.specFile === spec.file || finding.key.startsWith(spec.file)).length;
-    if (!payload.review.lockPresent || pending2) return { tone: "warn", label: pending2 ? `${pending2} to review` : "not signed off" };
+    const pending3 = payload.review.findings.filter((finding) => finding.specFile === spec.file || finding.key.startsWith(spec.file)).length;
+    if (!payload.review.lockPresent || pending3) return { tone: "warn", label: pending3 ? `${pending3} to review` : "not signed off" };
     return { tone: "ok", label: "signed off" };
   }
-  function ruleCard(rule, highlight) {
-    return h(
-      "article",
-      { class: `rule${highlight === rule.key ? " highlight" : ""}`, id: `rule-${encodeURIComponent(rule.key)}` },
-      h("header", null, glyphs(rule), h("h4", null, rule.heading)),
-      rule.prose ? h("p", null, prose(rule.prose)) : null,
-      showQuint ? rule.quintBlocks.map((block) => h("pre", { class: "quint" }, h("code", null, block.code))) : null,
-      rule.declarations.length ? h("div", { class: "decls" }, rule.declarations.filter((decl) => decl.role !== "type").map((decl) => h("code", { title: decl.signature }, decl.name))) : null
-    );
+  function ruleCard(file, rule, highlight) {
+    return editableRule(file, rule, {
+      className: `rule${highlight === rule.key ? " highlight" : ""}`,
+      id: `rule-${encodeURIComponent(rule.key)}`,
+      header: [glyphs(rule), h("h4", null, rule.heading)],
+      body: () => [
+        rule.prose ? h("p", null, prose(rule.prose)) : null,
+        showQuint ? rule.quintBlocks.map((block) => h("pre", { class: "quint" }, h("code", null, block.code))) : null,
+        rule.declarations.length ? h("div", { class: "decls" }, rule.declarations.filter((decl) => decl.role !== "type").map((decl) => h("code", { title: decl.signature }, decl.name))) : null
+      ]
+    });
   }
   function storiesLens(spec, highlight) {
     if (!spec.stories.length) return emptyState("No stories yet", 'Add a `## Story:` heading with an "As a \u2026" line, then a `###` rule under it.');
     return h(
       "div",
       { class: "stories" },
+      strayDrafts(spec.file, spec.rules),
       spec.stories.map(
         (story) => h(
           "section",
           { class: "story" },
           h("header", null, h("span", { class: "kicker" }, "Story"), h("h3", null, story.title.replace(/^Story:\s*/iu, ""))),
           story.text ? h("blockquote", null, prose(story.text.replace(/^>\s?/gmu, "").trim())) : null,
-          story.rules.map((rule) => ruleCard(rule, highlight))
+          story.rules.map((rule) => ruleCard(spec.file, rule, highlight))
         )
       )
     );
@@ -774,24 +1645,24 @@
       )
     );
   }
-  var drafts = /* @__PURE__ */ new Map();
+  var drafts2 = /* @__PURE__ */ new Map();
   async function sourceLens(spec) {
     const source = await api.specSource(store.repo, spec.file);
-    const draftKey = `${store.repo}:${spec.file}`;
+    const draftKey2 = `${store.repo}:${spec.file}`;
     const status = h("span", { class: "muted small" });
     const describe = () => {
-      status.textContent = `${spec.file} \xB7 ${area.value.split("\n").length} lines${drafts.has(draftKey) ? " \xB7 unsaved changes" : ""}`;
+      status.textContent = `${spec.file} \xB7 ${area.value.split("\n").length} lines${drafts2.has(draftKey2) ? " \xB7 unsaved changes" : ""}`;
     };
     const area = h("textarea", {
       class: "source-editor",
       spellcheck: "false",
       "aria-label": `Markdown of ${spec.file}`,
       oninput: () => {
-        if (area.value === source.content) drafts.delete(draftKey);
-        else drafts.set(draftKey, area.value);
+        if (area.value === source.content) drafts2.delete(draftKey2);
+        else drafts2.set(draftKey2, area.value);
         describe();
       }
-    }, drafts.get(draftKey) ?? source.content);
+    }, drafts2.get(draftKey2) ?? source.content);
     describe();
     const save = h("button", {
       class: "primary-button",
@@ -803,7 +1674,7 @@
         try {
           await track("Save spec", () => api.specSave(store.repo, spec.file, area.value));
           source.content = area.value;
-          drafts.delete(draftKey);
+          drafts2.delete(draftKey2);
           store.specs.delete(store.repo);
           toast(`Saved ${spec.file}`, "ok");
           emit();
@@ -814,13 +1685,16 @@
     }, "Save spec");
     const discard = h("button", { class: "secondary-button", type: "button", onclick: () => {
       area.value = source.content;
-      drafts.delete(draftKey);
+      drafts2.delete(draftKey2);
       describe();
     } }, "Discard");
     return h("div", { class: "source" }, h("div", { class: "source-bar" }, status, h("div", { class: "row" }, discard, save)), area);
   }
   function reviewLens(spec, payload) {
     const findings = payload.review.findings.filter((finding) => finding.specFile === spec.file || finding.key.startsWith(spec.file));
+    const source = h("p", { class: "review-source muted small", "aria-live": "polite" });
+    const slots = findings.map((finding) => [finding, h("div", { class: "finding-diff-slot" })]);
+    showReviewDiffs(store.repo, payload, source, slots);
     const all = payload.review.findings;
     const signOff = h("button", {
       class: "primary-button",
@@ -853,7 +1727,8 @@
       "div",
       { class: "review" },
       h("div", { class: "review-head" }, h("p", null, payload.review.lockPresent ? `${all.length} change${all.length === 1 ? "" : "s"} in this repository await sign-off; ${findings.length} in this spec.` : "No spec/lock.json yet: the first sign-off creates it."), signOff),
-      findings.length ? h("ul", { class: "finding-list" }, findings.map((finding) => h("li", null, pill(finding.kind, finding.kind === "declassify" ? "error" : "warn"), h("span", null, finding.detail)))) : emptyState("Nothing to review here", "Every story, rule and contract in this spec matches its signed-off fingerprint."),
+      findings.length ? source : null,
+      findings.length ? h("ul", { class: "finding-list" }, slots.map(([finding, slot]) => h("li", null, pill(finding.kind, finding.kind === "declassify" ? "error" : "warn"), h("span", null, finding.detail), slot))) : emptyState("Nothing to review here", "Every story, rule and contract in this spec matches its signed-off fingerprint."),
       commandLine("./bin/agentctl spec review --repo .")
     );
   }
@@ -879,11 +1754,12 @@
       h("div", null, h("span", { class: "kicker" }, "Specs"), h("h1", null, `${payload.specs.length} literate spec${payload.specs.length === 1 ? "" : "s"}`), h("p", { class: "lede" }, `${repo?.name ?? payload.repo.name} \xB7 ${payload.config.specDir}/ \xB7 mode ${payload.config.mode} (${payload.config.source})`)),
       h("div", { class: "head-actions" }, h("button", { class: "secondary-button", type: "button", onclick: () => void newSpecButton() }, "New spec"))
     );
+    const lens = LENSES.includes(params.get("lens") ?? "") ? params.get("lens") : "stories";
     if (!payload.specs.length) {
-      return h("div", { class: "view" }, head, emptyState("No literate specs in this repository", h("span", null, "Create one with New spec, or run ", h("code", null, "agentctl spec new --repo . --name <area>"), ". Pick another repository in the sidebar to browse its specs.")), registryPanel(payload));
+      if (lens === "prototypes") return h("div", { class: "view" }, head, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Prototypes")), await prototypesLens(params)), registryPanel(payload));
+      return h("div", { class: "view" }, head, emptyState("No literate specs in this repository", h("span", null, "Create one with New spec, or run ", h("code", null, "agentctl spec new --repo . --name <area>"), ". Pick another repository in the sidebar to browse its specs."), h("a", { class: "secondary-button", href: "#/specs?lens=prototypes" }, "Open prototypes")), registryPanel(payload));
     }
     const selected = payload.specs.find((spec) => spec.file === params.get("spec")) ?? payload.specs[0];
-    const lens = LENSES.includes(params.get("lens") ?? "") ? params.get("lens") : "stories";
     let highlight = params.get("rule");
     const go = (next) => {
       const query = new URLSearchParams({ spec: selected.file, lens, ...highlight ? { rule: highlight } : {}, ...next });
@@ -908,7 +1784,11 @@
     const tabs = h(
       "div",
       { class: "lens-tabs", role: "tablist" },
-      LENSES.map((item) => h("button", { type: "button", role: "tab", "aria-selected": item === lens ? "true" : "false", class: item === lens ? "active" : "", onclick: () => go({ lens: item }) }, item === "review" ? `Review${payload.review.findings.length ? ` ${payload.review.findings.length}` : ""}` : LENS_TITLES[item])),
+      LENSES.map((item) => {
+        const drafted = item === "stories" ? draftCount(store.repo, selected.file) : 0;
+        const label = item === "review" ? `Review${payload.review.findings.length ? ` ${payload.review.findings.length}` : ""}` : drafted ? `Stories \xB7 ${drafted} unsaved` : LENS_TITLES[item];
+        return h("button", { type: "button", role: "tab", "aria-selected": item === lens ? "true" : "false", class: item === lens ? "active" : "", onclick: () => go({ lens: item }) }, label);
+      }),
       h("label", { class: "toggle" }, h("input", { type: "checkbox", checked: showQuint, onchange: (event) => {
         showQuint = event.target.checked;
         localStorage.setItem("ci-agent-sync.console.quint", showQuint ? "1" : "0");
@@ -922,6 +1802,7 @@
       pick(key);
     })));
     else if (lens === "source") mount(body, await sourceLens(selected));
+    else if (lens === "prototypes") mount(body, await prototypesLens(params));
     else mount(body, reviewLens(selected, payload));
     if (highlight) queueMicrotask(() => document.getElementById(`rule-${encodeURIComponent(highlight)}`)?.scrollIntoView({ block: "center", behavior: "smooth" }));
     const issues = payload.issues.filter((issue) => issue.file === selected.file);
@@ -1415,7 +2296,7 @@
       h("small", { title: repo?.display }, repo ? repo.display : store.workspaceRoot)
     );
   }
-  function sidebarContent(active) {
+  function sidebarContent(active2) {
     const groups = [...new Set(ROUTES.map((route) => route.group))];
     const runtime = store.runtime;
     return [
@@ -1430,7 +2311,7 @@
             { class: "nav-group" },
             h("span", { class: "kicker" }, group),
             ROUTES.filter((route) => route.group === group).map(
-              (route) => h("a", { href: `#/${route.id}`, class: route.id === active.id ? "active" : "", "aria-current": route.id === active.id ? "page" : void 0 }, route.title)
+              (route) => h("a", { href: `#/${route.id}`, class: route.id === active2.id ? "active" : "", "aria-current": route.id === active2.id ? "page" : void 0 }, route.title)
             )
           )
         )
@@ -1605,14 +2486,14 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
       if (!first) content.focus({ preventScroll: true });
     }
   }
-  var pending = null;
+  var pending2 = null;
   function schedule(scope) {
-    const waiting = pending !== null;
-    pending = pending === "view" || scope === "view" ? "view" : "chrome";
+    const waiting = pending2 !== null;
+    pending2 = pending2 === "view" || scope === "view" ? "view" : "chrome";
     if (waiting) return;
     queueMicrotask(() => {
-      const due = pending;
-      pending = null;
+      const due = pending2;
+      pending2 = null;
       renderChrome();
       if (due === "view") void renderView();
     });

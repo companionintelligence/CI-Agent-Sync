@@ -18,6 +18,9 @@ import { backupPlan, createBackup, renderArtifacts } from "./operations.ts";
 import { doctor } from "./doctor.ts";
 import { consoleCatalog, newSpec, runStageCheck, saveSpec, scaffold, signOff, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos } from "./console-api.ts";
 import { skillsPlan } from "./skills.ts";
+import { saveSpecRule, specRule } from "./spec-rule-edit.ts";
+import { reviewDiff } from "./spec-review-diff.ts";
+import { prototypePage, prototypesPayload, savePrototypeNotes } from "./prototypes.ts";
 
 export const APP_NAME = "CI Agent Sync";
 export const APP_VERSION = "0.2.1";
@@ -134,9 +137,12 @@ function readBody(request: IncomingMessage, limit = MAX_ACTION_BODY_BYTES): Prom
   });
 }
 
-function send(response: ServerResponse, status: number, type: string, body: string, method = "GET"): void {
+/** A response: a route may replace default headers (only a sandboxed prototype does). */
+type Routed = { status: number; type: string; body: string; headers?: Record<string, string> };
+
+function send(response: ServerResponse, status: number, type: string, body: string, method = "GET", headers: Record<string, string> = {}): void {
   // No other page may frame the wizard and collect clicks on its buttons.
-  response.writeHead(status, { "Content-Type": type, "Content-Length": Buffer.byteLength(body), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'", "Connection": "close" });
+  response.writeHead(status, { "Content-Type": type, "Content-Length": Buffer.byteLength(body), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'", "Connection": "close", ...headers });
   if (method !== "HEAD") response.end(body);
   else response.end();
 }
@@ -185,6 +191,13 @@ async function consoleRoute(url: URL): Promise<{ status: number; type: string; b
       const result = await specSource(url.searchParams.get("repo"), url.searchParams.get("file"));
       return { status: result.status, type: JSON_TYPE, body: json(result.body) };
     }
+    if (name === "spec-rule" || name === "review-diff" || name === "prototypes") {
+      const repo = url.searchParams.get("repo");
+      const result = name === "spec-rule" ? await specRule(repo, url.searchParams.get("file"), url.searchParams.get("rule"))
+        : name === "review-diff" ? await reviewDiff(repo)
+        : prototypesPayload(repo);
+      return { status: result.status, type: JSON_TYPE, body: json(result.body) };
+    }
     if (name === "link-plan") {
       const agents = (url.searchParams.get("agents") || "").split(",").filter(Boolean);
       const result = await skillLinks(url.searchParams.get("repo"), agents, url.searchParams.get("guardrails") === "1", false);
@@ -217,12 +230,14 @@ export function docsPath(root: string, pathname: string): string | null {
   return safeChildPath(join(root, "docs"), pathname.slice("/docs/".length));
 }
 
-async function route(request: IncomingMessage, token: string): Promise<{ status: number; type: string; body: string }> {
+async function route(request: IncomingMessage, token: string): Promise<Routed> {
   const method = request.method || "GET";
   const url = new URL(request.url || "/", "http://127.0.0.1");
   if (method === "POST" && !url.pathname.startsWith("/api/action/")) return { status: 405, type: "application/json; charset=utf-8", body: json({ status: "error", message: "Only the named local actions accept POST" }) };
   if (Object.hasOwn(PAGES, url.pathname)) return { status: 200, type: "text/html; charset=utf-8", body: page(token, PAGES[url.pathname]) };
   if (url.pathname === "/api/overview") return { status: 200, type: "application/json; charset=utf-8", body: json(overviewPayload()) };
+  // A prototype is served sandboxed and without the token; its comment script posts to this origin only.
+  if (url.pathname === "/api/console/prototype") return prototypePage(url.searchParams.get("repo"), url.searchParams.get("name"), `http://${request.headers.host}`);
   if (url.pathname.startsWith("/api/console/")) return consoleRoute(url);
   if (url.pathname === "/healthz") return { status: 200, type: "application/json; charset=utf-8", body: json({ ok: true, name: APP_NAME, version: APP_VERSION }) };
   if (url.pathname.startsWith("/api/check/")) {
@@ -242,11 +257,13 @@ async function route(request: IncomingMessage, token: string): Promise<{ status:
 }
 
 /** The allowlisted local actions; each needs the page token and `confirm: true`. */
-const LOCAL_ACTIONS = new Set(["/api/action/render", "/api/action/backup", "/api/action/spec-check", "/api/action/spec-new", "/api/action/spec-save", "/api/action/spec-accept", "/api/action/skills-link", "/api/action/scaffold"]);
+const LOCAL_ACTIONS = new Set(["/api/action/render", "/api/action/backup", "/api/action/spec-check", "/api/action/spec-new", "/api/action/spec-save", "/api/action/spec-accept", "/api/action/skills-link", "/api/action/scaffold", "/api/action/spec-rule-save", "/api/action/prototype-notes"]);
+/** Actions that carry text (a spec, a rule, the notes) get the larger body limit. */
+const TEXT_ACTIONS = new Set(["/api/action/spec-save", "/api/action/spec-rule-save", "/api/action/prototype-notes"]);
 
 // The route function above is split into a small request wrapper so POST bodies
 // are only read for the allowlisted local actions.
-async function handle(request: IncomingMessage, boundary: Boundary): Promise<{ status: number; type: string; body: string }> {
+async function handle(request: IncomingMessage, boundary: Boundary): Promise<Routed> {
   const method = request.method || "GET";
   const url = new URL(request.url || "/", "http://127.0.0.1");
   const refused = refusal(method, url.pathname, request.headers, boundary);
@@ -258,7 +275,7 @@ async function handle(request: IncomingMessage, boundary: Boundary): Promise<{ s
     if (method !== "POST") return { status: 405, type: "application/json; charset=utf-8", body: json({ status: "error", message: "Use POST for local actions" }) };
     let payload: any = {};
     try {
-      payload = JSON.parse(await readBody(request, url.pathname === "/api/action/spec-save" ? MAX_SPEC_SAVE_BYTES : MAX_ACTION_BODY_BYTES));
+      payload = JSON.parse(await readBody(request, TEXT_ACTIONS.has(url.pathname) ? MAX_SPEC_SAVE_BYTES : MAX_ACTION_BODY_BYTES));
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("request body exceeds")) {
         return { status: 413, type: "application/json; charset=utf-8", body: json({ status: "error", message: error.message }) };
@@ -269,6 +286,8 @@ async function handle(request: IncomingMessage, boundary: Boundary): Promise<{ s
     try {
       const repo = typeof payload.repo === "string" ? payload.repo : null;
       const consoleAction = url.pathname.endsWith("/spec-check") ? await runStageCheck(repo)
+        : url.pathname.endsWith("/spec-rule-save") ? await saveSpecRule(repo, payload.file, payload.rule, payload.base, payload.content)
+        : url.pathname.endsWith("/prototype-notes") ? savePrototypeNotes(repo, payload.notes, payload.base)
         : url.pathname.endsWith("/spec-new") ? await newSpec(repo, payload.name)
         : url.pathname.endsWith("/spec-save") ? await saveSpec(repo, payload.file, payload.content)
         : url.pathname.endsWith("/spec-accept") ? await signOff(repo, payload.allowUnproved === true)
@@ -319,7 +338,7 @@ export async function startAtlas(args: string[]): Promise<number> {
     try {
       const address = server.address();
       const result = await handle(request, { port: typeof address === "object" && address ? address.port : port, bind, allowRemote, token });
-      send(response, result.status, result.type, result.body, request.method);
+      send(response, result.status, result.type, result.body, request.method, result.headers);
     } catch (error) {
       send(response, 500, "text/plain; charset=utf-8", `CI Agent Sync error: ${safeDetail(error)}\n`, request.method);
     }
