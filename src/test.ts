@@ -1610,6 +1610,9 @@ async function main(): Promise<void> {
   // The checks the tests run log to a throwaway state folder, never the user's run log.
   const runState = mkdtempSync(join(tmpdir(), "agent-sync-run-state-"));
   process.env.CI_AGENT_SYNC_STATE = runState;
+  // npm test puts this store's node_modules/.bin first on PATH. Do the same when this file runs
+  // directly, as scripts/verify.sh runs it, so a check on a copied fixture finds the same Quint.
+  process.env.PATH = [join(ROOT, "node_modules", ".bin"), process.env.PATH].filter(Boolean).join(process.platform === "win32" ? ";" : ":");
   for (const file of ["web/index.html", "web/styles.css", "web/app.js", "web/console/index.html", "web/console/console.css", "web/console/console.js", "web/assets/ci-common/tokens.css", "web/assets/ci-common/logo-mark.svg"]) assert(fileExists(file), `missing asset: ${file}`);
   assert(readText("web/index.html").includes("CI Agent Sync"), "wizard name is stale");
   assert(readText("web/console/index.html").includes('<meta name="agent-atlas-token" content="" />'), "the console page lost its token placeholder");
