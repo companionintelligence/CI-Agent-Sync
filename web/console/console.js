@@ -1469,6 +1469,11 @@
   var working = /* @__PURE__ */ new Map();
   var commentMode = false;
   var pending = null;
+  var edits = /* @__PURE__ */ new Map();
+  var editorOf = /* @__PURE__ */ new WeakMap();
+  function editKey(repo, id) {
+    return `${repo}\0${id}`;
+  }
   var frames = /* @__PURE__ */ new Set();
   var listening = false;
   function onMessage(event) {
@@ -1487,6 +1492,17 @@
       else if (item.shown) frames.delete(item);
     }
     frames.add(target);
+  }
+  function focusWhenShown(area, caret) {
+    const focus = () => {
+      if (!area.isConnected) return false;
+      area.focus({ preventScroll: true });
+      if (caret) area.setSelectionRange(caret[0], caret[1]);
+      return true;
+    };
+    queueMicrotask(() => {
+      if (!focus()) window.setTimeout(focus, 0);
+    });
   }
   function clone(notes) {
     return notes.map((note) => ({ ...note }));
@@ -1571,7 +1587,7 @@
     const notesList = h("div", { class: "proto-notes" });
     const footer = h("div", { class: "proto-save" });
     const picker = h("nav", { class: "proto-picker", "aria-label": "Prototypes" });
-    let editing = null;
+    let focusedAtDraw = null;
     const postMode = () => frame.contentWindow?.postMessage({ type: COMMENT_MODE_MESSAGE, on: commentMode }, "*");
     frame.addEventListener("load", postMode);
     frame.src = frameUrl(repo, name);
@@ -1670,9 +1686,18 @@
         state.notes = state.notes.filter((item) => item.id !== note.id);
         draw();
       };
-      if (editing === note.id) {
-        const area = h("textarea", { class: "proto-comment", rows: "3", maxlength: String(NOTE_LIMITS.comment), "aria-label": `Comment of note ${index + 1}` }, note.comment);
-        queueMicrotask(() => area.focus({ preventScroll: true }));
+      const key = editKey(repo, note.id);
+      const edit = edits.get(key);
+      if (edit) {
+        const before = focusedAtDraw;
+        const had = before !== null && editorOf.get(before) === key;
+        const area = h("textarea", { class: "proto-comment", rows: "3", maxlength: String(NOTE_LIMITS.comment), "aria-label": `Comment of note ${index + 1}`, oninput: () => {
+          edit.draft = area.value;
+        } }, edit.draft);
+        editorOf.set(area, key);
+        if (had && before) focusWhenShown(area, [before.selectionStart, before.selectionEnd]);
+        else if (edit.focus) focusWhenShown(area);
+        edit.focus = false;
         return h(
           "li",
           { class: "proto-note editing", "data-note": note.id, tabindex: "-1" },
@@ -1685,13 +1710,13 @@
               "div",
               { class: "row" },
               h("button", { class: "secondary-button", type: "button", onclick: () => {
-                editing = null;
+                edits.delete(key);
                 draw();
               } }, "Cancel"),
               h("button", { class: "primary-button", type: "button", onclick: () => {
                 const comment = area.value.trim();
                 if (!comment) return toast("A note needs a comment; delete it instead", "muted");
-                editing = null;
+                edits.delete(key);
                 update({ comment });
               } }, "Done")
             )
@@ -1712,7 +1737,7 @@
             "div",
             { class: "row wrap" },
             h("button", { class: "link-button", type: "button", onclick: () => {
-              editing = note.id;
+              edits.set(key, { repo, id: note.id, draft: note.comment, focus: true });
               draw();
             } }, "Edit"),
             h("button", { class: "link-button", type: "button", onclick: () => update({ status: note.status === "done" ? "open" : "done" }) }, note.status === "done" ? "Reopen" : "Mark done"),
@@ -1773,7 +1798,7 @@
       const discard = h("button", { class: "secondary-button", type: "button", disabled: !unsaved, onclick: async () => {
         if (!await confirmDialog("Discard unsaved notes?", h("p", null, `${unsaved} unsaved change${unsaved === 1 ? "" : "s"} to the notes are dropped.`), "Discard", "danger")) return;
         state.notes = clone(state.loaded);
-        editing = null;
+        for (const [key, edit] of edits) if (edit.repo === repo) edits.delete(key);
         draw();
       } }, "Discard");
       mount(
@@ -1806,6 +1831,9 @@
       );
     };
     function draw() {
+      focusedAtDraw = document.activeElement;
+      const ids = new Set(state.notes.map((note) => note.id));
+      for (const [key, edit] of edits) if (edit.repo === repo && !ids.has(edit.id)) edits.delete(key);
       drawPicker();
       drawMarkers();
       drawComposer();

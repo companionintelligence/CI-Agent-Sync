@@ -28,6 +28,20 @@ let commentMode = false;
 let pending: { repo: string; prototype: string; point: CommentPoint; draft: string } | null = null;
 
 /**
+ * The notes being edited, by repository and note id, with what has been typed for each. They
+ * live here rather than in a lens, so a redraw or a rebuilt view reopens each editor with its
+ * text. `focus` asks the next editor built for the note to take focus: it was just opened.
+ */
+type NoteEdit = { repo: string; id: string; draft: string; focus: boolean };
+const edits = new Map<string, NoteEdit>();
+/** Which note an editor's textarea belongs to, so a redraw can give focus back to its successor. */
+const editorOf = new WeakMap<Element, string>();
+
+function editKey(repo: string, id: string): string {
+  return `${repo}\u0000${id}`;
+}
+
+/**
  * A frame a lens built and what to do with a point from it. `shown` records that the frame
  * was seen on the page: one that has left it since is gone for good.
  */
@@ -62,6 +76,22 @@ function register(target: FrameTarget): void {
     else if (item.shown) frames.delete(item);
   }
   frames.add(target);
+}
+
+/**
+ * Focus a textarea once it is on the page, with the caret where it was. A redraw inside the
+ * lens mounts it at once; a rebuilt view is mounted just after its lens is built.
+ */
+function focusWhenShown(area: HTMLTextAreaElement, caret?: readonly [number, number]): void {
+  const focus = (): boolean => {
+    if (!area.isConnected) return false;
+    area.focus({ preventScroll: true });
+    if (caret) area.setSelectionRange(caret[0], caret[1]);
+    return true;
+  };
+  queueMicrotask(() => {
+    if (!focus()) window.setTimeout(focus, 0);
+  });
 }
 
 function clone(notes: ReadonlyArray<PrototypeNote>): PrototypeNote[] {
@@ -160,7 +190,8 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
   const notesList = h("div", { class: "proto-notes" });
   const footer = h("div", { class: "proto-save" });
   const picker = h("nav", { class: "proto-picker", "aria-label": "Prototypes" });
-  let editing: string | null = null;
+  /** What had focus when the last draw began: the editor that had it takes it back. */
+  let focusedAtDraw: Element | null = null;
 
   const postMode = () => frame.contentWindow?.postMessage({ type: COMMENT_MODE_MESSAGE, on: commentMode }, "*");
   frame.addEventListener("load", postMode);
@@ -261,9 +292,18 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
       state.notes = state.notes.filter((item) => item.id !== note.id);
       draw();
     };
-    if (editing === note.id) {
-      const area = h("textarea", { class: "proto-comment", rows: "3", maxlength: String(NOTE_LIMITS.comment), "aria-label": `Comment of note ${index + 1}` }, note.comment) as HTMLTextAreaElement;
-      queueMicrotask(() => area.focus({ preventScroll: true }));
+    const key = editKey(repo, note.id);
+    const edit = edits.get(key);
+    if (edit) {
+      // The editor is built from its draft, so a redraw keeps what was typed. It takes focus when
+      // just opened, or back when its predecessor had it, and never from the note composer.
+      const before = focusedAtDraw as HTMLTextAreaElement | null;
+      const had = before !== null && editorOf.get(before) === key;
+      const area = h("textarea", { class: "proto-comment", rows: "3", maxlength: String(NOTE_LIMITS.comment), "aria-label": `Comment of note ${index + 1}`, oninput: () => { edit.draft = area.value; } }, edit.draft) as HTMLTextAreaElement;
+      editorOf.set(area, key);
+      if (had && before) focusWhenShown(area, [before.selectionStart, before.selectionEnd]);
+      else if (edit.focus) focusWhenShown(area);
+      edit.focus = false;
       return h(
         "li",
         { class: "proto-note editing", "data-note": note.id, tabindex: "-1" },
@@ -271,8 +311,8 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
         h("div", { class: "proto-note-body" },
           area,
           h("div", { class: "row" },
-            h("button", { class: "secondary-button", type: "button", onclick: () => { editing = null; draw(); } }, "Cancel"),
-            h("button", { class: "primary-button", type: "button", onclick: () => { const comment = area.value.trim(); if (!comment) return toast("A note needs a comment; delete it instead", "muted"); editing = null; update({ comment }); } }, "Done"))),
+            h("button", { class: "secondary-button", type: "button", onclick: () => { edits.delete(key); draw(); } }, "Cancel"),
+            h("button", { class: "primary-button", type: "button", onclick: () => { const comment = area.value.trim(); if (!comment) return toast("A note needs a comment; delete it instead", "muted"); edits.delete(key); update({ comment }); } }, "Done"))),
       );
     }
     return h(
@@ -286,7 +326,7 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
         h("p", null, note.comment),
         note.text ? h("small", null, `Clicked text: “${note.text}”`) : null,
         h("div", { class: "row wrap" },
-          h("button", { class: "link-button", type: "button", onclick: () => { editing = note.id; draw(); } }, "Edit"),
+          h("button", { class: "link-button", type: "button", onclick: () => { edits.set(key, { repo, id: note.id, draft: note.comment, focus: true }); draw(); } }, "Edit"),
           h("button", { class: "link-button", type: "button", onclick: () => update({ status: note.status === "done" ? "open" : "done" }) }, note.status === "done" ? "Reopen" : "Mark done"),
           h("button", { class: "link-button", type: "button", onclick: remove }, "Delete")),
       ),
@@ -347,7 +387,7 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
     const discard = h("button", { class: "secondary-button", type: "button", disabled: !unsaved, onclick: async () => {
       if (!(await confirmDialog("Discard unsaved notes?", h("p", null, `${unsaved} unsaved change${unsaved === 1 ? "" : "s"} to the notes are dropped.`), "Discard", "danger"))) return;
       state.notes = clone(state.loaded);
-      editing = null;
+      for (const [key, edit] of edits) if (edit.repo === repo) edits.delete(key);
       draw();
     } }, "Discard");
     mount(
@@ -382,6 +422,10 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
   };
 
   function draw(): void {
+    focusedAtDraw = document.activeElement;
+    // An editor whose note is gone (deleted on disk and dropped by a merge, say) goes with it.
+    const ids = new Set(state.notes.map((note) => note.id));
+    for (const [key, edit] of edits) if (edit.repo === repo && !ids.has(edit.id)) edits.delete(key);
     drawPicker();
     drawMarkers();
     drawComposer();

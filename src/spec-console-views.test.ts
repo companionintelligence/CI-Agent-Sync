@@ -1,8 +1,9 @@
 // The Specs view's lenses as the page runs them. The console's sources are bundled with esbuild,
 // as `npm run build` bundles them, and loaded into a small stand-in for the browser: a document
 // that builds, mounts and focuses elements, a window that carries frame messages, and a fetch
-// that answers from each check's own payloads. They cover what only shows in the page: a Specs
-// render that a repository switch replaced acts on nothing.
+// that answers from each check's own payloads. They cover what only shows in the page: a note
+// being edited keeps its text through redraws, and a Specs render that a repository switch
+// replaced acts on nothing.
 
 import { buildSync } from "esbuild";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -528,6 +529,26 @@ function gate(): { promise: Promise<void>; release: () => void } {
   return { promise, release };
 }
 
+function buttonIn(root: FakeNode, label: string): FakeElement {
+  const found = descendants(root).find((element) => element.tagName === "BUTTON" && element.textContent === label);
+  if (!found) throw new Error(`there is no "${label}" button`);
+  return found;
+}
+
+/** Focus a button and click it, as a person does. */
+function press(root: FakeNode | null, label: string): void {
+  assert(root !== null, `there is nothing to find the "${label}" button in`);
+  const target = buttonIn(root, label);
+  target.focus();
+  target.click();
+}
+
+/** Replace a textarea's text and tell the page, as typing does. */
+function type(area: FakeTextArea, text: string): void {
+  area.value = text;
+  area.dispatchEvent(new FakeEvent("input"));
+}
+
 async function show(page: Page, params: URLSearchParams): Promise<FakeElement> {
   const view = (await page.views.specsView(params)) as FakeElement;
   page.document.body.replaceChildren(view);
@@ -567,6 +588,10 @@ function reviewDiffPayload(repo: string): Record<string, unknown> {
   };
 }
 
+function note(id: string, comment: string): PrototypeNote {
+  return { id, prototype: "landing", selector: "button.primary", text: "Save", x: 0.5, y: 0.5, comment, status: "open", created_at: NOW };
+}
+
 function prototypesPayload(repo: string, notes: PrototypeNote[]): Record<string, unknown> {
   return { status: "ok", repo, folder: true, prototypes: [{ name: "landing", file: "prototype/landing.html", bytes: 2048, modified: NOW, title: `Landing of ${repo}` }], skipped: 0, notes, base: `notes-${repo}-${notes.length}` };
 }
@@ -597,6 +622,100 @@ function pointOpensComposer(page: Page, selector: string): boolean {
 }
 
 // ── the checks ─────────────────────────────────────────────────────────────────────────────
+
+/** A note being edited keeps its text when the lens redraws or the view is drawn again. */
+async function noteEditChecks(bundle: string): Promise<void> {
+  const notes = [note("n1", "Make the button bigger"), note("n2", "Use the product name in the heading")];
+  let fileNotes = notes;
+  const page = await openPage(bundle, (url) => {
+    const repo = url.searchParams.get("repo") ?? "";
+    if (url.pathname === "/api/console/specs") return { body: specsPayload(repo, false) };
+    if (url.pathname === "/api/console/prototypes") return { body: prototypesPayload(repo, fileNotes) };
+    return missing(url);
+  });
+  try {
+    const body = page.document.body;
+    page.views.store.repos = [repoRow("demo")];
+    page.views.chooseRepo("demo");
+    const params = new URLSearchParams("lens=prototypes");
+    const item = (id: string): FakeElement | null => body.querySelector(`li[data-note="${id}"]`);
+    const editor = (id: string): FakeTextArea | null => body.querySelector(`li[data-note="${id}"] textarea`) as FakeTextArea | null;
+    const open = (id: string): FakeTextArea => {
+      const area = editor(id);
+      assert(area !== null, `note ${id} has no editor open`);
+      return area;
+    };
+    await show(page, params);
+
+    press(item("n1"), "Edit");
+    await settle();
+    let area = editor("n1");
+    assert(area !== null && area.value === "Make the button bigger" && page.document.activeElement === area, "Edit did not open the note's editor with its comment and focus it");
+    const typed = "Make the button bigger and green, with a 44px target";
+    type(area, typed);
+
+    // The lens redraws: another note is marked done, then comment mode goes on.
+    press(item("n2"), "Mark done");
+    await settle();
+    assert(editor("n1")?.value === typed, `marking another note done put back the saved text of the note being edited: "${editor("n1")?.value}"`);
+    toggleCommentMode(body);
+    await settle();
+    assert(editor("n1")?.value === typed, "turning comment mode on put back the saved text of the note being edited");
+
+    // A point from the frame opens the composer, which keeps focus; the editor keeps its text.
+    const frame = body.querySelector("iframe");
+    assert(frame instanceof FakeIFrame, "the lens has no frame");
+    frame.focus();
+    assert(pointOpensComposer(page, "h1#hdr"), "a point from the frame did not open the composer");
+    await settle();
+    assert(editor("n1")?.value === typed, "a point from the frame put back the saved text of the note being edited");
+    assert(page.document.activeElement === body.querySelector(".proto-composer textarea"), "the note's editor took focus from the new note's composer");
+
+    // The view is drawn again (a check that starts or ends does that): the editor opens with the
+    // text and, as it had focus, gets it back with the caret where it was.
+    area = open("n1");
+    area.focus();
+    type(area, `${typed}!`);
+    area.setSelectionRange(4, 9);
+    await show(page, params);
+    area = editor("n1");
+    assert(area !== null && area.value === `${typed}!`, `drawing the view again closed the note's editor or lost its text: ${JSON.stringify(area?.value)}`);
+    assert(page.document.activeElement === area && area.selectionStart === 4 && area.selectionEnd === 9, "the reopened editor did not get focus back with the caret where it was");
+
+    // Done writes the text into the note; Cancel drops a draft; Discard drops the open editor.
+    press(item("n1"), "Done");
+    await settle();
+    assert(editor("n1") === null && item("n1")?.textContent.includes(`${typed}!`), "Done did not put the typed text into the note");
+    press(item("n1"), "Edit");
+    await settle();
+    type(open("n1"), "thrown away");
+    press(item("n1"), "Cancel");
+    await settle();
+    press(item("n1"), "Edit");
+    await settle();
+    assert(editor("n1")?.value === `${typed}!`, `Cancel kept the dropped text for the next editor: ${JSON.stringify(editor("n1")?.value)}`);
+    type(open("n1"), "also thrown away");
+    press(body.querySelector(".proto-save"), "Discard");
+    await settle();
+    press(body.querySelector(".dialog-backdrop"), "Discard");
+    await settle();
+    await show(page, params);
+    assert(editor("n1") === null && item("n1")?.textContent.includes("Make the button bigger") && !item("n1")?.textContent.includes("thrown away"), "Discard left the note's editor or its text behind");
+
+    // An editor goes with its note when the note leaves the file.
+    press(item("n1"), "Edit");
+    await settle();
+    type(open("n1"), "for a note an agent deletes");
+    fileNotes = [notes[1]];
+    await show(page, params);
+    assert(item("n1") === null, "a note removed from the file is still listed");
+    fileNotes = notes;
+    await show(page, params);
+    assert(item("n1") !== null && editor("n1") === null, "the editor of a note removed from the file came back with the note");
+  } finally {
+    await page.close();
+  }
+}
 
 /** A Specs render that a newer one replaced acts on no repository, and comment mode stays with the frame on screen. */
 async function supersededRenderChecks(bundle: string): Promise<void> {
@@ -683,6 +802,7 @@ export async function specConsoleViewChecks(): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "ci-console-views-"));
   try {
     const bundle = bundleViews(dir);
+    await noteEditChecks(bundle);
     await supersededRenderChecks(bundle);
   } finally {
     rmSync(dir, { recursive: true, force: true });
