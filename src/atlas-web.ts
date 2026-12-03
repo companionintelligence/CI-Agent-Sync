@@ -16,7 +16,7 @@ import {
 } from "./core.ts";
 import { backupPlan, createBackup, renderArtifacts } from "./operations.ts";
 import { doctor } from "./doctor.ts";
-import { consoleCatalog, hidePaths, newSpec, runStageCheck, saveSpec, scaffold, signOff, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos } from "./console-api.ts";
+import { consoleCatalog, hidePaths, newSpec, runStageCheck, saveSpec, scaffold, signOff, simulateSpec, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos } from "./console-api.ts";
 import { skillsPlan } from "./skills.ts";
 import { saveSpecRule, specRule } from "./spec-rule-edit.ts";
 import { reviewDiff } from "./spec-review-diff.ts";
@@ -214,6 +214,10 @@ async function consoleRoute(url: URL): Promise<{ status: number; type: string; b
       const result = name === "spec-rule" ? await specRule(repo, url.searchParams.get("file"), url.searchParams.get("rule"))
         : name === "review-diff" ? await reviewDiff(repo)
         : prototypesPayload(repo);
+      return { status: result.status, type: JSON_TYPE, body: json(result.body) };
+    }
+    if (name === "simulate") {
+      const result = await simulateSpec(url.searchParams.get("repo"), url.searchParams.get("spec"), url.searchParams.get("history"));
       return { status: result.status, type: JSON_TYPE, body: json(result.body) };
     }
     if (name === "link-plan") {

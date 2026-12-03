@@ -5,7 +5,7 @@
   var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 
   // web/console/src/dom.ts
-  function h(tag, props = null, ...children) {
+  function h(tag, props = null, ...children2) {
     const element = document.createElement(tag);
     if (props) {
       for (const [key, value] of Object.entries(props)) {
@@ -23,26 +23,26 @@
         }
       }
     }
-    append(element, children);
+    append(element, children2);
     return element;
   }
-  function append(parent, children) {
-    for (const child of children) {
+  function append(parent, children2) {
+    for (const child of children2) {
       if (child === null || child === void 0 || child === false) continue;
       if (Array.isArray(child)) append(parent, child);
       else parent.appendChild(typeof child === "string" || typeof child === "number" ? document.createTextNode(String(child)) : child);
     }
   }
   var SVG_NS = "http://www.w3.org/2000/svg";
-  function s(tag, attrs = {}, ...children) {
+  function s(tag, attrs = {}, ...children2) {
     const element = document.createElementNS(SVG_NS, tag);
     for (const [key, value] of Object.entries(attrs)) if (value !== void 0) element.setAttribute(key, String(value));
-    for (const child of children) element.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+    for (const child of children2) element.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
     return element;
   }
-  function mount(container, ...children) {
+  function mount(container, ...children2) {
     container.replaceChildren();
-    append(container, children);
+    append(container, children2);
   }
   function prose(text2) {
     return text2.split(/(`[^`]+`)/u).filter(Boolean).map((part) => part.startsWith("`") && part.endsWith("`") ? h("code", null, part.slice(1, -1)) : part);
@@ -700,8 +700,7 @@
     state.appendChild(text(stateX + 16, stateY + 26, clip(stateLabel, 24), "node-title"));
     modes.forEach((mode, index) => {
       const y = stateY + 46 + index * 24;
-      state.appendChild(s("rect", { x: stateX + 14, y: y - 14, width: stateW - 28, height: 20, rx: 4, class: "mode-chip" }));
-      state.appendChild(text(stateX + 24, y, clip(mode.label, 26), "mode-label"));
+      state.appendChild(s("g", { class: "mode", "data-mode": mode.label }, s("rect", { x: stateX + 14, y: y - 14, width: stateW - 28, height: 20, rx: 4, class: "mode-chip" }), text(stateX + 24, y, clip(mode.label, 26), "mode-label")));
     });
     if (!modes.length) state.appendChild(text(stateX + 16, stateY + 50, "record state", "graph-caption"));
     svg.appendChild(state);
@@ -711,7 +710,7 @@
       const exitY = Math.min(Math.max(y - 6, stateY + 10), stateY + stateH - 16);
       const backY = exitY + 8;
       const reach = 46;
-      const group = s("g", { class: `edge-loop${edge.hasEffects ? " effects" : ""}`, tabindex: "0", role: "button", "aria-label": `${edge.label}${edge.guard ? ` guarded by ${edge.guard}` : ""}` });
+      const group = s("g", { class: `edge-loop${edge.hasEffects ? " effects" : ""}`, tabindex: "0", role: "button", "aria-label": `${edge.label}${edge.guard ? ` guarded by ${edge.guard}` : ""}`, "data-event": edge.label });
       group.appendChild(s("path", { d: `M ${loopX} ${exitY} C ${loopX + reach} ${exitY}, ${loopX + reach} ${y}, ${loopX + reach + 14} ${y} C ${loopX + reach + 2} ${y + 10}, ${loopX + 24} ${backY + 4}, ${loopX + 4} ${backY}`, class: "edge", "marker-end": arrow }));
       group.appendChild(text(loopX + reach + 22, y + 4, clip(edge.label, 22), "edge-label"));
       if (edge.guard) group.appendChild(text(loopX + reach + 22 + Math.min(edge.label.length, 22) * 7.4 + 8, y + 4, `[${clip(edge.guard, 22)}]`, "edge-guard"));
@@ -725,12 +724,14 @@
     if (!loops.length) svg.appendChild(text(loopX + 24, height / 2 + 4, "no events declared", "graph-caption"));
     links.forEach((edge, index) => {
       const y = stateY + stateH + 18 + index * 18;
-      svg.appendChild(text(stateX, y, `${edge.from} \u2192 ${edge.to}: ${edge.label}`, "graph-caption"));
+      const caption = text(stateX, y, `${edge.from} \u2192 ${edge.to}: ${edge.label}`, "graph-caption");
+      caption.setAttribute("data-event", edge.label);
+      svg.appendChild(caption);
     });
     const firstGoalY = height / 2 - (goals.length - 1) * 23;
     goals.forEach((goal, index) => {
       const y = firstGoalY + index * 46;
-      const group = s("g", { class: "node-goal", tabindex: "0", role: "button", "aria-label": goal.label });
+      const group = s("g", { class: "node-goal", tabindex: "0", role: "button", "aria-label": goal.label, "data-goal": goal.id.replace(/^goal:/u, "") });
       group.appendChild(s("path", { d: `M ${loopX + 4} ${height / 2} C ${goalX - 120} ${height / 2}, ${goalX - 110} ${y}, ${goalX - 4} ${y}`, class: "edge goal-edge" }));
       group.appendChild(s("rect", { x: goalX, y: y - 15, width: 200, height: 30, rx: 15 }));
       const glyph = goal.label.startsWith("leadsTo") ? "\u219D" : "\u2691";
@@ -838,16 +839,16 @@
     return { added, removed };
   }
   function diffHunks(lines, context = 3) {
-    const changed = [];
+    const changed2 = [];
     lines.forEach((line2, index) => {
-      if (line2.op !== " ") changed.push(index);
+      if (line2.op !== " ") changed2.push(index);
     });
-    if (changed.length === 0) return [];
+    if (changed2.length === 0) return [];
     const hunks = [];
-    let from = Math.max(0, changed[0] - context);
-    let to = Math.min(lines.length, changed[0] + context + 1);
+    let from = Math.max(0, changed2[0] - context);
+    let to = Math.min(lines.length, changed2[0] + context + 1);
     let previousEnd = 0;
-    for (const index of changed.slice(1)) {
+    for (const index of changed2.slice(1)) {
       if (index - context <= to) {
         to = Math.min(lines.length, index + context + 1);
         continue;
@@ -1498,14 +1499,14 @@
     const before = new Map(state.loaded.map((note) => [note.id, note]));
     const now = new Set(state.notes.map((note) => note.id));
     let added = 0;
-    let changed = 0;
+    let changed2 = 0;
     for (const note of state.notes) {
       const old = before.get(note.id);
       if (!old) added += 1;
-      else if (!same(old, note)) changed += 1;
+      else if (!same(old, note)) changed2 += 1;
     }
     const removed = state.loaded.filter((note) => !now.has(note.id)).length;
-    return { added, changed, removed };
+    return { added, changed: changed2, removed };
   }
   function noteId() {
     const bytes = crypto.getRandomValues(new Uint8Array(6));
@@ -1839,6 +1840,352 @@
     );
   }
 
+  // web/console/src/views/simulator.ts
+  var docks = /* @__PURE__ */ new Map();
+  var MEMBERS = 100;
+  var OPEN_DEPTH = 2;
+  function base64url(text2) {
+    let binary = "";
+    for (const byte of new TextEncoder().encode(text2)) binary += String.fromCharCode(byte);
+    return btoa(binary).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
+  }
+  async function fetchSimulation(repo, spec, history) {
+    const query = new URLSearchParams({ repo, spec });
+    if (history.length) query.set("history", base64url(JSON.stringify(history)));
+    const response = await fetch(`/api/console/simulate?${query.toString()}`, { headers: { accept: "application/json" }, cache: "no-store" });
+    const text2 = await response.text();
+    try {
+      return { status: response.status, body: JSON.parse(text2) };
+    } catch {
+      return { status: response.status, body: { status: "error", message: text2.slice(0, 200) || response.statusText } };
+    }
+  }
+  function scalar(node) {
+    if (node.kind === "bool") return String(node.value);
+    if (node.kind === "int") return node.value;
+    if (node.kind === "str") return JSON.stringify(node.value);
+    if (node.kind === "variant" && node.value === void 0) return node.tag;
+    return void 0;
+  }
+  function inline(node, budget = 64) {
+    const plain = scalar(node);
+    if (plain !== void 0) return plain.length <= budget ? plain : void 0;
+    const join = (parts, open2, close) => {
+      if (parts.some((part) => part === void 0)) return void 0;
+      const text2 = `${open2}${parts.join(", ")}${close}`;
+      return text2.length <= budget ? text2 : void 0;
+    };
+    switch (node.kind) {
+      case "list":
+        return node.items.length > 8 ? void 0 : join(node.items.map((item) => inline(item, budget)), "[", "]");
+      case "set":
+        return node.items.length > 8 ? void 0 : join(node.items.map((item) => inline(item, budget)), "Set(", ")");
+      case "tuple":
+        return join(node.items.map((item) => inline(item, budget)), "(", ")");
+      case "map":
+        return node.entries.length > 6 ? void 0 : join(node.entries.map(([key, value]) => {
+          const k = inline(key, budget);
+          const v = inline(value, budget);
+          return k === void 0 || v === void 0 ? void 0 : `${k} -> ${v}`;
+        }), "Map(", ")");
+      case "record":
+        return node.fields.length > 6 ? void 0 : join(node.fields.map(([name, value]) => {
+          const v = inline(value, budget);
+          return v === void 0 ? void 0 : `${name}: ${v}`;
+        }), "{ ", " }");
+      case "variant":
+        return node.value === void 0 ? node.tag : join([inline(node.value, budget)], `${node.tag}(`, ")");
+      default:
+        return void 0;
+    }
+  }
+  function summary(node) {
+    switch (node.kind) {
+      case "list":
+        return `List \xB7 ${node.items.length} item${node.items.length === 1 ? "" : "s"}`;
+      case "set":
+        return `Set \xB7 ${node.items.length} member${node.items.length === 1 ? "" : "s"}`;
+      case "tuple":
+        return `Tuple \xB7 ${node.items.length}`;
+      case "map":
+        return `Map \xB7 ${node.entries.length} entr${node.entries.length === 1 ? "y" : "ies"}`;
+      case "record":
+        return `Record \xB7 ${node.fields.length} field${node.fields.length === 1 ? "" : "s"}`;
+      case "variant":
+        return node.tag;
+      default:
+        return node.kind;
+    }
+  }
+  function children(node, path) {
+    switch (node.kind) {
+      case "record":
+        return node.fields.map(([name, value]) => ({ label: name, node: value, path: `${path}.${name}` }));
+      case "list":
+      case "tuple":
+        return node.items.map((item, index) => ({ label: `[${index}]`, node: item, path: `${path}[${index}]` }));
+      case "set":
+        return node.items.map((item, index) => ({ label: "\u2022", node: item, path: `${path}{${JSON.stringify(item)}}` }));
+      case "map":
+        return node.entries.map(([key, value]) => ({ label: `${inline(key, 40) ?? summary(key)} ->`, node: value, path: `${path}<${JSON.stringify(key)}>` }));
+      case "variant":
+        return node.value === void 0 ? [] : [{ label: node.tag, node: node.value, path: `${path}(${node.tag})` }];
+      default:
+        return [];
+    }
+  }
+  function signatures(node, path = "", out = /* @__PURE__ */ new Map()) {
+    out.set(path, JSON.stringify(node));
+    for (const child of children(node, path)) signatures(child.node, child.path, out);
+    return out;
+  }
+  function changed(ctx, path, node) {
+    return ctx.before !== void 0 && ctx.before.get(path) !== JSON.stringify(node);
+  }
+  function changeMark() {
+    return h("span", { class: "sim-sr" }, " (changed by the last step)");
+  }
+  function treeNode(label, node, path, depth, ctx) {
+    ctx.budget.left -= 1;
+    const isChanged = changed(ctx, path, node);
+    const text2 = inline(node);
+    if (text2 !== void 0) {
+      return h("div", { class: `sim-leaf${isChanged ? " sim-changed" : ""}` }, h("span", { class: "sim-key" }, label), " ", h("code", { class: `sim-value kind-${node.kind}` }, text2), isChanged ? changeMark() : null);
+    }
+    const open2 = depth < OPEN_DEPTH !== ctx.dock.toggled.has(path);
+    const kids = children(node, path);
+    const shown = kids.slice(0, MEMBERS);
+    const details = h(
+      "details",
+      { class: "sim-branch", open: open2 },
+      h("summary", { class: isChanged ? "sim-changed" : "" }, h("span", { class: "sim-key" }, label), " ", h("span", { class: "sim-type" }, summary(node)), isChanged ? changeMark() : null),
+      h(
+        "div",
+        { class: "sim-children" },
+        shown.map((child) => ctx.budget.left > 0 ? treeNode(child.label, child.node, child.path, depth + 1, ctx) : null),
+        kids.length > shown.length || ctx.budget.left <= 0 ? h("p", { class: "muted small" }, `Not all of it is shown: ${kids.length} in all.`) : null
+      )
+    );
+    details.addEventListener("toggle", () => {
+      const wanted = depth < OPEN_DEPTH;
+      if (details.open === wanted) ctx.dock.toggled.delete(path);
+      else ctx.dock.toggled.add(path);
+    });
+    return details;
+  }
+  function stateTree(state, dock) {
+    const ctx = { dock, budget: { left: 600 }, ...dock.previous ? { before: signatures(dock.previous) } : {} };
+    const top = state.kind === "record" ? state.fields.map(([name, value]) => treeNode(name, value, `.${name}`, 0, ctx)) : [treeNode("state", state, "", 0, ctx)];
+    return h("div", { class: "sim-tree" }, top);
+  }
+  function tags(node, out = /* @__PURE__ */ new Set()) {
+    if (node.kind === "variant") out.add(node.tag);
+    for (const child of children(node, "")) tags(child.node, out);
+    return out;
+  }
+  function markGraph(frame, dock) {
+    const graph = frame?.querySelector(".state-graph");
+    if (!graph) return;
+    const result = dock.result?.status === "ok" ? dock.result : void 0;
+    const last = result?.steps?.at(-1)?.event;
+    const modes = result?.state ? tags(result.state) : /* @__PURE__ */ new Set();
+    const reached = new Set((result?.goals ?? []).filter((goal) => goal.holds === true).map((goal) => goal.name));
+    for (const item of graph.querySelectorAll("[data-event]")) {
+      const on = item.dataset.event === last;
+      item.classList.toggle("sim-last", on);
+      if (on) item.setAttribute("aria-current", "step");
+      else item.removeAttribute("aria-current");
+    }
+    for (const item of graph.querySelectorAll("[data-mode]")) item.classList.toggle("sim-current", modes.has(item.dataset.mode ?? ""));
+    for (const item of graph.querySelectorAll("[data-goal]")) item.classList.toggle("sim-reached", reached.has(item.dataset.goal ?? ""));
+  }
+  function seconds(ms) {
+    return ms === void 0 ? "" : ` in ${(ms / 1e3).toFixed(ms < 1e4 ? 1 : 0)} s`;
+  }
+  function headline(dock) {
+    const steps = dock.result?.steps ?? [];
+    return steps.length ? `Step ${steps.length} \xB7 ${steps[steps.length - 1].label}` : "Initial state";
+  }
+  function statusLine(dock) {
+    const pending3 = dock.pending ?? dock.history.length;
+    if (dock.loading) return [h("span", { class: "sim-spinner", "aria-hidden": "true" }), pending3 ? `Replaying ${pending3} step${pending3 === 1 ? "" : "s"} with Quint\u2026` : "Evaluating the initial state with Quint\u2026"];
+    const result = dock.result;
+    if (!result) return [];
+    if (result.status === "unavailable" || result.machine === false) return [result.message ?? ""];
+    const failing = (result.invariants ?? []).filter((item) => item.holds === false);
+    const steps = result.steps?.length ?? 0;
+    const ran = steps ? `Quint replayed ${steps} step${steps === 1 ? "" : "s"}${seconds(result.duration_ms)}.` : `Quint evaluated the initial state${seconds(result.duration_ms)}.`;
+    if (failing.length) return [ran, " ", h("strong", null, `${failing.length} invariant${failing.length === 1 ? " fails" : "s fail"}: ${failing.map((item) => item.name).join(", ")}.`)];
+    return [`${ran} ${(result.invariants ?? []).some((item) => item.holds === true) ? "Every invariant checked holds." : ""}`];
+  }
+  function propertyList(items2, goals, onPick) {
+    if (!items2.length) return h("p", { class: "muted small" }, "None declared.");
+    return h(
+      "ul",
+      { class: "sim-checks" },
+      items2.map((item) => {
+        const tone = item.holds === null ? "muted" : item.holds ? "ok" : goals ? "muted" : "error";
+        const label = item.holds === null ? item.kind === "leadsTo" ? "whole runs" : "not checked" : goals ? item.holds ? "reached" : "not yet" : item.holds ? "holds" : "fails";
+        const glyph = goals ? item.kind === "leadsTo" ? "\u219D" : "\u2691" : item.holds === false ? "\u2717" : item.holds ? "\u2713" : "\u2200";
+        return h(
+          "li",
+          { class: `sim-check tone-${tone}` },
+          h("span", { class: "sim-glyph", "aria-hidden": "true" }, glyph),
+          item.ruleKey ? h("button", { class: "link-button", type: "button", title: "Open the rule", onclick: () => onPick(item.ruleKey) }, item.name) : h("span", null, item.name),
+          pill(label, tone, item.note),
+          item.note && item.holds === null ? h("small", null, item.note) : null
+        );
+      })
+    );
+  }
+  function eventList(dock, events, apply) {
+    const full = dock.result?.max_steps !== void 0 && dock.history.length >= dock.result.max_steps;
+    if (!events.length) return h("p", { class: "muted small" }, "No events declared.");
+    return h(
+      "div",
+      { class: "sim-events" },
+      full ? h("p", { class: "muted small" }, `The simulator replays at most ${dock.result.max_steps} steps; go back or reset to continue.`) : null,
+      events.map((event) => {
+        const signature = event.params.length ? `(${event.params.map((param) => `${param.name}: ${param.type}`).join(", ")})` : "";
+        if (event.unsupported) return h("div", { class: "sim-event off" }, h("code", null, event.name, signature), h("small", null, `Not simulated: ${event.unsupported}.`));
+        const enabled = event.enabled ?? [];
+        const buttons = enabled.map(
+          (candidate) => h("button", {
+            class: "sim-fire",
+            type: "button",
+            "data-label": candidate.label,
+            disabled: dock.loading || full,
+            onclick: () => apply([event.name, ...candidate.args], candidate.label)
+          }, candidate.label)
+        );
+        const why = event.guard ? `${event.guard} is false${event.params.length ? ` for every candidate (${event.candidates ?? 0} tried)` : ""}` : "no candidate";
+        return h(
+          "div",
+          { class: `sim-event${enabled.length ? "" : " off"}` },
+          event.params.length || !enabled.length ? h("code", null, event.name, signature) : null,
+          enabled.length ? h("div", { class: "sim-fires" }, buttons) : h("small", null, `Not enabled: ${why}.`),
+          event.more ? h("small", null, `and ${event.more} more enabled`) : null
+        );
+      })
+    );
+  }
+  function historyList(dock, goTo) {
+    const steps = dock.result?.steps ?? [];
+    const rows = [h("li", steps.length ? null : { "aria-current": "step" }, steps.length ? h("button", { class: "link-button", type: "button", disabled: dock.loading, onclick: () => goTo(0) }, "initial") : h("strong", null, "initial"))];
+    steps.forEach((step, index) => {
+      const current = index === steps.length - 1;
+      rows.push(h("li", current ? { "aria-current": "step" } : null, current ? h("strong", null, step.label) : h("button", { class: "link-button", type: "button", title: `Go back to step ${index + 1}`, disabled: dock.loading, onclick: () => goTo(index + 1) }, step.label)));
+    });
+    return h("ol", { class: "sim-history", start: "0" }, rows);
+  }
+  function errorBox(dock, retry) {
+    const error = dock.error;
+    if (!error) return null;
+    return h(
+      "div",
+      { class: "sim-error", role: "alert" },
+      h("p", null, error.message),
+      error.detail ? h("details", null, h("summary", null, "Quint's output"), h("pre", null, error.detail)) : null,
+      error.retry ? h("button", { class: "secondary-button", type: "button", onclick: retry }, "Try again") : null
+    );
+  }
+  function simulatorDock(repo, spec, frame, onPick) {
+    const key = `${repo}
+${spec.file}`;
+    let dock = docks.get(key);
+    if (!dock) {
+      dock = { history: [], loading: false, token: 0, toggled: /* @__PURE__ */ new Set() };
+      docks.set(key, dock);
+    }
+    const state = dock;
+    const titleId = `sim-title-${spec.moduleName}`;
+    const host = h("aside", { class: "sim-dock", "aria-labelledby": titleId });
+    const load = async (history, focus) => {
+      const token = ++state.token;
+      const before = state.result?.status === "ok" ? state.result.state : void 0;
+      const forward = history.length === state.history.length + 1;
+      const same2 = JSON.stringify(history) === JSON.stringify(state.history);
+      state.loading = true;
+      state.pending = history.length;
+      if (focus) state.focus = focus;
+      draw();
+      try {
+        const { status, body } = await fetchSimulation(repo, spec.moduleName, history);
+        if (token !== state.token) return;
+        if (status === 200 && (body.status === "ok" || body.status === "unavailable")) {
+          state.history = history;
+          state.result = body;
+          state.previous = forward ? before : same2 ? state.previous : void 0;
+          state.error = void 0;
+        } else {
+          state.error = { message: body.message ?? "The simulator did not answer.", ...body.detail ? { detail: body.detail } : {}, retry: status === 429 || status >= 500 };
+          if (focus) state.focus = "status";
+        }
+      } catch (error) {
+        if (token !== state.token) return;
+        state.error = { message: error instanceof Error ? error.message : String(error), retry: true };
+      }
+      state.loading = false;
+      state.pending = void 0;
+      draw();
+    };
+    const apply = (move, label) => void load([...state.history, move], `fire:${label}`);
+    const goTo = (length, focus = "status") => void load(state.history.slice(0, length), focus);
+    function draw() {
+      const result = state.result;
+      const steps = state.history.length;
+      const status = h("p", { class: "sim-status", role: "status", tabindex: "-1" }, statusLine(state));
+      const back = h("button", { class: "secondary-button", type: "button", disabled: state.loading || steps === 0, title: "Undo the last step", onclick: () => goTo(steps - 1, "back") }, "Back");
+      const reset = h("button", { class: "secondary-button", type: "button", disabled: state.loading || steps === 0, title: "Return to the initial state", onclick: () => goTo(0) }, "Reset");
+      const sections = [];
+      if (result?.status === "unavailable" && result.quint?.install) sections.push(h("div", { class: "sim-install" }, h("p", { class: "small" }, "Install Quint in this repository:"), commandLine(result.quint.install)));
+      const invariants = result?.invariants ?? spec.graph.invariants.map((item) => ({ name: item.name, kind: "always", ruleKey: item.ruleKey, holds: null }));
+      const goals = result?.goals ?? spec.graph.goals.map((item) => ({ name: item.name, kind: item.kind, ruleKey: item.ruleKey, holds: null }));
+      if (result?.status === "ok" && result.machine !== false) {
+        const events = result.events ?? [];
+        sections.push(
+          h(
+            "div",
+            { class: "sim-grid" },
+            h(
+              "div",
+              { class: "sim-col" },
+              h("section", { class: "sim-section", "aria-label": "Enabled events" }, h("h4", null, "Enabled events"), eventList(state, events, apply)),
+              result.state ? h("section", { class: "sim-section", "aria-label": "Current state" }, h("h4", null, "State", result.stateType ? h("span", { class: "sim-type" }, ` : ${result.stateType}`) : null), stateTree(result.state, state)) : null
+            ),
+            h(
+              "div",
+              { class: "sim-col" },
+              h("section", { class: "sim-section", "aria-label": "Invariants" }, h("h4", null, "Invariants"), propertyList(invariants, false, onPick)),
+              h("section", { class: "sim-section", "aria-label": "Goals" }, h("h4", null, "Goals"), propertyList(goals, true, onPick)),
+              h("section", { class: "sim-section", "aria-label": "History" }, h("h4", null, "History"), historyList(state, goTo))
+            )
+          )
+        );
+      } else {
+        sections.push(h("div", { class: "sim-grid" }, h("section", { class: "sim-section", "aria-label": "Invariants" }, h("h4", null, "Invariants"), propertyList(invariants, false, onPick)), h("section", { class: "sim-section", "aria-label": "Goals" }, h("h4", null, "Goals"), propertyList(goals, true, onPick))));
+      }
+      host.setAttribute("aria-busy", state.loading ? "true" : "false");
+      mount(
+        host,
+        h("header", { class: "sim-head" }, h("div", null, h("span", { class: "kicker" }, "Simulator"), h("h3", { id: titleId }, result?.status === "ok" ? headline(state) : "Step through the spec")), h("div", { class: "row" }, back, reset)),
+        status,
+        errorBox(state, () => void load(state.history)),
+        sections
+      );
+      markGraph(frame, state);
+      const focus = state.focus;
+      if (focus && !state.loading) {
+        state.focus = void 0;
+        const target = focus.startsWith("fire:") ? [...host.querySelectorAll("button.sim-fire")].find((button) => button.dataset.label === focus.slice(5)) : focus === "back" && !back.hasAttribute("disabled") ? back : void 0;
+        (target ?? status).focus({ preventScroll: true });
+      }
+    }
+    draw();
+    void load(state.history);
+    return host;
+  }
+
   // web/console/src/views/specs.ts
   var ROLE_GLYPHS = [
     ["transition", "\u2192", "transition"],
@@ -1896,13 +2243,13 @@
       )
     );
   }
-  function statesLens(spec, onPick) {
+  function statesLens(spec, onPick, legend = true) {
     const graph = spec.graph;
     return h(
       "div",
       { class: "states" },
       h("div", { class: "graph-frame" }, stateGraphSvg(graph, onPick)),
-      h(
+      legend && h(
         "div",
         { class: "graph-legend" },
         h("div", null, h("span", { class: "kicker" }, "Invariants"), graph.invariants.length ? h("ul", null, graph.invariants.map((item) => h("li", null, h("button", { class: "link-button", type: "button", onclick: () => onPick(item.ruleKey) }, "\u2200 ", item.name)))) : h("p", { class: "muted" }, "None declared")),
@@ -2015,8 +2362,10 @@
       } }), "Show Quint")
     );
     if (lens === "stories") mount(body, storiesLens(selected, highlight));
-    else if (lens === "states") mount(body, statesLens(selected, pick));
-    else if (lens === "split") mount(body, h("div", { class: "split" }, storiesLens(selected, highlight), statesLens(selected, (key) => {
+    else if (lens === "states") {
+      const states = statesLens(selected, pick, false);
+      mount(body, h("div", { class: "sim-layout" }, states, simulatorDock(store.repo, selected, states, pick)));
+    } else if (lens === "split") mount(body, h("div", { class: "split" }, storiesLens(selected, highlight), statesLens(selected, (key) => {
       highlight = key;
       pick(key);
     })));
@@ -2372,8 +2721,8 @@
   function summarize(data) {
     if (!data || typeof data !== "object") return "";
     const record = data;
-    const summary = record.summary;
-    if (summary) return Object.entries(summary).map(([key, value]) => `${value} ${key}`).join(" \xB7 ");
+    const summary2 = record.summary;
+    if (summary2) return Object.entries(summary2).map(([key, value]) => `${value} ${key}`).join(" \xB7 ");
     const checks = record.checks;
     if (Array.isArray(checks)) return `${checks.length} checks`;
     const records = record.records;
@@ -2521,7 +2870,7 @@
     const repoFlag = repo && !repo.self ? ` --repo ${shellPath(repo.display)}` : "";
     const folder = repo?.self ? "CI-Agent-Sync" : repo?.name ?? "repo";
     const add = `./bin/agentctl worktrees add ../${folder}-<task>${repoFlag} --branch <owner>/<task> --agent claude-code --why "<what it is for, in one line>"`;
-    const summary = payload.summary;
+    const summary2 = payload.summary;
     return h(
       "div",
       { class: "view" },
@@ -2529,10 +2878,10 @@
       h(
         "div",
         { class: "signal-row" },
-        pill(`${summary.registered} registered`, summary.registered ? "ok" : "muted"),
-        pill(`${summary.unregistered} unregistered`, summary.unregistered ? "warn" : "muted"),
-        pill(`${summary.missing} missing`, summary.missing ? "error" : "muted"),
-        summary.orphaned ? pill(`${summary.orphaned} not worktrees any more`, "warn") : null,
+        pill(`${summary2.registered} registered`, summary2.registered ? "ok" : "muted"),
+        pill(`${summary2.unregistered} unregistered`, summary2.unregistered ? "warn" : "muted"),
+        pill(`${summary2.missing} missing`, summary2.missing ? "error" : "muted"),
+        summary2.orphaned ? pill(`${summary2.orphaned} not worktrees any more`, "warn") : null,
         payload.registry.present ? null : pill("No registry yet", "muted", "Nothing has been recorded for this repository"),
         payload.registry.problem ? pill("Registry unreadable", "error", payload.registry.problem) : null,
         payload.registry.ignored ? pill(`${payload.registry.ignored} unreadable ${payload.registry.ignored === 1 ? "entry" : "entries"} kept`, "warn", "Entries without an absolute path stay in the registry file as written; fix them there to list them") : null
@@ -2781,7 +3130,7 @@
   function where(event) {
     return event.source === "console" ? "another console tab" : "a terminal";
   }
-  function headline(event) {
+  function headline2(event) {
     const stages = event.stages ?? [];
     if (event.status === "stopped") return "stopped before it finished";
     if (stages.length === 0) {
@@ -2810,7 +3159,7 @@
     if (known) store.running.delete(event.repo);
     else if (event.status === "stopped") return;
     const job = known?.job ?? addJob(`10-stage check in ${where(event)}`, event.repo, event.at);
-    const verdict = headline(event);
+    const verdict = headline2(event);
     job.status = event.status === "ok" ? "ok" : event.status === "stopped" ? "warn" : "error";
     job.message = event.status === "stopped" ? "Stopped before it finished" : event.next?.action ?? verdict;
     job.finished = event.at;
@@ -3017,13 +3366,13 @@
     const errors = count("error");
     const warns = count("warn");
     const skipped = outcomes.filter(({ outcome }) => outcome && !["ok", "warn", "error"].includes(outcome.status)).length;
-    const headline2 = running ? "Running\u2026" : !run ? "Not run" : errors ? `${errors} failing` : warns ? `${warns} to review` : skipped ? `No failures \xB7 ${skipped} skipped` : "All green";
+    const headline3 = running ? "Running\u2026" : !run ? "Not run" : errors ? `${errors} failing` : warns ? `${warns} to review` : skipped ? `No failures \xB7 ${skipped} skipped` : "All green";
     const tone = running ? "info" : !run ? "muted" : errors ? "error" : warns ? "warn" : skipped ? "muted" : "ok";
     return h(
       "a",
-      { class: `pipeline-pill tone-${tone}${running ? " running" : ""}`, href: "#/pipeline", "aria-label": `10-stage check: ${headline2}`, title: run ? `Last run ${new Date(run.at).toLocaleString()}` : "The 10-stage check has not run in this console" },
+      { class: `pipeline-pill tone-${tone}${running ? " running" : ""}`, href: "#/pipeline", "aria-label": `10-stage check: ${headline3}`, title: run ? `Last run ${new Date(run.at).toLocaleString()}` : "The 10-stage check has not run in this console" },
       h("span", { class: "dots", "aria-hidden": "true" }, outcomes.map(({ stage, outcome }) => h("span", { class: `dot tone-${outcome ? statusTone(outcome.status) : "muted"}`, title: `${stage.title}: ${outcome?.status ?? "not run"}` }))),
-      h("span", { class: "headline" }, headline2)
+      h("span", { class: "headline" }, headline3)
     );
   }
   function topbarContent(route) {

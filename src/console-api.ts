@@ -350,6 +350,17 @@ export async function runStageCheck(id: string | null, tab?: string): Promise<{ 
 
 const NO_REPO = { status: 404, body: { status: "error", message: "Pick a repository from the workspace list" } };
 
+/**
+ * Replay a history of events on one spec's state machine with Quint and report the state,
+ * invariants, goals and enabled events. Read-only: Quint runs in a temporary folder.
+ */
+export async function simulateSpec(id: string | null, spec: string | null, history: string | null): Promise<{ status: number; body: Yaml }> {
+  const path = repoPath(id);
+  if (!path) return NO_REPO;
+  const { simulate } = await import("./spec-simulate.ts");
+  return simulate(path, id || "self", spec, history);
+}
+
 /** Write a starter literate spec into the chosen repo's spec folder (never over a non-empty file). */
 export async function newSpec(id: string | null, name: unknown): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);

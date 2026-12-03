@@ -397,6 +397,62 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .proto-note-body p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .proto-note-body small.mono { overflow-wrap: anywhere; }
 .proto-save { display: grid; gap: .5rem; border-top: 1px solid var(--border); padding-top: .7rem; }
+/* simulator dock (States lens) */
+.sim-layout { display: grid; gap: 1rem; }
+.sim-dock { display: grid; gap: .75rem; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-card); padding: .9rem 1rem 1rem; background: var(--background); }
+.sim-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .6rem; }
+.sim-head .kicker { margin-bottom: .15rem; }
+.sim-head h3 { font-family: var(--mono); font-size: .98rem; font-weight: 700; overflow-wrap: anywhere; }
+.sim-head .secondary-button { min-height: 2rem; padding: 0 .75rem; font-size: .8rem; }
+.sim-status { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: 0; color: var(--muted-foreground); font-size: .82rem; outline: none; }
+.sim-status strong { color: var(--foreground); }
+.sim-status:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.sim-spinner { width: .8rem; height: .8rem; border: 2px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: sim-spin .8s linear infinite; }
+@keyframes sim-spin { to { transform: rotate(360deg); } }
+.sim-error { display: grid; gap: .4rem; border: 1px solid color-mix(in srgb, var(--destructive) 45%, transparent); border-left: 3px solid var(--destructive); border-radius: var(--radius-card); padding: .6rem .8rem; background: var(--card); font-size: .84rem; }
+.sim-error p { margin: 0; }
+.sim-error summary { color: var(--muted-foreground); font-size: .78rem; cursor: pointer; }
+.sim-error pre { max-height: 14rem; overflow: auto; margin: .4rem 0 0; border-radius: var(--radius-control); padding: .6rem .7rem; background: var(--code-bg); color: var(--code-fg); font-size: .72rem; white-space: pre-wrap; }
+.sim-error .secondary-button { justify-self: start; min-height: 2rem; }
+.sim-install { display: grid; gap: .35rem; }
+.sim-install p { margin: 0; }
+.sim-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 1rem 1.4rem; align-items: start; }
+.sim-col, .sim-section { display: grid; gap: .45rem; min-width: 0; }
+.sim-col { gap: 1rem; }
+.sim-section h4 { color: var(--muted-foreground); font-family: var(--mono); font-size: .66rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+.sim-type { color: var(--muted-foreground); font-family: var(--mono); font-size: .72rem; font-weight: 500; letter-spacing: 0; text-transform: none; }
+.sim-events { display: grid; gap: .55rem; }
+.sim-event { display: grid; gap: .3rem; }
+.sim-event > code { color: var(--foreground); font-size: .78rem; overflow-wrap: anywhere; }
+.sim-event.off > code { color: var(--muted-foreground); }
+.sim-event small { font-size: .74rem; }
+.sim-fires { display: flex; flex-wrap: wrap; gap: .35rem; max-height: 17rem; overflow-y: auto; padding: 3px; }
+.sim-fire { min-height: 2rem; border: 1px solid var(--primary); border-radius: var(--radius-control); padding: .25rem .7rem; background: var(--card); color: var(--foreground); font-family: var(--mono); font-size: .78rem; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
+.sim-fire:hover:not(:disabled) { background: var(--accent); box-shadow: inset 0 0 0 1px var(--primary); }
+.sim-checks { display: grid; gap: .3rem; margin: 0; padding: 0; list-style: none; }
+.sim-check { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; font-size: .82rem; }
+.sim-check .link-button { font-family: var(--mono); font-size: .78rem; }
+.sim-check small { flex-basis: 100%; padding-left: 1.45rem; }
+.sim-glyph { width: 1rem; color: var(--tone); font-weight: 700; text-align: center; }
+.sim-history { display: grid; gap: .15rem; margin: 0; padding-left: 1.7rem; font-family: var(--mono); font-size: .78rem; }
+.sim-history li::marker { color: var(--muted-foreground); }
+.sim-history .link-button { font-family: var(--mono); font-size: .78rem; font-weight: 500; }
+.sim-tree { display: grid; gap: .1rem; max-height: 28rem; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-control); padding: .5rem .6rem; background: var(--card); font-family: var(--mono); font-size: .76rem; }
+.sim-tree summary { border-radius: var(--radius-control); padding: .05rem .2rem; cursor: pointer; }
+.sim-tree summary:hover { background: var(--accent); }
+.sim-children { display: grid; gap: .1rem; margin-left: .55rem; border-left: 1px solid var(--border); padding-left: .7rem; }
+.sim-leaf { border-radius: var(--radius-control); padding: .05rem .2rem; overflow-wrap: anywhere; }
+.sim-key { color: var(--muted-foreground); }
+.sim-value { color: var(--foreground); font-size: 1em; }
+.sim-value.kind-str { color: var(--success); }
+.sim-value.kind-bool, .sim-value.kind-variant { color: var(--info); }
+.sim-changed { background: color-mix(in srgb, var(--warning) 16%, transparent); box-shadow: inset 2px 0 0 var(--warning); }
+.sim-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.state-graph .edge-loop.sim-last .edge { stroke: var(--primary); stroke-width: 2.4; }
+.state-graph .edge-loop.sim-last .edge-label, .state-graph .graph-caption.sim-last { fill: var(--primary); font-weight: 700; }
+.state-graph .mode.sim-current .mode-chip { fill: color-mix(in srgb, var(--primary) 16%, var(--card)); stroke: var(--primary); stroke-width: 1.5; }
+.state-graph .mode.sim-current .mode-label { font-weight: 700; }
+.state-graph .node-goal.sim-reached rect { fill: color-mix(in srgb, var(--success) 16%, var(--card)); stroke: var(--success); stroke-width: 1.8; }
 
 /* ---- tables ---- */
 .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--card); }

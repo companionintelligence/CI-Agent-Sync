@@ -6,6 +6,7 @@ import { draftCount, editableRule, strayDrafts } from "./rule-editor.ts";
 import { reviewFindings } from "./review-diff.ts";
 import { hasSourceDraft, sourceLens } from "./source-editor.ts";
 import { prototypesLens } from "./prototypes.ts";
+import { simulatorDock } from "./simulator.ts";
 
 /** One glyph per rule role, so a rule's kind reads at a glance. */
 const ROLE_GLYPHS: [string, string, string][] = [
@@ -73,13 +74,14 @@ function storiesLens(spec: LiterateSpec, highlight: string | null): HTMLElement 
   );
 }
 
-function statesLens(spec: LiterateSpec, onPick: (key: string) => void): HTMLElement {
+/** The graph, with the invariants and goals beside it unless the simulator dock lists them. */
+function statesLens(spec: LiterateSpec, onPick: (key: string) => void, legend = true): HTMLElement {
   const graph = spec.graph;
   return h(
     "div",
     { class: "states" },
     h("div", { class: "graph-frame" }, stateGraphSvg(graph, onPick)),
-    h(
+    legend && h(
       "div",
       { class: "graph-legend" },
       h("div", null, h("span", { class: "kicker" }, "Invariants"), graph.invariants.length ? h("ul", null, graph.invariants.map((item) => h("li", null, h("button", { class: "link-button", type: "button", onclick: () => onPick(item.ruleKey) }, "∀ ", item.name)))) : h("p", { class: "muted" }, "None declared")),
@@ -195,7 +197,10 @@ export async function specsView(params: URLSearchParams): Promise<Child> {
   );
 
   if (lens === "stories") mount(body, storiesLens(selected, highlight));
-  else if (lens === "states") mount(body, statesLens(selected, pick));
+  else if (lens === "states") {
+    const states = statesLens(selected, pick, false);
+    mount(body, h("div", { class: "sim-layout" }, states, simulatorDock(store.repo, selected, states, pick)));
+  }
   else if (lens === "split") mount(body, h("div", { class: "split" }, storiesLens(selected, highlight), statesLens(selected, (key) => { highlight = key; pick(key); })));
   else if (lens === "source") mount(body, await sourceLens(selected));
   else if (lens === "prototypes") mount(body, await prototypesLens(params));

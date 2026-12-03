@@ -37,7 +37,7 @@ own scan of the workspace and never accepts a path.
 | --- | --- | --- |
 | Overview | The checkout's registry, specs and sign-off state, the eight delivery phases and the last 10-stage run | Nothing |
 | Pipeline | Each phase with its command, gate, output and skills; the ten check stages with the last outcome | Nothing |
-| Specs | Literate specs in six lenses: Stories (rules with role glyphs, each with an inline editor), States (the state graph), Split, Source, Review (each change as a line diff) and Prototypes (`prototype/*.html` in a sandbox, with notes) | A spec's Markdown, one rule's section, a starter spec, the sign-off, `prototype/notes.json` |
+| Specs | Literate specs in six lenses: Stories (rules with role glyphs, each with an inline editor), States (the state graph and a simulator), Split, Source, Review (each change as a line diff) and Prototypes (`prototype/*.html` in a sandbox, with notes) | A spec's Markdown, one rule's section, a starter spec, the sign-off, `prototype/notes.json` |
 | Blueprints | Privacy-first app templates and a prompt to paste into an agent | A new project folder |
 | Toolchains | The pinned formal tools, and what this machine has after a probe | Nothing |
 | Skills | First-party skills, install steps per harness, the presence matrix, project links | Skill links in the picked checkout |
@@ -53,6 +53,18 @@ step, a sync prompt to copy, and least-privilege Claude Code and Codex commands
 to run in a terminal. The console copies those commands; it never starts an
 agent. ⌘K (Ctrl K) opens a palette that jumps to a view or copies any command
 the catalog knows.
+
+The simulator under the States graph steps through the spec's state machine
+with Quint. It shows the current state as a tree, every invariant and goal in
+that state, and each enabled event as a button with its arguments; Back undoes
+the last step and Reset returns to `initial`. The graph marks the last step's
+event, the modes in the state and the goals reached. The server keeps no
+session: every request carries the whole history, and one bounded `quint run`
+in a temporary folder replays it from `initial` with the semantics the 10-stage
+check uses. An argument is a candidate when the step's parameter domain holds it
+or the state already contains it, and a step whose event is not enabled is
+refused. Without Quint in the checkout's `node_modules/.bin` or on `PATH`, the
+dock shows the pinned install command instead of events.
 
 Every write is one of the fixed actions below, asks for confirmation in the
 page first, and needs the page token. Sign-off reruns all ten stages and
@@ -239,6 +251,7 @@ arbitrary shell command.
 | `/api/console/review-diff?repo=NAME` | Each review finding as a line diff against the signed-off text in git | No |
 | `/api/console/prototypes?repo=NAME` | The checkout's `prototype/*.html` files and `prototype/notes.json` | No |
 | `/api/console/prototype?repo=NAME&name=FLOW` | One prototype as a sandboxed page, for the console's frame | No |
+| `/api/console/simulate?repo=NAME&spec=MODULE&history=B64` | Replay a history of events on one spec's state machine with Quint (at most 50 steps, 4 KB); the state, invariants, goals and enabled events | No (Quint runs in a temporary folder) |
 | `/api/console/toolchains` | Probe of the pinned toolchains (version commands only) | No |
 | `/api/console/skills-plan` | Where each default skill is installed | No |
 | `/api/console/link-plan`, `/api/console/scaffold-plan` | What `skills-link` and `scaffold` would do | No |

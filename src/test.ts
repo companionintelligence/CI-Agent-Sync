@@ -35,6 +35,7 @@ import { prototypeChecks } from "./prototypes.test.ts";
 import { specConsoleRouteChecks } from "./spec-console-routes.test.ts";
 import { liveChecks } from "./live.test.ts";
 import { worktreeChecks } from "./worktrees.test.ts";
+import { specSimulateChecks } from "./spec-simulate.test.ts";
 import { parseQuintJson, resolveQuint, sha256, type ModelIr } from "./quint-ir.ts";
 import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
 import { ITF_TEMPLATE, SPEC_GEN_VERSION, generate, itfTemplate } from "./spec-gen.ts";
@@ -1721,6 +1722,7 @@ async function main(): Promise<void> {
   await reviewDiffChecks();
   await prototypeChecks();
   await specConsoleRouteChecks();
+  skipped.push(...(await specSimulateChecks()));
   if (bareBinDir !== undefined) rmSync(bareBinDir, { recursive: true, force: true });
   rmSync(runState, { recursive: true, force: true });
   for (const note of skipped) console.log(`skipped: ${note}`);

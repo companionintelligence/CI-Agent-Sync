@@ -52,8 +52,7 @@ export function stateGraphSvg(graph: StateGraph, onPick: (ruleKey: string) => vo
   state.appendChild(text(stateX + 16, stateY + 26, clip(stateLabel, 24), "node-title"));
   modes.forEach((mode, index) => {
     const y = stateY + 46 + index * 24;
-    state.appendChild(s("rect", { x: stateX + 14, y: y - 14, width: stateW - 28, height: 20, rx: 4, class: "mode-chip" }));
-    state.appendChild(text(stateX + 24, y, clip(mode.label, 26), "mode-label"));
+    state.appendChild(s("g", { class: "mode", "data-mode": mode.label }, s("rect", { x: stateX + 14, y: y - 14, width: stateW - 28, height: 20, rx: 4, class: "mode-chip" }), text(stateX + 24, y, clip(mode.label, 26), "mode-label")));
   });
   if (!modes.length) state.appendChild(text(stateX + 16, stateY + 50, "record state", "graph-caption"));
   svg.appendChild(state);
@@ -65,7 +64,7 @@ export function stateGraphSvg(graph: StateGraph, onPick: (ruleKey: string) => vo
     const exitY = Math.min(Math.max(y - 6, stateY + 10), stateY + stateH - 16);
     const backY = exitY + 8;
     const reach = 46;
-    const group = s("g", { class: `edge-loop${edge.hasEffects ? " effects" : ""}`, tabindex: "0", role: "button", "aria-label": `${edge.label}${edge.guard ? ` guarded by ${edge.guard}` : ""}` });
+    const group = s("g", { class: `edge-loop${edge.hasEffects ? " effects" : ""}`, tabindex: "0", role: "button", "aria-label": `${edge.label}${edge.guard ? ` guarded by ${edge.guard}` : ""}`, "data-event": edge.label });
     group.appendChild(s("path", { d: `M ${loopX} ${exitY} C ${loopX + reach} ${exitY}, ${loopX + reach} ${y}, ${loopX + reach + 14} ${y} C ${loopX + reach + 2} ${y + 10}, ${loopX + 24} ${backY + 4}, ${loopX + 4} ${backY}`, class: "edge", "marker-end": arrow }));
     group.appendChild(text(loopX + reach + 22, y + 4, clip(edge.label, 22), "edge-label"));
     if (edge.guard) group.appendChild(text(loopX + reach + 22 + Math.min(edge.label.length, 22) * 7.4 + 8, y + 4, `[${clip(edge.guard, 22)}]`, "edge-guard"));
@@ -79,14 +78,16 @@ export function stateGraphSvg(graph: StateGraph, onPick: (ruleKey: string) => vo
   // edges between distinct nodes (rare in literate specs, kept generic)
   links.forEach((edge, index) => {
     const y = stateY + stateH + 18 + index * 18;
-    svg.appendChild(text(stateX, y, `${edge.from} → ${edge.to}: ${edge.label}`, "graph-caption"));
+    const caption = text(stateX, y, `${edge.from} → ${edge.to}: ${edge.label}`, "graph-caption");
+    caption.setAttribute("data-event", edge.label);
+    svg.appendChild(caption);
   });
 
   // goals
   const firstGoalY = height / 2 - (goals.length - 1) * 23;
   goals.forEach((goal, index) => {
     const y = firstGoalY + index * 46;
-    const group = s("g", { class: "node-goal", tabindex: "0", role: "button", "aria-label": goal.label });
+    const group = s("g", { class: "node-goal", tabindex: "0", role: "button", "aria-label": goal.label, "data-goal": goal.id.replace(/^goal:/u, "") });
     group.appendChild(s("path", { d: `M ${loopX + 4} ${height / 2} C ${goalX - 120} ${height / 2}, ${goalX - 110} ${y}, ${goalX - 4} ${y}`, class: "edge goal-edge" }));
     group.appendChild(s("rect", { x: goalX, y: y - 15, width: 200, height: 30, rx: 15 }));
     const glyph = goal.label.startsWith("leadsTo") ? "↝" : "⚑";
