@@ -1,11 +1,12 @@
 // WCAG 2.x AA contrast gate for the CI-Common tokens. integrations/contrast-pairs.yaml names
 // the foreground and background pairs the console and the setup wizard paint; each is
 // evaluated in the light and the dark theme from the vendored tokens.css, so a token change
-// that drops a pair below AA fails `agentctl check`. The gate also flags colour literals in
-// the two stylesheets: outside a custom property definition, every colour comes from a token.
+// that drops a pair below AA fails `agentctl check`, and so does a token the gate cannot read
+// where a pair needs it. The gate also flags colour literals in the two stylesheets: outside
+// the token definitions on <html>, every colour comes from a token.
 
-import { join } from "node:path";
-import { ROOT, parseArgs, readText, readYaml } from "./core.ts";
+import { isAbsolute, join } from "node:path";
+import { ROOT, parseArgs, readText, readYaml, safeChildPath } from "./core.ts";
 
 export type Theme = "light" | "dark";
 export const THEMES: readonly Theme[] = ["light", "dark"];
@@ -22,7 +23,8 @@ export class ColourError extends Error {}
 
 // ---- CSS reading ----------------------------------------------------------------------------
 
-type CssRule = { prelude: string; body: string; offset: number; nested: boolean };
+/** `at` is the offset of the rule's `{`; `parents` are the preludes of the at-rules or rules around it. */
+type CssRule = { prelude: string; body: string; offset: number; at: number; parents: string[] };
 type CssDeclaration = { name: string; value: string; offset: number; important: boolean };
 
 /** Comments become spaces, newlines kept, so offsets and line numbers still match the file. */
@@ -39,24 +41,66 @@ function skipString(css: string, start: number): number {
   return css.length;
 }
 
-/** Every rule with its prelude and body; `nested` rules sit inside an at-rule or another rule. */
+/** Every rule with its prelude and body, including the rules inside an at-rule or another rule. */
 function cssRules(css: string): CssRule[] {
   const rules: CssRule[] = [];
-  const open: { prelude: string; start: number }[] = [];
+  const open: { prelude: string; at: number }[] = [];
   let preludeStart = 0;
   for (let index = 0; index < css.length; index += 1) {
     const char = css[index];
     if (char === "\"" || char === "'") index = skipString(css, index);
     else if (char === "{") {
-      open.push({ prelude: css.slice(preludeStart, index).trim(), start: index + 1 });
+      open.push({ prelude: css.slice(preludeStart, index).trim(), at: index });
       preludeStart = index + 1;
     } else if (char === "}") {
       const rule = open.pop();
-      if (rule) rules.push({ prelude: rule.prelude, body: css.slice(rule.start, index), offset: rule.start, nested: open.length > 0 });
+      if (rule) rules.push({ prelude: rule.prelude, body: css.slice(rule.at + 1, index), offset: rule.at + 1, at: rule.at, parents: open.map((item) => item.prelude) });
       preludeStart = index + 1;
     } else if (char === ";") preludeStart = index + 1;
   }
   return rules;
+}
+
+/**
+ * A rule body without the rules nested in it (an at-rule's, or CSS nesting), so only the
+ * rule's own declarations remain. The length stays the same, so offsets still match.
+ */
+function ownBody(body: string): string {
+  const blankText = (text: string) => text.replace(/[^\n]/gu, " ");
+  let out = "";
+  let depth = 0;
+  // Where the current statement starts in `out`, so a nested rule's prelude goes with it.
+  let statement = 0;
+  for (let index = 0; index < body.length; index += 1) {
+    const char = body[index];
+    if (char === "\"" || char === "'") {
+      const end = Math.min(skipString(body, index), body.length - 1);
+      const text = body.slice(index, end + 1);
+      out += depth === 0 ? text : blankText(text);
+      index = end;
+    } else if (char === "{") {
+      if (depth === 0) out = out.slice(0, statement) + blankText(out.slice(statement));
+      out += " ";
+      depth += 1;
+    } else if (char === "}") {
+      out += " ";
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) statement = out.length;
+    } else {
+      out += depth === 0 || char === "\n" ? char : " ";
+      if (depth === 0 && char === ";") statement = out.length;
+    }
+  }
+  return out;
+}
+
+function selectorList(prelude: string): string[] {
+  return prelude.split(",").map((selector) => selector.trim().replace(/\s+/gu, " ").toLowerCase());
+}
+
+/** Where a rule sits, as `@media (...) { :root }` for one inside an at-rule. */
+function ruleContext(rule: CssRule): string {
+  return [...rule.parents, rule.prelude].join(" { ") + " }".repeat(rule.parents.length);
 }
 
 /** The declarations of a rule body that holds no nested rule; values may span lines. */
@@ -102,7 +146,7 @@ export type TokenSheet = Record<Theme, Map<string, TokenDeclaration>>;
  * The selectors that set custom properties on <html>, with the themes they apply in and their
  * specificity. tokens.css writes the dark set as `.dark`; the console and the wizard write
  * `:root.dark`. Rules inside an at-rule (the responsive grid tokens in an @media block) are
- * not read.
+ * not read; tokenProblems() fails the gate when such a rule sets a colour a pair uses.
  */
 const HTML_SELECTORS: Record<string, { themes: readonly Theme[]; specificity: number }> = {
   ":root": { themes: THEMES, specificity: 10 },
@@ -111,6 +155,15 @@ const HTML_SELECTORS: Record<string, { themes: readonly Theme[]; specificity: nu
   ":root.dark": { themes: ["dark"], specificity: 20 },
   "html.dark": { themes: ["dark"], specificity: 11 },
 };
+
+function htmlSelector(selector: string): { themes: readonly Theme[]; specificity: number } | undefined {
+  return Object.hasOwn(HTML_SELECTORS, selector) ? HTML_SELECTORS[selector] : undefined;
+}
+
+/** A top-level rule whose every selector is <html>'s: the token definitions the sheet reads. */
+function definesTokens(rule: CssRule): boolean {
+  return rule.parents.length === 0 && selectorList(rule.prelude).every((selector) => htmlSelector(selector) !== undefined);
+}
 
 /**
  * Custom properties per theme, resolved the way the cascade resolves them on <html>:
@@ -124,13 +177,13 @@ export function readTokenSheet(sources: ReadonlyArray<TokenSource>): TokenSheet 
   for (const source of sources) {
     const css = blankComments(source.text);
     for (const rule of cssRules(css)) {
-      if (rule.nested) continue;
-      const selectors = rule.prelude.split(",").map((selector) => selector.trim().replace(/\s+/gu, " ").toLowerCase());
-      for (const declaration of cssDeclarations(rule.body, rule.offset)) {
+      if (rule.parents.length > 0) continue;
+      const selectors = selectorList(rule.prelude);
+      for (const declaration of cssDeclarations(ownBody(rule.body), rule.offset)) {
         if (!declaration.name.startsWith("--")) continue;
         order += 1;
         for (const theme of THEMES) {
-          const specificity = Math.max(-1, ...selectors.map((selector) => (HTML_SELECTORS[selector]?.themes.includes(theme) ? HTML_SELECTORS[selector].specificity : -1)));
+          const specificity = Math.max(-1, ...selectors.map((selector) => (htmlSelector(selector)?.themes.includes(theme) ? htmlSelector(selector)!.specificity : -1)));
           if (specificity < 0) continue;
           const rank = [declaration.important ? 1 : 0, specificity, order];
           const current = best[theme].get(declaration.name);
@@ -147,6 +200,32 @@ export function readTokenSheet(sources: ReadonlyArray<TokenSource>): TokenSheet 
 function compareRank(a: readonly number[], b: readonly number[]): number {
   for (let index = 0; index < a.length; index += 1) if (a[index] !== b[index]) return a[index] - b[index];
   return 0;
+}
+
+/** A custom property that a token source sets where the sheet does not read it. */
+type UnreadDeclaration = { file: string; line: number; context: string; name: string; onHtml: boolean };
+
+/**
+ * What the sheet leaves out: custom properties set inside an at-rule or under a selector that
+ * is not <html>'s (`onHtml` when the same rule also names <html>, so the sheet holds the same
+ * declaration), and how many declarations apply to the dark theme alone.
+ */
+function tokenCoverage(sources: ReadonlyArray<TokenSource>): { unread: UnreadDeclaration[]; darkOnly: number } {
+  const unread: UnreadDeclaration[] = [];
+  let darkOnly = 0;
+  for (const source of sources) {
+    const css = blankComments(source.text);
+    for (const rule of cssRules(css)) {
+      const names = cssDeclarations(ownBody(rule.body), rule.offset).map((declaration) => declaration.name).filter((name) => name.startsWith("--"));
+      if (!names.length) continue;
+      const html = rule.parents.length === 0 ? selectorList(rule.prelude).map(htmlSelector) : [];
+      if (html.some((entry) => entry !== undefined && !entry.themes.includes("light"))) darkOnly += names.length;
+      if (definesTokens(rule)) continue;
+      const onHtml = html.some((entry) => entry !== undefined);
+      for (const name of names) unread.push({ file: source.file, line: lineAt(css, rule.at), context: ruleContext(rule), name, onHtml });
+    }
+  }
+  return { unread, darkOnly };
 }
 
 /** Index of the parenthesis that closes the one at `open`. */
@@ -209,6 +288,18 @@ const KEYWORDS: Record<string, Rgba> = {
 
 function clamp(value: number, low: number, high: number): number {
   return Math.min(high, Math.max(low, value));
+}
+
+/**
+ * Floating point leaves an opaque mix such as `#0272ad 7.7%, #f0f9f5 92.3%` at an alpha of
+ * 0.9999999999999999, so alpha within this of 0 or 1 is that value.
+ */
+const ALPHA_EPSILON = 1e-9;
+
+function snapAlpha(alpha: number): number {
+  if (alpha > 1 - ALPHA_EPSILON) return 1;
+  if (alpha < ALPHA_EPSILON) return 0;
+  return alpha;
 }
 
 function numberIn(token: string, context: string): number {
@@ -281,10 +372,10 @@ function colorMix(args: string): Rgba {
   const [p, q] = [w1 / sum, w2 / sum];
   const [a, b] = parsed.map((item) => item.colour);
   const alpha = a.a * p + b.a * q;
-  if (alpha === 0) return { ...KEYWORDS.transparent };
+  if (snapAlpha(alpha) === 0) return { ...KEYWORDS.transparent };
   const mix = (x: number, y: number) => (x * a.a * p + y * b.a * q) / alpha;
   // Percentages that sum to less than 100% make the result that much more transparent.
-  return { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: alpha * Math.min(1, sum) };
+  return { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: snapAlpha(alpha * Math.min(1, sum)) };
 }
 
 /**
@@ -331,9 +422,9 @@ export function parseColour(input: string): Rgba {
 /** Paint `top` over `bottom` the way a browser composites sRGB colours. */
 export function composite(top: Rgba, bottom: Rgba): Rgba {
   const a = top.a + bottom.a * (1 - top.a);
-  if (a === 0) return { ...KEYWORDS.transparent };
+  if (snapAlpha(a) === 0) return { ...KEYWORDS.transparent };
   const mix = (x: number, y: number) => (x * top.a + y * bottom.a * (1 - top.a)) / a;
-  return { r: mix(top.r, bottom.r), g: mix(top.g, bottom.g), b: mix(top.b, bottom.b), a };
+  return { r: mix(top.r, bottom.r), g: mix(top.g, bottom.g), b: mix(top.b, bottom.b), a: snapAlpha(a) };
 }
 
 function linear(channel: number): number {
@@ -460,7 +551,7 @@ export function checkPair(tokens: TokenSheet, pair: PairSpec, theme: Theme): Pai
   try {
     const layers = (Array.isArray(pair.bg) ? pair.bg : [pair.bg]).map((layer) => evaluateColour(sheet, theme, layer));
     const surface = layers.reduceRight((below, layer) => composite(layer, below));
-    if (surface.a < 1) throw new ColourError(`the background ${base.bg} is not opaque; list the surface it sits on`);
+    if (surface.a < 1 - ALPHA_EPSILON) throw new ColourError(`the background ${base.bg} is not opaque; list the surface it sits on`);
     const fg = composite(evaluateColour(sheet, theme, pair.fg), surface);
     const ratio = contrastRatio(fg, surface);
     const colours = `${pair.fg} ${hex(fg)} on ${base.bg} ${hex(surface)}`;
@@ -474,6 +565,62 @@ export function checkPair(tokens: TokenSheet, pair: PairSpec, theme: Theme): Pai
     if (!(error instanceof ColourError)) throw error;
     return { ...base, status: "error", detail: `cannot evaluate: ${error.message}` };
   }
+}
+
+/** The custom properties a pair's colours read, followed through var() in both themes. */
+function pairDependencies(sheet: TokenSheet, pairs: ReadonlyArray<PairSpec>): Set<string> {
+  const names = new Set<string>();
+  const pending: string[] = [];
+  const add = (name: string) => {
+    if (names.has(name)) return;
+    names.add(name);
+    pending.push(name);
+  };
+  const references = (value: string) => { for (const match of value.matchAll(/var\(\s*(--[\w-]+)/giu)) add(match[1]); };
+  for (const pair of pairs) {
+    // The pairs file may name a token bare (--card); a stylesheet value only through var().
+    for (const expression of [pair.fg, ...(Array.isArray(pair.bg) ? pair.bg : [pair.bg]), ...Object.values(pair.set ?? {})]) {
+      if (/^--[\w-]+$/u.test(expression)) add(expression);
+      else references(expression);
+    }
+  }
+  while (pending.length) {
+    const name = pending.pop()!;
+    for (const theme of THEMES) {
+      const declared = sheet[theme].get(name);
+      if (declared) references(declared.value);
+    }
+  }
+  return names;
+}
+
+/**
+ * What the sheet cannot see fails the gate instead of passing it with the wrong colours: a
+ * colour a pair uses that a token source sets inside an at-rule (@media
+ * (prefers-color-scheme: dark), @layer) or under a selector that is not <html>'s
+ * ([data-theme="dark"]), and token sources that set nothing for the dark theme. A property a
+ * pair models with `set` may differ per element, and so may one whose rule also names <html>,
+ * because the sheet then holds the same declaration.
+ */
+export function tokenProblems(sources: ReadonlyArray<TokenSource>, sheet: TokenSheet, pairs: ReadonlyArray<PairSpec>): string[] {
+  const { unread, darkOnly } = tokenCoverage(sources);
+  const problems: string[] = [];
+  if (sources.length > 0 && darkOnly === 0) problems.push("the token sources set nothing under .dark, :root.dark or html.dark, so the dark theme would be measured with the light colours");
+  const used = pairDependencies(sheet, pairs);
+  const scoped = new Set(pairs.flatMap((pair) => Object.keys(pair.set ?? {})));
+  const rules = new Map<string, { where: string; context: string; names: string[] }>();
+  for (const item of unread) {
+    if (!used.has(item.name) || scoped.has(item.name) || item.onHtml) continue;
+    const where = `${item.file}:${item.line}`;
+    const rule = rules.get(`${where} ${item.context}`) ?? { where, context: item.context, names: [] };
+    if (!rule.names.includes(item.name)) rule.names.push(item.name);
+    rules.set(`${where} ${item.context}`, rule);
+  }
+  for (const { where, context, names } of rules.values()) {
+    const shown = names.length > 4 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ");
+    problems.push(`${where}: ${context} sets ${shown}, which pairs use, where the gate does not read custom properties: it reads only top-level :root, html, .dark, :root.dark and html.dark rules. Teach src/contrast.ts this selector or at-rule`);
+  }
+  return problems;
 }
 
 // ---- colour literals in stylesheets -------------------------------------------------------
@@ -491,25 +638,40 @@ const NAMED_COLOURS = new Set(("aliceblue antiquewhite aqua aquamarine azure bei
   "skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow " +
   "yellowgreen").split(" "));
 
+/**
+ * CSS system colours, current and deprecated. Several are also ordinary words (`background`
+ * in a transition, `menu` as a system font), so they count only in a property that takes a
+ * colour.
+ */
+const SYSTEM_COLOURS = new Set(("accentcolor accentcolortext activetext buttonborder buttonface buttontext canvas canvastext field " +
+  "fieldtext graytext highlight highlighttext linktext mark marktext selecteditem selecteditemtext visitedtext activeborder " +
+  "activecaption appworkspace background buttonhighlight buttonshadow captiontext inactiveborder inactivecaption " +
+  "inactivecaptiontext infobackground infotext menu menutext scrollbar threeddarkshadow threedface threedhighlight " +
+  "threedlightshadow threedshadow window windowframe windowtext").split(" "));
+const COLOUR_PROPERTY = /^--|color|background|border|outline|shadow|fill|stroke|column-rule|text-decoration|text-emphasis/iu;
+
 export type ColourLiteral = { file: string; line: number; property: string; literal: string };
 
 /**
- * Colour literals outside custom property definitions: hex values, colour functions such as
- * rgb() or oklch(), and named colours. `transparent` and `currentColor` carry no palette value
+ * Colour literals outside the token definitions on <html> (custom properties in a top-level
+ * :root, html or .dark rule): hex values, colour functions such as rgb() or oklch(), named
+ * colours, and system colours such as CanvasText. A literal in a custom property that an
+ * element sets for itself is one too. `transparent` and `currentColor` carry no palette value
  * and are allowed, as is anything inside url() or a string.
  */
 export function colourLiterals(file: string, text: string): ColourLiteral[] {
   const css = blankComments(text);
   const found: ColourLiteral[] = [];
   for (const rule of cssRules(css)) {
-    if (rule.body.includes("{")) continue;
-    for (const declaration of cssDeclarations(rule.body, rule.offset)) {
-      if (declaration.name.startsWith("--")) continue;
+    const tokens = definesTokens(rule);
+    for (const declaration of cssDeclarations(ownBody(rule.body), rule.offset)) {
+      if (tokens && declaration.name.startsWith("--")) continue;
       const value = declaration.value.replace(/url\([^)]*\)/giu, "url()").replace(/"[^"]*"|'[^']*'/gu, "\"\"");
+      const colourProperty = COLOUR_PROPERTY.test(declaration.name);
       const literals = [
         ...(value.match(/#[0-9a-f]{3,8}\b/giu) ?? []),
         ...(value.match(/(?<![\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/giu) ?? []).map((call) => `${call.toLowerCase()})`),
-        ...(value.match(/(?<![\w-])[a-z]+(?![\w(-])/giu) ?? []).filter((word) => NAMED_COLOURS.has(word.toLowerCase())),
+        ...(value.match(/(?<![\w-])[a-z]+(?![\w(-])/giu) ?? []).filter((word) => NAMED_COLOURS.has(word.toLowerCase()) || (colourProperty && SYSTEM_COLOURS.has(word.toLowerCase()))),
       ];
       for (const literal of literals) found.push({ file, line: lineAt(css, declaration.offset), property: declaration.name, literal });
     }
@@ -519,40 +681,70 @@ export function colourLiterals(file: string, text: string): ColourLiteral[] {
 
 // ---- the gate -------------------------------------------------------------------------------
 
-export type ContrastReport = { sources: string[]; results: PairResult[]; literals: ColourLiteral[]; problems: string[] };
+/**
+ * `problems` are about the pairs file; `tokenProblems` about token sources the gate cannot
+ * read fully (see tokenProblems()).
+ */
+export type ContrastReport = { sources: string[]; results: PairResult[]; literals: ColourLiteral[]; problems: string[]; tokenProblems: string[] };
 
 export type PairsDocument = { sources?: unknown; literal_scan?: unknown; pairs?: unknown };
+
+/** Thrown by a reader for a file that resolves outside the repository, through a symbolic link for one. */
+export class OutsideRepositoryError extends Error {}
+
+/** A path that stays in the repository as written: relative, and without a `..` segment. */
+function repoRelative(file: string): boolean {
+  return !isAbsolute(file) && !/^(?:[a-z]:|[\\/~])/iu.test(file) && !file.split(/[\\/]/u).includes("..");
+}
 
 /** Run the gate over a pairs document; `read` returns the text of a repo-relative file. */
 export function contrastReport(document: PairsDocument, read: (file: string) => string): ContrastReport {
   const problems: string[] = [];
-  const files = (value: unknown, key: string): string[] => {
-    if (Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === "string" && item.trim())) return value;
-    problems.push(`${key} must list repo-relative files`);
-    return [];
+  /** The listed files, or undefined when the list is malformed or names a file outside the repository. */
+  const files = (value: unknown, key: string): string[] | undefined => {
+    if (!(Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === "string" && item.trim()))) {
+      problems.push(`${key} must list repo-relative files`);
+      return undefined;
+    }
+    const outside = value.filter((file: string) => !repoRelative(file));
+    for (const file of outside) problems.push(`${key}: ${file} is outside the repository`);
+    return outside.length ? undefined : value;
   };
-  const readable = (file: string): string | undefined => {
-    try { return read(file); }
-    catch { problems.push(`${file} cannot be read`); return undefined; }
+  const readable = (file: string, key: string): string | undefined => {
+    try {
+      return read(file);
+    } catch (error) {
+      problems.push(error instanceof OutsideRepositoryError ? `${key}: ${file} is outside the repository` : `${file} cannot be read`);
+      return undefined;
+    }
   };
   const sources = files(document.sources, "sources");
-  const scanned = files(document.literal_scan, "literal_scan");
-  const texts = sources.flatMap((file) => { const text = readable(file); return text === undefined ? [] : [{ file, text }]; });
+  const scanned = files(document.literal_scan, "literal_scan") ?? [];
+  const texts = (sources ?? []).flatMap((file) => { const text = readable(file, "sources"); return text === undefined ? [] : [{ file, text }]; });
   const { pairs, problems: pairProblems } = readPairs(document);
   problems.push(...pairProblems);
+  // Pairs are measured only against every listed source; a partial sheet would mislead.
+  const complete = sources !== undefined && texts.length === sources.length;
   const sheet = readTokenSheet(texts);
-  const results = texts.length === sources.length ? pairs.flatMap((pair) => THEMES.map((theme) => checkPair(sheet, pair, theme))) : [];
-  const literals = scanned.flatMap((file) => { const text = readable(file); return text === undefined ? [] : colourLiterals(file, text); });
-  return { sources, results, literals, problems };
+  const results = complete ? pairs.flatMap((pair) => THEMES.map((theme) => checkPair(sheet, pair, theme))) : [];
+  const tokens = complete ? tokenProblems(texts, sheet, pairs) : [];
+  const literals = scanned.flatMap((file) => { const text = readable(file, "literal_scan"); return text === undefined ? [] : colourLiterals(file, text); });
+  return { sources: sources ?? [], results, literals, problems, tokenProblems: tokens };
 }
 
+/** The gate over this checkout. A listed file must resolve inside `root`, symbolic links included. */
 export function repositoryContrastReport(root = ROOT): ContrastReport {
-  return contrastReport(readYaml<PairsDocument>(join(root, PAIRS_FILE)), (file) => readText(join(root, file)));
+  return contrastReport(readYaml<PairsDocument>(join(root, PAIRS_FILE)), (file) => {
+    const path = safeChildPath(root, file);
+    if (path === null) throw new OutsideRepositoryError(file);
+    return readText(path);
+  });
 }
 
 /** The gate as `agentctl check` prints it: a line per theme, and one per pair or file that needs attention. */
 export function contrastChecks(report: ContrastReport): ContrastCheck[] {
   const checks: ContrastCheck[] = report.problems.map((problem) => ({ id: "contrast.pairs", status: "error", detail: `${PAIRS_FILE}: ${problem}` }));
+  for (const problem of report.tokenProblems) checks.push({ id: "contrast.tokens", status: "error", detail: problem });
   for (const theme of THEMES) {
     const results = report.results.filter((result) => result.theme === theme);
     if (!results.length) continue;
@@ -583,13 +775,14 @@ export function contrastCommand(args: string[]): number {
     console.error(`contrast: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
   }
-  const errors = report.problems.length + report.literals.length + report.results.filter((result) => result.status === "error").length;
+  const errors = report.problems.length + report.tokenProblems.length + report.literals.length + report.results.filter((result) => result.status === "error").length;
   const warnings = report.results.filter((result) => result.status === "warn").length;
   if (parsed.flags.has("--json")) {
     process.stdout.write(`${JSON.stringify({ schema_version: 1, summary: { pairs: report.results.length / THEMES.length, error: errors, warn: warnings }, ...report }, null, 2)}\n`);
     return errors ? 1 : 0;
   }
   for (const problem of report.problems) console.log(`✗ ${PAIRS_FILE}: ${problem}`);
+  for (const problem of report.tokenProblems) console.log(`✗ ${problem}`);
   for (const theme of THEMES) {
     console.log(`${theme} theme`);
     for (const result of report.results.filter((item) => item.theme === theme)) {

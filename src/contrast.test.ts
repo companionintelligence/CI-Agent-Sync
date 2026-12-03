@@ -1,3 +1,5 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT, readText, readYaml, runCommand } from "./core.ts";
 import {
@@ -16,6 +18,7 @@ import {
   readPairs,
   readTokenSheet,
   repositoryContrastReport,
+  tokenProblems,
   type PairSpec,
   type PairsDocument,
 } from "./contrast.ts";
@@ -75,6 +78,15 @@ function parsingChecks(): void {
   assert(contrastRatio(parseColour("#767676"), parseColour("#fff")) >= 4.5 && contrastRatio(parseColour("#777777"), parseColour("#fff")) < 4.5, "the WCAG grey threshold on white moved");
   assert(formatRatio(4.4999) === "4.49:1" && formatRatio(21) === "21.00:1", "ratios must be truncated, never rounded up past a minimum");
   assert(hex(composite(parseColour("rgb(0 0 0 / 50%)"), parseColour("#fff"))) === "#808080", "half black over white is not mid grey");
+  // Two written percentages that add up to 100% mix to an opaque colour, whatever the rounding.
+  const translucent: string[] = [];
+  for (let tenths = 0; tenths <= 1000; tenths += 1) {
+    const first = (tenths / 10).toFixed(1);
+    const second = ((1000 - tenths) / 10).toFixed(1);
+    if (parseColour(`color-mix(in srgb, #0272ad ${first}%, #f0f9f5 ${second}%)`).a !== 1) translucent.push(`${first}%/${second}%`);
+  }
+  assert(translucent.length === 0, `opaque mixes came out translucent: ${translucent.slice(0, 5).join(", ")}`);
+  assert(composite(parseColour("color-mix(in srgb, #fff 7.7%, transparent)"), parseColour("color-mix(in srgb, #0272ad 7.7%, #f0f9f5 92.3%)")).a === 1, "a layer over an opaque mix is not opaque");
 }
 
 function cascadeChecks(): void {
@@ -129,6 +141,49 @@ function cascadeChecks(): void {
   assert(checkPair(sheet, pair({ fg: "--tone", set: { "--tone": "#123456" } }), "light").fgColour === "#123456", "set did not take a literal value");
   const unknown = checkPair(sheet, pair({ fg: "oklch(0.5 0.1 200)" }), "light");
   assert(unknown.status === "error" && unknown.detail === "cannot evaluate: unsupported colour function oklch() in \"oklch(0.5 0.1 200)\"", `an unsupported colour: ${unknown.detail}`);
+  const mixed = checkPair(sheet, pair({ fg: "--ink", bg: "color-mix(in srgb, #0272ad 7.7%, #f0f9f5 92.3%)" }), "light");
+  assert(mixed.status === "ok", `an opaque mix with written percentages was refused: ${mixed.detail}`);
+}
+
+/** Token sources the sheet cannot read fully fail the gate instead of passing it with the light colours. */
+function tokenSourceChecks(): void {
+  const pairs: PairSpec[] = [
+    { id: "ink", role: "Body text", kind: "text", fg: "--fg", bg: "--bg" },
+    { id: "tone", role: "Toned text", kind: "text", fg: "--tone-ink", bg: "--bg", set: { "--tone": "--ok" } },
+  ];
+  const problemsFor = (text: string) => {
+    const sources = [{ file: "tokens.css", text }];
+    return tokenProblems(sources, readTokenSheet(sources), pairs);
+  };
+  const base = ":root { --fg: #111; --bg: #fff; --ok: #060; --tone: var(--fg); --tone-ink: color-mix(in srgb, var(--tone) 75%, var(--fg)); }";
+  // Understood: a dark set, grid tokens no pair uses in an @media block, a property a pair
+  // models with set, and a rule that also names <html>.
+  const fine = problemsFor([
+    base,
+    ".dark { --fg: #eee; --bg: #000; }",
+    "@media (max-width: 900px) { :root { --gutter: 16px; } }",
+    ".tone-ok { --tone: var(--ok); }",
+    ":root, .tone-ok { --tone-ink: color-mix(in srgb, var(--tone) 75%, var(--fg)); }",
+  ].join("\n"));
+  assert(fine.length === 0, `an understood token source failed: ${fine.join("; ")}`);
+  const moved = problemsFor(`${base}\n[data-theme="dark"] { --fg: #eee; --bg: #000; }\n`);
+  assert(moved.some((problem) => problem === "the token sources set nothing under .dark, :root.dark or html.dark, so the dark theme would be measured with the light colours"), `a token source without a dark set passed: ${moved.join("; ")}`);
+  assert(moved.some((problem) => problem.startsWith("tokens.css:2: [data-theme=\"dark\"] sets --fg, --bg, which pairs use, where the gate does not read custom properties")), `a dark set under another selector passed: ${moved.join("; ")}`);
+  const media = problemsFor(`${base}\n.dark { --ok: #0f0; }\n@media (prefers-color-scheme: dark) {\n  :root { --fg: #eee; --bg: #000; }\n}\n`);
+  assert(media.length === 1 && media[0].startsWith("tokens.css:4: @media (prefers-color-scheme: dark) { :root } sets --fg, --bg"), `a dark set inside @media passed: ${media.join("; ")}`);
+  const layered = problemsFor(`@layer tokens {\n${base}\n.dark { --fg: #eee; }\n}\n`);
+  assert(layered.some((problem) => problem.startsWith("tokens.css:2: @layer tokens { :root } sets --fg, --bg, --ok, --tone-ink, which pairs use")) && layered.some((problem) => problem.startsWith("tokens.css:3: @layer tokens { .dark } sets --fg")), `tokens inside @layer passed: ${layered.join("; ")}`);
+  const scoped = problemsFor(`${base}\n.dark { --fg: #eee; }\n.card { --bg: #f0f0f0; }\n`);
+  assert(scoped.length === 1 && scoped[0].startsWith("tokens.css:3: .card sets --bg"), `an element's own value for a pair colour passed: ${scoped.join("; ")}`);
+
+  // This checkout's tokens with the dark set moved to another selector: the gate fails and names it.
+  const document = readYaml<PairsDocument>(join(ROOT, PAIRS_FILE));
+  const relocated = contrastReport(document, (file) => {
+    const text = readText(join(ROOT, file));
+    return file.endsWith("tokens.css") ? text.replace(/^\.dark \{$/mu, "[data-theme=\"dark\"] {") : text;
+  });
+  const failures = contrastChecks(relocated).filter((check) => check.id === "contrast.tokens" && check.status === "error");
+  assert(failures.some((check) => /^web\/assets\/ci-common\/tokens\.css:\d+: \[data-theme="dark"\] sets --background, --foreground, --card and \d+ more/u.test(check.detail)), `moving CI-Common's dark set did not fail the gate: ${JSON.stringify(failures)}`);
 }
 
 function pairsFileChecks(): void {
@@ -156,9 +211,20 @@ function literalChecks(): void {
     ".d { color: var(--brand); font: 12px/1.4 system-ui, sans-serif; transition: color .2s linear; }",
     "@media (min-width: 1px) { .e { color: oklch(0.5 0.1 200); } }",
     "/* .f { color: blue; } */",
+    // Token definitions are custom properties on <html>; an element's own custom property is not one.
+    ":root.dark, html { --night: #000; }",
+    ".card { --c: #ff0000; color: var(--c); }",
+    ".pill { --tone: red; }",
+    "@media (prefers-color-scheme: dark) { :root { --late: #111; } }",
+    // System colours count where a colour goes, not as a transition or a system font.
+    ".sys { color: CanvasText; background: Canvas; border-color: GrayText; transition: background 1s; font: menu; }",
   ].join("\n");
   const found = colourLiterals("app.css", css).map((literal) => `${literal.line} ${literal.property}: ${literal.literal}`);
-  const expected = ["2 color: #fff", "2 background: rgba()", "3 border-color: Red", "6 color: oklch()"];
+  const expected = [
+    "2 color: #fff", "2 background: rgba()", "3 border-color: Red", "6 color: oklch()",
+    "9 --c: #ff0000", "10 --tone: red", "11 --late: #111",
+    "12 color: CanvasText", "12 background: Canvas", "12 border-color: GrayText",
+  ];
   assert(JSON.stringify(found) === JSON.stringify(expected), `colour literals: ${JSON.stringify(found)}`);
 }
 
@@ -193,6 +259,57 @@ function reportChecks(): void {
   assert(dimmed.some((check) => check.id === "contrast.light.muted-text" && check.status === "error"), "a dimmed --muted-foreground did not fail the gate");
 }
 
+/** The sources and the scanned stylesheets are files of the repository, symbolic links included. */
+function containmentChecks(): void {
+  const files: Record<string, string> = { "tokens.css": ":root { --fg: #111; --bg: #fff; }\n.dark { --fg: #eee; --bg: #000; }\n", "app.css": ".x { color: var(--fg); }\n" };
+  const asked: string[] = [];
+  const read = (file: string) => {
+    asked.push(file);
+    if (!(file in files)) throw new Error(`no ${file}`);
+    return files[file];
+  };
+  const pairs = [{ id: "ink", role: "Body text", kind: "text", fg: "--fg", bg: "--bg" }];
+  const escaped = contrastReport({ sources: ["tokens.css", "../outside.css"], literal_scan: ["app.css", "/etc/hosts", "web\\..\\..\\x.css", "~/x.css"], pairs }, read);
+  for (const expected of ["sources: ../outside.css is outside the repository", "literal_scan: /etc/hosts is outside the repository", "literal_scan: web\\..\\..\\x.css is outside the repository", "literal_scan: ~/x.css is outside the repository"]) {
+    assert(escaped.problems.includes(expected), `an entry outside the repository was not refused: ${expected} (${escaped.problems.join("; ")})`);
+  }
+  assert(asked.every((file) => file === "tokens.css" || file === "app.css") && escaped.results.length === 0, `a file outside the repository was read or measured: ${asked.join(", ")}`);
+
+  const scratch = mkdtempSync(join(tmpdir(), "contrast-links-"));
+  try {
+    const root = join(scratch, "repo");
+    mkdirSync(join(root, "integrations"), { recursive: true });
+    writeFileSync(join(scratch, "secret.css"), ".secret { color: #c0ffee; }\n");
+    writeFileSync(join(root, "tokens.css"), files["tokens.css"]);
+    writeFileSync(join(root, PAIRS_FILE), `sources: [tokens.css]\nliteral_scan: [link.css]\npairs:\n  - { id: ink, role: Body text, kind: text, fg: --fg, bg: --bg }\n`);
+    try {
+      symlinkSync(join(scratch, "secret.css"), join(root, "link.css"));
+    } catch (error) {
+      console.log(`contrast symbolic links skipped: symbolic links cannot be made here (${(error as NodeJS.ErrnoException).code})`);
+      return;
+    }
+    const report = repositoryContrastReport(root);
+    assert(report.problems.includes("literal_scan: link.css is outside the repository") && report.literals.length === 0, `a symbolic link out of the repository was read: ${JSON.stringify(report.problems)} ${JSON.stringify(report.literals)}`);
+    assert(report.results.length === 2 && report.results.every((result) => result.status === "ok"), "the sources inside the repository were not measured");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** `agentctl check` and `validate` run the gate: both themes, and a warning per exception. */
+function validateChecks(): void {
+  const run = runCommand("node", ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "validate", "--json"], { cwd: ROOT, timeoutMs: 60_000 });
+  assert(run.exitCode === 0, `agentctl validate --json failed: ${run.stderr || run.stdout.slice(-500)}`);
+  const payload = JSON.parse(run.stdout) as { summary: { ok: number; warn: number; error: number }; checks: Array<{ id: string; status: string }> };
+  const ids = new Set(payload.checks.map((check) => check.id));
+  assert(ids.has("contrast.light") && ids.has("contrast.dark"), "agentctl validate does not run the contrast gate");
+  const { pairs } = readPairs(readYaml(join(ROOT, PAIRS_FILE)));
+  const exceptions = pairs.reduce((total, pair) => total + (pair.exception?.themes.length ?? 0), 0);
+  const warned = payload.checks.filter((check) => check.id.startsWith("contrast.") && check.status === "warn").length;
+  assert(warned === exceptions, `validate reports ${warned} contrast warnings for ${exceptions} excepted pair-themes`);
+  assert(payload.summary.warn === payload.checks.filter((check) => check.status === "warn").length && payload.summary.error === 0, `the validate summary does not count its warnings: ${JSON.stringify(payload.summary)}`);
+}
+
 function repositoryChecks(): void {
   const report = repositoryContrastReport();
   const checks = contrastChecks(report);
@@ -219,8 +336,11 @@ function repositoryChecks(): void {
 export function contrastGateChecks(): void {
   parsingChecks();
   cascadeChecks();
+  tokenSourceChecks();
   pairsFileChecks();
   literalChecks();
   reportChecks();
+  containmentChecks();
   repositoryChecks();
+  validateChecks();
 }

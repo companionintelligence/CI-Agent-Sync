@@ -15,12 +15,15 @@
 #
 # Not gated, because they decorate rather than inform: card, table and section hairlines, the
 # breadcrumb separator, dashed empty-state borders, the bar of a stage that has not run, the
-# edge colour of toasts and notes, the wizard's faint aurora behind the page, and disabled
-# controls, which WCAG exempts.
+# edge colour of toasts and notes, the edges of buttons (their labels identify them), the
+# wizard's faint aurora behind the page, and disabled controls, which WCAG exempts.
 version: 1
 
 # The vendored CI-Common tokens, then the console's own custom properties (--code-bg,
-# --code-fg, --tone, --tone-ink), in cascade order.
+# --code-fg, --code-ring, --field-edge, --tone, --tone-ink), in cascade order. The gate reads
+# custom properties from top-level :root, html, .dark, :root.dark and html.dark rules, and
+# fails when a source sets a colour that a pair uses anywhere else (an @media or @layer
+# block, or another selector such as [data-theme="dark"]), unless a pair models it with `set`.
 sources:
   - web/assets/ci-common/tokens.css
   - web/console/console.css
@@ -68,17 +71,17 @@ pairs:
     fg: --primary
     bg: --background
   - id: success-on-page
-    role: The Copied flash on inline copy buttons; done phase bars; the wizard's status dot
+    role: The Copied flash on inline copy buttons; done phase bars and timeline rings; the wizard's status dot
     kind: text
     fg: --success
     bg: --background
   - id: warning-on-page
-    role: Guard labels in the state graph; phase bars that need review
+    role: Guard labels in the state graph; phase bars and timeline rings that need review
     kind: text
     fg: --warning
     bg: --background
   - id: error-mark-on-page
-    role: Failing phase and stage bars
+    role: Failing phase and stage bars and timeline rings
     kind: ui
     fg: --destructive
     bg: --background
@@ -255,6 +258,11 @@ pairs:
     kind: text
     fg: --primary
     bg: ["color-mix(in srgb, var(--primary) 14%, transparent)", --popover]
+  - id: palette-view-kind-selected
+    role: View badges in the selected palette row
+    kind: text
+    fg: --primary
+    bg: ["color-mix(in srgb, var(--primary) 14%, transparent)", --accent]
 
   # ---- muted and accent fills ----
   - id: muted-chip
@@ -272,10 +280,35 @@ pairs:
     kind: text
     fg: --muted-foreground
     bg: --accent
+  - id: accent-label-ink
+    role: The wizard's chosen profile name under the pointer
+    kind: text
+    fg: --label-ink
+    bg: --accent
   - id: rail-current-marker
-    role: The bar beside the selected spec in the spec rail
+    role: The bar beside the selected spec in the spec rail; the wizard's theme glyph under the pointer
     kind: ui
     fg: --primary
+    bg: --accent
+  - id: ok-mark-on-accent
+    role: OK status dots in the selected or hovered spec rail item
+    kind: ui
+    fg: --success
+    bg: --accent
+  - id: warn-mark-on-accent
+    role: Warning status dots in the selected or hovered spec rail item
+    kind: ui
+    fg: --warning
+    bg: --accent
+  - id: error-mark-on-accent
+    role: Failure status dots in the selected or hovered spec rail item
+    kind: ui
+    fg: --destructive
+    bg: --accent
+  - id: info-mark-on-accent
+    role: Info status dots in the selected or hovered spec rail item
+    kind: ui
+    fg: --info
     bg: --accent
 
   # ---- the sidebar ----
@@ -339,6 +372,11 @@ pairs:
     exception:
       themes: [light, dark]
       reason: CI-Common's --button-primary-hover mixes 16% white into --mark-deep, which takes the white label below 4.5:1 while the pointer is over the button; at rest the pair passes. The hover colour is CI-Common's design, so the fix belongs in its tokens.
+  - id: ghost-button-hover
+    role: The wizard's secondary buttons under the pointer
+    kind: text
+    fg: --foreground
+    bg: [--button-ghost-hover, --background]
   - id: danger-button
     role: Danger buttons in confirmation dialogs
     kind: text
@@ -384,7 +422,7 @@ pairs:
     fg: --ring
     bg: --card
   - id: focus-on-popover
-    role: Focus rings in dialogs, the drawer and the palette
+    role: Focus rings in dialogs, the drawer and the palette; the palette input's bottom edge while it has focus
     kind: ui
     fg: --ring
     bg: --popover
@@ -393,16 +431,35 @@ pairs:
     kind: ui
     fg: --ring
     bg: --sidebar
+  - id: focus-on-code
+    role: Focus rings inside command blocks (the Copy button, the scrolling command), drawn in the console's --code-ring because --ring is too dark on --code-bg
+    kind: ui
+    fg: --code-ring
+    bg: --code-bg
   - id: progress-bar
     role: The wizard's progress bar on its track
     kind: ui
     fg: --primary
     bg: --secondary
-  - id: field-border
-    role: Edges of text fields and selects (the source editor, dialog and palette inputs, the repository and harness pickers)
+  # Text fields and selects draw their edge in the console's --field-edge, which is opaque, so
+  # each pair is the edge against a colour beside it: the field's own fill or the surface around it.
+  - id: field-edge-on-page
+    role: Edges of fields filled with --background (the source editor, dialog and palette inputs) and of the harness picker on the page
     kind: ui
-    fg: --border
+    fg: --field-edge
+    bg: --background
+  - id: field-edge-on-card
+    role: Edges of selects filled with --card (the repository, harness and lens pickers) and of the source editor in the spec panel
+    kind: ui
+    fg: --field-edge
     bg: --card
-    exception:
-      themes: [light, dark]
-      reason: CI-Common's --border and --input are hairlines at 1.0 to 1.2:1 against the card, and no CI-Common token gives a 3:1 field edge. Each field also has a visible label, placeholder or toolbar, and focus draws the --ring outline, which passes; a field-edge token belongs in CI-Common.
+  - id: field-edge-on-popover
+    role: Edges of the dialog and palette inputs against the dialog or palette around them
+    kind: ui
+    fg: --field-edge
+    bg: --popover
+  - id: field-edge-on-sidebar
+    role: The repository picker's edge against the sidebar
+    kind: ui
+    fg: --field-edge
+    bg: --sidebar

@@ -26,6 +26,10 @@
   --tone: var(--muted-foreground);
   --code-bg: var(--teal-950);
   --code-fg: var(--teal-100);
+  /* --ring is too dark on the code blocks, which stay dark in both themes. */
+  --code-ring: var(--mark-light);
+  /* CI-Common's --border and --input are hairlines; a field's edge needs 3:1 to show the field. */
+  --field-edge: color-mix(in srgb, var(--muted-foreground) 70%, var(--border));
 }
 
 :root.dark {
@@ -76,7 +80,7 @@ small { display: block; color: var(--muted-foreground); font-size: .76rem; }
 .brand img { width: 1.75rem; height: 1.75rem; }
 .repo-picker { display: grid; gap: .3rem; padding: 0 .35rem; }
 .repo-picker .kicker { margin: 0; }
-.repo-picker select { width: 100%; min-height: 2.1rem; border: 1px solid var(--border); border-radius: var(--radius-control); padding: 0 .5rem; background: var(--card); font-size: .84rem; font-weight: 600; }
+.repo-picker select { width: 100%; min-height: 2.1rem; border: 1px solid var(--field-edge); border-radius: var(--radius-control); padding: 0 .5rem; background: var(--card); font-size: .84rem; font-weight: 600; }
 .repo-picker small { overflow: hidden; font-family: var(--mono); font-size: .64rem; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar nav { display: grid; gap: .9rem; }
 .nav-group { display: grid; gap: .05rem; }
@@ -164,7 +168,7 @@ kbd { border: 1px solid var(--border); border-radius: 3px; padding: 0 .3rem; bac
 .lede { max-width: 44rem; margin: .45rem 0 0; color: var(--muted-foreground); font-size: .95rem; }
 .head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .inline-select { display: inline-flex; align-items: center; gap: .45rem; color: var(--muted-foreground); font-size: .8rem; }
-.inline-select select, .lens-tabs select { min-height: 2.1rem; border: 1px solid var(--border); border-radius: var(--radius-control); padding: 0 .45rem; background: var(--card); }
+.inline-select select, .lens-tabs select { min-height: 2.1rem; border: 1px solid var(--field-edge); border-radius: var(--radius-control); padding: 0 .45rem; background: var(--card); }
 
 .panel { display: grid; gap: .85rem; border: 1px solid var(--border); border-radius: var(--radius-card); padding: 1.1rem 1.2rem; background: var(--card); box-shadow: var(--shadow-sm); }
 .panel-head h2 { font-size: 1.08rem; font-weight: 700; }
@@ -187,6 +191,7 @@ a.chip:hover { border-color: var(--primary); color: var(--foreground); }
 .command { overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--code-bg); }
 .command-head { display: flex; align-items: center; justify-content: space-between; padding: .4rem .7rem; border-bottom: 1px solid color-mix(in srgb, var(--code-fg) 14%, transparent); color: color-mix(in srgb, var(--code-fg) 70%, transparent); font-family: var(--mono); font-size: .64rem; letter-spacing: .06em; text-transform: uppercase; }
 .command pre { overflow-x: auto; margin: 0; padding: .75rem .8rem; color: var(--code-fg); font-size: .74rem; line-height: 1.65; }
+.command :focus-visible { outline-color: var(--code-ring); }
 .copy { border: 0; border-bottom: 1px solid currentColor; padding: 0; background: transparent; color: var(--teal-200); font-family: var(--mono); font-size: .66rem; }
 .command-line { display: flex; align-items: center; gap: .6rem; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-control); padding: .32rem .55rem; background: var(--background); }
 .command-line code { flex: 1; min-width: 0; overflow-x: auto; color: var(--foreground); font-size: .74rem; white-space: nowrap; scrollbar-width: thin; }
@@ -283,7 +288,7 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .split > .states { position: sticky; top: calc(var(--topbar-h) + 1rem); }
 .source { display: grid; gap: .5rem; }
 .source-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; }
-.source-editor { width: 100%; min-height: 32rem; resize: vertical; border: 1px solid var(--border); border-radius: var(--radius-card); padding: .8rem .9rem; background: var(--background); font-family: var(--mono); font-size: .78rem; line-height: 1.6; tab-size: 2; }
+.source-editor { width: 100%; min-height: 32rem; resize: vertical; border: 1px solid var(--field-edge); border-radius: var(--radius-card); padding: .8rem .9rem; background: var(--background); font-family: var(--mono); font-size: .78rem; line-height: 1.6; tab-size: 2; }
 .review { display: grid; gap: .8rem; }
 .review-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .8rem; }
 .review-head p { margin: 0; }
@@ -359,12 +364,13 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .dialog-body { display: grid; gap: .6rem; color: var(--foreground); font-size: .88rem; }
 .dialog-body p { margin: 0; }
 .dialog-body p + p { margin-top: .5rem; }
-.dialog-body input[type="text"], .palette input { width: 100%; min-height: 2.4rem; border: 1px solid var(--border); border-radius: var(--radius-control); padding: 0 .7rem; background: var(--background); }
+.dialog-body input[type="text"], .palette input { width: 100%; min-height: 2.4rem; border: 1px solid var(--field-edge); border-radius: var(--radius-control); padding: 0 .7rem; background: var(--background); }
 .dialog footer { display: flex; justify-content: flex-end; gap: .5rem; }
 .palette-backdrop { align-items: start; padding-top: 12vh; }
 .palette { display: grid; width: min(40rem, 100%); overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--popover); box-shadow: var(--shadow-lg); }
-.palette input { min-height: 3rem; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; padding: 0 1rem; font-size: .95rem; }
-.palette input:focus-visible { outline: none; }
+.palette input { min-height: 3rem; border: 0; border-bottom: 1px solid var(--field-edge); border-radius: 0; padding: 0 1rem; font-size: .95rem; }
+/* The palette input always holds focus while the palette is open; its edge turns --ring. */
+.palette input:focus-visible { outline: none; border-bottom-color: var(--ring); }
 .palette-list { max-height: 52vh; overflow-y: auto; margin: 0; padding: .3rem; list-style: none; }
 .palette-list li { display: grid; grid-template-columns: 3rem minmax(0, 1fr); gap: 0 .6rem; align-items: center; border-radius: var(--radius-control); padding: .45rem .55rem; cursor: pointer; }
 .palette-list li.selected, .palette-list li:hover { background: var(--accent); }

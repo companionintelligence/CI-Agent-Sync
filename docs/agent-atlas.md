@@ -186,11 +186,23 @@ properties. WCAG 2.x AA applies: text needs 4.5:1, large text and UI marks
 the theme, both colours and the ratio, so a CI-Common token refresh that drops a
 pair below AA fails the check. A pair that stays below AA because of a CI-Common
 token carries an `exception` with a reason; the gate reports it as a warning,
-and warns again once the pair passes so the exception can be removed. The gate
-also fails on a colour literal (a hex value, a colour function or a named
-colour) in `web/console/console.css` or `web/styles.css` outside a custom
-property definition. When the console or the wizard paints a new pair, add it
-to the pairs file.
+and warns again once the pair passes so the exception can be removed. When the
+console's own CSS is what fails, fix the CSS instead: field edges use the
+console's `--field-edge` because CI-Common's `--border` is a hairline, and
+focus rings inside the dark command blocks use `--code-ring`.
+
+The gate reads custom properties only from top-level `:root`, `html`, `.dark`,
+`:root.dark` and `html.dark` rules. If a token source sets a colour that a pair
+uses anywhere else, such as in an `@media (prefers-color-scheme: dark)` or
+`@layer` block or under `[data-theme="dark"]`, the gate fails and names the
+rule, so it never measures the dark theme with the light colours. A value an
+element sets for itself, as `.tone-error` sets `--tone`, is modelled with `set`
+in the pairs file. The gate also fails on a colour literal (a hex value, a
+colour function, a named colour or a system colour such as `CanvasText`) in
+`web/console/console.css` or `web/styles.css` outside the token definitions on
+`<html>`. The files the pairs file lists must be inside the repository,
+symbolic links included. When the console or the wizard paints a new pair, add
+it to the pairs file.
 
 ### Docs check
 
