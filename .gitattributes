@@ -1,0 +1,5 @@
+# A project records the sha256 of the CI workflow template in .agent-configs/managed.json, and the
+# blueprints `agentctl new` copies ship that record. They must have the same bytes in every
+# checkout, Windows with core.autocrlf included, so they keep LF line endings.
+integrations/ci/** text=auto eol=lf
+blueprints/** text=auto eol=lf

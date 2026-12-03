@@ -34,8 +34,16 @@ export function triggersOf(template: string): CiTriggers {
 
 /** The workflow template as a managed file. Its version is the number on its first line. */
 export function ciTemplate(path: string = CI_WORKFLOW, triggers: CiTriggers = "manual"): FileTarget {
-  const text = readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8");
-  const match = /^# agent-sync-template: ci-spec-check (\d+)\r?\n/u.exec(text);
+  return ciTemplateFrom(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8"), path, triggers);
+}
+
+/**
+ * The managed file for a given template text. Line endings are made LF first, so a checkout that
+ * converts them (Git for Windows with core.autocrlf) writes and hashes the same bytes as any other.
+ */
+export function ciTemplateFrom(raw: string, path: string = CI_WORKFLOW, triggers: CiTriggers = "manual"): FileTarget {
+  const text = raw.replace(/\r\n/gu, "\n");
+  const match = /^# agent-sync-template: ci-spec-check (\d+)\n/u.exec(text);
   if (!match) throw new Error(`${CI_TEMPLATE_FILE} must start with "# agent-sync-template: ${CI_TEMPLATE} <version>"`);
   if (text.split(MANUAL_ON).length !== 2) throw new Error(`${CI_TEMPLATE_FILE} must have exactly one "on:" block with workflow_dispatch alone`);
   const content = triggers === "pr" ? text.replace(MANUAL_ON, PR_ON) : text;
@@ -64,7 +72,7 @@ export function applyCiInit(plan: CiPlan): { ops: ManagedOp[]; problem?: string 
     writeManifest(plan.repo, plan.manifest);
     return { ops };
   } catch (error) {
-    return { ops, problem: `${MANIFEST_FILE} was not written (${error instanceof Error ? error.message : String(error)})` };
+    return { ops, problem: error instanceof Error ? error.message : `${MANIFEST_FILE} was not written` };
   }
 }
 
@@ -96,7 +104,14 @@ export function ciCommand(args: string[]): number {
     console.error(`${repoArg} is not a folder`);
     return 1;
   }
-  const plan = planCiInit(repo, triggers as CiTriggers | undefined);
+  let plan: CiPlan;
+  try {
+    plan = planCiInit(repo, triggers as CiTriggers | undefined);
+  } catch (error) {
+    // The store's template cannot be used (a damaged checkout): say so, without a stack trace.
+    console.error(`${error instanceof Error ? error.message : String(error)}; nothing was changed`);
+    return 1;
+  }
   if (parsed.flags.has("--diff")) {
     process.stdout.write(diffManaged(repo, plan.ops[0].target));
     return 0;

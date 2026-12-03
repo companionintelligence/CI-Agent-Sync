@@ -1,11 +1,11 @@
 // The spec-check workflow template (integrations/ci/spec-check.yml) and `agentctl ci init`.
 // Returns notes for what it could not run on this machine.
 
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { CI_TEMPLATE_FILE, CI_WORKFLOW, ciTemplate } from "./ci-init.ts";
+import { CI_TEMPLATE_FILE, CI_WORKFLOW, ciTemplate, ciTemplateFrom } from "./ci-init.ts";
 import { ROOT, commandPath, runCommand } from "./core.ts";
 import { MANIFEST_FILE, readManifest, sha256Text } from "./managed-files.ts";
 
@@ -68,6 +68,40 @@ function templateChecks(): void {
   assert(ciTemplate(CI_WORKFLOW, "pr").content.replace("  pull_request:\n  push:\n    branches: [main]\n", "") === text, "the pr variant changes more than the triggers");
 }
 
+/**
+ * The workflow fetches CI Agent Sync at AGENT_SYNC_COMMIT, so the pin has to stay fetchable: a
+ * commit on main, never one on a branch that is later squashed, rewritten or deleted. What the
+ * workflow runs there has to exist too: a lockfile for `npm ci` and a `spec check` with --frozen.
+ */
+function pinChecks(): string[] {
+  const pin = String((parseYaml(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8")) as any).env.AGENT_SYNC_COMMIT);
+  const skip = (why: string) => [`the AGENT_SYNC_COMMIT pin against main (${why})`];
+  if (!commandPath("git")) return skip("git is not installed");
+  const git = (...args: string[]) => runCommand("git", ["-C", ROOT, ...args], { timeoutMs: 30_000 });
+  if (git("rev-parse", "--verify", "--quiet", "origin/main^{commit}").exitCode !== 0) return skip("this checkout has no origin/main");
+  if (git("cat-file", "-e", `${pin}^{commit}`).exitCode !== 0) return skip(`${pin.slice(0, 12)} is not in this clone; git fetch origin main`);
+  assert(git("merge-base", "--is-ancestor", pin, "origin/main").exitCode === 0, `AGENT_SYNC_COMMIT ${pin} is not on origin/main (fetch main first if it is stale): a commit only on a branch stops being fetchable once the branch is squashed or deleted, so pin a commit on main`);
+  assert(git("cat-file", "-e", `${pin}:package-lock.json`).exitCode === 0, "the pinned commit has no package-lock.json, so the workflow's npm ci fails");
+  assert(git("show", `${pin}:src/cli.ts`).stdout.includes("--frozen"), "the pinned commit's agentctl has no spec check --frozen");
+  return [];
+}
+
+/** A checkout that converts line endings must give the same template, and Git keeps them LF. */
+function lineEndingChecks(): string[] {
+  const text = readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8");
+  const crlf = text.replace(/\n/gu, "\r\n");
+  for (const triggers of ["manual", "pr"] as const) {
+    const converted = ciTemplateFrom(crlf, CI_WORKFLOW, triggers);
+    const original = ciTemplate(CI_WORKFLOW, triggers);
+    assert(converted.content === original.content && converted.version === original.version && !converted.content.includes("\r"), `a CRLF checkout gives a different ${triggers} workflow, so its sha256 never matches the record`);
+  }
+  if (!commandPath("git") || runCommand("git", ["-C", ROOT, "rev-parse", "--is-inside-work-tree"], { timeoutMs: 30_000 }).exitCode !== 0) return ["the eol attributes of the workflow template (no Git work tree here)"];
+  const files = [CI_TEMPLATE_FILE, ...readdirSync(join(ROOT, "blueprints")).filter((id) => existsSync(join(ROOT, "blueprints", id, CI_WORKFLOW))).flatMap((id) => [`blueprints/${id}/${CI_WORKFLOW}`, `blueprints/${id}/${MANIFEST_FILE}`])];
+  const attributes = runCommand("git", ["-C", ROOT, "check-attr", "eol", "--", ...files], { timeoutMs: 30_000 });
+  for (const file of files) assert(attributes.stdout.includes(`${file}: eol: lf\n`), `.gitattributes does not keep ${file} at LF line endings: ${attributes.stdout}${attributes.stderr}`);
+  return [];
+}
+
 /** shellcheck every run script, when it is installed. */
 function shellChecks(dir: string): string[] {
   if (!commandPath("shellcheck")) return ["the workflow's run scripts against shellcheck (shellcheck is not installed)"];
@@ -125,7 +159,7 @@ export function ciTemplateChecks(): string[] {
   templateChecks();
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ci-template-")));
   try {
-    const notes = shellChecks(dir);
+    const notes = [...pinChecks(), ...lineEndingChecks(), ...shellChecks(dir)];
     ciInitChecks(dir);
     return notes;
   } finally {

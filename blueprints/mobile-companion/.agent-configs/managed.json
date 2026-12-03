@@ -5,8 +5,8 @@
     ".github/workflows/spec-check.yml": {
       "kind": "file",
       "template": "ci-spec-check",
-      "version": 1,
-      "sha256": "3ba64378f58b62d47fc504e5ddb1ac380e19e9b32be44be464948cd661d5af1b"
+      "version": 2,
+      "sha256": "3ea8fcb760dc83e8a4f51636d4548ef5c8e434d58950d26be7d92cbd0318548d"
     }
   }
 }
