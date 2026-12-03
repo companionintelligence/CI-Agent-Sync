@@ -1,5 +1,9 @@
 "use strict";
 (() => {
+  var __defProp = Object.defineProperty;
+  var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+  var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+
   // web/console/src/dom.ts
   function h(tag, props = null, ...children) {
     const element = document.createElement(tag);
@@ -142,6 +146,7 @@
 
   // web/console/src/api.ts
   var TOKEN = document.querySelector('meta[name="agent-atlas-token"]')?.content ?? "";
+  var TAB_ID = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   var ApiError = class extends Error {
     constructor(message3, status) {
       super(message3);
@@ -180,7 +185,7 @@
     skillsPlan: () => get("/api/console/skills-plan"),
     runtime: () => get("/api/console/runtime"),
     check: (kind) => get(`/api/check/${kind}`),
-    specCheck: (repo) => act("spec-check", { repo }),
+    specCheck: (repo) => act("spec-check", { repo, tab: TAB_ID }),
     specSource: (repo, file) => get(`/api/console/spec-source?repo=${encodeURIComponent(repo)}&file=${encodeURIComponent(file)}`),
     specNew: (repo, name) => act("spec-new", { repo, name }),
     /** `base` is the hash the text was loaded with; the server refuses the save (409) when the file changed since. */
@@ -197,6 +202,22 @@
   // web/console/src/store.ts
   var REPO_KEY = "ci-agent-sync.console.repo";
   var RUNS_KEY = "ci-agent-sync.console.runs";
+  var RunningRepos = class {
+    constructor() {
+      __publicField(this, "counts", /* @__PURE__ */ new Map());
+    }
+    has(id) {
+      return (this.counts.get(id) ?? 0) > 0;
+    }
+    add(id) {
+      this.counts.set(id, (this.counts.get(id) ?? 0) + 1);
+    }
+    delete(id) {
+      const left = (this.counts.get(id) ?? 0) - 1;
+      if (left > 0) this.counts.set(id, left);
+      else this.counts.delete(id);
+    }
+  };
   var store = {
     jobs: [],
     drawer: false,
@@ -207,7 +228,7 @@
     repo: localStorage.getItem(REPO_KEY) || "self",
     specs: /* @__PURE__ */ new Map(),
     runs: readRuns(),
-    running: /* @__PURE__ */ new Set(),
+    running: new RunningRepos(),
     error: ""
   };
   var listeners = /* @__PURE__ */ new Set();
@@ -215,8 +236,8 @@
     listeners.add(listener);
     return () => listeners.delete(listener);
   }
-  function emit(scope = "view") {
-    for (const listener of listeners) listener(scope);
+  function emit(scope2 = "view") {
+    for (const listener of listeners) listener(scope2);
   }
   function readRuns() {
     try {
@@ -253,10 +274,21 @@
     return payload;
   }
   var jobIds = 0;
-  async function track(kind, work, describe = (result) => result.message ?? result.status ?? "done") {
-    const job = { id: ++jobIds, kind, repo: store.repo, status: "running", message: "Running\u2026", started: (/* @__PURE__ */ new Date()).toISOString() };
+  function addJob(kind, repo = store.repo, started2 = (/* @__PURE__ */ new Date()).toISOString()) {
+    const job = { id: ++jobIds, kind, repo, status: "running", message: "Running\u2026", started: started2 };
     store.jobs.unshift(job);
     store.jobs.splice(50);
+    return job;
+  }
+  function saveRun(id, run) {
+    store.runs[id] = run;
+    try {
+      localStorage.setItem(RUNS_KEY, JSON.stringify(store.runs));
+    } catch {
+    }
+  }
+  async function track(kind, work, describe = (result) => result.message ?? result.status ?? "done") {
+    const job = addJob(kind);
     emit("chrome");
     try {
       const result = await work();
@@ -286,8 +318,7 @@
     emit();
     try {
       const run = await track("10-stage check", () => api.specCheck(id), (result) => result.next?.action ?? result.status);
-      store.runs[id] = { ...run, at: (/* @__PURE__ */ new Date()).toISOString() };
-      localStorage.setItem(RUNS_KEY, JSON.stringify(store.runs));
+      saveRun(id, { ...run, at: (/* @__PURE__ */ new Date()).toISOString() });
       store.specs.delete(id);
       return run;
     } finally {
@@ -896,8 +927,8 @@
       button.disabled = true;
       button.textContent = "Loading\u2026";
       try {
-        const source = await loadRule(repo, file, rule.key);
-        drafts.set(key, { repo, file, rule: rule.key, heading: rule.heading, line: source.line, eol: source.eol, loaded: source.content, base: source.base, text: source.content });
+        const source2 = await loadRule(repo, file, rule.key);
+        drafts.set(key, { repo, file, rule: rule.key, heading: rule.heading, line: source2.line, eol: source2.eol, loaded: source2.content, base: source2.base, text: source2.content });
         render(true);
       } catch (error) {
         toast(`Could not open the rule: ${message(error)}`, "error");
@@ -923,12 +954,12 @@
         if (!ok) return;
       }
       try {
-        const source = await loadRule(repo, file, rule.key);
-        draft.loaded = source.content;
-        draft.base = source.base;
-        draft.line = source.line;
-        draft.eol = source.eol;
-        if (!keepText) draft.text = source.content;
+        const source2 = await loadRule(repo, file, rule.key);
+        draft.loaded = source2.content;
+        draft.base = source2.base;
+        draft.line = source2.line;
+        draft.eol = source2.eol;
+        if (!keepText) draft.text = source2.content;
         draft.notice = keepText ? { tone: "info", message: "Your text now applies to the rule as it is in the file. Save shows what it changes there." } : void 0;
       } catch (error) {
         draft.notice = { tone: "error", message: `${message(error)}. Copy your text before you close the editor.` };
@@ -1157,7 +1188,7 @@
     const files = payload.specs.map((spec) => spec.file);
     const loaded = new Set(files);
     const { here, elsewhere, outside } = groupFindings(payload.review.findings, files, selected);
-    const source = h("p", { class: "review-source muted small", "aria-live": "polite" });
+    const source2 = h("p", { class: "review-source muted small", "aria-live": "polite" });
     const slots = [];
     const list = (groups, mine) => h(
       "ul",
@@ -1173,7 +1204,7 @@
     if (!total) {
       parts.push(emptyState("Nothing to review", "Every story, rule and contract in this repository matches its signed-off fingerprint."));
     } else {
-      parts.push(source);
+      parts.push(source2);
       if (selected !== void 0) {
         parts.push(here.length ? list(here, true) : h("p", { class: "muted" }, "Nothing to review in this spec: every story and rule matches its signed-off fingerprint. The changes below are elsewhere in the repository."));
       }
@@ -1196,15 +1227,15 @@
       }
     }
     if (slots.length) {
-      source.textContent = "Reading the signed-off text from git\u2026";
+      source2.textContent = "Reading the signed-off text from git\u2026";
       const openAll = slots.length <= 3;
       reviewDiffs(repo, payload).then(
         (diffs) => {
-          mount(source, sourceLine(diffs));
+          mount(source2, sourceLine(diffs));
           for (const [group, slot] of slots) mount(slot, groupDiff(diffs, group, openAll || group.spec === selected && group.key === highlight, loaded));
         },
         (error) => {
-          source.textContent = `The diffs could not load: ${error instanceof Error ? error.message : String(error)}`;
+          source2.textContent = `The diffs could not load: ${error instanceof Error ? error.message : String(error)}`;
         }
       );
     }
@@ -1224,13 +1255,13 @@
   }
   async function sourceLens(spec) {
     const repo = store.repo;
-    const source = await api.specSource(repo, spec.file);
+    const source2 = await api.specSource(repo, spec.file);
     const key = draftKey2(repo, spec.file);
     const held = drafts2.get(key);
     if (held && held.text === held.loaded) drafts2.delete(key);
     const stale = () => {
       const draft = drafts2.get(key);
-      return draft !== void 0 && draft.base !== source.base;
+      return draft !== void 0 && draft.base !== source2.base;
     };
     const status = h("span", { class: "muted small" });
     const notice = h("div", { class: "source-notice-slot" });
@@ -1241,18 +1272,18 @@
       oninput: () => {
         const draft = drafts2.get(key);
         if (draft) draft.text = area.value;
-        else if (area.value !== source.content) drafts2.set(key, { text: area.value, loaded: source.content, base: source.base });
-        if (drafts2.get(key)?.text === source.content && !stale()) drafts2.delete(key);
+        else if (area.value !== source2.content) drafts2.set(key, { text: area.value, loaded: source2.content, base: source2.base });
+        if (drafts2.get(key)?.text === source2.content && !stale()) drafts2.delete(key);
         describe();
       }
-    }, drafts2.get(key)?.text ?? source.content);
+    }, drafts2.get(key)?.text ?? source2.content);
     const save = h("button", { class: "primary-button", type: "button", onclick: () => void saveDraft() }, "Save spec");
     const discard = h("button", {
       class: "secondary-button",
       type: "button",
       onclick: async () => {
         if (drafts2.has(key) && !await confirmDialog("Discard your changes?", h("p", null, "The editor goes back to ", h("code", null, spec.file), " as it is in the file now."), "Discard", "danger")) return;
-        area.value = source.content;
+        area.value = source2.content;
         drafts2.delete(key);
         describe();
       }
@@ -1268,7 +1299,7 @@
         mount(notice);
         return;
       }
-      const changes2 = h("div", { class: "source-file-changes", hidden: true }, diffView(lineDiff(draft.loaded, source.content), { removed: "when you started", added: "in the file now" }, { empty: "Only line endings or the final line break changed in the file." }));
+      const changes2 = h("div", { class: "source-file-changes", hidden: true }, diffView(lineDiff(draft.loaded, source2.content), { removed: "when you started", added: "in the file now" }, { empty: "Only line endings or the final line break changed in the file." }));
       const toggle = h("button", { class: "secondary-button", type: "button", "aria-expanded": "false" }, "Show the file's changes");
       toggle.addEventListener("click", () => {
         changes2.hidden = !changes2.hidden;
@@ -1287,13 +1318,13 @@
             { class: "row wrap" },
             toggle,
             h("button", { class: "secondary-button", type: "button", onclick: () => {
-              draft.loaded = source.content;
-              draft.base = source.base;
+              draft.loaded = source2.content;
+              draft.base = source2.base;
               describe();
             } }, "Keep my text"),
             h("button", { class: "secondary-button", type: "button", onclick: async () => {
               if (!await confirmDialog("Take the file's version?", h("p", null, "Your text is replaced by ", h("code", null, spec.file), " as it is now."), "Take the file's version", "danger")) return;
-              area.value = source.content;
+              area.value = source2.content;
               drafts2.delete(key);
               describe();
             } }, "Take the file's version"),
@@ -1305,7 +1336,7 @@
     }
     async function saveDraft() {
       const draft = drafts2.get(key);
-      if (!draft || area.value === source.content) {
+      if (!draft || area.value === source2.content) {
         toast("No changes to save", "muted");
         return;
       }
@@ -1316,7 +1347,7 @@
           "div",
           null,
           h("p", null, "Writes ", h("code", null, spec.file), " in ", h("strong", null, currentRepo()?.name ?? "the repository"), ". Changed rules show up in Review until someone signs off."),
-          diffView(lineDiff(source.content, area.value), { removed: "in the file", added: "your edit" })
+          diffView(lineDiff(source2.content, area.value), { removed: "in the file", added: "your edit" })
         ),
         "Save spec"
       );
@@ -1408,7 +1439,7 @@
   function mergeNotes(loaded, mine, theirs) {
     const base = new Map(loaded.map((note) => [note.id, note]));
     const local = new Map(mine.map((note) => [note.id, note]));
-    const remote = new Set(theirs.map((note) => note.id));
+    const remote2 = new Set(theirs.map((note) => note.id));
     const merged = [];
     for (const note of theirs) {
       const before = base.get(note.id);
@@ -1426,7 +1457,7 @@
     }
     for (const note of mine) {
       const before = base.get(note.id);
-      if (!remote.has(note.id) && (!before || !sameNote(before, note))) merged.push(note);
+      if (!remote2.has(note.id) && (!before || !sameNote(before, note))) merged.push(note);
     }
     return merged;
   }
@@ -2417,6 +2448,149 @@
     );
   }
 
+  // web/console/src/live.ts
+  var live = { state: "connecting" };
+  var MAX_DELAY_MS = 3e4;
+  var remote = /* @__PURE__ */ new Map();
+  var source;
+  var delay = 1e3;
+  var retry;
+  function setState(state) {
+    if (live.state === state) return;
+    live.state = state;
+    emit("chrome");
+  }
+  function repoName(id) {
+    return store.repos.find((repo) => repo.id === id)?.name ?? id;
+  }
+  function where(event) {
+    return event.source === "console" ? "another console tab" : "a terminal";
+  }
+  function headline(event) {
+    const stages = event.stages ?? [];
+    if (event.status === "stopped") return "stopped before it finished";
+    if (stages.length === 0) {
+      if (event.source === "console") return "it could not run";
+      return event.status === "ok" ? "registry checks passed" : "a registry check failed";
+    }
+    const count = (status) => stages.filter((stage) => stage.status === status).length;
+    const skipped = stages.filter((stage) => !["ok", "warn", "error"].includes(stage.status)).length;
+    return count("error") ? `${count("error")} failing` : count("warn") ? `${count("warn")} to review` : skipped ? `No failures \xB7 ${skipped} skipped` : "All green";
+  }
+  function scope(repos) {
+    const route = window.location.hash.replace(/^#\/?/u, "").split("?")[0] || "overview";
+    return repos.includes(store.repo) && (route === "overview" || route === "pipeline") ? "view" : "chrome";
+  }
+  function started(event) {
+    if (event.tab === TAB_ID || remote.has(event.run)) return;
+    const job = addJob(`10-stage check in ${where(event)}`, event.repo, event.at);
+    remote.set(event.run, { repo: event.repo, job });
+    store.running.add(event.repo);
+    emit(scope([event.repo]));
+  }
+  function finished(event) {
+    if (event.tab === TAB_ID) return;
+    const known = remote.get(event.run);
+    remote.delete(event.run);
+    if (known) store.running.delete(event.repo);
+    else if (event.status === "stopped") return;
+    const job = known?.job ?? addJob(`10-stage check in ${where(event)}`, event.repo, event.at);
+    const verdict = headline(event);
+    job.status = event.status === "ok" ? "ok" : event.status === "stopped" ? "warn" : "error";
+    job.message = event.status === "stopped" ? "Stopped before it finished" : event.next?.action ?? verdict;
+    job.finished = event.at;
+    if (event.stages?.length) {
+      saveRun(event.repo, { kind: "spec-check", status: event.status ?? "error", repo: event.repo, duration_ms: event.duration_ms ?? 0, stages: event.stages, next: event.next, at: event.at });
+    }
+    toast(
+      event.status === "stopped" ? `Check stopped in ${where(event)} before it finished: ${repoName(event.repo)}` : `Check finished in ${where(event)}: ${repoName(event.repo)} - ${verdict}`,
+      event.status === "ok" ? "ok" : event.status === "stopped" ? "warn" : "error"
+    );
+    emit(scope([event.repo]));
+  }
+  function ready(open2) {
+    const still = new Set(open2);
+    const ended = [];
+    for (const [run, item] of remote) {
+      if (still.has(run)) continue;
+      remote.delete(run);
+      store.running.delete(item.repo);
+      item.job.status = "warn";
+      item.job.message = "Ended while this tab was offline; run the check again to see the outcome.";
+      item.job.finished = (/* @__PURE__ */ new Date()).toISOString();
+      ended.push(item.repo);
+    }
+    if (ended.length) emit(scope(ended));
+  }
+  function parse(message3) {
+    try {
+      return JSON.parse(String(message3.data));
+    } catch {
+      return void 0;
+    }
+  }
+  function isCheckEvent(value) {
+    return Boolean(value) && typeof value.run === "string" && typeof value.repo === "string" && typeof value.at === "string";
+  }
+  function connect() {
+    window.clearTimeout(retry);
+    retry = void 0;
+    source?.close();
+    setState("connecting");
+    const events = new EventSource("/api/console/events");
+    source = events;
+    events.onopen = () => {
+      delay = 1e3;
+      setState("live");
+    };
+    events.addEventListener("check.started", (message3) => {
+      const event = parse(message3);
+      if (isCheckEvent(event)) started(event);
+    });
+    events.addEventListener("check.finished", (message3) => {
+      const event = parse(message3);
+      if (isCheckEvent(event)) finished(event);
+    });
+    events.addEventListener("ready", (message3) => {
+      const data = parse(message3);
+      ready(Array.isArray(data?.open) ? data.open.map(String) : []);
+    });
+    events.onerror = () => {
+      events.close();
+      if (source !== events) return;
+      source = void 0;
+      setState("offline");
+      retry = window.setTimeout(connect, delay + Math.floor(Math.random() * 500));
+      delay = Math.min(delay * 2, MAX_DELAY_MS);
+    };
+  }
+  function startLive() {
+    if (typeof EventSource === "undefined") {
+      setState("offline");
+      return;
+    }
+    connect();
+    const soon = () => {
+      if (live.state !== "offline") return;
+      delay = 1e3;
+      connect();
+    };
+    window.addEventListener("online", soon);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) soon();
+    });
+  }
+  function liveChip(place) {
+    const word = live.state === "live" ? "Live" : live.state === "connecting" ? "Connecting" : "Offline";
+    const detail = live.state === "live" ? "Checks started in a terminal or another tab show up here as they run." : live.state === "connecting" ? "Connecting to the live check events." : "Live updates stopped; retrying with a growing delay.";
+    return h(
+      "span",
+      { class: `local-chip live-${live.state}`, title: `This console answers on 127.0.0.1 only. ${detail}` },
+      h("span", { class: "status-dot", "aria-hidden": "true" }),
+      `${place} \xB7 ${word}`
+    );
+  }
+
   // web/console/src/main.ts
   var ROUTES = [
     { id: "overview", title: "Overview", group: "Build", hint: "The map: repo state, pipeline and counts", render: overviewView },
@@ -2508,7 +2682,7 @@
         h(
           "div",
           { class: "foot-row" },
-          h("span", { class: "local-chip", title: "This console answers on 127.0.0.1 only" }, h("span", { class: "status-dot" }), runtime?.desktop ? "Desktop" : "Loopback"),
+          liveChip(runtime?.desktop ? "Desktop" : "Loopback"),
           themeButton()
         ),
         h("div", { class: "foot-row" }, h("a", { class: "foot-link", href: "/setup" }, "Setup wizard"), runtime ? h("small", { class: "muted", title: `Node ${runtime.node} on ${runtime.platform}` }, `v${runtime.version}`) : null)
@@ -2523,13 +2697,13 @@
     const errors = count("error");
     const warns = count("warn");
     const skipped = outcomes.filter(({ outcome }) => outcome && !["ok", "warn", "error"].includes(outcome.status)).length;
-    const headline = running ? "Running\u2026" : !run ? "Not run" : errors ? `${errors} failing` : warns ? `${warns} to review` : skipped ? `No failures \xB7 ${skipped} skipped` : "All green";
+    const headline2 = running ? "Running\u2026" : !run ? "Not run" : errors ? `${errors} failing` : warns ? `${warns} to review` : skipped ? `No failures \xB7 ${skipped} skipped` : "All green";
     const tone = running ? "info" : !run ? "muted" : errors ? "error" : warns ? "warn" : skipped ? "muted" : "ok";
     return h(
       "a",
-      { class: `pipeline-pill tone-${tone}${running ? " running" : ""}`, href: "#/pipeline", "aria-label": `10-stage check: ${headline}`, title: run ? `Last run ${new Date(run.at).toLocaleString()}` : "The 10-stage check has not run in this console" },
+      { class: `pipeline-pill tone-${tone}${running ? " running" : ""}`, href: "#/pipeline", "aria-label": `10-stage check: ${headline2}`, title: run ? `Last run ${new Date(run.at).toLocaleString()}` : "The 10-stage check has not run in this console" },
       h("span", { class: "dots", "aria-hidden": "true" }, outcomes.map(({ stage, outcome }) => h("span", { class: `dot tone-${outcome ? statusTone(outcome.status) : "muted"}`, title: `${stage.title}: ${outcome?.status ?? "not run"}` }))),
-      h("span", { class: "headline" }, headline)
+      h("span", { class: "headline" }, headline2)
     );
   }
   function topbarContent(route) {
@@ -2672,9 +2846,9 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
     }
   }
   var pending2 = null;
-  function schedule(scope) {
+  function schedule(scope2) {
     const waiting = pending2 !== null;
-    pending2 = pending2 === "view" || scope === "view" ? "view" : "chrome";
+    pending2 = pending2 === "view" || scope2 === "view" ? "view" : "chrome";
     if (waiting) return;
     queueMicrotask(() => {
       const due = pending2;
@@ -2695,6 +2869,7 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
     });
     subscribe(schedule);
     schedule("view");
+    startLive();
     boot().catch((error) => {
       store.error = error instanceof Error ? error.message : String(error);
       schedule("view");

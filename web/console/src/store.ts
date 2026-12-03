@@ -14,6 +14,28 @@ const RUNS_KEY = "ci-agent-sync.console.runs";
 export type Job = { id: number; kind: string; repo: string; status: "running" | "ok" | "warn" | "error"; message: string; started: string; finished?: string };
 export type SavedRun = StageRun & { at: string };
 
+/**
+ * The repositories with a check in flight, counted: this tab's own run and one started in a
+ * terminal can overlap on one repository, and the first to end must not clear the other.
+ */
+export class RunningRepos {
+  private readonly counts = new Map<string, number>();
+
+  has(id: string): boolean {
+    return (this.counts.get(id) ?? 0) > 0;
+  }
+
+  add(id: string): void {
+    this.counts.set(id, (this.counts.get(id) ?? 0) + 1);
+  }
+
+  delete(id: string): void {
+    const left = (this.counts.get(id) ?? 0) - 1;
+    if (left > 0) this.counts.set(id, left);
+    else this.counts.delete(id);
+  }
+}
+
 export const store = {
   jobs: [] as Job[],
   drawer: false,
@@ -24,7 +46,7 @@ export const store = {
   repo: localStorage.getItem(REPO_KEY) || "self",
   specs: new Map<string, SpecsPayload>(),
   runs: readRuns(),
-  running: new Set<string>(),
+  running: new RunningRepos(),
   error: "",
 };
 
@@ -82,11 +104,27 @@ export async function loadSpecs(force = false): Promise<SpecsPayload> {
 
 let jobIds = 0;
 
-/** Run an action as a job the Activity drawer shows, with its outcome and message. */
-export async function track<T extends { status?: string; message?: string }>(kind: string, work: () => Promise<T>, describe: (result: T) => string = (result) => result.message ?? result.status ?? "done"): Promise<T> {
-  const job: Job = { id: ++jobIds, kind, repo: store.repo, status: "running", message: "Running…", started: new Date().toISOString() };
+/** A running job at the top of the Activity drawer's list, which keeps the last 50. */
+export function addJob(kind: string, repo: string = store.repo, started: string = new Date().toISOString()): Job {
+  const job: Job = { id: ++jobIds, kind, repo, status: "running", message: "Running…", started };
   store.jobs.unshift(job);
   store.jobs.splice(50);
+  return job;
+}
+
+/** Keep a repository's last 10-stage run, here and in localStorage. */
+export function saveRun(id: string, run: SavedRun): void {
+  store.runs[id] = run;
+  try {
+    localStorage.setItem(RUNS_KEY, JSON.stringify(store.runs));
+  } catch {
+    // Storage full or disabled: the run stays in this tab.
+  }
+}
+
+/** Run an action as a job the Activity drawer shows, with its outcome and message. */
+export async function track<T extends { status?: string; message?: string }>(kind: string, work: () => Promise<T>, describe: (result: T) => string = (result) => result.message ?? result.status ?? "done"): Promise<T> {
+  const job = addJob(kind);
   emit("chrome");
   try {
     const result = await work();
@@ -119,8 +157,7 @@ export async function runChecks(): Promise<StageRun> {
   emit();
   try {
     const run = await track("10-stage check", () => api.specCheck(id), (result) => result.next?.action ?? result.status);
-    store.runs[id] = { ...run, at: new Date().toISOString() };
-    localStorage.setItem(RUNS_KEY, JSON.stringify(store.runs));
+    saveRun(id, { ...run, at: new Date().toISOString() });
     store.specs.delete(id);
     return run;
   } finally {

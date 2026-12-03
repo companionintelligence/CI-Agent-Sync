@@ -36,6 +36,7 @@ identity remain local to each app.
 | Open the desktop app | `npm run desktop:dev` | The same console in a Tauri window; quitting stops it. See [docs/agent-atlas.md](docs/agent-atlas.md#desktop-app) |
 | Start a privacy-first app | `./bin/agentctl new local-first-app ../my-app --apply` | Copies a blueprint (spec, core, loopback server, cited tests) into a new folder; `new list` shows every blueprint |
 | Link skills into a repo | `./bin/agentctl skills link --repo ../my-app --apply` | Symlinks the first-party skills for Claude Code and Codex, makes `CLAUDE.md` import `AGENTS.md`; `--guardrails` adds Claude Code deny rules |
+| Watch checks from any terminal | `./bin/agent-atlas --open`, then `./bin/agentctl spec check --repo ../my-app` | The open console marks the checkout running and shows the outcome when the check ends, over a loopback event stream. See [docs/agent-atlas.md](docs/agent-atlas.md#live-updates) |
 | Check the machine | `./bin/agentctl doctor --json` | Reports commands, configs, endpoints, and credential backend status |
 | Check reliability boundaries | `npm test` | Exercises bounded child processes, wizard failure responses, and action-size limits |
 | Check the docs | `./bin/agentctl docs check` | Every relative link and anchor, backticked path, `npm run` script, `./bin/` file and `agentctl` command in the docs exists. See [docs/agent-atlas.md](docs/agent-atlas.md#docs-check) |

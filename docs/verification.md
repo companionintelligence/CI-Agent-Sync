@@ -149,6 +149,15 @@ that has not been signed off is an error instead of a warning. The console's Run
 check button runs the same ten stages in any checkout, shows the `next:` step in
 the Activity drawer, and asks for a first spec when a checkout has none.
 
+Each `check` appends a `check.started` line to the run log before it starts and
+a `check.finished` line, with its status, stages and `next:` step, when it ends,
+so an open console shows a check started in a terminal while it runs (see
+[Live updates](agent-atlas.md#live-updates)). The log is `runs.jsonl` in
+`$CI_AGENT_SYNC_STATE`, else `$XDG_STATE_HOME/ci-agent-sync`, else
+`~/.local/state/ci-agent-sync`. Ctrl-C, or a check that ends before it
+finishes, records the run as stopped. A log that cannot be written changes
+neither the result nor the output.
+
 Every command takes `--json` and prints the standard envelope,
 `{schema_version, summary, checks}`, where each check has an `id`, a `status`
 (`ok`, `warn`, `error`, `info`, `skipped` or `not-installed`) and a `detail`.
@@ -341,18 +350,19 @@ This repository keeps its own registry in `.agent-configs/specs.toml`.
 
 ## Safety boundary
 
-- Nothing is written without `--apply` or `--write`, except by `spec gen` and `spec
-  traces`, whose job is to write generated files: `gen` replaces only a file that is
-  absent or carries the generated header, and writes a spec's outputs all or none, and
-  `traces` replaces only the traces its previous manifest lists. `init` never
-  overwrites a registry, and `block` and `index` change only the text between their
-  markers.
+- Nothing in the repository is written without `--apply` or `--write`, except by
+  `spec gen` and `spec traces`, whose job is to write generated files: `gen` replaces
+  only a file that is absent or carries the generated header, and writes a spec's
+  outputs all or none, and `traces` replaces only the traces its previous manifest
+  lists. `init` never overwrites a registry, and `block` and `index` change only the
+  text between their markers.
 - Writes stay inside the repository: a path that leaves it through `..` or a
   symlink is refused. `gen` and `traces` resolve every file before they write, then
   write under a temporary name and rename it into place, so a symlink is replaced,
-  never written through. The one write outside the repository is the report a kit verb
+  never written through. The writes outside the repository are the report a kit verb
   writes to a new file in the directory that `AGENT_SYNC_SPEC_REPORTS` names
-  (`spec accept` sets it to a temporary directory).
+  (`spec accept` sets it to a temporary directory), and the two lines each `check`
+  appends to the run log, a file only its owner can read.
 - Checks run without a shell and with stdin closed, in their own process
   group, with the entry's timeout and an output cap. A process that leaves the
   group and keeps the output open does not hold up the result: a second after

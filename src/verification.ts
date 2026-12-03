@@ -802,6 +802,9 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
     case "list":
       return report(listChecks(repo), { json, title: "Spec entries" });
     case "check": {
+      // The run log lets an open console show this run as it starts and ends; writing the
+      // log never fails the check (src/run-log.ts).
+      const run = (await import("./run-log.ts")).beginCliRun(repo, { frozen: args.flags.has("--frozen") });
       const { checks, selection } = await checkEntries({ repo, only: listValue(args, "--only"), tools: listValue(args, "--tool"), changedFrom: lastValue(args, "--changed-from") });
       const { loadLiterateSpecs } = await import("./spec-literate.ts");
       const lit = loadLiterateSpecs(repo);
@@ -818,9 +821,12 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
         const next = blocking ? { action: blocking.detail } : nextStep(stages);
         const code = report([...checks, ...stageChecks], { json, title: "Spec checks", extra: { selection, stages, next, frozen: args.flags.has("--frozen") } });
         if (!json) console.log(`next: ${next.action}`);
+        run.finish({ status: code === 0 ? "ok" : "error", stages, next });
         return code;
       }
-      return report(checks, { json, title: "Spec checks", extra: { selection } });
+      const code = report(checks, { json, title: "Spec checks", extra: { selection } });
+      run.finish({ status: code === 0 ? "ok" : "error" });
+      return code;
     }
     case "new": {
       const { scaffoldNewSpec } = await import("./spec-literate.ts");

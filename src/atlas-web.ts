@@ -21,6 +21,7 @@ import { skillsPlan } from "./skills.ts";
 import { saveSpecRule, specRule } from "./spec-rule-edit.ts";
 import { reviewDiff } from "./spec-review-diff.ts";
 import { prototypePage, prototypesPayload, savePrototypeNotes } from "./prototypes.ts";
+import { EVENTS_PATH, createEventHub } from "./run-events.ts";
 
 export const APP_NAME = "CI Agent Sync";
 export const APP_VERSION = "0.2.1";
@@ -301,7 +302,7 @@ async function handle(request: IncomingMessage, boundary: Boundary): Promise<Rou
     if (payload?.confirm !== true) return { status: 400, type: "application/json; charset=utf-8", body: json({ status: "error", message: "This local action requires explicit confirmation" }) };
     try {
       const repo = typeof payload.repo === "string" ? payload.repo : null;
-      const consoleAction = url.pathname.endsWith("/spec-check") ? await runStageCheck(repo)
+      const consoleAction = url.pathname.endsWith("/spec-check") ? await runStageCheck(repo, typeof payload.tab === "string" ? payload.tab : undefined)
         : url.pathname.endsWith("/spec-rule-save") ? await saveSpecRule(repo, payload.file, payload.rule, payload.base, payload.content)
         : url.pathname.endsWith("/prototype-notes") ? savePrototypeNotes(repo, payload.notes, payload.base)
         : url.pathname.endsWith("/spec-new") ? await newSpec(repo, payload.name)
@@ -350,10 +351,20 @@ export async function startAtlas(args: string[]): Promise<number> {
   if (!Number.isInteger(port) || port < 0 || port > 65_535) { console.error(`Invalid port: ${portValue}`); return 2; }
   if (!allowRemote && !["127.0.0.1", "localhost", "::1"].includes(bind)) { console.error("Refusing non-loopback bind without --allow-remote"); return 2; }
   const token = randomBytes(32).toString("base64url");
+  const events = createEventHub();
   const server = createServer(async (request, response) => {
     try {
       const address = server.address();
-      const result = await handle(request, { port: typeof address === "object" && address ? address.port : port, bind, allowRemote, token });
+      const boundary: Boundary = { port: typeof address === "object" && address ? address.port : port, bind, allowRemote, token };
+      // The live check events stay open, so they skip the buffered route; the request
+      // checks are the same as for every other /api/console route.
+      if (new URL(request.url || "/", "http://127.0.0.1").pathname === EVENTS_PATH) {
+        const refused = refusal(request.method || "GET", EVENTS_PATH, request.headers, boundary);
+        const answer = refused ? { status: refused.status, type: JSON_TYPE, body: json({ status: "error", message: refused.message }) } : events.serve(request, response);
+        if (answer) send(response, answer.status, answer.type, answer.body, request.method);
+        return;
+      }
+      const result = await handle(request, boundary);
       send(response, result.status, result.type, result.body, request.method, result.headers);
     } catch (error) {
       send(response, 500, "text/plain; charset=utf-8", `CI Agent Sync error: ${publicDetail(error)}\n`, request.method);
@@ -385,6 +396,7 @@ export async function startAtlas(args: string[]): Promise<number> {
     const stop = (): void => {
       if (stopping) return;
       stopping = true;
+      events.close();
       server.close(() => resolveStop());
       server.closeAllConnections();
     };

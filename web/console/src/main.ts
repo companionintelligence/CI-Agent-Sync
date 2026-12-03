@@ -18,6 +18,7 @@ import { toolchainsView } from "./views/toolchains.ts";
 import { agentsView } from "./views/agents.ts";
 import { workflowsView } from "./views/workflows.ts";
 import { operateView } from "./views/operate.ts";
+import { liveChip, startLive } from "./live.ts";
 
 export type Route = { id: string; title: string; group: string; hint: string; render: (params: URLSearchParams) => Child | Promise<Child> };
 
@@ -118,7 +119,7 @@ function sidebarContent(active: Route): Child[] {
       h(
         "div",
         { class: "foot-row" },
-        h("span", { class: "local-chip", title: "This console answers on 127.0.0.1 only" }, h("span", { class: "status-dot" }), runtime?.desktop ? "Desktop" : "Loopback"),
+        liveChip(runtime?.desktop ? "Desktop" : "Loopback"),
         themeButton(),
       ),
       h("div", { class: "foot-row" }, h("a", { class: "foot-link", href: "/setup" }, "Setup wizard"), runtime ? h("small", { class: "muted", title: `Node ${runtime.node} on ${runtime.platform}` }, `v${runtime.version}`) : null),
@@ -335,6 +336,7 @@ if (app) {
   });
   subscribe(schedule);
   schedule("view");
+  startLive();
   boot().catch((error) => {
     store.error = error instanceof Error ? error.message : String(error);
     schedule("view");

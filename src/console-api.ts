@@ -322,18 +322,30 @@ export async function toolchainProbe(): Promise<Yaml> {
   return { status: "ok", checks };
 }
 
-/** Run the 10-stage check for one workspace repo. The caller has confirmed it. */
-export async function runStageCheck(id: string | null): Promise<{ status: number; body: Yaml }> {
+/**
+ * Run the 10-stage check for one workspace repo. The caller has confirmed it. The run log
+ * gets the same started and finished records as `agentctl spec check` writes, so every
+ * other open tab sees this run; `tab` lets the tab that asked tell its own run apart.
+ */
+export async function runStageCheck(id: string | null, tab?: string): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return { status: 404, body: { status: "error", message: "Pick a repository from the workspace list" } };
-  const { nextStep, runSpecPipeline } = await import("./spec-pipeline.ts");
+  const [{ nextStep, runSpecPipeline }, { beginRun }] = await Promise.all([import("./spec-pipeline.ts"), import("./run-log.ts")]);
   const started = Date.now();
-  const result = await runSpecPipeline(path);
-  const failed = result.stages.some((stage) => stage.status === "error");
-  return {
-    status: 200,
-    body: { kind: "spec-check", status: failed ? "error" : "ok", repo: id || "self", duration_ms: Date.now() - started, stages: result.stages, next: nextStep(result.stages) },
-  };
+  const run = beginRun(path, { source: "console", tab });
+  try {
+    const result = await runSpecPipeline(path);
+    const failed = result.stages.some((stage) => stage.status === "error");
+    const next = nextStep(result.stages);
+    run.finish({ status: failed ? "error" : "ok", stages: result.stages, next });
+    return {
+      status: 200,
+      body: { kind: "spec-check", status: failed ? "error" : "ok", repo: id || "self", duration_ms: Date.now() - started, stages: result.stages, next },
+    };
+  } catch (error) {
+    run.finish({ status: "error", stages: [] });
+    throw error;
+  }
 }
 
 const NO_REPO = { status: 404, body: { status: "error", message: "Pick a repository from the workspace list" } };

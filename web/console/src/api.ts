@@ -83,8 +83,13 @@ export type ToolchainCheck = { id: string; status: Status; detail: string; ring?
 export type PlanRow = { skill: string; harness: string; status: string; action: string };
 export type Runtime = { name: string; version: string; node: string; platform: string; started_at: string; desktop: boolean };
 export type ActionResult = { kind?: string; status: string; message?: string; data?: unknown };
+/** A live check event from /api/console/events. The repository is a scan id, never a path. */
+export type CheckEvent = { type: "check.started" | "check.finished"; run: string; repo: string; at: string; source: "cli" | "console"; tab?: string; frozen?: boolean; status?: "ok" | "error" | "stopped"; stages?: StageOutcome[]; next?: { stage?: string; action: string }; duration_ms?: number };
 
 const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="agent-atlas-token"]')?.content ?? "";
+
+/** This tab's id. It goes with each check the tab starts, so the tab knows its own runs in the live events. */
+export const TAB_ID = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -128,7 +133,7 @@ export const api = {
   skillsPlan: () => get<{ status: string; rows: PlanRow[] }>("/api/console/skills-plan"),
   runtime: () => get<Runtime & { status: string }>("/api/console/runtime"),
   check: (kind: string) => get<{ kind: string; status: string; data?: unknown; message?: string; exit_code?: number }>(`/api/check/${kind}`),
-  specCheck: (repo: string) => act<StageRun>("spec-check", { repo }),
+  specCheck: (repo: string) => act<StageRun>("spec-check", { repo, tab: TAB_ID }),
   specSource: (repo: string, file: string) => get<{ status: string; file: string; content: string; base: string }>(`/api/console/spec-source?repo=${encodeURIComponent(repo)}&file=${encodeURIComponent(file)}`),
   specNew: (repo: string, name: string) => act<ActionResult & { file?: string }>("spec-new", { repo, name }),
   /** `base` is the hash the text was loaded with; the server refuses the save (409) when the file changed since. */

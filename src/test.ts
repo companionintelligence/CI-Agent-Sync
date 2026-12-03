@@ -32,6 +32,7 @@ import { specRuleEditChecks } from "./spec-rule-edit.test.ts";
 import { reviewDiffChecks } from "./spec-review-diff.test.ts";
 import { prototypeChecks } from "./prototypes.test.ts";
 import { specConsoleRouteChecks } from "./spec-console-routes.test.ts";
+import { liveChecks } from "./live.test.ts";
 import { parseQuintJson, resolveQuint, sha256, type ModelIr } from "./quint-ir.ts";
 import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
 import { ITF_TEMPLATE, SPEC_GEN_VERSION, generate, itfTemplate } from "./spec-gen.ts";
@@ -1601,6 +1602,9 @@ async function consoleRouteChecks(port: number, origin: string, token: string): 
 }
 
 async function main(): Promise<void> {
+  // The checks the tests run log to a throwaway state folder, never the user's run log.
+  const runState = mkdtempSync(join(tmpdir(), "agent-sync-run-state-"));
+  process.env.CI_AGENT_SYNC_STATE = runState;
   for (const file of ["web/index.html", "web/styles.css", "web/app.js", "web/console/index.html", "web/console/console.css", "web/console/console.js", "web/assets/ci-common/tokens.css", "web/assets/ci-common/logo-mark.svg"]) assert(fileExists(file), `missing asset: ${file}`);
   assert(readText("web/index.html").includes("CI Agent Sync"), "wizard name is stale");
   assert(readText("web/console/index.html").includes('<meta name="agent-atlas-token" content="" />'), "the console page lost its token placeholder");
@@ -1644,6 +1648,7 @@ async function main(): Promise<void> {
   phoneToolChecks();
   contrastGateChecks();
   docsCheckChecks();
+  await liveChecks();
   assert(!safeDetail('{"apiKey":"not-for-output"}').includes("not-for-output"), "structured secret detail was not redacted");
   assert((redactSecrets({ apiKey: "not-for-output", status: "ok" }) as any).apiKey === "<redacted>", "structured payload secret was not redacted");
   const tailnet = summarizeTailscaleStatus({
@@ -1713,6 +1718,7 @@ async function main(): Promise<void> {
   await prototypeChecks();
   await specConsoleRouteChecks();
   if (bareBinDir !== undefined) rmSync(bareBinDir, { recursive: true, force: true });
+  rmSync(runState, { recursive: true, force: true });
   for (const note of skipped) console.log(`skipped: ${note}`);
   console.log("CI Agent Sync TypeScript checks passed");
 }

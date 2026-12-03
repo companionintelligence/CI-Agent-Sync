@@ -113,6 +113,35 @@ edits into the file's notes by id and asks you to save again. Copy prompt
 copies a prompt that tells an agent to apply the prototype's open notes and set
 each one's `status` to `"done"`. The `prototype` skill describes the file.
 
+### Live updates
+
+A check started on this machine, in a terminal or in another tab, shows up in
+every open console tab. `agentctl spec check` and the Run check button append a
+`check.started` line to the run log before the check and a `check.finished`
+line after it, and the server streams those lines to the page as server-sent
+events on `/api/console/events`. While a check runs, its checkout reads
+Running… in the top bar; when it ends, the stored run, the top bar and the
+Activity drawer update, and a toast says where it ran, such as "Check finished
+in a terminal: CI-Server - 2 failing". The sidebar chip says Live, Connecting
+or Offline. An offline tab retries with a growing delay, and on reconnecting it
+drops the runs that ended while it was away.
+
+The run log is `runs.jsonl` in the state folder: `$CI_AGENT_SYNC_STATE`, else
+`$XDG_STATE_HOME/ci-agent-sync`, else `~/.local/state/ci-agent-sync`. The
+folder is created readable by its owner only (0700) and the file likewise
+(0600), because each line names the checked folder's absolute path. Past 2 MB
+the log moves to `runs.jsonl.1`. A check never fails because its log could not
+be written. A `spec check` stopped with Ctrl-C, or that ends before it
+finishes, is recorded as stopped, and a run whose process was killed outright
+is shown as stopped too.
+
+The stream names a checkout only by its name in the workspace scan. A run in a
+folder the scan does not list is not sent, and paths in a stage's text are
+replaced (`.` for the checkout, `~` for the home folder). The server keeps at
+most 8 streams open (the next request gets 503), follows the log only while a
+stream is open, and sends a comment line every 15 seconds so a quiet stream
+stays open.
+
 ## Desktop app
 
 `desktop/` holds a Tauri v2 shell around the same console. It opens on a small
@@ -168,6 +197,7 @@ arbitrary shell command.
 | `/api/console/skills-plan` | Where each default skill is installed | No |
 | `/api/console/link-plan`, `/api/console/scaffold-plan` | What `skills-link` and `scaffold` would do | No |
 | `/api/console/runtime` | Version, Node, platform, and whether the desktop app started it | No |
+| `/api/console/events` | Live check events as server-sent events, naming checkouts without paths | No |
 | `/api/overview` | Redacted provider, harness, bundle, profile, and Marketplace inventory | No |
 | `/api/check/backup-plan` | Preview available agent config files | No |
 | `/api/check/doctor` | Existing machine doctor JSON | No |
@@ -175,7 +205,7 @@ arbitrary shell command.
 | `/api/check/marketplace` | Existing Marketplace audit JSON | No |
 | `/api/action/render` | Generate ignored portable artifacts for all agents | Yes, local only |
 | `/api/action/backup` | Create a redacted native-config snapshot | Yes, local only |
-| `/api/action/spec-check` | Run the 10-stage check in a checkout | Tool caches only |
+| `/api/action/spec-check` | Run the 10-stage check in a checkout | Tool caches, and two lines in the run log |
 | `/api/action/spec-new` | Write a starter spec | Yes, in the checkout |
 | `/api/action/spec-save` | Save an existing spec's Markdown; 409 when the file changed since it was loaded | Yes, in the checkout |
 | `/api/action/spec-rule-save` | Save one rule's section of a spec | Yes, in the checkout |
@@ -236,6 +266,9 @@ server checks each request:
   be read (EACCES)`). An error no route expected has the workspace root, this
   store and the home folder replaced by `<workspace>`, `<store>` and `~`, so
   no error shows a path of this machine.
+- `/api/console/events` is a GET under the same checks as the other
+  `/api/console/` routes. It holds at most 8 connections and sends checkout
+  names, never a path.
 
 The wizard is not a replacement for the approval ledger. Use the CLI for
 fleet, deployment, Hub, or repository changes:
