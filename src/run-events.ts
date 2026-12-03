@@ -130,14 +130,16 @@ export class RunLogFollower {
 
   /**
    * A run whose process is gone, or that started too long ago, ended without a record (a
-   * crash or a kill): report it as stopped, so no tab shows it running for ever.
+   * crash or a kill): report it as stopped, so no tab shows it running for ever. The stopped
+   * record holds only the fields a started record has, whatever else its line carried.
    */
   sweep(now: number = Date.now()): void {
     for (const [id, record] of [...this.open]) {
       const age = now - Date.parse(record.at);
       if (processAlive(record.pid) && !(age > MAX_OPEN_MS)) continue;
       this.open.delete(id);
-      this.onRecord({ ...record, type: "check.finished", at: new Date(now).toISOString(), status: "stopped", stages: [], duration_ms: Number.isFinite(age) ? Math.max(0, age) : 0 });
+      const { run, pid, repo, source, tab, frozen } = record;
+      this.deliver({ v: 1, type: "check.finished", run, pid, at: new Date(now).toISOString(), repo, source, ...(tab === undefined ? {} : { tab }), frozen, status: "stopped", stages: [], duration_ms: Number.isFinite(age) ? Math.max(0, age) : 0 });
     }
   }
 
@@ -166,6 +168,18 @@ export class RunLogFollower {
     // Runs that ended silently before this server looked are old news: drop them quietly.
     const now = Date.now();
     for (const [id, record] of [...this.open]) if (!processAlive(record.pid) || now - Date.parse(record.at) > MAX_OPEN_MS) this.open.delete(id);
+  }
+
+  /**
+   * Hand one record on. A callback that throws costs that record only: the lines after it in
+   * the same read are still read, and a sweep from a timer never throws.
+   */
+  private deliver(record: RunRecord): void {
+    try {
+      this.onRecord(record);
+    } catch {
+      // Only this record is lost; the open runs already reflect it.
+    }
   }
 
   private track(record: RunRecord): void {
@@ -201,7 +215,8 @@ export class RunLogFollower {
         this.consume(this.decoder.write(buffer.subarray(0, count)));
       }
     } catch {
-      // Stop here; the next look resumes from the same offset.
+      // A read failed before the offset moved past it: stop here, and the next look resumes
+      // from the same offset. A record that cannot be sent never ends up here (deliver()).
     } finally {
       closeSync(fd);
     }
@@ -226,7 +241,7 @@ export class RunLogFollower {
       const record = line && line.length <= MAX_RECORD_BYTES ? parseRecord(line) : undefined;
       if (!record) continue;
       this.track(record);
-      this.onRecord(record);
+      this.deliver(record);
     }
   }
 
@@ -277,7 +292,9 @@ export function repoIdResolver(ttlMs = 3_000, scan: () => { path: string; id: st
 /**
  * Text from a record with the repository's path shown as `.`, this server's temporary folder
  * as `$TMPDIR` and the home folder as `~`; any other absolute path, such as where a tool is
- * installed or another process's temporary folder, is cut to its last part (`…/quint`).
+ * installed or another process's temporary folder, is cut to its last part (`…/quint`). A
+ * field that is not a string reads as empty: the log is read as untrusted input, and
+ * String() of an object such as {"toString":1} throws.
  */
 function scrubber(repo: string): (text: unknown, limit: number) => string {
   // The longest folder is swapped first, so a repository under the home folder becomes `.`.
@@ -289,7 +306,7 @@ function scrubber(repo: string): (text: unknown, limit: number) => string {
     [homedir(), "~"],
   ]);
   return (text, limit) => {
-    const value = scrub(String(text ?? ""));
+    const value = scrub(typeof text === "string" ? text : "");
     return value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
   };
 }

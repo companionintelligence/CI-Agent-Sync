@@ -312,6 +312,19 @@ function payloadChecks(): void {
   const odd = eventPayload({ ...finished, status: "maybe" as any, duration_ms: Number.NaN }, repoId) as any;
   assert(odd.status === "error" && odd.duration_ms === 0, "an unknown status or duration passed through");
   assert(eventPayload(record({ type: "check.started", run: "pay0000003", repo: join(tmpdir(), "elsewhere") }), repoId) === null, "a run outside the scan got a payload");
+  // A line no CI Agent Sync process writes, with other values where text belongs. String() of
+  // {"toString":1} throws, so each such field reads as empty instead.
+  const junk = { toString: 1 };
+  const junkRecord = parseRecord(JSON.stringify({ ...record({ type: "check.finished", run: "pay0000005", repo }), status: "error", stages: [{ stage: junk, status: [junk], reason: 7 }, null], next: { stage: junk, action: "Run the check again" } }));
+  assert(junkRecord !== undefined, "a record with odd values in its stages was refused whole");
+  let junkPayload: any;
+  try {
+    junkPayload = eventPayload(junkRecord, repoId);
+  } catch (error) {
+    throw new Error(`a record with an object where text belongs threw: ${(error as Error).message}`);
+  }
+  const blank = { stage: "", status: "", reason: "" };
+  assert(JSON.stringify(junkPayload?.stages) === JSON.stringify([blank, blank]) && junkPayload.next.stage === "" && junkPayload.next.action === "Run the check again", `odd values reached the payload as: ${JSON.stringify(junkPayload)}`);
 
   // Paths the server knows nothing about: where a tool is installed, another process's
   // temporary folder, a Windows path, a file URL. Each is cut to its last part; a web
@@ -433,9 +446,50 @@ async function followerChecks(): Promise<void> {
       assert(swept.length === 1 && swept[0].run === "goneRun001" && swept[0].type === "check.finished" && swept[0].status === "stopped", `a vanished run was not reported stopped: ${JSON.stringify(swept)}`);
       follower.openRuns();
       assert(count() === before + 1, "a stopped run was reported twice");
+      // The stopped record holds only what a started record does: a next step, or any other
+      // field the started line carried, is not passed on.
+      appendFileSync(file, `${JSON.stringify({ ...record({ type: "check.started", run: "goneNext01", repo: dir, pid: GONE_PID, tab: "tab_0123456789" }), next: { stage: "model", action: "Fix the model" }, note: "not a field" })}\n`);
+      follower.poll();
+      follower.sweep();
+      const stopped = seen.at(-1);
+      assert(stopped?.run === "goneNext01" && stopped.status === "stopped" && stopped.tab === "tab_0123456789" && stopped.stages?.length === 0 && !("next" in stopped) && !("note" in stopped), `the stopped record kept what its started line carried: ${JSON.stringify(stopped)}`);
       // And a run open for hours ended without saying so.
       follower.sweep(Date.now() + 3 * 60 * 60 * 1_000);
       assert(seen.at(-1)?.run === "oldLive001" && seen.at(-1)?.status === "stopped" && follower.openRuns().length === 0, "a run open for hours was kept");
+    } finally {
+      follower.stop();
+    }
+  });
+
+  // A callback that throws for a record costs that record only: the lines after it in the same
+  // write are still read, and a sweep, which the keepalive timer runs, does not throw.
+  await withTemp("run-follow-throw", async (dir) => {
+    const file = join(dir, RUN_LOG_FILE);
+    const kept: string[] = [];
+    const follower = new RunLogFollower(file, {
+      pollMs: 60_000,
+      onRecord: (item) => {
+        if (item.run.startsWith("refused")) throw new Error(`${item.run} cannot be sent`);
+        kept.push(`${item.run}:${item.status ?? "running"}`);
+      },
+    });
+    follower.start();
+    try {
+      const lines = [
+        record({ type: "check.finished", run: "refusedFin", repo: dir, status: "ok", stages: [] }),
+        record({ type: "check.started", run: "refusedRun", repo: dir, pid: GONE_PID }),
+        record({ type: "check.started", run: "keptRun001", repo: dir, pid: GONE_PID }),
+      ];
+      appendFileSync(file, lines.map((item) => `${JSON.stringify(item)}\n`).join(""));
+      follower.poll();
+      assert(kept.join() === "keptRun001:running", `the records after one the callback refused were lost: ${kept.join()}`);
+      let thrown: unknown;
+      try {
+        follower.sweep();
+      } catch (error) {
+        thrown = error;
+      }
+      assert(thrown === undefined && kept.join() === "keptRun001:running,keptRun001:stopped" && follower.openRuns().length === 0, `a sweep past a refused record ${thrown === undefined ? "" : `threw (${String(thrown)}) and `}reported ${kept.join()}`);
     } finally {
       follower.stop();
     }
@@ -476,6 +530,29 @@ async function hubChecks(): Promise<void> {
       // A closed tab frees its place.
       two.close();
       await until(() => hub.streams === 1, 3_000, "freeing a closed stream");
+
+      // Lines no CI Agent Sync process writes, with {"toString":1} where text belongs, each
+      // followed in the same write by a good record. The good records arrive, the forged run
+      // (its process is gone) is reported stopped by a keepalive without the next step its
+      // line carried, and the hub keeps serving.
+      const junk = { toString: 1 };
+      const append = (...items: object[]) => appendFileSync(join(dir, RUN_LOG_FILE), items.map((item) => `${JSON.stringify(item)}\n`).join(""));
+      append({ ...record({ type: "check.finished", run: "junkDone01", repo: dir }), status: "error", stages: [{ stage: junk, status: "error", reason: "x" }] }, record({ type: "check.finished", run: "hub0000002", repo: dir, status: "ok", stages: [] }));
+      await one.waitFor('"run":"hub0000002"');
+      append({ ...record({ type: "check.started", run: "junkRun001", repo: dir, pid: GONE_PID }), next: { action: "x", stage: junk } }, record({ type: "check.finished", run: "hub0000003", repo: dir, status: "ok", stages: [] }));
+      await one.waitFor('"run":"hub0000003"');
+      const sweptEvent = /event: check\.finished\ndata: [^\n]*"run":"junkRun001"/u;
+      const sweptAt = (await one.waitFor(sweptEvent)).search(sweptEvent);
+      await until(() => (one.text().slice(sweptAt).match(/^: keepalive$/gmu)?.length ?? 0) >= 2, 3_000, "two keepalives after the forged run was swept");
+      const later = await openStream(port);
+      opened.push(later);
+      await later.waitFor("event: ready");
+      const junkDone = events(one.text(), "check.finished").find((item) => item.run === "junkDone01");
+      assert(junkDone?.stages[0]?.stage === "" && junkDone.stages[0].reason === "x", `a finished record with an object for a stage name reached the stream as: ${JSON.stringify(junkDone)}`);
+      const junkRun = events(one.text(), "check.finished").find((item) => item.run === "junkRun001");
+      assert(junkRun?.status === "stopped" && junkRun.stages.length === 0 && !("next" in junkRun), `the forged run was reported as: ${JSON.stringify(junkRun)}`);
+      later.close();
+      await until(() => hub.streams === 1, 3_000, "freeing the stream opened after the sweep");
       hub.close();
       await one.ended;
       assert(hub.streams === 0, "close() left streams open");
