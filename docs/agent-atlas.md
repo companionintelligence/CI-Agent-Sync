@@ -169,10 +169,27 @@ npm run build            # the setup wizard's and the console's bundles
 npm run build:console    # only the console: typecheck web/console/src, then bundle
 ./bin/agent-atlas --check
 ./bin/agentctl check
+./bin/agentctl contrast check  # every token pair with its ratio, in both themes
 ```
 
 `web/app.js` and `web/console/console.js` are committed build output;
 `scripts/verify.sh` fails when either differs from a fresh build.
+
+### Contrast gate
+
+`./bin/agentctl check` evaluates every foreground and background pair in
+`integrations/contrast-pairs.yaml` in the light and the dark theme, from the
+vendored `web/assets/ci-common/tokens.css` and the console's own custom
+properties. WCAG 2.x AA applies: text needs 4.5:1, large text and UI marks
+(focus rings, status dots, control edges) need 3:1. A failure names the pair,
+the theme, both colours and the ratio, so a CI-Common token refresh that drops a
+pair below AA fails the check. A pair that stays below AA because of a CI-Common
+token carries an `exception` with a reason; the gate reports it as a warning,
+and warns again once the pair passes so the exception can be removed. The gate
+also fails on a colour literal (a hex value, a colour function or a named
+colour) in `web/console/console.css` or `web/styles.css` outside a custom
+property definition. When the console or the wizard paints a new pair, add it
+to the pairs file.
 
 The TypeScript check compiles the control plane and browser source, validates
 the store manifests, and checks the vendored CI-Common assets. Use the

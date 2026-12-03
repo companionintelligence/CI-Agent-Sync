@@ -38,6 +38,7 @@ identity remain local to each app.
 | Link skills into a repo | `./bin/agentctl skills link --repo ../my-app --apply` | Symlinks the first-party skills for Claude Code and Codex, makes `CLAUDE.md` import `AGENTS.md`; `--guardrails` adds Claude Code deny rules |
 | Check the machine | `./bin/agentctl doctor --json` | Reports commands, configs, endpoints, and credential backend status |
 | Check reliability boundaries | `npm test` | Exercises bounded child processes, wizard failure responses, and action-size limits |
+| Check token contrast | `./bin/agentctl contrast check` | Every pair in `integrations/contrast-pairs.yaml` meets WCAG AA in both themes; `./bin/agentctl check` runs it too. See [docs/agent-atlas.md](docs/agent-atlas.md#contrast-gate) |
 | Check Hub + Memory CLIs | `./bin/agentctl companion status --json` | Runs the native `cihub` and `ci` checks through one stable bridge |
 | Use a terminal menu | `./bin/agentctl companion tui` | Launches a small read-oriented TUI for Hub, Memory, readiness, and backup |
 | Check the fleet | `./bin/agentctl fleet smoke --json --strict` | Verifies Tailscale and Hub liveness for named targets |

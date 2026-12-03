@@ -62,6 +62,9 @@ small { display: block; color: var(--muted-foreground); font-size: .76rem; }
 .tone-info { --tone: var(--info); }
 .tone-accent { --tone: var(--primary); }
 .tone-muted { --tone: var(--muted-foreground); }
+/* Small text in a tone: a quarter of the way to the text colour keeps it AA on the tone's tint
+   (integrations/contrast-pairs.yaml). Declared per tone element so var(--tone) resolves there. */
+:root, .tone-ok, .tone-warn, .tone-error, .tone-info, .tone-accent, .tone-muted { --tone-ink: color-mix(in srgb, var(--tone) 75%, var(--foreground)); }
 
 /* ---- shell ---- */
 .app { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); min-height: 100vh; }
@@ -99,11 +102,11 @@ kbd { border: 1px solid var(--border); border-radius: 3px; padding: 0 .3rem; bac
 
 .pipeline-pill { display: inline-flex; align-items: center; gap: .55rem; min-height: 2rem; border: 1px solid var(--border); border-radius: 999px; padding: 0 .75rem 0 .6rem; background: var(--card); color: var(--foreground); font-size: .78rem; font-weight: 650; }
 .pipeline-pill:hover { border-color: var(--tone); color: var(--foreground); }
-.pipeline-pill .headline { color: var(--tone); }
+.pipeline-pill .headline { color: var(--tone-ink); }
 .pipeline-pill.tone-muted .headline { color: var(--muted-foreground); }
 .dots { display: inline-flex; gap: 3px; }
 .dots .dot { width: .5rem; height: .5rem; border-radius: 999px; background: var(--tone); }
-.dots .dot.tone-muted { background: color-mix(in srgb, var(--muted-foreground) 30%, transparent); }
+.dots .dot.tone-muted { background: transparent; box-shadow: inset 0 0 0 1px var(--muted-foreground); }
 .pipeline-pill.running .dot { animation: sweep 1.4s ease-in-out infinite; }
 .pipeline-pill.running .dot:nth-child(2) { animation-delay: .1s; }
 .pipeline-pill.running .dot:nth-child(3) { animation-delay: .2s; }
@@ -121,7 +124,7 @@ kbd { border: 1px solid var(--border); border-radius: 3px; padding: 0 .3rem; bac
 .chip-button.active { background: var(--accent); }
 .chip-button .count { min-width: 1.2rem; border-radius: 999px; padding: 0 .35rem; background: var(--muted); color: var(--muted-foreground); font-family: var(--mono); font-size: .66rem; text-align: center; }
 .chip-button.attention .count { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--warning); }
-.chip-button .count.live { background: color-mix(in srgb, var(--info) 18%, transparent); color: var(--info); }
+.chip-button .count.live { background: color-mix(in srgb, var(--info) 18%, transparent); color: color-mix(in srgb, var(--info) 75%, var(--foreground)); }
 
 /* ---- Activity drawer ---- */
 .drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 30; width: min(var(--drawer-w), 100vw); overflow-y: auto; border-left: 1px solid var(--border); padding: 1rem 1.1rem 2rem; background: var(--popover); box-shadow: var(--shadow-lg); }
@@ -152,6 +155,7 @@ kbd { border: 1px solid var(--border); border-radius: 3px; padding: 0 .3rem; bac
 .link-button { border: 0; padding: 0; background: none; color: var(--link); font-size: .8rem; font-weight: 600; text-align: left; }
 .link-button:hover { color: var(--link-hover); text-decoration: underline; }
 [data-flash] { color: var(--success) !important; }
+.command [data-flash] { color: var(--mark-light) !important; }
 
 /* ---- views ---- */
 .view { display: grid; gap: 1.25rem; }
@@ -173,7 +177,7 @@ kbd { border: 1px solid var(--border); border-radius: 3px; padding: 0 .3rem; bac
 .empty.error { border-color: color-mix(in srgb, var(--destructive) 45%, transparent); border-style: solid; }
 
 /* ---- pills, chips ---- */
-.pill { display: inline-flex; align-items: center; gap: .3rem; border: 1px solid color-mix(in srgb, var(--tone) 35%, transparent); border-radius: 999px; padding: .02rem .5rem; background: color-mix(in srgb, var(--tone) 11%, transparent); color: var(--tone); font-family: var(--mono); font-size: .66rem; font-weight: 600; line-height: 1.55; white-space: nowrap; }
+.pill { display: inline-flex; align-items: center; gap: .3rem; border: 1px solid color-mix(in srgb, var(--tone) 35%, transparent); border-radius: 999px; padding: .02rem .5rem; background: color-mix(in srgb, var(--tone) 11%, transparent); color: var(--tone-ink); font-family: var(--mono); font-size: .66rem; font-weight: 600; line-height: 1.55; white-space: nowrap; }
 .signal-row, .chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .chip { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: var(--radius-control); padding: .08rem .45rem; background: var(--background); color: var(--foreground); font-size: .74rem; font-weight: 600; }
 a.chip:hover { border-color: var(--primary); color: var(--foreground); }
@@ -211,7 +215,7 @@ a.chip:hover { border-color: var(--primary); color: var(--foreground); }
 .stage { display: grid; gap: .05rem; border: 1px solid var(--border); border-bottom: 3px solid var(--tone); border-radius: var(--radius-card); padding: .5rem .55rem; background: var(--background); }
 .stage.tone-muted { border-bottom-color: var(--border); }
 .stage strong { font-size: .82rem; }
-.stage small { color: var(--tone); font-family: var(--mono); font-size: .64rem; }
+.stage small { color: var(--tone-ink); font-family: var(--mono); font-size: .64rem; }
 .stage.tone-muted small { color: var(--muted-foreground); }
 .stage-index { color: var(--muted-foreground); font-family: var(--mono); font-size: .62rem; }
 .stage-rail.running .stage { animation: sweep 1.6s ease-in-out infinite; }

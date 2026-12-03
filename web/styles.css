@@ -49,7 +49,7 @@ button:focus-visible, a:focus-visible, input:focus-visible + .fake-checkbox, inp
 .brand img { width: 2rem; height: 2rem; object-fit: contain; }
 .header-actions { display: inline-flex; align-items: center; gap: .8rem; }
 .local-chip, .theme-toggle { display: inline-flex; align-items: center; gap: .45rem; color: var(--muted-foreground); font-family: "JetBrains Mono", monospace; font-size: .68rem; letter-spacing: .06em; text-transform: uppercase; }
-.status-dot { width: .48rem; height: .48rem; border-radius: 999px; background: var(--aqua-light); box-shadow: 0 0 0 3px color-mix(in srgb, var(--aqua-light) 20%, transparent); }
+.status-dot { width: .48rem; height: .48rem; border-radius: 999px; background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 20%, transparent); }
 .theme-toggle { min-height: 2rem; border: 1px solid var(--border); border-radius: var(--radius-control); padding: 0 .65rem; background: var(--card); color: var(--card-foreground); text-transform: none; letter-spacing: 0; transition: border-color 160ms ease, background 160ms ease, transform 160ms ease; }
 .theme-toggle:hover { border-color: var(--primary); background: var(--accent); transform: translateY(-1px); }
 .theme-toggle span:first-child { color: var(--primary); font-size: .95rem; }

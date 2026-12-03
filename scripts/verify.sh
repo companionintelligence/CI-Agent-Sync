@@ -49,6 +49,7 @@ zsh -n bin/agent-atlas
 zsh -n bin/openclaw-runtime
 zsh -n scripts/bootstrap-machine.zsh
 zsh -n scripts/sync-repos.zsh
+# Store validation, with the WCAG AA contrast gate over integrations/contrast-pairs.yaml.
 quiet node --experimental-strip-types --no-warnings src/cli.ts check
 # This repository's own spec registry: every non-planned entry's check, as a pre-push gate runs it.
 quiet node --experimental-strip-types --no-warnings src/cli.ts spec check --repo .

@@ -1,10 +1,11 @@
 import { readdirSync } from "node:fs";
 import { join, relative } from "node:path";
+import { contrastChecks, repositoryContrastReport } from "./contrast.ts";
 import { ROOT, fileExists, readJson, readText, readYaml } from "./core.ts";
 import type { DecodeResult } from "./spec-registry.ts";
 import { POLICY_FILE, TOOLCHAINS_FILE, activeTools, compareVersions, hideHome, policyProblems, readToolchains } from "./toolchains.ts";
 
-type Check = { id: string; status: "ok" | "error"; detail: string };
+type Check = { id: string; status: "ok" | "warn" | "error"; detail: string };
 
 /** Registries that validate decodes: the shipped template and this repository's own. */
 export const VERIFICATION_REGISTRIES = [
@@ -157,6 +158,14 @@ export async function validateStore(options: { json?: boolean } = {}): Promise<{
     add(checks, "sync.manifest", "error", String(error));
   }
 
+  // WCAG AA for the CI-Common tokens: every pair in integrations/contrast-pairs.yaml, in both
+  // themes, and no colour literal in the console's or the wizard's stylesheet.
+  try {
+    checks.push(...contrastChecks(repositoryContrastReport()));
+  } catch (error) {
+    add(checks, "contrast", "error", String(error));
+  }
+
   // The registry decoder loads Effect, so `validate`, `check` and verify.sh need it too. It is
   // imported here rather than at the top so that a failure to load it is one clear check
   // instead of a crash before any other check runs.
@@ -180,12 +189,13 @@ export async function validateStore(options: { json?: boolean } = {}): Promise<{
       add(checks, "verification", "error", String(error));
     }
   }
-  const summary = { ok: checks.filter((check) => check.status === "ok").length, error: checks.filter((check) => check.status === "error").length };
+  const count = (status: Check["status"]) => checks.filter((check) => check.status === status).length;
+  const summary = { ok: count("ok"), warn: count("warn"), error: count("error") };
   const result = { schema_version: 1, summary, checks };
   if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   else {
-    for (const check of checks) console.log(`${check.status === "ok" ? "✓" : "✗"} ${check.id}: ${check.detail}`);
-    console.log(`Validation: ${summary.error} error(s)`);
+    for (const check of checks) console.log(`${check.status === "ok" ? "✓" : check.status === "warn" ? "!" : "✗"} ${check.id}: ${check.detail}`);
+    console.log(`Validation: ${summary.error} error(s), ${summary.warn} warning(s)`);
   }
   return { exitCode: summary.error > 0 ? 1 : 0, result };
 }

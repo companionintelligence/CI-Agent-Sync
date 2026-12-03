@@ -1,0 +1,408 @@
+# WCAG 2.x AA contrast pairs for the CI-Common tokens. `agentctl check` and
+# `agentctl contrast check` (src/contrast.ts) evaluate every pair in the light and the dark
+# theme, so a token refresh that drops one below AA fails CI.
+#
+# Each pair is a foreground that the console (web/console/console.css) or the setup wizard
+# (web/styles.css) paints on a background. Minimums: `text` 4.5:1; `large-text` (24px, or
+# 18.66px bold) and `ui` (focus rings, status marks, borders that identify a control) 3:1.
+#
+# fg and bg take a token (--card) or a CSS colour expression over tokens; quote an expression
+# that contains a comma. A bg list is layers from the top down that ends on an opaque surface,
+# such as a pill's tint over a card. `set` holds the custom properties the painted element
+# sets itself, as `.tone-error` sets --tone. A pair below its minimum fails the gate unless an
+# exception names that theme with a reason; the gate reports an exception as a warning, and
+# warns again once the pair passes so the exception can go.
+#
+# Not gated, because they decorate rather than inform: card, table and section hairlines, the
+# breadcrumb separator, dashed empty-state borders, the bar of a stage that has not run, the
+# edge colour of toasts and notes, the wizard's faint aurora behind the page, and disabled
+# controls, which WCAG exempts.
+version: 1
+
+# The vendored CI-Common tokens, then the console's own custom properties (--code-bg,
+# --code-fg, --tone, --tone-ink), in cascade order.
+sources:
+  - web/assets/ci-common/tokens.css
+  - web/console/console.css
+
+# Stylesheets that may use colours only through tokens.
+literal_scan:
+  - web/console/console.css
+  - web/styles.css
+
+pairs:
+  # ---- on the page (--background) ----
+  - id: body-text
+    role: Body text, headings, chips, rules and command lines on the page; labels in the state graph; the wizard's text
+    kind: text
+    fg: --foreground
+    bg: --background
+  - id: muted-text
+    role: Secondary text on the page (lede, breadcrumbs, kbd, graph captions) and the wizard's lead and small print; graph edges; the wizard's checkbox and radio borders
+    kind: text
+    fg: --muted-foreground
+    bg: --background
+  - id: label-ink
+    role: Kickers above view titles; the wizard's kickers, action status and chosen profile
+    kind: text
+    fg: --label-ink
+    bg: --background
+  - id: link
+    role: Links and inline copy buttons on the page; the wizard's text buttons
+    kind: text
+    fg: --link
+    bg: --background
+  - id: link-hover
+    role: Links under the pointer
+    kind: text
+    fg: --link-hover
+    bg: --background
+  - id: ghost-button
+    role: The wizard's secondary buttons
+    kind: text
+    fg: --button-ghost-foreground
+    bg: --background
+  - id: primary-on-page
+    role: The wizard's list numbers and checked boxes; state outlines and the hovered event label in the graph; a highlighted rule's border
+    kind: text
+    fg: --primary
+    bg: --background
+  - id: success-on-page
+    role: The Copied flash on inline copy buttons; done phase bars; the wizard's status dot
+    kind: text
+    fg: --success
+    bg: --background
+  - id: warning-on-page
+    role: Guard labels in the state graph; phase bars that need review
+    kind: text
+    fg: --warning
+    bg: --background
+  - id: error-mark-on-page
+    role: Failing phase and stage bars
+    kind: ui
+    fg: --destructive
+    bg: --background
+  - id: info-mark-on-page
+    role: Goal outlines in the state graph; stage bars for info results
+    kind: ui
+    fg: --info
+    bg: --background
+  - id: goal-label
+    role: Goal names inside their tinted boxes in the state graph
+    kind: text
+    fg: --foreground
+    bg: "color-mix(in srgb, var(--info) 10%, var(--card))"
+
+  # ---- pills and stage results in a tone (--tone-ink on the tone's 11% tint) ----
+  - id: pill-ok-on-page
+    role: OK pills on the page (overview signals) and OK stage results in the stage rail
+    kind: text
+    set: { --tone: --success }
+    fg: --tone-ink
+    bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --background]
+  - id: pill-warn-on-page
+    role: Warning pills on the page and warning stage results
+    kind: text
+    set: { --tone: --warning }
+    fg: --tone-ink
+    bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --background]
+  - id: pill-error-on-page
+    role: Error pills on the page and failing stage results
+    kind: text
+    set: { --tone: --destructive }
+    fg: --tone-ink
+    bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --background]
+  - id: pill-info-on-page
+    role: Info pills on the page and info stage results
+    kind: text
+    set: { --tone: --info }
+    fg: --tone-ink
+    bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --background]
+  - id: pill-accent-on-page
+    role: Accent pills on the page
+    kind: text
+    set: { --tone: --primary }
+    fg: --tone-ink
+    bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --background]
+  - id: pill-muted-on-page
+    role: Neutral pills on the page
+    kind: text
+    set: { --tone: --muted-foreground }
+    fg: --tone-ink
+    bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --background]
+  - id: pill-ok-on-card
+    role: OK pills in panels, tables and cards; the top bar's pipeline headline after a clean run
+    kind: text
+    set: { --tone: --success }
+    fg: --tone-ink
+    bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --card]
+  - id: pill-warn-on-card
+    role: Warning pills in panels, tables and cards; the pipeline headline with warnings
+    kind: text
+    set: { --tone: --warning }
+    fg: --tone-ink
+    bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --card]
+  - id: pill-error-on-card
+    role: Error and high-risk pills in panels, tables and cards; the pipeline headline after a failure
+    kind: text
+    set: { --tone: --destructive }
+    fg: --tone-ink
+    bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --card]
+  - id: pill-info-on-card
+    role: Info pills in panels, tables and cards, such as a running job
+    kind: text
+    set: { --tone: --info }
+    fg: --tone-ink
+    bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --card]
+  - id: pill-accent-on-card
+    role: Accent pills in cards (hardening steps, companion providers)
+    kind: text
+    set: { --tone: --primary }
+    fg: --tone-ink
+    bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --card]
+  - id: pill-muted-on-card
+    role: Neutral pills in cards and tables (read-only, not run)
+    kind: text
+    set: { --tone: --muted-foreground }
+    fg: --tone-ink
+    bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --card]
+
+  # ---- on cards and panels (--card) ----
+  - id: card-text
+    role: Text in panels, cards, tables, the spec rail and the top bar's buttons; state names in the graph
+    kind: text
+    fg: --foreground
+    bg: --card
+  - id: card-foreground
+    role: The wizard's theme switch
+    kind: text
+    fg: --card-foreground
+    bg: --card
+  - id: card-muted-text
+    role: Small text, table headers and the palette button in cards; the wizard's card text; the rings of stages that have not run
+    kind: text
+    fg: --muted-foreground
+    bg: --card
+  - id: card-label-ink
+    role: Kickers above panel titles
+    kind: text
+    fg: --label-ink
+    bg: --card
+  - id: card-link
+    role: Link buttons in cards (the graph legend); the wizard's copy buttons and plan commands
+    kind: text
+    fg: --link
+    bg: --card
+  - id: card-primary
+    role: Rule glyphs; the active lens tab's underline and checkbox ticks; the wizard's theme glyph
+    kind: text
+    fg: --primary
+    bg: --card
+  - id: count-attention
+    role: The Review count when changes wait for sign-off
+    kind: text
+    fg: --warning
+    bg: ["color-mix(in srgb, var(--warning) 18%, transparent)", --card]
+  - id: count-live
+    role: The Activity count while checks run
+    kind: text
+    fg: "color-mix(in srgb, var(--info) 75%, var(--foreground))"
+    bg: ["color-mix(in srgb, var(--info) 18%, transparent)", --card]
+  - id: ok-mark-on-card
+    role: OK status dots in the top bar and the spec rail
+    kind: ui
+    fg: --success
+    bg: --card
+  - id: warn-mark-on-card
+    role: Warning status dots in the top bar and the spec rail
+    kind: ui
+    fg: --warning
+    bg: --card
+  - id: error-mark-on-card
+    role: Failure status dots in the top bar and the spec rail
+    kind: ui
+    fg: --destructive
+    bg: --card
+  - id: info-mark-on-card
+    role: Info status dots in the top bar and the spec rail
+    kind: ui
+    fg: --info
+    bg: --card
+
+  # ---- dialogs, the Activity drawer, the command palette and toasts (--popover) ----
+  - id: popover-text
+    role: Text in dialogs, the Activity drawer, the command palette and toasts
+    kind: text
+    fg: --foreground
+    bg: --popover
+  - id: popover-muted-text
+    role: Small text in the drawer and the palette
+    kind: text
+    fg: --muted-foreground
+    bg: --popover
+  - id: popover-label-ink
+    role: The Activity drawer's kicker
+    kind: text
+    fg: --label-ink
+    bg: --popover
+  - id: popover-link
+    role: Link buttons in the Activity drawer
+    kind: text
+    fg: --link
+    bg: --popover
+  - id: palette-view-kind
+    role: View badges in the command palette
+    kind: text
+    fg: --primary
+    bg: ["color-mix(in srgb, var(--primary) 14%, transparent)", --popover]
+
+  # ---- muted and accent fills ----
+  - id: muted-chip
+    role: Counts, declaration chips and palette badges on --muted
+    kind: text
+    fg: --muted-foreground
+    bg: --muted
+  - id: accent-text
+    role: Active chips and spec rail items, the palette selection and mode chips in the graph; wizard options under the pointer
+    kind: text
+    fg: --foreground
+    bg: --accent
+  - id: accent-muted-text
+    role: Small text in the selected rail item and palette row; option details under the pointer
+    kind: text
+    fg: --muted-foreground
+    bg: --accent
+  - id: rail-current-marker
+    role: The bar beside the selected spec in the spec rail
+    kind: ui
+    fg: --primary
+    bg: --accent
+
+  # ---- the sidebar ----
+  - id: sidebar-text
+    role: Navigation links
+    kind: text
+    fg: --sidebar-foreground
+    bg: --sidebar
+  - id: sidebar-brand
+    role: The product name
+    kind: text
+    fg: --foreground
+    bg: --sidebar
+  - id: sidebar-muted-text
+    role: Group labels, the loopback chip and the theme button
+    kind: text
+    fg: --muted-foreground
+    bg: --sidebar
+  - id: sidebar-label-ink
+    role: The Workspace label above the repository picker
+    kind: text
+    fg: --label-ink
+    bg: --sidebar
+  - id: sidebar-link
+    role: The footer link
+    kind: text
+    fg: --link
+    bg: --sidebar
+  - id: sidebar-hover
+    role: A navigation link under the pointer
+    kind: text
+    fg: --sidebar-foreground
+    bg: --sidebar-accent
+  - id: sidebar-current
+    role: The current view's navigation link
+    kind: text
+    fg: --foreground
+    bg: --sidebar-accent
+  - id: sidebar-current-marker
+    role: The bar beside the current view's link
+    kind: ui
+    fg: --sidebar-primary
+    bg: --sidebar-accent
+  - id: status-dot
+    role: The loopback status dot
+    kind: ui
+    fg: --success
+    bg: --sidebar
+
+  # ---- buttons ----
+  - id: primary-button
+    role: Primary buttons in the console and the wizard
+    kind: text
+    fg: --button-primary-foreground
+    bg: --button-primary
+  - id: primary-button-hover
+    role: A primary button under the pointer
+    kind: text
+    fg: --button-primary-foreground
+    bg: --button-primary-hover
+    exception:
+      themes: [light, dark]
+      reason: CI-Common's --button-primary-hover mixes 16% white into --mark-deep, which takes the white label below 4.5:1 while the pointer is over the button; at rest the pair passes. The hover colour is CI-Common's design, so the fix belongs in its tokens.
+  - id: danger-button
+    role: Danger buttons in confirmation dialogs
+    kind: text
+    fg: --destructive-foreground
+    bg: --destructive
+
+  # ---- code blocks (dark in both themes) ----
+  - id: code-text
+    role: Commands and Quint blocks
+    kind: text
+    fg: --code-fg
+    bg: --code-bg
+  - id: code-label
+    role: The label above a command
+    kind: text
+    fg: "color-mix(in srgb, var(--code-fg) 70%, transparent)"
+    bg: --code-bg
+  - id: code-copy
+    role: Copy buttons on commands
+    kind: text
+    fg: --teal-200
+    bg: --code-bg
+  - id: code-copied
+    role: The Copied flash on a command's copy button
+    kind: text
+    fg: --mark-light
+    bg: --code-bg
+  - id: wizard-code
+    role: The wizard's command blocks
+    kind: text
+    fg: --teal-100
+    bg: --teal-950
+
+  # ---- focus and fields ----
+  - id: focus-on-page
+    role: Focus rings on the page, in both the console and the wizard
+    kind: ui
+    fg: --ring
+    bg: --background
+  - id: focus-on-card
+    role: Focus rings on controls in cards and panels
+    kind: ui
+    fg: --ring
+    bg: --card
+  - id: focus-on-popover
+    role: Focus rings in dialogs, the drawer and the palette
+    kind: ui
+    fg: --ring
+    bg: --popover
+  - id: focus-on-sidebar
+    role: Focus rings in the sidebar
+    kind: ui
+    fg: --ring
+    bg: --sidebar
+  - id: progress-bar
+    role: The wizard's progress bar on its track
+    kind: ui
+    fg: --primary
+    bg: --secondary
+  - id: field-border
+    role: Edges of text fields and selects (the source editor, dialog and palette inputs, the repository and harness pickers)
+    kind: ui
+    fg: --border
+    bg: --card
+    exception:
+      themes: [light, dark]
+      reason: CI-Common's --border and --input are hairlines at 1.0 to 1.2:1 against the card, and no CI-Common token gives a 3:1 field edge. Each field also has a visible label, placeholder or toolbar, and focus draws the --ring outline, which passes; a field-edge token belongs in CI-Common.
