@@ -39,7 +39,10 @@ hardening loop runs `bug-review`, `make-it-secure`, `make-it-faster`, `make-it-b
 To give every harness in a project the same reviewed copy, link the skills instead of copying
 them: `agentctl skills link --repo DIR` shows the plan and `--apply` writes symlinks into
 `.claude/skills` and `.agents/skills`, a `CLAUDE.md` that imports `AGENTS.md`, and a managed
-`.gitignore` block (`--guardrails` adds a Claude Code settings file when none exists).
+`.gitignore` block (`--guardrails` adds a Claude Code settings file when none exists). It records
+what it wrote in `.agent-configs/managed.json` (commit it), so that later
+`agentctl skills upgrade --repo DIR --apply` replaces only what still matches that record and
+keeps your local edits.
 
 ## Install
 

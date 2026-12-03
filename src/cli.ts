@@ -38,6 +38,8 @@ Usage:
   agentctl render [--agent NAME] [--machine NAME] [--output PATH] [--force]
   agentctl new <blueprint> <dir> [--name NAME] [--apply]   (agentctl new list)
   agentctl skills plan | apply [--confirm] [--harness NAME] | link --repo DIR [--agents A,B] [--guardrails] [--apply]
+  agentctl skills upgrade --repo DIR [--apply] [--json] [--diff [PATH]]
+  agentctl ci init --repo DIR [--triggers manual|pr] [--apply] [--json] [--diff]
   agentctl spec toolchains|validate|list|check [--frozen]|init|block|schema [options]
   agentctl spec stories|gen|traces|index|model|always|sometimes|proof|verify|review|accept [options]
   agentctl worktrees list|add|record|forget|prune [--repo DIR] [--json]   (who made each worktree, and why)
@@ -130,6 +132,7 @@ async function agentctlCommand(args: string[]): Promise<number> {
     case "profile":
     case "profiles": return profileCommand(args);
     case "skills": return skillsCommand(args);
+    case "ci": return (await import("./ci-init.ts")).ciCommand(args);
     case "new":
     case "create": return newCommand(args);
     case "companion": return companionCommand(args);

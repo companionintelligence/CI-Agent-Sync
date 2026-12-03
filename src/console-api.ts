@@ -438,7 +438,7 @@ export async function skillLinks(id: string | null, agents: string[], guardrails
   const { applyLinks, planLinks } = await import("./skill-links.ts");
   const plan = planLinks(path, { agents, guardrails });
   const ops = apply ? applyLinks(plan) : plan.ops;
-  return { status: 200, body: { kind: "skills-link", status: ops.some((op) => op.status === "conflict") ? "warn" : "ok", applied: apply, agents: plan.agents, skills: plan.skills, ops } };
+  return { status: 200, body: { kind: "skills-link", status: ops.some((op) => op.status === "kept") ? "warn" : "ok", applied: apply, agents: plan.agents, skills: plan.skills, ops: ops.map(({ target: _target, ...op }) => op) } };
 }
 
 /** Scaffold a blueprint into a new folder directly under the workspace root. */

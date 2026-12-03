@@ -486,8 +486,32 @@ writes when the tests should replay them without Quint.
 5. When CI Agent Sync carries `skills/`, install them with
    `npx skills add companionintelligence/CI-Agent-Sync`. The managed section
    links to them only then.
+6. Add the frozen check to CI: `./bin/agentctl ci init --repo ../Some-Repo --apply`
+   (see [The frozen check in CI](#the-frozen-check-in-ci)).
 
 This repository keeps its own registry in `.agent-configs/specs.toml`.
+
+## The frozen check in CI
+
+`./bin/agentctl ci init --repo ../Some-Repo` plans `.github/workflows/spec-check.yml`
+from `integrations/ci/spec-check.yml`; `--apply` writes it and records its sha256 in
+`.agent-configs/managed.json`. Commit the two together. The workflow installs Quint,
+its evaluator, LemmaScript, Bombadil and Dafny at the versions `toolchains.yaml` pins
+(checking the npm integrity and the evaluator's sha256, with install scripts off),
+fetches CI Agent Sync at a pinned commit and runs `spec check --repo . --frozen`. Its
+actions are pinned to full commits, it reads no secrets, and it can only read the
+repository's contents.
+
+A fresh project fails the frozen check until a person has read the review
+(`agentctl spec review --repo .`), signed off with `agentctl spec accept --repo . --apply`
+and committed `spec/lock.json`. Agents never sign off.
+
+The workflow starts only by hand (`workflow_dispatch`), because the cost rule leaves
+automatic triggers to the owner. `ci init --triggers pr --apply` adds pull requests and
+pushes to `main`; `--triggers manual` takes them away again. Either way the file stays
+managed: `ci init --apply` and `agentctl skills upgrade --repo . --apply` replace it with
+a newer template only while it still matches the recorded sha256. Once someone edits it,
+it is kept, and `--diff` shows what the newer template would change.
 
 ## Safety boundary
 

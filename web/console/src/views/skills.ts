@@ -31,7 +31,7 @@ async function linkPanel(): Promise<HTMLElement> {
   const out = h("div", { class: "link-plan" });
   const render = (result: LinkResult) => {
     out.replaceChildren(
-      h("ul", { class: "op-list" }, result.ops.map((op) => h("li", null, pill(op.status, op.status === "present" ? "ok" : op.status === "create" || op.status === "update" ? "info" : op.status === "conflict" ? "error" : "muted"), h("code", null, op.path), h("small", null, op.detail)))),
+      h("ul", { class: "op-list" }, result.ops.map((op) => h("li", null, pill(op.status, op.status === "present" ? "ok" : op.status === "create" || op.status === "upgrade" ? "info" : op.status === "kept" ? "warn" : "muted"), h("code", null, op.path), h("small", null, op.detail)))),
     );
   };
   const refresh = async () => {
@@ -46,10 +46,10 @@ async function linkPanel(): Promise<HTMLElement> {
     class: "primary-button",
     type: "button",
     onclick: async () => {
-      const ok = await confirmDialog("Link skills into this repository?", h("p", null, "Creates symlinks from ", h("strong", null, repo?.name ?? "the repository"), " to this store's skills, a CLAUDE.md that imports AGENTS.md, and a managed .gitignore block. Existing files and folders are never replaced."), "Link skills");
+      const ok = await confirmDialog("Link skills into this repository?", h("p", null, "Creates symlinks from ", h("strong", null, repo?.name ?? "the repository"), " to this store's skills, a CLAUDE.md that imports AGENTS.md, and a managed .gitignore block, recorded in .agent-configs/managed.json. Existing files and folders, and files you edited, are never replaced."), "Link skills");
       if (!ok) return;
       try {
-        const result = await track("Link skills", () => api.link(store.repo, [...agents], guardrails), (value) => `${value.ops.filter((op) => op.status === "create" || op.status === "update").length} change(s) for ${value.agents.join(", ")}`);
+        const result = await track("Link skills", () => api.link(store.repo, [...agents], guardrails), (value) => `${value.ops.filter((op) => op.status === "create" || op.status === "upgrade").length} change(s) for ${value.agents.join(", ")}`);
         render(result);
         toast("Skills linked", "ok");
       } catch (error) {

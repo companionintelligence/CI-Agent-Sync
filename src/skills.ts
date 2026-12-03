@@ -3,7 +3,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { HOME, directoryExists, parseArgs, readYaml } from "./core.ts";
 import { childWithin } from "./path-containment.ts";
+import { STATUS_ICON } from "./managed-files.ts";
 import { applyLinks, planLinks } from "./skill-links.ts";
+import { upgradeCommand } from "./skills-upgrade.ts";
 
 export type DefaultSkill = {
   id: string;
@@ -59,8 +61,6 @@ export function skillsPlan(): SkillPlanRow[] {
   return rows;
 }
 
-const LINK_ICON: Record<string, string> = { create: "+", update: "~", present: "✓", conflict: "!", skip: "-" };
-
 /** `skills link --repo DIR [--agents a,b] [--skills a,b|all] [--guardrails] [--apply] [--json]` */
 function linkCommand(args: string[]): number {
   const parsed = parseArgs(args);
@@ -75,17 +75,20 @@ function linkCommand(args: string[]): number {
   const ops = apply ? applyLinks(plan) : plan.ops;
   if (parsed.flags.has("--json")) process.stdout.write(`${JSON.stringify({ schema_version: 1, applied: apply, repo: plan.repo, agents: plan.agents, skills: plan.skills, ops }, null, 2)}\n`);
   else {
-    for (const op of ops) console.log(`${LINK_ICON[op.status] ?? "·"} ${op.kind} ${op.path}: ${op.detail}`);
+    for (const op of ops) console.log(`${STATUS_ICON[op.status] ?? "·"} ${op.kind} ${op.path}: ${op.detail}`);
     console.log(apply ? `Applied for ${plan.agents.join(", ")}` : `Plan for ${plan.agents.join(", ")} (no changes; pass --apply to write)`);
   }
-  return ops.some((op) => op.status === "conflict") ? 1 : 0;
+  // A link that could not be made (something else is in its place) or a manifest that cannot
+  // be read or saved fails the run; a managed file kept because it was edited does not.
+  return ops.some((op) => op.status === "kept" && (op.kind === "link" || op.kind === "managed")) ? 1 : 0;
 }
 
 export async function skillsCommand(args: string[]): Promise<number> {
   if (args[0] === "apply") return skillsApply(args.slice(1));
   if (args[0] === "link") return linkCommand(args.slice(1));
+  if (args[0] === "upgrade") return upgradeCommand(args.slice(1));
   if (args[0] !== "plan") {
-    console.error("usage: agentctl skills plan [--json] | agentctl skills apply [--confirm] [--harness NAME] | agentctl skills link --repo DIR [--apply]");
+    console.error("usage: agentctl skills plan [--json] | agentctl skills apply [--confirm] [--harness NAME] | agentctl skills link --repo DIR [--apply] | agentctl skills upgrade --repo DIR [--apply]");
     return 2;
   }
   const rows = skillsPlan();
