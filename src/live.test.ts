@@ -7,12 +7,14 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realp
 import { createServer, request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { TOKEN_HEADER } from "./atlas-web.ts";
 import { ROOT, runCommand } from "./core.ts";
 import { EVENTS_PATH, MAX_EVENT_STREAMS, RunLogFollower, createEventHub, eventPayload, parseRecord } from "./run-events.ts";
 import { MAX_RECORD_BYTES, RUN_LOG_FILE, appendRun, beginRun, readRuns, stateDir, type RunRecord } from "./run-log.ts";
+import { pathScrubber, reducePaths } from "./scrub-paths.ts";
+import { LiveLink, type Channel, type LiveState, type StreamEvent, type StreamHandlers } from "../web/console/src/live-link.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -310,6 +312,67 @@ function payloadChecks(): void {
   const odd = eventPayload({ ...finished, status: "maybe" as any, duration_ms: Number.NaN }, repoId) as any;
   assert(odd.status === "error" && odd.duration_ms === 0, "an unknown status or duration passed through");
   assert(eventPayload(record({ type: "check.started", run: "pay0000003", repo: join(tmpdir(), "elsewhere") }), repoId) === null, "a run outside the scan got a payload");
+
+  // Paths the server knows nothing about: where a tool is installed, another process's
+  // temporary folder, a Windows path, a file URL. Each is cut to its last part; a web
+  // address, a path from the checkout and the short names stay as they are.
+  const foreign = eventPayload(
+    record({
+      type: "check.finished",
+      run: "pay0000004",
+      repo,
+      status: "error",
+      stages: [
+        { stage: "always", status: "ok", reason: "quint available (/opt/homebrew/bin/quint); no runnable state-machine invariants" },
+        { stage: "model", status: "error", reason: "quint typecheck failed for spec/calc/index.md: error: unexpected token in /srv/agents/tmp-7/agent-sync-pipeline-Fo0LKs/calc/index.qnt:1:1" },
+        { stage: "proof", status: "skipped", reason: "dafny at C:\\Users\\me\\tools\\dafny.exe and file:///usr/local/lib/x.dfy; see https://github.com/org/repo/blob/main/a.md" },
+        { stage: "tests", status: "ok", reason: `${repo}-copy/spec/x.md beside ${repo}/spec/y.md, and ~/notes, a/b, N/A` },
+      ],
+      next: { action: "Run /usr/local/bin/agentctl spec check --repo /srv/other/checkout" },
+    }),
+    repoId,
+  ) as any;
+  const foreignText = JSON.stringify(foreign);
+  const reasons = foreign.stages.map((stage: any) => stage.reason);
+  assert(reasons[0] === "quint available (…/quint); no runnable state-machine invariants", `a tool's folder was sent: ${reasons[0]}`);
+  assert(reasons[1].endsWith("unexpected token in …/index.qnt:1:1") && reasons[1].includes("spec/calc/index.md"), `another process's temporary folder was sent: ${reasons[1]}`);
+  assert(reasons[2] === "dafny at …\\dafny.exe and …/x.dfy; see https://github.com/org/repo/blob/main/a.md", `a Windows path or file URL was sent: ${reasons[2]}`);
+  // The checkout in this test lies in the temporary folder, so its sibling reads from there.
+  assert(reasons[3] === "$TMPDIR/agent-sync-payload/demo-copy/spec/x.md beside ./spec/y.md, and ~/notes, a/b, N/A", `a sibling of the checkout was mistaken for it: ${reasons[3]}`);
+  assert(foreign.next.action === "Run …/agentctl spec check --repo …/checkout", `a path in the next step was sent: ${foreign.next.action}`);
+  assert(absolutePaths(foreignText).length === 0 && !/[A-Za-z]:\\\\|file:\/\//u.test(foreignText), `the event payload carries a path: ${foreignText}`);
+  // The scrubber on its own: a lone folder name or a URL is not a path to hide.
+  assert(reducePaths("/tmp and http://127.0.0.1:8799/api/console/events") === "/tmp and http://127.0.0.1:8799/api/console/events", "a lone folder or a URL was cut");
+  assert(pathScrubber([["/ws/demo", "."]])("/ws/demo/a and /ws/demo-2/b and /x/ws/demo/c") === "./a and …/b and …/c", "a known folder was swapped inside another path");
+}
+
+/** A stage's reason names where quint was found (on PATH, or in node_modules/.bin), never its folder. */
+async function toolPathChecks(): Promise<string[]> {
+  if (process.platform === "win32") return ["the stage reasons with a quint on PATH (the stand-in quint is a shell script)"];
+  await withTemp("run-tool-path", async (dir) => {
+    // A stand-in quint whose every command passes, in a folder outside the repository.
+    const bin = join(dir, "tools", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "quint"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    // Quint declarations but no state machine: always and sometimes have nothing to run.
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, "spec", "calc"), { recursive: true });
+    writeFileSync(join(repo, "spec", "calc", "index.md"), "# Calc\n\n## Story: Sums\n\n### Adds two numbers\n\n```quint\npure def add(a: int, b: int): int = a + b\n```\n");
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}${delimiter}${saved ?? ""}`;
+    try {
+      const { runSpecPipeline } = await import("./spec-pipeline.ts");
+      const { stages } = await runSpecPipeline(repo);
+      const reason = (name: string) => stages.find((stage) => stage.stage === name)?.reason;
+      assert(stages.find((stage) => stage.stage === "model")?.status === "ok", `the stand-in quint was not used: ${JSON.stringify(stages)}`);
+      assert(reason("always") === "quint available on PATH; no runnable state-machine invariants" && reason("sometimes") === "quint available on PATH; no runnable sometimes witnesses", `the quint stages said: ${reason("always")} | ${reason("sometimes")}`);
+      assert(stages.every((stage) => !stage.reason.includes(bin) && !stage.reason.includes(dir)), `a stage reason names a folder: ${JSON.stringify(stages)}`);
+    } finally {
+      if (saved === undefined) delete process.env.PATH;
+      else process.env.PATH = saved;
+    }
+  });
+  return [];
 }
 
 async function followerChecks(): Promise<void> {
@@ -492,10 +555,14 @@ async function endpointChecks(): Promise<void> {
     const demo = join(workspace, "demo");
     const outside = join(dir, "elsewhere");
     const state = join(dir, "state");
-    mkdirSync(workspace);
-    mkdirSync(outside);
+    // The server's own temporary folder, apart from the one a terminal's check uses below, as
+    // when an agent's sandbox sets TMPDIR: the server cannot know that folder.
+    const serverTmp = join(dir, "server-tmp");
+    const otherTmp = join(dir, "other-tmp");
+    const fakeBin = join(dir, "fake-bin");
+    for (const folder of [workspace, outside, serverTmp, otherTmp, fakeBin]) mkdirSync(folder);
     specRepo(demo);
-    const atlas = startAtlas({ CI_ROOT: workspace, CI_AGENT_SYNC_STATE: state });
+    const atlas = startAtlas({ CI_ROOT: workspace, CI_AGENT_SYNC_STATE: state, TMPDIR: serverTmp });
     const streams: Stream[] = [];
     try {
       const port = await atlas.port;
@@ -553,6 +620,18 @@ async function endpointChecks(): Promise<void> {
       const consoleDone = events(first.text(), "check.finished").find((item) => item.tab === "tab_fromTest01");
       assert(consoleRun?.repo === "demo" && consoleDone?.run === consoleRun.run && consoleDone.stages.length === 10 && consoleDone.status === checkBody.status, `the console check's events are wrong: ${JSON.stringify(consoleDone)}`);
 
+      // A check from a terminal with its own TMPDIR and a quint that rejects the spec: quint's
+      // error names the synthesized module in that temporary folder, and the stream cuts it
+      // to the file's name.
+      if (process.platform !== "win32") {
+        writeFileSync(join(fakeBin, "quint"), '#!/bin/sh\nif [ "$1" = typecheck ]; then echo "error: unexpected token in $2:1:1" >&2; exit 1; fi\nexit 0\n', { mode: 0o755 });
+        const rejected = cli(["spec", "check", "--repo", demo, "--json"], { CI_AGENT_SYNC_STATE: state, TMPDIR: otherTmp, PATH: `${fakeBin}${delimiter}${process.env.PATH ?? ""}` });
+        await first.waitFor(/event: check\.finished\ndata: [^\n]*quint typecheck failed/u);
+        const typecheck = events(first.text(), "check.finished").find((item) => item.stages?.some((stage: any) => stage.reason.includes("quint typecheck failed")));
+        const model = typecheck?.stages.find((stage: any) => stage.stage === "model");
+        assert(typecheck?.source === "cli" && rejected.status !== 0 && model?.status === "error" && /unexpected token in …\/index\.qnt:1:1$/u.test(model.reason), `the terminal's quint error reached the stream as: ${JSON.stringify(model)}`);
+      }
+
       // The worktrees route answers for a scanned repository, by id and without a path.
       const worktrees = await fetch(`${origin}/api/console/worktrees?repo=demo`);
       const worktreesText = await worktrees.text();
@@ -567,7 +646,7 @@ async function endpointChecks(): Promise<void> {
       for (const stream of streams) {
         const text = stream.text();
         assert(absolutePaths(text).length === 0, `the event stream carried a path: ${absolutePaths(text).join(", ")}`);
-        for (const path of privatePaths(dir, workspace, demo, outside, state)) assert(!text.includes(path), "the event stream carried a private folder");
+        for (const path of privatePaths(dir, workspace, demo, outside, state, serverTmp, otherTmp, fakeBin)) assert(!text.includes(path), "the event stream carried a private folder");
       }
 
       // The same request checks as the other console routes.
@@ -588,6 +667,10 @@ async function endpointChecks(): Promise<void> {
         assert(more.status === 200, `stream ${streams.length} got ${more.status}`);
         await more.waitFor("event: ready");
       }
+      // With every stream open, the server still answers the console's other requests.
+      const runtime = await fetch(`${origin}/api/console/runtime`);
+      const runtimeText = await runtime.text();
+      assert(runtime.status === 200 && JSON.parse(runtimeText).name === "CI Agent Sync", `with ${MAX_EVENT_STREAMS} streams open, /api/console/runtime answered ${runtime.status}`);
       const ninth = await openStream(port);
       await ninth.ended;
       assert(ninth.status === 503 && JSON.parse(ninth.text()).message.startsWith(`At most ${MAX_EVENT_STREAMS} live connections`), `stream ${MAX_EVENT_STREAMS + 1} got ${ninth.status}: ${ninth.text()}`);
@@ -618,11 +701,175 @@ async function endpointChecks(): Promise<void> {
   });
 }
 
-export async function liveChecks(): Promise<void> {
+/**
+ * The browser's side, with fakes for its parts: a Web Lock granted to one tab at a time, in
+ * the order asked; a BroadcastChannel that reaches every other tab; and event streams the
+ * test opens, feeds and fails.
+ */
+function browser() {
+  const queue: Array<() => void> = [];
+  let held = false;
+  const grantNext = () => {
+    const grant = queue.shift();
+    held = grant !== undefined;
+    if (grant) queueMicrotask(grant);
+  };
+  const lock = (hold: () => Promise<void>) =>
+    new Promise<unknown>((done) => {
+      queue.push(() => {
+        void hold().then(() => {
+          done(undefined);
+          grantNext();
+        });
+      });
+      if (!held) grantNext();
+    });
+
+  const members = new Set<(message: unknown) => void>();
+  const channel = (): Channel => {
+    let receive: (message: unknown) => void = () => {};
+    const member = (message: unknown) => receive(message);
+    members.add(member);
+    return {
+      post(message) {
+        const copy = structuredClone(message);
+        for (const other of members) if (other !== member) queueMicrotask(() => members.has(other) && other(copy));
+      },
+      listen(handler) {
+        receive = handler;
+      },
+      close() {
+        members.delete(member);
+      },
+    };
+  };
+
+  const streams: Array<{ tab: string; handlers: StreamHandlers; closed: boolean }> = [];
+  const open = () => streams.filter((stream) => !stream.closed);
+  const tab = (name: string, options: { shared?: boolean; lock?: (hold: () => Promise<void>) => Promise<unknown> } = {}) => {
+    const seen: Array<{ type: StreamEvent; data: any }> = [];
+    const states: LiveState[] = [];
+    const link = new LiveLink({
+      connect: (handlers) => {
+        const stream = { tab: name, handlers, closed: false };
+        streams.push(stream);
+        return { close: () => void (stream.closed = true) };
+      },
+      ...(options.shared === false ? {} : { channel: channel(), lock: options.lock ?? lock }),
+      onState: (state) => states.push(state),
+      onEvent: (type, data) => seen.push({ type, data }),
+      minDelayMs: 20,
+      maxDelayMs: 40,
+      random: () => 0,
+    });
+    return { name, link, seen, states };
+  };
+  return { tab, streams, open };
+}
+
+/** One stream per browser: the tab holding the lock streams for every tab and passes events on. */
+async function linkChecks(): Promise<void> {
+  // Lets every queued message, lock grant and reconnect step run.
+  const settle = () => new Promise<void>((resolveSettle) => setImmediate(resolveSettle));
+  const fake = browser();
+  // Read through a function, so TypeScript does not narrow a role or state across steps.
+  const roleOf = (item: { link: LiveLink }): string => item.link.role;
+  const stateOf = (item: { link: LiveLink }): string => item.link.state;
+  const tabs = ["a", "b", "c"].map((name) => fake.tab(name));
+  const [a, b, c] = tabs;
+  for (const item of tabs) item.link.start();
+  await settle();
+  assert(fake.open().length === 1 && fake.open()[0].tab === "a" && a.link.role === "leader" && b.link.role === "follower" && c.link.role === "follower", `three tabs opened ${fake.open().length} streams: ${tabs.map((item) => item.link.role).join()}`);
+  const stream = () => fake.open()[0];
+
+  // The stream opens: every tab reads Live.
+  stream().handlers.open();
+  await settle();
+  assert(tabs.every((item) => item.link.state === "live"), `the tabs read ${tabs.map((item) => item.link.state).join()}`);
+
+  // The server's opening events reach every tab once, in order.
+  const startedEvent = { type: "check.started", run: "run0000001", repo: "demo", at: "2026-12-03T10:00:00.000Z", source: "cli", frozen: false };
+  stream().handlers.event("check.started", startedEvent);
+  stream().handlers.event("ready", { open: ["run0000001"] });
+  await settle();
+  const order = (item: { seen: Array<{ type: StreamEvent; data: any }> }) => item.seen.map(({ type, data }) => `${type}:${data.run ?? data.open.join("+")}`).join();
+  for (const item of tabs) assert(order(item) === "check.started:run0000001,ready:run0000001", `tab ${item.name} saw ${order(item)}`);
+
+  // A tab opened later learns the state and the runs going, without a stream of its own.
+  const d = fake.tab("d");
+  d.link.start();
+  await settle();
+  await settle();
+  assert(fake.open().length === 1 && d.link.role === "follower" && d.link.state === "live", `a late tab opened a stream or missed the state: ${d.link.role} ${d.link.state}`);
+  assert(d.seen.some(({ type, data }) => type === "check.started" && data.run === "run0000001") && d.seen.some(({ type, data }) => type === "ready" && data.open.includes("run0000001")), `a late tab missed the run going: ${order(d)}`);
+
+  // The run ends: each tab hears it once. A hidden leader keeps streaming for the others.
+  a.link.setHidden(true);
+  stream().handlers.event("check.finished", { ...startedEvent, type: "check.finished", status: "ok", stages: [], duration_ms: 5 });
+  await settle();
+  for (const item of [a, b, c, d]) assert(item.seen.filter(({ type }) => type === "check.finished").length === 1, `tab ${item.name} heard the finished run ${item.seen.filter(({ type }) => type === "check.finished").length} times`);
+
+  // The leader's tab closes: the next tab in line opens the one stream.
+  a.link.stop();
+  await settle();
+  await settle();
+  assert(fake.open().length === 1 && stream().tab === "b" && roleOf(b) === "leader" && fake.streams.length === 2, `after the leader closed: ${fake.open().map((item) => item.tab).join()} open, ${fake.streams.length} opened`);
+  assert([b, c, d].every((item) => item.link.state === "connecting"), `after the handover the tabs read ${[b, c, d].map((item) => item.link.state).join()}`);
+
+  // Until the new stream's own `ready`, a new tab hears the state but no list of runs: an
+  // empty list would end the runs the other tabs show.
+  const e = fake.tab("e");
+  e.link.start();
+  await settle();
+  await settle();
+  assert(e.link.state === "connecting" && !e.seen.some(({ type }) => type === "ready"), `a tab that opened during the handover was told ${order(e)}`);
+  stream().handlers.open();
+  stream().handlers.event("ready", { open: [] });
+  await settle();
+  assert([b, c, d, e].every((item) => item.link.state === "live" && item.seen.at(-1)?.type === "ready"), "the new stream's ready did not reach every tab");
+
+  // The stream fails: every tab reads Offline; a follower's retry brings it back at once.
+  stream().handlers.error();
+  await settle();
+  assert(fake.open().length === 0 && [b, c, d, e].every((item) => item.link.state === "offline"), `after an error: ${fake.open().length} open, ${[b, c, d, e].map((item) => item.link.state).join()}`);
+  c.link.retryNow();
+  await settle();
+  assert(fake.open().length === 1 && stream().tab === "b" && [b, c, d, e].every((item) => item.link.state === "connecting"), "a follower's retry did not reconnect the leader");
+  // Left alone, the leader comes back after its delay; a report from a dropped stream is ignored.
+  const dropped = stream();
+  dropped.handlers.error();
+  dropped.handlers.open();
+  assert(b.link.state === "offline", "a dropped stream's late report changed the state");
+  await until(() => fake.open().length === 1, 2_000, "the leader reconnecting after its delay");
+  for (const item of [b, c, d, e]) item.link.stop();
+  await settle();
+  assert(fake.open().length === 0, "a stopped tab kept its stream");
+
+  // Without Web Locks or BroadcastChannel each tab streams alone, and lets go while hidden.
+  const solo = fake.tab("solo", { shared: false });
+  solo.link.start();
+  assert(solo.link.role === "alone" && fake.open().length === 1 && stream().tab === "solo", "a tab without sharing did not stream alone");
+  solo.link.setHidden(true);
+  assert(fake.open().length === 0 && solo.link.state === "offline", "a hidden tab streaming alone kept its connection");
+  solo.link.setHidden(false);
+  assert(fake.open().length === 1 && stateOf(solo) === "connecting", "a tab streaming alone did not reconnect when shown");
+  solo.link.stop();
+  // A browser that refuses the lock leaves the tab streaming alone.
+  const refused = fake.tab("refused", { lock: () => Promise.reject(new Error("The request is not allowed")) });
+  refused.link.start();
+  await settle();
+  assert(refused.link.role === "alone" && fake.open().length === 1 && stream().tab === "refused", "a refused lock left the tab without a stream");
+  refused.link.stop();
+}
+
+export async function liveChecks(): Promise<string[]> {
   await runLogChecks();
   payloadChecks();
+  const skipped = await toolPathChecks();
   await followerChecks();
   await hubChecks();
+  await linkChecks();
   await cliChecks();
   await endpointChecks();
+  return skipped;
 }

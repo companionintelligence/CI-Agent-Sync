@@ -453,6 +453,6 @@ export async function worktreesPayload(id: string | null): Promise<{ status: num
   const path = repoPath(id);
   if (!path) return NO_REPO;
   const { consoleWorktrees } = await import("./worktrees.ts");
-  const result = consoleWorktrees(path);
+  const result = await consoleWorktrees(path);
   return { status: result.status, body: { ...result.body, repo: { id: id || "self", name: path === ROOT ? "CI-Agent-Sync" : basename(path) } } };
 }

@@ -5,10 +5,10 @@
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { worktreesPayload } from "./console-api.ts";
-import { ROOT, runCommand } from "./core.ts";
+import { ROOT, commandPath, runCommand } from "./core.ts";
 import {
   addWorktree,
   consoleWorktrees,
@@ -107,6 +107,8 @@ export async function worktreeChecks(): Promise<string[]> {
     mkdirSync(repo, { recursive: true });
     git(repo, "init", "-q");
     git(repo, "commit", "-q", "--allow-empty", "-m", "start");
+    const headCommit = git(repo, "rev-parse", "HEAD").trim();
+    const mainBranch = git(repo, "branch", "--show-current").trim();
     const registry = registryFile(join(repo, ".git"));
     const common = gitCommonDir(repo);
     assert("dir" in common && registryFile(common.dir) === registry, `the registry is not in the common git folder: ${JSON.stringify(common)}`);
@@ -119,6 +121,8 @@ export async function worktreeChecks(): Promise<string[]> {
     assert(git(repo, "branch", "--list", "agent/one").includes("agent/one"), "add made no branch");
     const added = entries(registry);
     assert(added.length === 1 && added[0].path === wtOne && added[0].branch === "agent/one" && added[0].base === "HEAD" && added[0].agent === "claude-code" && added[0].why === "Try the first idea" && added[0].created_at === now.toISOString(), `add recorded ${JSON.stringify(added)}`);
+    // The base as given, and the commit it named: HEAD moves on, the record does not.
+    assert(added[0].base_commit === headCommit && one.entry?.base_commit === headCommit, `add recorded base commit ${added[0].base_commit}, not ${headCommit}`);
     assert(git(repo, "status", "--porcelain") === "", "the registry shows up in git status");
 
     // Refused before anything is made: an existing path, a bad or taken branch, a base that is
@@ -149,12 +153,20 @@ export async function worktreeChecks(): Promise<string[]> {
     git(repo, "worktree", "add", "-q", "-b", "agent/two", wtTwo);
     const before = rows(repo);
     assert(stateOf(before, repo) === "main" && stateOf(before, wtOne) === "registered" && stateOf(before, wtTwo) === "unregistered", `list marked ${JSON.stringify(before.map((row) => [row.path, row.state]))}`);
-    const recorded = recordWorktree(repo, { path: wtTwo, agent: "codex", why: "Second idea", base: "main" });
-    assert(recorded.ok && recorded.entry?.branch === "agent/two" && recorded.entry.base === "main", `record failed: ${recorded.message}`);
+    const notCommit = recordWorktree(repo, { path: wtTwo, agent: "codex", why: "Second idea", base: "no-such-ref" });
+    assert(!notCommit.ok && notCommit.message.includes("is not a commit") && entries(registry).length === 1, `record took a base that is not a commit: ${notCommit.message}`);
+    const recorded = recordWorktree(repo, { path: wtTwo, agent: "codex", why: "Second idea", base: mainBranch });
+    assert(recorded.ok && recorded.entry?.branch === "agent/two" && recorded.entry.base === mainBranch && recorded.entry.base_commit === headCommit, `record failed: ${recorded.message}`);
     // Recording again replaces who and why, and keeps when it was made and from what.
     const again = recordWorktree(repo, { path: "../wt-two", agent: "person", why: "Taken over", now: new Date(Date.now() + 60_000) });
     const two = entries(registry).find((entry) => entry.path === wtTwo);
-    assert(again.ok && entries(registry).length === 2 && two?.agent === "person" && two.why === "Taken over" && two.base === "main" && two.created_at === recorded.entry?.created_at, `recording again went wrong: ${JSON.stringify(two)}`);
+    assert(again.ok && entries(registry).length === 2 && two?.agent === "person" && two.why === "Taken over" && two.base === mainBranch && two.base_commit === headCommit && two.created_at === recorded.entry?.created_at, `recording again went wrong: ${JSON.stringify(two)}`);
+    // What record reports is what it stored, in process and as --json.
+    assert(JSON.stringify(again.entry) === JSON.stringify(two), `record reported ${JSON.stringify(again.entry)} but stored ${JSON.stringify(two)}`);
+    const againCli = agentctl(repo, "record", "../wt-two", "--agent", "codex", "--why", "Re-recorded", "--json");
+    const reported = JSON.parse(againCli.stdout).entry;
+    const stored = entries(registry).find((entry) => entry.path === wtTwo);
+    assert(againCli.status === 0 && JSON.stringify(reported) === JSON.stringify(stored) && reported.created_at === recorded.entry?.created_at && reported.base === mainBranch, `record --json reported ${JSON.stringify(reported)} but stored ${JSON.stringify(stored)}`);
     // Only linked worktrees: not the main checkout, nor a folder git does not list.
     const plain = join(base, "plain");
     mkdirSync(plain);
@@ -233,8 +245,28 @@ for (let index = 0; index < ${rounds}; index += 1) {
     assert(stateOf(rows(repo), wtOne) === "unregistered", "a forgotten worktree is not listed as unregistered");
 
     // An entry for a folder git no longer lists is marked, not dropped.
-    updateRegistry(registry, (list) => [...list, { path: plain, branch: "", base: "", agent: "codex", why: "Old", created_at: now.toISOString() }]);
+    updateRegistry(registry, (list) => [...list, { path: plain, branch: "", base: "", base_commit: "", agent: "codex", why: "Old", created_at: now.toISOString() }]);
     assert(stateOf(rows(repo), plain) === "orphaned", "an entry git does not list was not marked orphaned");
+
+    // Hand edits survive every change: a top-level note, a field this version does not know
+    // and an entry it cannot use (a relative path) stay as written through a new entry, a
+    // replaced one, a dropped one and a prune. list counts the entry it cannot use.
+    const edited = JSON.parse(readFileSync(registry, "utf8"));
+    edited.note = "Kept by hand";
+    edited.worktrees.find((item: any) => item.path === wtB).ticket = "CI-42";
+    edited.worktrees.push({ path: "../wt-manual", branch: "me/manual", agent: "person", why: "A hand-written entry with a relative path" });
+    writeFileSync(registry, `${JSON.stringify(edited, null, 2)}\n`);
+    assert(recordWorktree(repo, { path: wtOne, agent: "person", why: "Recorded beside hand edits" }).ok, "recording beside hand edits failed");
+    assert(recordWorktree(repo, { path: wtB, agent: "agent-b", why: "Parallel work for agent-b, edited" }).ok, "recording over a hand-edited entry failed");
+    assert(forgetWorktree(repo, wtOne).ok && pruneWorktrees(repo).ok, "forget or prune beside hand edits failed");
+    const kept = JSON.parse(readFileSync(registry, "utf8"));
+    const keptB = kept.worktrees.find((item: any) => item.path === wtB);
+    assert(kept.note === "Kept by hand" && kept.version === 1, `a change dropped the registry's own fields: ${JSON.stringify(Object.keys(kept))}`);
+    assert(keptB?.ticket === "CI-42" && keptB.why === "Parallel work for agent-b, edited", `a replaced entry lost a field: ${JSON.stringify(keptB)}`);
+    assert(kept.worktrees.some((item: any) => item.path === "../wt-manual" && item.why === "A hand-written entry with a relative path"), "an entry without an absolute path was dropped");
+    assert(!kept.worktrees.some((item: any) => item.path === wtOne), "forget left its entry");
+    const withIgnored = listWorktrees(repo);
+    assert(!("error" in withIgnored) && withIgnored.ignored === 1 && !withIgnored.rows.some((row) => row.branch === "me/manual"), "list did not count the entry it cannot use");
 
     // The command line: usage errors exit 2, failures 1, and --json is JSON.
     assert(agentctl(repo).status === 2 && agentctl(repo, "nope").status === 2, "a missing or unknown subcommand did not exit 2");
@@ -247,6 +279,9 @@ for (let index = 0; index < ${rounds}; index += 1) {
     assert(refusedCli.status === 1 && refusedCli.stderr.includes("already exists"), "an existing path did not exit 1 from the command line");
     const listed = JSON.parse(agentctl(repo, "list", "--json").stdout);
     assert(listed.schema_version === 1 && listed.summary.main === 1 && listed.summary.registered === 3 && listed.summary.unregistered === 1 && listed.summary.missing === 1 && listed.summary.orphaned === 1, `list --json summarised ${JSON.stringify(listed.summary)}`);
+    assert(listed.ignored === 1 && listed.status === "warn" && String(listed.problem).includes("no absolute path"), `list --json did not report the entry it cannot use: ${JSON.stringify([listed.status, listed.ignored, listed.problem])}`);
+    const listedText = agentctl(repo, "list");
+    assert(listedText.status === 0 && listedText.stdout.includes("1 entry in the registry has no absolute path") && listedText.stdout.includes(`from HEAD (${headCommit.slice(0, 7)})`), `list did not show the base or the kept entry: ${listedText.stdout}`);
 
     // Git failures are reported, never thrown: a folder that is not a repository, and a
     // worktree folder git cannot make.
@@ -279,7 +314,7 @@ for (let index = 0; index < ${rounds}; index += 1) {
     const brokenList = listWorktrees(repo);
     assert(!broken.ok && broken.message.includes("not valid JSON") && readFileSync(registry, "utf8") === "{ not json", `a broken registry was not reported: ${broken.message}`);
     assert(!("error" in brokenList) && brokenList.problem?.includes("not valid JSON"), "list did not report a broken registry");
-    const brokenView = consoleWorktrees(repo);
+    const brokenView = await consoleWorktrees(repo);
     assert(brokenView.status === 200 && typeof (brokenView.body.registry as any).problem === "string", "the console did not report a broken registry");
     noPaths(brokenView.body, [base], "the console payload for a broken registry");
     writeFileSync(registry, saved);
@@ -288,7 +323,7 @@ for (let index = 0; index < ${rounds}; index += 1) {
     const far = join(base, "far");
     git(repo, "worktree", "add", "-q", "-b", "agent/far", far);
     assert(recordWorktree(repo, { path: far, agent: "codex", why: `Read ${homedir()}/notes for this` }).ok, "the far worktree was not recorded");
-    const view = consoleWorktrees(repo);
+    const view = await consoleWorktrees(repo);
     assert(view.status === 200, `the console payload failed: ${JSON.stringify(view.body)}`);
     noPaths(view.body, [base, parent, repo], "the console payload");
     const listedRows = view.body.worktrees as any[];
@@ -297,7 +332,47 @@ for (let index = 0; index < ${rounds}; index += 1) {
     assert(named("wt-a")?.where === "../wt-a" && named("wt-a")?.agent === "agent-a" && named("wt-a")?.head.length === 7, `a sibling worktree row is wrong: ${JSON.stringify(named("wt-a"))}`);
     assert(named("far")?.where === null && named("far")?.why === "Read ~/notes for this", `a far worktree row is wrong: ${JSON.stringify(named("far"))}`);
     assert(named("plain")?.state === "orphaned" && (view.body.summary as any).orphaned === 1, "the orphaned entry is missing from the console payload");
-    const failed = consoleWorktrees(plain);
+    assert((view.body.registry as any).ignored === 1 && named("wt-cli")?.base === "HEAD" && named("wt-cli")?.base_commit === headCommit.slice(0, 7), `the console payload lacks the base or the kept entry: ${JSON.stringify([view.body.registry, named("wt-cli")])}`);
+    // A note naming a folder outside the checkout and the home folder is cut to its last part.
+    assert(recordWorktree(repo, { path: wtA, agent: "agent-a", why: "Reproduce the crash from /opt/tools/bin/crasher" }).ok, "the note with a path was not recorded");
+    const scrubbed = await consoleWorktrees(repo);
+    assert((scrubbed.body.worktrees as any[]).find((row) => row.name === "wt-a")?.why === "Reproduce the crash from …/crasher", "a path in a note reached the console");
+    noPaths(scrubbed.body, [base, parent, repo], "the console payload with a path in a note");
+
+    // The console lists without blocking: with a git that takes 0.3 s a call, the event loop
+    // keeps running meanwhile, and a git slower than the limit is reported, not waited for.
+    if (process.platform === "win32") {
+      skipped.push("the console's worktree listing with a slow git (the stand-in git is a shell script)");
+    } else {
+      const realGit = commandPath("git");
+      assert(realGit, "git is not on PATH");
+      const slowBin = join(base, "slow-bin");
+      mkdirSync(slowBin);
+      writeFileSync(join(slowBin, "git"), `#!/bin/sh\nsleep "\${SLOW_GIT_SECONDS:-0}"\nexec ${JSON.stringify(realGit)} "$@"\n`, { mode: 0o755 });
+      const savedPath = process.env.PATH;
+      process.env.PATH = `${slowBin}${delimiter}${savedPath ?? ""}`;
+      process.env.SLOW_GIT_SECONDS = "0.3";
+      try {
+        let ticks = 0;
+        const ticker = setInterval(() => {
+          ticks += 1;
+        }, 10);
+        const slow = await consoleWorktrees(repo);
+        clearInterval(ticker);
+        assert(slow.status === 200 && ticks >= 20, `the console's git calls held the event loop: ${ticks} ticks while two 0.3 s git calls ran (status ${slow.status})`);
+        process.env.SLOW_GIT_SECONDS = "5";
+        const asked = Date.now();
+        const late = await consoleWorktrees(repo, 300);
+        const waited = Date.now() - asked;
+        assert(late.status === 409 && String(late.body.message).includes("timed out") && waited < 3_000, `a slow git was waited for (${waited} ms): ${JSON.stringify(late.body)}`);
+        noPaths(late.body, [base, parent, repo, slowBin], "the console's timeout message");
+      } finally {
+        if (savedPath === undefined) delete process.env.PATH;
+        else process.env.PATH = savedPath;
+        delete process.env.SLOW_GIT_SECONDS;
+      }
+    }
+    const failed = await consoleWorktrees(plain);
     assert(failed.status === 409 && typeof failed.body.message === "string", `a folder outside git answered ${failed.status}`);
     noPaths(failed.body, [base, plain], "the console's git error");
 

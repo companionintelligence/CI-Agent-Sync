@@ -6,10 +6,11 @@
 import { closeSync, mkdirSync, openSync, readSync, statSync, watch, type FSWatcher, type Stats } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, sep } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { workspaceRepos } from "./console-api.ts";
 import { MAX_RECORD_BYTES, RUN_LOG_FILE, canonicalRepo, processAlive, runLogPath, type RunRecord } from "./run-log.ts";
+import { pathScrubber } from "./scrub-paths.ts";
 
 export const EVENTS_PATH = "/api/console/events";
 /** Streams open at once; the next request gets 503. */
@@ -273,22 +274,22 @@ export function repoIdResolver(ttlMs = 3_000, scan: () => { path: string; id: st
   };
 }
 
-/** Text from a record with the repository's path shown as `.` and the home folder as `~`. */
+/**
+ * Text from a record with the repository's path shown as `.`, this server's temporary folder
+ * as `$TMPDIR` and the home folder as `~`; any other absolute path, such as where a tool is
+ * installed or another process's temporary folder, is cut to its last part (`…/quint`).
+ */
 function scrubber(repo: string): (text: unknown, limit: number) => string {
-  const swaps: [string, string][] = [];
-  const add = (from: string, to: string) => {
-    if (from && from !== sep && !swaps.some(([known]) => known === from)) swaps.push([from, to]);
-  };
-  add(repo, ".");
-  add(canonicalRepo(repo), ".");
-  add(canonicalRepo(tmpdir()), "$TMPDIR");
-  add(tmpdir(), "$TMPDIR");
-  add(homedir(), "~");
-  // Longest first, so a repository under the home folder becomes `.`, not `~/...`.
-  swaps.sort((a, b) => b[0].length - a[0].length);
+  // The longest folder is swapped first, so a repository under the home folder becomes `.`.
+  const scrub = pathScrubber([
+    [repo, "."],
+    [canonicalRepo(repo), "."],
+    [canonicalRepo(tmpdir()), "$TMPDIR"],
+    [tmpdir(), "$TMPDIR"],
+    [homedir(), "~"],
+  ]);
   return (text, limit) => {
-    let value = String(text ?? "");
-    for (const [from, to] of swaps) value = value.split(from).join(to);
+    const value = scrub(String(text ?? ""));
     return value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
   };
 }

@@ -87,8 +87,8 @@ export type ActionResult = { kind?: string; status: string; message?: string; da
 export type CheckEvent = { type: "check.started" | "check.finished"; run: string; repo: string; at: string; source: "cli" | "console"; tab?: string; frozen?: boolean; status?: "ok" | "error" | "stopped"; stages?: StageOutcome[]; next?: { stage?: string; action: string }; duration_ms?: number };
 export type WorktreeState = "main" | "registered" | "unregistered" | "missing" | "orphaned";
 /** A worktree by folder name and its path from the repository (null when it lies far away). */
-export type WorktreeRow = { name: string; where: string | null; branch: string; head: string; agent: string; why: string; created_at: string; state: WorktreeState; current: boolean };
-export type WorktreesPayload = { status: string; repo: { id: string; name: string }; registry: { present: boolean; entries: number; problem?: string }; summary: Record<WorktreeState, number>; worktrees: WorktreeRow[] };
+export type WorktreeRow = { name: string; where: string | null; branch: string; head: string; base: string; base_commit: string; agent: string; why: string; created_at: string; state: WorktreeState; current: boolean };
+export type WorktreesPayload = { status: string; repo: { id: string; name: string }; registry: { present: boolean; entries: number; ignored?: number; problem?: string }; summary: Record<WorktreeState, number>; worktrees: WorktreeRow[] };
 
 const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="agent-atlas-token"]')?.content ?? "";
 

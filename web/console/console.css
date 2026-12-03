@@ -409,10 +409,17 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .panel .table-wrap { border-radius: var(--radius-control); }
 .table.worktrees tr.current td { background: var(--accent); color: var(--accent-foreground); }
 .table.worktrees td .pill { margin-right: .3rem; }
-.table.worktrees td:first-child, .table.worktrees td.mono { white-space: nowrap; }
-.table.worktrees td:first-child .pill { margin: 0 0 0 .4rem; }
-.worktree-why { min-width: 14rem; max-width: 30rem; }
-.worktree-why .command-line { margin-top: .45rem; }
+.table.worktrees td.mono, .worktree-name strong { white-space: nowrap; }
+.worktree-name .pill { margin: 0 0 0 .4rem; }
+/* A long path or branch breaks anywhere rather than push the later columns out of view. */
+.worktree-name small, .table.worktrees td small.mono, .table.worktrees td code { overflow-wrap: anywhere; }
+.worktree-why { min-width: 11rem; max-width: 28rem; }
+/* The command that fixes a row sits in a full-width row under it, so no column grows to fit
+   it, and the two rows read as one item. */
+.table.worktrees tr.has-fix td { border-bottom: 0; padding-bottom: .3rem; }
+.table.worktrees tr.worktree-fix td { padding-top: 0; }
+.worktree-fix .command-line { width: fit-content; max-width: 100%; }
+.worktree-fix .command-line code { white-space: normal; overflow-wrap: anywhere; }
 .matrix td, .matrix th { text-align: center; }
 .matrix td:first-child, .matrix th:first-child { position: sticky; left: 0; background: var(--card); font-weight: 650; text-align: left; }
 .ring-legend { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; color: var(--muted-foreground); font-size: .78rem; }

@@ -1,23 +1,24 @@
-// Live updates: one EventSource per tab on /api/console/events. A check that starts anywhere
-// on this machine (in a terminal with `agentctl spec check`, or in another console tab) marks
-// its repository running; when it ends, the stored run, the top bar and the Activity drawer
-// update, and a toast says where it ran. This tab's own checks come back on the stream too,
-// tagged with its TAB_ID, and are left to runChecks().
+// Live updates from /api/console/events. A check that starts anywhere on this machine (in a
+// terminal with `agentctl spec check`, or in another console tab) marks its repository
+// running; when it ends, the stored run, the top bar and the Activity drawer update, and a
+// toast says where it ran. This tab's own checks come back on the stream too, tagged with its
+// TAB_ID, and are left to runChecks(). One tab per browser holds the stream and passes its
+// events to the others (live-link.ts).
 
 import { h, toast } from "./dom.ts";
 import { TAB_ID, type CheckEvent } from "./api.ts";
+import { LiveLink, STREAM_EVENTS, type Channel, type LiveState, type StreamEvent } from "./live-link.ts";
 import { addJob, emit, saveRun, store, type Job } from "./store.ts";
 
-export type LiveState = "connecting" | "live" | "offline";
+export type { LiveState } from "./live-link.ts";
 
 export const live = { state: "connecting" as LiveState };
 
-const MAX_DELAY_MS = 30_000;
+const EVENTS_URL = "/api/console/events";
+// One name for the lock and the channel: both are scoped to this console's origin.
+const SHARE_NAME = "ci-agent-sync.console.live";
 /** Runs started elsewhere that have not ended yet, by run id. */
 const remote = new Map<string, { repo: string; job: Job }>();
-let source: EventSource | undefined;
-let delay = 1_000;
-let retry: number | undefined;
 
 function setState(state: LiveState): void {
   if (live.state === state) return;
@@ -98,7 +99,7 @@ function ready(open: string[]): void {
   if (ended.length) emit(scope(ended));
 }
 
-function parse(message: Event): any {
+function parse(message: Event): unknown {
   try {
     return JSON.parse(String((message as MessageEvent).data));
   } catch {
@@ -110,39 +111,48 @@ function isCheckEvent(value: any): value is CheckEvent {
   return Boolean(value) && typeof value.run === "string" && typeof value.repo === "string" && typeof value.at === "string";
 }
 
-function connect(): void {
-  window.clearTimeout(retry);
-  retry = undefined;
-  source?.close();
-  setState("connecting");
-  const events = new EventSource("/api/console/events");
-  source = events;
-  events.onopen = () => {
-    delay = 1_000;
-    setState("live");
+/** An event from the stream, whether this tab holds it or another tab passed it on. */
+function dispatch(type: StreamEvent, data: unknown): void {
+  if (type === "ready") {
+    const open = (data as { open?: unknown } | undefined)?.open;
+    ready(Array.isArray(open) ? open.map(String) : []);
+  } else if (isCheckEvent(data)) {
+    if (type === "check.started") started(data);
+    else finished(data);
+  }
+}
+
+function openStream(handlers: { open(): void; error(): void; event(type: StreamEvent, data: unknown): void }): { close(): void } {
+  const source = new EventSource(EVENTS_URL);
+  source.onopen = () => handlers.open();
+  source.onerror = () => handlers.error();
+  for (const type of STREAM_EVENTS) source.addEventListener(type, (message) => handlers.event(type, parse(message)));
+  return { close: () => source.close() };
+}
+
+/** The other console tabs of this origin, when the browser can share one stream between tabs. */
+function sharing(): { channel: Channel; lock: (hold: () => Promise<void>) => Promise<unknown> } | undefined {
+  if (typeof BroadcastChannel === "undefined" || typeof navigator === "undefined" || !navigator.locks) return undefined;
+  const tabs = new BroadcastChannel(SHARE_NAME);
+  return {
+    channel: {
+      post: (message) => tabs.postMessage(message),
+      listen: (receive) => {
+        tabs.onmessage = (message) => receive(message.data);
+      },
+      close: () => tabs.close(),
+    },
+    lock: (hold) => navigator.locks.request(SHARE_NAME, hold),
   };
-  events.addEventListener("check.started", (message) => {
-    const event = parse(message);
-    if (isCheckEvent(event)) started(event);
-  });
-  events.addEventListener("check.finished", (message) => {
-    const event = parse(message);
-    if (isCheckEvent(event)) finished(event);
-  });
-  events.addEventListener("ready", (message) => {
-    const data = parse(message);
-    ready(Array.isArray(data?.open) ? data.open.map(String) : []);
-  });
-  events.onerror = () => {
-    // The browser retries at a fixed pace, and never after an HTTP error such as 503. Close
-    // it and retry with a growing delay instead.
-    events.close();
-    if (source !== events) return;
-    source = undefined;
-    setState("offline");
-    retry = window.setTimeout(connect, delay + Math.floor(Math.random() * 500));
-    delay = Math.min(delay * 2, MAX_DELAY_MS);
-  };
+}
+
+let link: LiveLink | undefined;
+
+function begin(): void {
+  link?.stop();
+  link = new LiveLink({ connect: openStream, ...sharing(), onState: setState, onEvent: dispatch });
+  link.start();
+  link.setHidden(document.hidden);
 }
 
 /** Subscribe to the live check events, and come back when the network or the tab does. */
@@ -151,15 +161,15 @@ export function startLive(): void {
     setState("offline");
     return;
   }
-  connect();
-  const soon = () => {
-    if (live.state !== "offline") return;
-    delay = 1_000;
-    connect();
-  };
-  window.addEventListener("online", soon);
+  begin();
+  window.addEventListener("online", () => link?.retryNow());
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) soon();
+    link?.setHidden(document.hidden);
+    if (!document.hidden) link?.retryNow();
+  });
+  // A page brought back from the back-forward cache lost its stream and its place in line.
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) begin();
   });
 }
 

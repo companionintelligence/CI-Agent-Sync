@@ -37,28 +37,41 @@ function age(iso: string): string {
   return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} d`;
 }
 
-function fix(row: WorktreeRow, repoFlag: string): Child {
+/** The command that puts a row right, or undefined when it needs none. */
+function fix(row: WorktreeRow, repoFlag: string): string | undefined {
   if (row.state === "unregistered") {
     const path = row.where ?? `<path to ${row.name}>`;
-    return commandLine(`./bin/agentctl worktrees record ${shellWord(path)}${repoFlag} --agent <who> --why "<what it is for>"`);
+    return `./bin/agentctl worktrees record ${shellWord(path)}${repoFlag} --agent <who> --why "<what it is for>"`;
   }
-  if (row.state === "missing") return commandLine(row.agent ? `./bin/agentctl worktrees prune${repoFlag}` : "git worktree prune");
-  if (row.state === "orphaned") return commandLine(`./bin/agentctl worktrees forget ${shellWord(row.where ?? `<path to ${row.name}>`)}${repoFlag}`);
-  return null;
+  if (row.state === "missing") return row.agent ? `./bin/agentctl worktrees prune${repoFlag}` : "git worktree prune";
+  if (row.state === "orphaned") return `./bin/agentctl worktrees forget ${shellWord(row.where ?? `<path to ${row.name}>`)}${repoFlag}`;
+  return undefined;
 }
 
-function rowView(row: WorktreeRow, repoFlag: string): HTMLElement {
+const COLUMNS = ["Worktree", "State", "Branch", "Agent", "Why", "Age"];
+
+/**
+ * One worktree: its row, and under it a full-width row with the command that fixes it. The
+ * command has a row of its own so that it never widens a column: the table fits the desktop
+ * window with every column in view.
+ */
+function rowView(row: WorktreeRow, repoFlag: string): HTMLElement[] {
   const state = STATES[row.state];
-  return h(
+  const command = fix(row, repoFlag);
+  const classes = [row.current ? "current" : "", command ? "has-fix" : ""].filter(Boolean).join(" ");
+  const base = row.base ? `from ${row.base}${row.base_commit && !row.base_commit.startsWith(row.base) ? ` · ${row.base_commit}` : ""}` : "";
+  const main = h(
     "tr",
-    { class: row.current ? "current" : "" },
-    h("td", null, h("strong", null, row.name), row.current ? pill("picked", "info") : null, h("small", { class: "mono" }, row.where ?? "outside the repository's folder")),
-    h("td", null, h("code", null, row.branch || "—"), row.head ? h("small", { class: "mono" }, row.head) : null),
+    { class: classes },
+    h("td", { class: "worktree-name" }, h("strong", null, row.name), row.current ? pill("picked", "info") : null, h("small", { class: "mono" }, row.where ?? "outside the repository's folder")),
+    h("td", { class: "worktree-state" }, pill(state.label, state.tone), state.hint ? h("small", null, state.hint) : null),
+    h("td", null, h("code", null, row.branch || "—"), row.head ? h("small", { class: "mono" }, row.head) : null, base ? h("small", { class: "mono", title: "The ref the branch was made from, and its commit then" }, base) : null),
     h("td", null, row.agent || h("span", { class: "muted" }, "—")),
-    h("td", { class: "worktree-why" }, row.why ? h("p", null, row.why) : h("span", { class: "muted" }, "—"), fix(row, repoFlag)),
+    h("td", { class: "worktree-why" }, row.why ? h("p", null, row.why) : h("span", { class: "muted" }, "—")),
     h("td", { class: "mono small", title: row.created_at ? new Date(row.created_at).toLocaleString() : undefined }, row.created_at ? age(row.created_at) : "—"),
-    h("td", null, pill(state.label, state.tone), state.hint ? h("small", null, state.hint) : null),
   );
+  if (!command) return [main];
+  return [main, h("tr", { class: ["worktree-fix", row.current ? "current" : ""].filter(Boolean).join(" ") }, h("td", { colspan: String(COLUMNS.length) }, commandLine(command)))];
 }
 
 export async function worktreesView(): Promise<Child> {
@@ -92,6 +105,9 @@ export async function worktreesView(): Promise<Child> {
       summary.orphaned ? pill(`${summary.orphaned} not worktrees any more`, "warn") : null,
       payload.registry.present ? null : pill("No registry yet", "muted", "Nothing has been recorded for this repository"),
       payload.registry.problem ? pill("Registry unreadable", "error", payload.registry.problem) : null,
+      payload.registry.ignored
+        ? pill(`${payload.registry.ignored} unreadable ${payload.registry.ignored === 1 ? "entry" : "entries"} kept`, "warn", "Entries without an absolute path stay in the registry file as written; fix them there to list them")
+        : null,
     ),
     payload.worktrees.length
       ? h(
@@ -100,8 +116,8 @@ export async function worktreesView(): Promise<Child> {
         h(
           "table",
           { class: "table worktrees" },
-          h("thead", null, h("tr", null, ["Worktree", "Branch", "Agent", "Why", "Age", "State"].map((label) => h("th", null, label)))),
-          h("tbody", null, payload.worktrees.map((row) => rowView(row, repoFlag))),
+          h("thead", null, h("tr", null, COLUMNS.map((label) => h("th", null, label)))),
+          h("tbody", null, payload.worktrees.flatMap((row) => rowView(row, repoFlag))),
         ),
       )
       : emptyState("No worktrees", "Git lists no worktree for this repository."),

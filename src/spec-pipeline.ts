@@ -75,6 +75,14 @@ function toolBin(repo: string, binName: string): string | undefined {
   return undefined;
 }
 
+/**
+ * Where a tool was found, without its folder: stage reasons are shown in the console and sent
+ * to every open tab, which must not learn where things are installed on this machine.
+ */
+function toolPlace(repo: string, bin: string): string {
+  return bin.startsWith(join(repo, "node_modules", ".bin")) ? "in node_modules/.bin" : "on PATH";
+}
+
 const EXCLUDED_TRANSITION_RE = /^(?:always|step|sometimes|leadsTo|law|refines|declassify|can)[A-Z0-9_]/u;
 const QUINT_RESULT_RE = /^\[(ok|warning|violation|observed|not observed|error)\]/u;
 
@@ -656,7 +664,7 @@ export async function runSpecPipeline(
         e.synth.hasMachine ? e.synth.alwaysInvs.map((inv) => ({ ...e, ...inv })) : [],
       );
       if (alwaysTargets.length === 0) {
-        stages.push({ stage: "always", status: "ok", reason: `quint available (${quintBin}); no runnable state-machine invariants` });
+        stages.push({ stage: "always", status: "ok", reason: `quint available ${toolPlace(repo, quintBin)}; no runnable state-machine invariants` });
       } else {
         const failedAlways: string[] = [];
         for (const target of alwaysTargets) {
@@ -688,7 +696,7 @@ export async function runSpecPipeline(
         e.synth.hasMachine ? e.synth.sometimesInvs.map((inv) => ({ ...e, ...inv })) : [],
       );
       if (sometimesTargets.length === 0) {
-        stages.push({ stage: "sometimes", status: "ok", reason: `quint available (${quintBin}); no runnable sometimes witnesses` });
+        stages.push({ stage: "sometimes", status: "ok", reason: `quint available ${toolPlace(repo, quintBin)}; no runnable sometimes witnesses` });
       } else {
         const notReached: string[] = [];
         const sometimesErrors: string[] = [];

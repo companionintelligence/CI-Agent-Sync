@@ -127,6 +127,14 @@ in a terminal: CI-Server - 2 failing". The sidebar chip says Live, Connecting
 or Offline. An offline tab retries with a growing delay, and on reconnecting it
 drops the runs that ended while it was away.
 
+A browser opens at most six connections to one host, and a stream holds one for
+as long as its tab is open, so the console tabs of one browser share a single
+stream: the tab that holds a Web Lock opens it and passes each event to the
+other tabs over a BroadcastChannel. A tab opened later is told which runs are
+still going, and when the streaming tab closes, the next tab takes the lock and
+opens the stream. In a browser without Web Locks or BroadcastChannel each tab
+streams alone and closes its stream while it is hidden.
+
 The run log is `runs.jsonl` in the state folder: `$CI_AGENT_SYNC_STATE`, else
 `$XDG_STATE_HOME/ci-agent-sync`, else `~/.local/state/ci-agent-sync`. The
 folder is created readable by its owner only (0700) and the file likewise
@@ -137,24 +145,27 @@ finishes, is recorded as stopped, and a run whose process was killed outright
 is shown as stopped too.
 
 The stream names a checkout only by its name in the workspace scan. A run in a
-folder the scan does not list is not sent, and paths in a stage's text are
-replaced (`.` for the checkout, `~` for the home folder). The server keeps at
-most 8 streams open (the next request gets 503), follows the log only while a
-stream is open, and sends a comment line every 15 seconds so a quiet stream
-stays open.
+folder the scan does not list is not sent. In a stage's text the checkout reads
+`.`, the temporary folder `$TMPDIR` and the home folder `~`, and any other
+absolute path, such as where a tool is installed, is cut to its last part
+(`…/quint`). The server keeps at most 8 streams open (the next request gets
+503), follows the log only while a stream is open, and sends a comment line
+every 15 seconds so a quiet stream stays open.
 
 ### Worktrees
 
 The Worktrees view lists every worktree of the picked checkout from
 `git worktree list`, joined with the registry that `agentctl worktrees` keeps
 at `<git common dir>/ci-agent-sync/worktrees.json`, shared by all of the
-checkout's worktrees and never committed. Each row shows the branch, the agent
-that made the worktree, why, its age and its state: registered, unregistered
-(nobody recorded it), missing (its folder is gone) or no longer a worktree. The
-view runs nothing. It offers the command that fixes each row and the
-`agentctl worktrees add` command for a new worktree, and names a worktree by
-its folder, or by its path from the checkout when that is at most two folders
-up, never by an absolute path.
+checkout's worktrees and never committed. Each row shows the branch, the base
+it was made from and that base's commit then, the agent that made the worktree,
+why, its age and its state: registered, unregistered (nobody recorded it),
+missing (its folder is gone) or no longer a worktree. The view runs nothing. It
+offers the command that fixes each row and the `agentctl worktrees add` command
+for a new worktree, and names a worktree by its folder, or by its path from the
+checkout when that is at most two folders up, never by an absolute path. The
+server asks git without blocking and gives each git call 5 seconds; a slower
+git shows an error in the view, and every other request is answered meanwhile.
 
 ```sh
 ./bin/agentctl worktrees add ../CI-Agent-Sync-docs --branch me/docs --agent claude-code --why "Rewrite the setup guide"
@@ -166,10 +177,16 @@ up, never by an absolute path.
 
 `add` runs `git worktree add` on a new branch, without a shell, and refuses a
 path that exists, a branch that exists or that git would not accept, and a base
-that is not a commit. `forget` and `prune` change only the registry: no
+that is not a commit. It records the base and the commit the new branch
+started from; `record --base REF` does the same for a worktree made another
+way, and recording a worktree again keeps when it was made, and its base unless
+`--base` names a new one. `forget` and `prune` change only the registry: no
 worktree, folder or branch is ever deleted. Each change is written to a
 temporary file and renamed into place under a lock file, so two agents
-recording at once both keep their entries.
+recording at once both keep their entries. A change rewrites only the entries
+it adds, replaces or drops, so fields and notes added to the file by hand stay.
+An entry without an absolute path is kept as written but not listed: `list`
+warns about it, and the console counts it.
 
 ## Desktop app
 
@@ -297,8 +314,8 @@ server checks each request:
   store and the home folder replaced by `<workspace>`, `<store>` and `~`, so
   no error shows a path of this machine.
 - `/api/console/events` is a GET under the same checks as the other
-  `/api/console/` routes. It holds at most 8 connections and sends checkout
-  names, never a path.
+  `/api/console/` routes. It holds at most 8 connections, one per browser in
+  normal use, and sends checkout names, never an absolute path.
 
 The wizard is not a replacement for the approval ledger. Use the CLI for
 fleet, deployment, Hub, or repository changes:

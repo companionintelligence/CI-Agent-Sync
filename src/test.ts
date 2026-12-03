@@ -1649,7 +1649,7 @@ async function main(): Promise<void> {
   phoneToolChecks();
   contrastGateChecks();
   docsCheckChecks();
-  await liveChecks();
+  skipped.push(...(await liveChecks()));
   skipped.push(...(await worktreeChecks()));
   assert(!safeDetail('{"apiKey":"not-for-output"}').includes("not-for-output"), "structured secret detail was not redacted");
   assert((redactSecrets({ apiKey: "not-for-output", status: "ok" }) as any).apiKey === "<redacted>", "structured payload secret was not redacted");

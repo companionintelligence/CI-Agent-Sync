@@ -930,8 +930,8 @@
       button.disabled = true;
       button.textContent = "Loading\u2026";
       try {
-        const source2 = await loadRule(repo, file, rule.key);
-        drafts.set(key, { repo, file, rule: rule.key, heading: rule.heading, line: source2.line, eol: source2.eol, loaded: source2.content, base: source2.base, text: source2.content });
+        const source = await loadRule(repo, file, rule.key);
+        drafts.set(key, { repo, file, rule: rule.key, heading: rule.heading, line: source.line, eol: source.eol, loaded: source.content, base: source.base, text: source.content });
         render(true);
       } catch (error) {
         toast(`Could not open the rule: ${message(error)}`, "error");
@@ -957,12 +957,12 @@
         if (!ok) return;
       }
       try {
-        const source2 = await loadRule(repo, file, rule.key);
-        draft.loaded = source2.content;
-        draft.base = source2.base;
-        draft.line = source2.line;
-        draft.eol = source2.eol;
-        if (!keepText) draft.text = source2.content;
+        const source = await loadRule(repo, file, rule.key);
+        draft.loaded = source.content;
+        draft.base = source.base;
+        draft.line = source.line;
+        draft.eol = source.eol;
+        if (!keepText) draft.text = source.content;
         draft.notice = keepText ? { tone: "info", message: "Your text now applies to the rule as it is in the file. Save shows what it changes there." } : void 0;
       } catch (error) {
         draft.notice = { tone: "error", message: `${message(error)}. Copy your text before you close the editor.` };
@@ -1191,7 +1191,7 @@
     const files = payload.specs.map((spec) => spec.file);
     const loaded = new Set(files);
     const { here, elsewhere, outside } = groupFindings(payload.review.findings, files, selected);
-    const source2 = h("p", { class: "review-source muted small", "aria-live": "polite" });
+    const source = h("p", { class: "review-source muted small", "aria-live": "polite" });
     const slots = [];
     const list = (groups, mine) => h(
       "ul",
@@ -1207,7 +1207,7 @@
     if (!total) {
       parts.push(emptyState("Nothing to review", "Every story, rule and contract in this repository matches its signed-off fingerprint."));
     } else {
-      parts.push(source2);
+      parts.push(source);
       if (selected !== void 0) {
         parts.push(here.length ? list(here, true) : h("p", { class: "muted" }, "Nothing to review in this spec: every story and rule matches its signed-off fingerprint. The changes below are elsewhere in the repository."));
       }
@@ -1230,15 +1230,15 @@
       }
     }
     if (slots.length) {
-      source2.textContent = "Reading the signed-off text from git\u2026";
+      source.textContent = "Reading the signed-off text from git\u2026";
       const openAll = slots.length <= 3;
       reviewDiffs(repo, payload).then(
         (diffs) => {
-          mount(source2, sourceLine(diffs));
+          mount(source, sourceLine(diffs));
           for (const [group, slot] of slots) mount(slot, groupDiff(diffs, group, openAll || group.spec === selected && group.key === highlight, loaded));
         },
         (error) => {
-          source2.textContent = `The diffs could not load: ${error instanceof Error ? error.message : String(error)}`;
+          source.textContent = `The diffs could not load: ${error instanceof Error ? error.message : String(error)}`;
         }
       );
     }
@@ -1258,13 +1258,13 @@
   }
   async function sourceLens(spec) {
     const repo = store.repo;
-    const source2 = await api.specSource(repo, spec.file);
+    const source = await api.specSource(repo, spec.file);
     const key = draftKey2(repo, spec.file);
     const held = drafts2.get(key);
     if (held && held.text === held.loaded) drafts2.delete(key);
     const stale = () => {
       const draft = drafts2.get(key);
-      return draft !== void 0 && draft.base !== source2.base;
+      return draft !== void 0 && draft.base !== source.base;
     };
     const status = h("span", { class: "muted small" });
     const notice = h("div", { class: "source-notice-slot" });
@@ -1275,18 +1275,18 @@
       oninput: () => {
         const draft = drafts2.get(key);
         if (draft) draft.text = area.value;
-        else if (area.value !== source2.content) drafts2.set(key, { text: area.value, loaded: source2.content, base: source2.base });
-        if (drafts2.get(key)?.text === source2.content && !stale()) drafts2.delete(key);
+        else if (area.value !== source.content) drafts2.set(key, { text: area.value, loaded: source.content, base: source.base });
+        if (drafts2.get(key)?.text === source.content && !stale()) drafts2.delete(key);
         describe();
       }
-    }, drafts2.get(key)?.text ?? source2.content);
+    }, drafts2.get(key)?.text ?? source.content);
     const save = h("button", { class: "primary-button", type: "button", onclick: () => void saveDraft() }, "Save spec");
     const discard = h("button", {
       class: "secondary-button",
       type: "button",
       onclick: async () => {
         if (drafts2.has(key) && !await confirmDialog("Discard your changes?", h("p", null, "The editor goes back to ", h("code", null, spec.file), " as it is in the file now."), "Discard", "danger")) return;
-        area.value = source2.content;
+        area.value = source.content;
         drafts2.delete(key);
         describe();
       }
@@ -1302,7 +1302,7 @@
         mount(notice);
         return;
       }
-      const changes2 = h("div", { class: "source-file-changes", hidden: true }, diffView(lineDiff(draft.loaded, source2.content), { removed: "when you started", added: "in the file now" }, { empty: "Only line endings or the final line break changed in the file." }));
+      const changes2 = h("div", { class: "source-file-changes", hidden: true }, diffView(lineDiff(draft.loaded, source.content), { removed: "when you started", added: "in the file now" }, { empty: "Only line endings or the final line break changed in the file." }));
       const toggle = h("button", { class: "secondary-button", type: "button", "aria-expanded": "false" }, "Show the file's changes");
       toggle.addEventListener("click", () => {
         changes2.hidden = !changes2.hidden;
@@ -1321,13 +1321,13 @@
             { class: "row wrap" },
             toggle,
             h("button", { class: "secondary-button", type: "button", onclick: () => {
-              draft.loaded = source2.content;
-              draft.base = source2.base;
+              draft.loaded = source.content;
+              draft.base = source.base;
               describe();
             } }, "Keep my text"),
             h("button", { class: "secondary-button", type: "button", onclick: async () => {
               if (!await confirmDialog("Take the file's version?", h("p", null, "Your text is replaced by ", h("code", null, spec.file), " as it is now."), "Take the file's version", "danger")) return;
-              area.value = source2.content;
+              area.value = source.content;
               drafts2.delete(key);
               describe();
             } }, "Take the file's version"),
@@ -1339,7 +1339,7 @@
     }
     async function saveDraft() {
       const draft = drafts2.get(key);
-      if (!draft || area.value === source2.content) {
+      if (!draft || area.value === source.content) {
         toast("No changes to save", "muted");
         return;
       }
@@ -1350,7 +1350,7 @@
           "div",
           null,
           h("p", null, "Writes ", h("code", null, spec.file), " in ", h("strong", null, currentRepo()?.name ?? "the repository"), ". Changed rules show up in Review until someone signs off."),
-          diffView(lineDiff(source2.content, area.value), { removed: "in the file", added: "your edit" })
+          diffView(lineDiff(source.content, area.value), { removed: "in the file", added: "your edit" })
         ),
         "Save spec"
       );
@@ -1549,7 +1549,7 @@
     const state = workingFor(repo, payload);
     const selected = payload.prototypes.find((item) => item.name === params.get("proto")) ?? payload.prototypes[0];
     const name = selected.name;
-    const link = (target) => {
+    const link2 = (target) => {
       const next = new URLSearchParams(params);
       next.set("lens", "prototypes");
       next.set("proto", target);
@@ -1793,7 +1793,7 @@
         picker,
         payload.prototypes.map((item) => {
           const open2 = state.notes.filter((note) => note.prototype === item.name && note.status === "open").length;
-          return h("a", { class: `chip${item.name === name ? " active" : ""}`, href: link(item.name), "aria-current": item.name === name ? "page" : void 0 }, item.name, open2 ? h("span", { class: "count", "aria-label": `${open2} open notes` }, String(open2)) : null);
+          return h("a", { class: `chip${item.name === name ? " active" : ""}`, href: link2(item.name), "aria-current": item.name === name ? "page" : void 0 }, item.name, open2 ? h("span", { class: "count", "aria-label": `${open2} open notes` }, String(open2)) : null);
         })
       );
     };
@@ -2479,24 +2479,30 @@
   function fix(row, repoFlag) {
     if (row.state === "unregistered") {
       const path = row.where ?? `<path to ${row.name}>`;
-      return commandLine(`./bin/agentctl worktrees record ${shellWord(path)}${repoFlag} --agent <who> --why "<what it is for>"`);
+      return `./bin/agentctl worktrees record ${shellWord(path)}${repoFlag} --agent <who> --why "<what it is for>"`;
     }
-    if (row.state === "missing") return commandLine(row.agent ? `./bin/agentctl worktrees prune${repoFlag}` : "git worktree prune");
-    if (row.state === "orphaned") return commandLine(`./bin/agentctl worktrees forget ${shellWord(row.where ?? `<path to ${row.name}>`)}${repoFlag}`);
-    return null;
+    if (row.state === "missing") return row.agent ? `./bin/agentctl worktrees prune${repoFlag}` : "git worktree prune";
+    if (row.state === "orphaned") return `./bin/agentctl worktrees forget ${shellWord(row.where ?? `<path to ${row.name}>`)}${repoFlag}`;
+    return void 0;
   }
+  var COLUMNS = ["Worktree", "State", "Branch", "Agent", "Why", "Age"];
   function rowView(row, repoFlag) {
     const state = STATES[row.state];
-    return h(
+    const command = fix(row, repoFlag);
+    const classes = [row.current ? "current" : "", command ? "has-fix" : ""].filter(Boolean).join(" ");
+    const base = row.base ? `from ${row.base}${row.base_commit && !row.base_commit.startsWith(row.base) ? ` \xB7 ${row.base_commit}` : ""}` : "";
+    const main = h(
       "tr",
-      { class: row.current ? "current" : "" },
-      h("td", null, h("strong", null, row.name), row.current ? pill("picked", "info") : null, h("small", { class: "mono" }, row.where ?? "outside the repository's folder")),
-      h("td", null, h("code", null, row.branch || "\u2014"), row.head ? h("small", { class: "mono" }, row.head) : null),
+      { class: classes },
+      h("td", { class: "worktree-name" }, h("strong", null, row.name), row.current ? pill("picked", "info") : null, h("small", { class: "mono" }, row.where ?? "outside the repository's folder")),
+      h("td", { class: "worktree-state" }, pill(state.label, state.tone), state.hint ? h("small", null, state.hint) : null),
+      h("td", null, h("code", null, row.branch || "\u2014"), row.head ? h("small", { class: "mono" }, row.head) : null, base ? h("small", { class: "mono", title: "The ref the branch was made from, and its commit then" }, base) : null),
       h("td", null, row.agent || h("span", { class: "muted" }, "\u2014")),
-      h("td", { class: "worktree-why" }, row.why ? h("p", null, row.why) : h("span", { class: "muted" }, "\u2014"), fix(row, repoFlag)),
-      h("td", { class: "mono small", title: row.created_at ? new Date(row.created_at).toLocaleString() : void 0 }, row.created_at ? age(row.created_at) : "\u2014"),
-      h("td", null, pill(state.label, state.tone), state.hint ? h("small", null, state.hint) : null)
+      h("td", { class: "worktree-why" }, row.why ? h("p", null, row.why) : h("span", { class: "muted" }, "\u2014")),
+      h("td", { class: "mono small", title: row.created_at ? new Date(row.created_at).toLocaleString() : void 0 }, row.created_at ? age(row.created_at) : "\u2014")
     );
+    if (!command) return [main];
+    return [main, h("tr", { class: ["worktree-fix", row.current ? "current" : ""].filter(Boolean).join(" ") }, h("td", { colspan: String(COLUMNS.length) }, commandLine(command)))];
   }
   async function worktreesView() {
     const repo = currentRepo();
@@ -2528,7 +2534,8 @@
         pill(`${summary.missing} missing`, summary.missing ? "error" : "muted"),
         summary.orphaned ? pill(`${summary.orphaned} not worktrees any more`, "warn") : null,
         payload.registry.present ? null : pill("No registry yet", "muted", "Nothing has been recorded for this repository"),
-        payload.registry.problem ? pill("Registry unreadable", "error", payload.registry.problem) : null
+        payload.registry.problem ? pill("Registry unreadable", "error", payload.registry.problem) : null,
+        payload.registry.ignored ? pill(`${payload.registry.ignored} unreadable ${payload.registry.ignored === 1 ? "entry" : "entries"} kept`, "warn", "Entries without an absolute path stay in the registry file as written; fix them there to list them") : null
       ),
       payload.worktrees.length ? h(
         "div",
@@ -2536,8 +2543,8 @@
         h(
           "table",
           { class: "table worktrees" },
-          h("thead", null, h("tr", null, ["Worktree", "Branch", "Agent", "Why", "Age", "State"].map((label) => h("th", null, label)))),
-          h("tbody", null, payload.worktrees.map((row) => rowView(row, repoFlag)))
+          h("thead", null, h("tr", null, COLUMNS.map((label) => h("th", null, label)))),
+          h("tbody", null, payload.worktrees.flatMap((row) => rowView(row, repoFlag)))
         )
       ) : emptyState("No worktrees", "Git lists no worktree for this repository."),
       h(
@@ -2563,13 +2570,206 @@
     );
   }
 
+  // web/console/src/live-link.ts
+  var STREAM_EVENTS = ["check.started", "check.finished", "ready"];
+  var STATES2 = ["connecting", "live", "offline"];
+  var MAX_RUNNING = 80;
+  function asMessage(value) {
+    if (!value || typeof value !== "object") return void 0;
+    const item = value;
+    if (item.kind === "hello" || item.kind === "retry") return { kind: item.kind };
+    if (item.kind === "state" && STATES2.includes(item.state)) return { kind: "state", state: item.state };
+    if (item.kind === "event" && STREAM_EVENTS.includes(item.type)) return { kind: "event", type: item.type, data: item.data };
+    return void 0;
+  }
+  function runOf(data) {
+    const run = data && typeof data === "object" ? data.run : void 0;
+    return typeof run === "string" ? run : void 0;
+  }
+  var LiveLink = class {
+    constructor(options) {
+      __publicField(this, "role", "follower");
+      __publicField(this, "state", "connecting");
+      __publicField(this, "options");
+      __publicField(this, "minDelay");
+      __publicField(this, "maxDelay");
+      __publicField(this, "delay");
+      __publicField(this, "stream");
+      // Bumped whenever a stream is dropped, so a late report from it is ignored.
+      __publicField(this, "generation", 0);
+      __publicField(this, "retry");
+      __publicField(this, "release");
+      // As the leader: the started event of each run still going, for tabs that open later.
+      __publicField(this, "running", /* @__PURE__ */ new Map());
+      // As the leader: the stream has sent `ready`, so `running` matches the server.
+      __publicField(this, "synced", false);
+      __publicField(this, "hidden", false);
+      __publicField(this, "stopped", false);
+      this.options = options;
+      this.minDelay = options.minDelayMs ?? 1e3;
+      this.maxDelay = options.maxDelayMs ?? 3e4;
+      this.delay = this.minDelay;
+    }
+    start() {
+      const { channel, lock } = this.options;
+      if (!channel || !lock) {
+        this.alone();
+        return;
+      }
+      channel.listen((value) => this.receive(value));
+      const hold = () => new Promise((letGo) => {
+        if (this.stopped || this.role === "alone") {
+          letGo();
+          return;
+        }
+        this.release = letGo;
+        this.role = "leader";
+        this.connect();
+      });
+      let asked;
+      try {
+        asked = lock(hold);
+      } catch (error) {
+        asked = Promise.reject(error);
+      }
+      asked.catch(() => {
+        if (!this.stopped && this.role === "follower") this.alone();
+      });
+      channel.post({ kind: "hello" });
+    }
+    /** The network or the tab is back: try again now. A follower asks the tab that streams. */
+    retryNow() {
+      if (this.stopped) return;
+      if (this.role === "follower") {
+        this.options.channel?.post({ kind: "retry" });
+        return;
+      }
+      if (this.state !== "offline" || this.hidden) return;
+      this.delay = this.minDelay;
+      this.connect();
+    }
+    /**
+     * A tab that streams alone lets go of its connection while hidden and opens it again when
+     * shown. The leader keeps its stream: the other tabs depend on it.
+     */
+    setHidden(hidden) {
+      if (this.stopped || this.role !== "alone" || hidden === this.hidden) return;
+      this.hidden = hidden;
+      if (hidden) {
+        this.drop();
+        this.setState("offline");
+        return;
+      }
+      this.delay = this.minDelay;
+      this.connect();
+    }
+    /** Close the stream, let go of the lock and leave the channel, for good. */
+    stop() {
+      if (this.stopped) return;
+      this.stopped = true;
+      this.drop();
+      this.release?.();
+      this.release = void 0;
+      this.options.channel?.close();
+    }
+    alone() {
+      this.role = "alone";
+      this.connect();
+    }
+    connect() {
+      this.drop();
+      this.setState("connecting");
+      const generation = this.generation;
+      const current = () => generation === this.generation && !this.stopped;
+      this.stream = this.options.connect({
+        open: () => {
+          if (!current()) return;
+          this.delay = this.minDelay;
+          this.setState("live");
+        },
+        error: () => {
+          if (!current()) return;
+          this.drop();
+          this.setState("offline");
+          const wait = this.delay + Math.floor((this.options.random ?? Math.random)() * 500);
+          this.delay = Math.min(this.delay * 2, this.maxDelay);
+          this.retry = setTimeout(() => {
+            this.retry = void 0;
+            if (!this.stopped) this.connect();
+          }, wait);
+        },
+        event: (type, data) => {
+          if (current()) this.deliver(type, data);
+        }
+      });
+    }
+    drop() {
+      this.generation += 1;
+      if (this.retry !== void 0) clearTimeout(this.retry);
+      this.retry = void 0;
+      this.stream?.close();
+      this.stream = void 0;
+      this.synced = false;
+    }
+    deliver(type, data) {
+      if (this.role === "leader") {
+        this.track(type, data);
+        this.options.channel?.post({ kind: "event", type, data });
+      }
+      this.options.onEvent(type, data);
+    }
+    track(type, data) {
+      const run = runOf(data);
+      if (type === "check.started" && run) {
+        this.running.set(run, data);
+        if (this.running.size > MAX_RUNNING) this.running.delete(this.running.keys().next().value);
+      } else if (type === "check.finished" && run) {
+        this.running.delete(run);
+      } else if (type === "ready") {
+        const listed = data && typeof data === "object" ? data.open : void 0;
+        const open2 = new Set(Array.isArray(listed) ? listed.map(String) : []);
+        for (const id of [...this.running.keys()]) if (!open2.has(id)) this.running.delete(id);
+        this.synced = true;
+      }
+    }
+    receive(value) {
+      const message3 = asMessage(value);
+      if (!message3 || this.stopped) return;
+      if (this.role === "leader") {
+        if (message3.kind === "hello") this.greet();
+        else if (message3.kind === "retry") this.retryNow();
+        return;
+      }
+      if (this.role !== "follower") return;
+      if (message3.kind === "state") this.setState(message3.state);
+      else if (message3.kind === "event") this.options.onEvent(message3.type, message3.data);
+    }
+    /**
+     * A tab opened: tell it whether the stream is live and which runs are going. Until the
+     * stream's own `ready` arrives the leader does not know the runs yet, and says nothing about
+     * them: that `ready` reaches every tab anyway.
+     */
+    greet() {
+      const channel = this.options.channel;
+      if (!channel) return;
+      channel.post({ kind: "state", state: this.state });
+      if (!this.synced) return;
+      for (const data of this.running.values()) channel.post({ kind: "event", type: "check.started", data });
+      channel.post({ kind: "event", type: "ready", data: { open: [...this.running.keys()] } });
+    }
+    setState(state) {
+      if (this.state === state) return;
+      this.state = state;
+      this.options.onState(state);
+      if (this.role === "leader") this.options.channel?.post({ kind: "state", state });
+    }
+  };
+
   // web/console/src/live.ts
   var live = { state: "connecting" };
-  var MAX_DELAY_MS = 3e4;
+  var EVENTS_URL = "/api/console/events";
+  var SHARE_NAME = "ci-agent-sync.console.live";
   var remote = /* @__PURE__ */ new Map();
-  var source;
-  var delay = 1e3;
-  var retry;
   function setState(state) {
     if (live.state === state) return;
     live.state = state;
@@ -2647,52 +2847,56 @@
   function isCheckEvent(value) {
     return Boolean(value) && typeof value.run === "string" && typeof value.repo === "string" && typeof value.at === "string";
   }
-  function connect() {
-    window.clearTimeout(retry);
-    retry = void 0;
-    source?.close();
-    setState("connecting");
-    const events = new EventSource("/api/console/events");
-    source = events;
-    events.onopen = () => {
-      delay = 1e3;
-      setState("live");
+  function dispatch(type, data) {
+    if (type === "ready") {
+      const open2 = data?.open;
+      ready(Array.isArray(open2) ? open2.map(String) : []);
+    } else if (isCheckEvent(data)) {
+      if (type === "check.started") started(data);
+      else finished(data);
+    }
+  }
+  function openStream(handlers) {
+    const source = new EventSource(EVENTS_URL);
+    source.onopen = () => handlers.open();
+    source.onerror = () => handlers.error();
+    for (const type of STREAM_EVENTS) source.addEventListener(type, (message3) => handlers.event(type, parse(message3)));
+    return { close: () => source.close() };
+  }
+  function sharing() {
+    if (typeof BroadcastChannel === "undefined" || typeof navigator === "undefined" || !navigator.locks) return void 0;
+    const tabs = new BroadcastChannel(SHARE_NAME);
+    return {
+      channel: {
+        post: (message3) => tabs.postMessage(message3),
+        listen: (receive) => {
+          tabs.onmessage = (message3) => receive(message3.data);
+        },
+        close: () => tabs.close()
+      },
+      lock: (hold) => navigator.locks.request(SHARE_NAME, hold)
     };
-    events.addEventListener("check.started", (message3) => {
-      const event = parse(message3);
-      if (isCheckEvent(event)) started(event);
-    });
-    events.addEventListener("check.finished", (message3) => {
-      const event = parse(message3);
-      if (isCheckEvent(event)) finished(event);
-    });
-    events.addEventListener("ready", (message3) => {
-      const data = parse(message3);
-      ready(Array.isArray(data?.open) ? data.open.map(String) : []);
-    });
-    events.onerror = () => {
-      events.close();
-      if (source !== events) return;
-      source = void 0;
-      setState("offline");
-      retry = window.setTimeout(connect, delay + Math.floor(Math.random() * 500));
-      delay = Math.min(delay * 2, MAX_DELAY_MS);
-    };
+  }
+  var link;
+  function begin() {
+    link?.stop();
+    link = new LiveLink({ connect: openStream, ...sharing(), onState: setState, onEvent: dispatch });
+    link.start();
+    link.setHidden(document.hidden);
   }
   function startLive() {
     if (typeof EventSource === "undefined") {
       setState("offline");
       return;
     }
-    connect();
-    const soon = () => {
-      if (live.state !== "offline") return;
-      delay = 1e3;
-      connect();
-    };
-    window.addEventListener("online", soon);
+    begin();
+    window.addEventListener("online", () => link?.retryNow());
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) soon();
+      link?.setHidden(document.hidden);
+      if (!document.hidden) link?.retryNow();
+    });
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) begin();
     });
   }
   function liveChip(place) {

@@ -20,7 +20,7 @@ read. They are registered in [integrations/skills.yaml](../integrations/skills.y
 | [shell](shell/SKILL.md) | Wiring `gen/` state machines into `src/` HTTP/storage/I/O | `mode: "typescript"` / `vibelang` sandbox |
 | [spec-studio](spec-studio/SKILL.md) | Reviewing Stories, live Layout, and States graphs side by side | `agentctl spec studio` |
 | [architect](architect/SKILL.md) | Planning a change across spec, core, shell, UI and data | `agentctl spec check` |
-| [arena](arena/SKILL.md) | Comparing several candidate implementations by the same checks | `git worktree`, `agentctl spec check` |
+| [arena](arena/SKILL.md) | Comparing several candidate implementations by the same checks | `agentctl worktrees`, `agentctl spec check` |
 | [why](why/SKILL.md) | Tracing a behaviour to the rule, story, test and commit behind it | Spec citations, `spec/lock.json` |
 | [bug-review](bug-review/SKILL.md) | Hardening pass 1: real defects, each proved by a test or counterexample | Tests, `agentctl spec check` |
 | [make-it-secure](make-it-secure/SKILL.md) | Hardening pass 2: senders, boundaries, egress, loopback guards | Tests that fail closed |
