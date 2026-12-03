@@ -82,6 +82,12 @@ const GUIDE = [
   "", //                                                                                       54
   "Ignored as .gitignore reads: `scripts/debug.log`, `src/build/app.js`, `docs/sub/draft-1.md`, `scripts/generated/out.sh`.", // 55
   "Not ignored: `scripts/keep.log` (a ! pattern brings it back).", //                         56
+  "", //                                                                                       57
+  "```text", //                                                                                58
+  "cache/", //                                                                                 59
+  "  bin/quint            a folder in a layout, not a command", //                             60
+  "./bin/missing-tool", //                                                                     61
+  "```", //                                                                                    62
   "",
 ].join("\n");
 
@@ -155,6 +161,8 @@ function fixtureChecks(): void {
       "docs/guide.md:42 path scripts/missing.ps1",
       "docs/guide.md:51 anchor #the-meta-field",
       "docs/guide.md:56 path scripts/keep.log",
+      // In a text block a bare bin/<name> is a folder in a layout; only ./bin/<name> counts.
+      "docs/guide.md:61 bin ./bin/missing-tool",
     ];
     const sorted = (items: string[]) => [...items].sort();
     const summary = (problems: DocsProblem[]) => sorted(problems.map((problem) => `${problem.file}:${problem.line} ${problem.rule} ${problem.target}`));

@@ -495,7 +495,10 @@ export function checkDocs(options: DocsCheckOptions = {}): DocsReport {
         if (!base.scripts) report(line, "script", `npm run ${script}`, `${base.packageFile} does not exist or cannot be read`);
         else if (!base.scripts.has(script)) report(line, "script", `npm run ${script}`, `no script "${script}" in ${base.packageFile}`);
       }
-      for (const match of text.matchAll(/(?:^|[\s;&|(`'"=])(?:\.\/)?bin\/([\w.-]+)/gu)) {
+      // A bare bin/<name> in a code span or a shell block names this repository's ./bin; in
+      // other blocks, such as a folder layout in a text block, only ./bin/<name> does.
+      const bin = paths ? /(?:^|[\s;&|(`'"=])(?:\.\/)?bin\/([\w.-]+)/gu : /(?:^|[\s;&|(`'"=])\.\/bin\/([\w.-]+)/gu;
+      for (const match of text.matchAll(bin)) {
         if (PLACEHOLDER.test(match[1])) continue;
         references += 1;
         const target = join(base.dir, "bin", match[1]);
