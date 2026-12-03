@@ -336,19 +336,33 @@ async function mapLimited<T, R>(items: ReadonlyArray<T>, limit: number, task: (i
 const SETUP_SCRIPT_TOOLCHAINS: ReadonlyArray<string> = ["quint", "dafny", "bombadil"];
 const SETUP_HINT = "; to install the pinned release with its checksums checked, run ./scripts/setup-toolchains.sh install --apply in CI Agent Sync";
 
-export async function toolchainsChecks(options: { repo: string; only?: ReadonlyArray<string>; timeoutMs?: number; toolchains?: ReadonlyArray<Toolchain> }): Promise<Check[]> {
+/**
+ * The toolchains scripts/setup-toolchains.sh can install here: those with a pinned release asset for this platform,
+ * as its pins helper lists them. Empty when the helper fails, as on a platform the script does not support.
+ */
+export async function setupScriptTools(env: NodeJS.ProcessEnv = {}): Promise<Set<string>> {
+  const listed = await runCommandAsync(process.execPath, [join(ROOT, "scripts", "toolchain-pins.mjs"), "assets"], { env, timeoutMs: 10_000, maxBuffer: 256 * 1024 });
+  if (listed.exitCode !== 0) return new Set();
+  const assets = listed.stdout.split("\n").filter((line) => line && !line.startsWith("#")).map((line) => line.split("\t"));
+  return new Set(assets.filter((fields) => fields[2] !== "skip").map((fields) => fields[0]));
+}
+
+/** `setupEnv` is the environment for the setup script's pins helper, such as CI_AGENT_SYNC_PLATFORM in the tests. */
+export async function toolchainsChecks(options: { repo: string; only?: ReadonlyArray<string>; timeoutMs?: number; toolchains?: ReadonlyArray<Toolchain>; setupEnv?: NodeJS.ProcessEnv }): Promise<Check[]> {
   const loaded = options.toolchains ? { toolchains: [...options.toolchains], checks: [] as Check[] } : loadToolchains();
   const checks = [...loaded.checks];
   const unknown = (options.only || []).filter((id) => !loaded.toolchains.some((toolchain) => toolchain.id === id));
   for (const id of unknown) checks.push({ id: `toolchain.${id}`, status: "error", detail: "not in toolchains.yaml" });
   const selected = loaded.toolchains.filter((toolchain) => !options.only?.length || options.only.includes(toolchain.id));
   const probes = await mapLimited(selected, 4, (toolchain) => probeToolchain(toolchain, { repo: options.repo, timeoutMs: options.timeoutMs }));
+  // The setup script is named only for a missing tool it can install on this platform.
+  const installable = probes.some((probe) => probe.status === "not-installed" && SETUP_SCRIPT_TOOLCHAINS.includes(probe.id)) ? await setupScriptTools(options.setupEnv) : new Set<string>();
   for (const [index, probe] of probes.entries()) {
     const toolchain = selected[index];
     checks.push({
       id: `toolchain.${probe.id}`,
       status: probe.status,
-      detail: probe.status === "not-installed" && SETUP_SCRIPT_TOOLCHAINS.includes(probe.id) ? `${probe.detail}${SETUP_HINT}` : probe.detail,
+      detail: probe.status === "not-installed" && installable.has(probe.id) ? `${probe.detail}${SETUP_HINT}` : probe.detail,
       ring: toolchain.ring,
       ...(toolchain.version ? { pinned: toolchain.version } : {}),
       ...(toolchain.minimum ? { minimum: toolchain.minimum } : {}),

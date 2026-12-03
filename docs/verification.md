@@ -290,7 +290,7 @@ repository's `yaml` package, so run `npm ci` first.
 
 `--tool quint`, `--tool dafny` or `--tool bombadil` (repeatable) limits a run
 to those tools. `agentctl spec toolchains` names the script when one of the
-three is missing.
+three is missing and has a pinned release asset for this platform.
 
 What it installs:
 
@@ -330,25 +330,30 @@ the expected sha256 and the one it got, and nothing is installed. curl runs
 over https only, redirects included, with `--fail`, connect and total timeouts
 and retries, and ignores `~/.curlrc`. An archive member with an absolute path
 or `..` is refused. Each tool is unpacked into a temp folder beside its cache
-folder and renamed into place. A run that fails or is stopped puts back any
-folder it had moved aside, so each tool is left as its previous install or its
-complete new one. The pins helper refuses a floating tag such as `latest`, a
-tag that does not name the pinned version, a URL that is not
-`https://github.com/`, and a sha256 that is not 64 lowercase hex digits.
+folder, all of them before the first is renamed into place. A run that fails or
+is stopped puts back any folder it had moved aside, so each tool is left as its
+previous install or its complete new one. The pins helper refuses a floating
+tag such as `latest`, a tag that does not name the pinned version, a URL that
+is not `https://github.com/`, and a sha256 that is not 64 lowercase hex digits.
 
 Each version folder holds an install record, `.ci-agent-sync-install`: the
 assets with their URL and sha256, and the sha256 of every file installed.
 `verify` checks every file against the record, the record against the current
-pins, and each wrapper against the one the script writes, and exits 1 on any
-difference. `install --apply` keeps a folder that matches its record and
-installs again over one of its own that does not. A new pin installs beside the
-old version folder and moves the wrapper to it; delete the old folder yourself.
+pins, and each wrapper against the one the script writes, its mode included,
+and exits 1 on any difference. It also fails when a wrapper the script wrote
+runs a version folder that is gone or has no install record, and it runs a
+wrapper, to read the version it reports, only when the files that wrapper runs
+passed their checks. `install --apply` keeps a folder that matches its record
+and installs again over one of its own that does not. A new pin installs beside
+the old version folder and moves the wrapper to it; delete the old folder
+yourself.
 
 Each wrapper is a POSIX `sh` script, mode 0755, with a comment that marks it as
 this script's. It runs the cached binary with the arguments it was given. The
 quint wrapper sets `QUINT_HOME` to its version folder only when `QUINT_HOME` is
 unset, so a value you set wins. The dafny wrapper sets
-`DOTNET_CLI_TELEMETRY_OPTOUT=1`. The script edits no shell startup file: when
+`DOTNET_CLI_TELEMETRY_OPTOUT=1`. `install --apply` rewrites a wrapper of its own
+whose text or mode has changed. The script edits no shell startup file: when
 the wrapper folder is not on `PATH`, it prints the `export PATH=...` line to add.
 It never asks for root.
 
@@ -357,6 +362,16 @@ marker, a symlink in a wrapper's place, or a cache folder without an install
 record (one unpacked by hand, say) stops the run before anything downloads.
 `--replace` swaps them out, and only after the new downloads are checked. It
 replaces a link itself and leaves what the link pointed to alone.
+
+The downloads can take many minutes, and something else may write to the cache
+or the wrapper folder meanwhile. `install --apply` holds a lock, the folder
+`.setup-toolchains.lock` in the cache, from before its plan to its end, so two
+installs never run at once. The lock keeps out only this script, so after the
+downloads, right before its first change, the run looks at every wrapper and
+version folder again: one that appeared, or lost the script's marker or install
+record, is refused the same way, and nothing is changed. It looks once more
+right before each swap, and puts a wrapper where there was none with `ln`,
+which fails if something got there first.
 
 `CI_AGENT_SYNC_TOOLCHAINS_FILE` points the script at another pins file and
 `CI_AGENT_SYNC_PLATFORM` (`darwin-arm64`, `darwin-x64`, `linux-x64` or
@@ -370,16 +385,33 @@ its lockfile pins what it pulls in. `status` shows whether this checkout's
 `package.json` pins it exactly and what `node_modules` holds.
 
 To remove everything the script installed, delete the wrappers that carry its
-marker, then the cache's quint, dafny and bombadil folders with every version
-in them:
+marker and every version folder that holds its install record, then the tool
+folders left empty. The lines run in `sh`, whichever shell you paste them into,
+so they behave the same from bash, zsh or dash:
 
 ```sh
+sh <<'EOF'
+cache="${CI_AGENT_SYNC_TOOLCHAINS:-$HOME/.cache/ci-agent-sync/toolchains}"
 bin="${CI_AGENT_SYNC_BIN_DIR:-$HOME/.local/bin}"
+marker="Installed by CI-Agent-Sync scripts/setup-toolchains.sh"
 for tool in quint dafny bombadil; do
-  grep -qs "Installed by CI-Agent-Sync scripts/setup-toolchains.sh" "$bin/$tool" && rm "$bin/$tool"
+  if [ -f "$bin/$tool" ] && [ ! -L "$bin/$tool" ] && grep -qs "$marker" "$bin/$tool"; then
+    rm -f "$bin/$tool"
+  fi
+  for dir in "$cache/$tool"/*; do
+    if [ -d "$dir" ] && [ ! -L "$dir" ] && grep -qs "$marker" "$dir/.ci-agent-sync-install"; then
+      rm -rf "$dir"
+    fi
+  done
+  rmdir "$cache/$tool" 2>/dev/null || true
 done
-rm -rf "${CI_AGENT_SYNC_TOOLCHAINS:-$HOME/.cache/ci-agent-sync/toolchains}"/{quint,dafny,bombadil}
+rmdir "$cache" 2>/dev/null || true
+EOF
 ```
+
+A version folder without an install record, such as one unpacked by hand, is
+left in place, and so is a temp folder that a stopped install left behind.
+`status` lists both; delete them yourself if you no longer want them.
 
 ### Exit 0 is not evidence
 

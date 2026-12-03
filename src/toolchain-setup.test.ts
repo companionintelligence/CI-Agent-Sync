@@ -4,13 +4,13 @@
 // arguments. Nothing is downloaded, and the real ~/.cache and ~/.local/bin are never touched.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { ROOT, commandPath } from "./core.ts";
 import { TOOLCHAINS_FILE } from "./toolchains.ts";
-import { toolchainsChecks } from "./verification.ts";
+import { setupScriptTools, toolchainsChecks } from "./verification.ts";
 
 const SCRIPT = join(ROOT, "scripts", "setup-toolchains.sh");
 const PINS_HELPER = join(ROOT, "scripts", "toolchain-pins.mjs");
@@ -210,7 +210,8 @@ function serve(path: string, pins: any, pick: (name: string, url: string) => str
 
 function curlShim(dir: string): void {
   writeScript(join(dir, "curl"), [
-    '# Serves fixture files by URL instead of downloading, and logs each call.',
+    '# Serves fixture files by URL instead of downloading, and logs each call. CURL_HOOK, when set, runs first with the',
+    '# URL, as another program on the machine might while a real download runs.',
     'printf \'%s\\n\' "curl $*" >> "$CURL_LOG"',
     'out=""',
     'url=""',
@@ -221,10 +222,33 @@ function curlShim(dir: string): void {
     '  esac',
     '  shift',
     'done',
+    'if [ -n "${CURL_HOOK:-}" ]; then "$CURL_HOOK" "$url"; fi',
     'src="$(awk -F \'\\t\' -v u="$url" \'$1 == u { print $2; exit }\' "$CURL_FIXTURES")"',
     'if [ -z "$src" ]; then echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; fi',
     'cp "$src" "$out"',
   ]);
+}
+
+/** tar and unzip stand-ins that log each call and then run the real tool, so a test sees what was unpacked. */
+function unpackShims(dir: string): void {
+  for (const tool of ["tar", "unzip"]) {
+    const real = commandPath(tool);
+    assert(real && !real.includes("'"), `${tool} is not on PATH`);
+    writeScript(join(dir, tool), [`printf '%s\\n' "${tool} $*" >> "$UNPACK_LOG"`, `exec '${real}' "$@"`]);
+  }
+}
+
+/** The paths under `root`, relative to it, of every file or folder called `name`. */
+function named(root: string, name: string): string[] {
+  if (!existsSync(root)) return [];
+  return (readdirSync(root, { recursive: true }) as string[]).filter((path) => basename(path) === name);
+}
+
+/** A tampered download is deleted before tar or unzip ever opens it. */
+function neverUnpacked(log: string, asset: string, root: string): void {
+  const calls = readLog(log).filter((line) => line.includes(asset));
+  assert(calls.length === 0, `tar or unzip opened the tampered ${asset} before its sha256 was checked:\n${calls.join("\n")}`);
+  assert(named(root, asset).length === 0, `the tampered ${asset} was left on disk: ${named(root, asset).join(", ")}`);
 }
 
 function readLog(path: string): string[] {
@@ -300,13 +324,25 @@ function realPinsChecks(work: string): void {
   assert(missing.status !== 0 && missing.stderr.includes("run npm ci first"), `a missing yaml package did not say to run npm ci: ${out(missing)}`);
 }
 
-/** `agentctl spec toolchains` names the setup script for a missing tool it installs, and only for those. */
+/**
+ * `agentctl spec toolchains` names the setup script for a missing tool it can install on this platform, and only for
+ * those: not for Bombadil on Intel macOS or Dafny on Linux arm64, which have no release asset.
+ */
 async function hintChecks(): Promise<void> {
+  const on = (platform: string) => ({ CI_AGENT_SYNC_PLATFORM: platform, CI_AGENT_SYNC_TOOLCHAINS_FILE: join(ROOT, TOOLCHAINS_FILE) });
+  for (const platform of PLATFORMS) {
+    const want = ["quint", REAL_ASSETS[platform].dafny && "dafny", REAL_ASSETS[platform].bombadil && "bombadil"].filter(Boolean).sort().join(",");
+    const got = [...(await setupScriptTools(on(platform)))].sort().join(",");
+    assert(got === want, `on ${platform} the setup script is named for ${got || "nothing"}, not ${want}`);
+  }
+  const unsupported = await setupScriptTools(on("windows-x64"));
+  assert(unsupported.size === 0, `on an unsupported platform the setup script is named for ${[...unsupported].join(", ")}`);
   const probe = { kind: "command" as const, commands: ["agent-sync-no-such-tool"], args: ["--version"], stream: "stdout" as const, pattern: "(\\d+\\.\\d+\\.\\d+)" };
   const fake = (id: string) => ({ id, name: id, kind: "tool" as const, ring: "trial" as const, version: "1.0.0", provides: [], prerequisites: [], environment: [], probe });
-  const checks = await toolchainsChecks({ repo: ROOT, toolchains: [fake("quint"), fake("storybook")] });
+  const checks = await toolchainsChecks({ repo: ROOT, toolchains: [fake("quint"), fake("bombadil"), fake("storybook")], setupEnv: on("darwin-x64") });
   const detail = (id: string) => String(checks.find((check) => check.id === `toolchain.${id}`)?.detail ?? "");
   assert(detail("quint").includes("./scripts/setup-toolchains.sh install --apply"), `a missing Quint does not name the setup script: ${detail("quint")}`);
+  assert(detail("bombadil").startsWith("none of agent-sync-no-such-tool") && !detail("bombadil").includes("setup-toolchains"), `on Intel macOS, which has no Bombadil release asset, a missing Bombadil names the setup script: ${detail("bombadil")}`);
   assert(!detail("storybook").includes("setup-toolchains"), "a tool the setup script does not install names it");
 }
 
@@ -336,6 +372,7 @@ function scriptChecks(work: string): void {
   const shims = join(work, "shims");
   mkdirSync(shims);
   curlShim(shims);
+  unpackShims(shims);
   symlinkSync(process.execPath, join(shims, "node"));
   const pins = fixturePins(sha);
   const pinsFile = join(work, "pins.yaml");
@@ -350,7 +387,7 @@ function scriptChecks(work: string): void {
     const base = join(work, `box-${count}`);
     const home = join(base, "home");
     mkdirSync(home, { recursive: true });
-    const box = { base, home, cache: join(base, "cache"), bin: join(base, "bin"), log: join(base, "curl.log") };
+    const box = { base, home, cache: join(base, "cache"), bin: join(base, "bin"), log: join(base, "curl.log"), unpackLog: join(base, "unpack.log") };
     const env: Record<string, string> = {
       HOME: home,
       PATH: `${shims}${delimiter}/usr/bin${delimiter}/bin`,
@@ -361,6 +398,7 @@ function scriptChecks(work: string): void {
       CI_AGENT_SYNC_PLATFORM: "darwin-arm64",
       CURL_LOG: box.log,
       CURL_FIXTURES: goodMap,
+      UNPACK_LOG: box.unpackLog,
       ...overrides,
     };
     return { ...box, env, run: (...args: string[]) => runScript(args, env) };
@@ -398,6 +436,9 @@ function scriptChecks(work: string): void {
     join(main.cache, "bombadil", V.bombadil, "bin", "bombadil"),
   ];
   for (const path of installed) assert(existsSync(path) && (statSync(path).mode & 0o111) !== 0, `install --apply did not provide an executable ${path}`);
+  // The archives went through the tar and unzip on PATH, so the tests below can see whether a tampered one did.
+  const unpacked = readLog(main.unpackLog);
+  for (const name of ["apalache.tgz", EVALUATOR_ASSETS[0], `dafny-${V.dafny}-arm64-macos-13.zip`]) assert(unpacked.some((line) => line.includes(name)), `${name} was not unpacked with the tar or unzip on PATH:\n${unpacked.join("\n")}`);
   const record = readFileSync(join(quintDir, RECORD), "utf8");
   assert(record.includes(MARKER) && record.includes(`asset=apalache.tgz ${sha.apalache} `) && record.includes(`./apalache-dist-${V.apalache}/apalache/lib/apalache.jar`), `the quint install record is incomplete:\n${record}`);
   for (const tool of ["quint", "dafny", "bombadil"]) {
@@ -429,6 +470,14 @@ function scriptChecks(work: string): void {
   assert(verified.status === 0 && verified.stdout.split("\n").filter((line) => line.startsWith("ok:")).length === 7, `verify failed on a fresh install: ${out(verified)}`);
   const again = main.run("install", "--apply");
   assert(again.status === 0 && again.stdout.includes("Kept quint") && readLog(main.log).length === 5, `a second install --apply downloaded again: ${out(again)}`);
+  // install --apply takes the lock before it plans, so it never plans against another run's half-done work. The plan
+  // alone takes no lock.
+  const lock = join(main.cache, ".setup-toolchains.lock");
+  mkdirSync(lock);
+  const locked = main.run("install", "--apply");
+  assert(locked.status !== 0 && locked.stderr.includes("another install is running") && !locked.stdout.includes("Plan for") && existsSync(lock), `install --apply planned while another install held the lock, or removed that lock: ${out(locked)}`);
+  assert(main.run("install").status === 0, "the plan alone needed the lock");
+  rmSync(lock, { recursive: true });
   appendFileSync(join(quintDir, `apalache-dist-${V.apalache}`, "apalache", "lib", "apalache.jar"), "changed\n");
   const changed = main.run("verify");
   assert(changed.status !== 0 && changed.stdout.includes("apalache.jar") && changed.stdout.includes("fail: quint"), `verify accepted a changed cached file: ${out(changed)}`);
@@ -448,10 +497,12 @@ function scriptChecks(work: string): void {
   serve(tamperedMap, bumped, (name) => (name === "apalache.tgz" ? artefacts.tamperedApalache : good(name)));
   const cacheBefore = snapshot(main.cache);
   const binBefore = snapshot(main.bin);
-  const mismatch = runScript(["install", "--apply"], { ...main.env, CI_AGENT_SYNC_TOOLCHAINS_FILE: bumpedFile, CURL_FIXTURES: tamperedMap });
+  const tamperedApalacheLog = join(work, "unpack-tampered-apalache.log");
+  const mismatch = runScript(["install", "--apply"], { ...main.env, CI_AGENT_SYNC_TOOLCHAINS_FILE: bumpedFile, CURL_FIXTURES: tamperedMap, UNPACK_LOG: tamperedApalacheLog });
   const tamperedSha = sha256(readFileSync(artefacts.tamperedApalache));
   assert(mismatch.status !== 0 && mismatch.stderr.includes(`checksum mismatch for apalache.tgz: expected sha256 ${sha.apalache}, got ${tamperedSha}`), `a tampered download was not refused by name and hash: ${out(mismatch)}`);
   assert(snapshot(main.cache) === cacheBefore && snapshot(main.bin) === binBefore, "a failed install changed the cache or the wrapper folder");
+  neverUnpacked(tamperedApalacheLog, "apalache.tgz", main.base);
 
   // On a fresh machine a bad download leaves no cache and no wrapper folder behind.
   const fresh = sandbox({ CURL_FIXTURES: join(work, "serve-tampered-evaluator.tsv") });
@@ -459,6 +510,7 @@ function scriptChecks(work: string): void {
   const freshMismatch = fresh.run("install", "--apply");
   assert(freshMismatch.status !== 0 && freshMismatch.stderr.includes(`checksum mismatch for ${EVALUATOR_ASSETS[0]}: expected sha256 ${sha.evaluator}, got ${sha256(readFileSync(artefacts.tamperedEvaluator))}`), `a tampered evaluator was not refused: ${out(freshMismatch)}`);
   assert(!existsSync(fresh.cache) && !existsSync(fresh.bin), `a failed install left files behind:\n${snapshot(fresh.base)}`);
+  neverUnpacked(fresh.unpackLog, EVALUATOR_ASSETS[0], fresh.base);
 
   // A wrapper this script did not write, or a link in a wrapper's place, is refused before anything is downloaded, and
   // replaced with --replace. The link itself is replaced; the folder it points to is left alone.
@@ -495,9 +547,11 @@ function scriptChecks(work: string): void {
   assert(readLog(byHand.log).length === 0 && snapshot(byHand.cache) === handBefore, "a refused install touched the hand-installed folder");
   const badZipMap = join(work, "serve-tampered-dafny.tsv");
   serve(badZipMap, pins, (name) => (name.endsWith(".zip") ? artefacts.tamperedDafny : good(name)));
-  const badReplace = runScript(["install", "--tool", "dafny", "--apply", "--replace"], { ...byHand.env, CURL_FIXTURES: badZipMap });
+  const tamperedDafnyLog = join(work, "unpack-tampered-dafny.log");
+  const badReplace = runScript(["install", "--tool", "dafny", "--apply", "--replace"], { ...byHand.env, CURL_FIXTURES: badZipMap, UNPACK_LOG: tamperedDafnyLog });
   assert(badReplace.status !== 0 && badReplace.stderr.includes(`checksum mismatch for dafny-${V.dafny}-arm64-macos-13.zip`), `a tampered Dafny zip was not refused: ${out(badReplace)}`);
   assert(snapshot(byHand.cache) === handBefore, "a failed --replace changed the hand-installed folder");
+  neverUnpacked(tamperedDafnyLog, `dafny-${V.dafny}-arm64-macos-13.zip`, byHand.base);
   const handReplaced = byHand.run("install", "--tool", "dafny", "--apply", "--replace");
   assert(handReplaced.status === 0, `--replace did not replace the hand-installed folder: ${out(handReplaced)}`);
   assert(!existsSync(join(handDir, "downloads")) && existsSync(join(handDir, RECORD)) && readFileSync(join(handDir, "dafny", "dafny"), "utf8").includes(`${V.dafny}+fixture`), "the hand-installed folder was not swapped for the checked download");
@@ -505,12 +559,85 @@ function scriptChecks(work: string): void {
   const handVerify = byHand.run("verify", "--tool", "dafny");
   assert(handVerify.status === 0 && readLog(byHand.log).length === 2, `verify --tool dafny failed after --replace: ${out(handVerify)}`);
 
+  // A wrapper or cache folder that appears while the downloads run is refused like one that was there for the plan:
+  // the run looks again after the downloads, before it changes anything, and changes nothing. The hook makes both while
+  // Bombadil, the last asset, downloads.
+  const race = sandbox();
+  const raceDir = join(race.cache, "bombadil", V.bombadil);
+  const hook = join(race.base, "hook.sh");
+  writeScript(hook, [
+    'case "$1" in */bombadil-aarch64-darwin) ;; *) exit 0 ;; esac',
+    `mkdir -p '${race.bin}' '${raceDir}'`,
+    `echo 'my own dafny launcher' > '${join(race.bin, "dafny")}'`,
+    `echo precious > '${join(raceDir, "precious.txt")}'`,
+  ]);
+  const raced = runScript(["install", "--apply"], { ...race.env, CURL_HOOK: hook });
+  assert(raced.status !== 0 && raced.stderr.includes(`${join(race.bin, "dafny")} exists but was not written by this script`) && raced.stderr.includes(`${raceDir} exists without this script's install record`) && raced.stderr.includes("--replace"), `a wrapper and a cache folder that appeared during the downloads were not refused: ${out(raced)}`);
+  assert(readLog(race.log).length === 5, `the refused run did not get as far as the downloads: ${out(raced)}`);
+  assert(snapshot(race.bin) === `dafny 644 ${sha256("my own dafny launcher\n")}`, `the refused run changed the wrapper folder:\n${snapshot(race.bin)}`);
+  assert(snapshot(raceDir) === `precious.txt 644 ${sha256("precious\n")}`, `the refused run changed the folder that appeared:\n${snapshot(raceDir)}`);
+  assert(snapshot(race.cache) === `bombadil/\nbombadil/${V.bombadil}/\nbombadil/${V.bombadil}/precious.txt 644 ${sha256("precious\n")}`, `the refused run installed something or left a temp folder or its lock:\n${snapshot(race.cache)}`);
+  const raceReplaced = race.run("install", "--apply", "--replace");
+  assert(raceReplaced.status === 0 && readFileSync(join(race.bin, "dafny"), "utf8").includes(MARKER) && !existsSync(join(raceDir, "precious.txt")), `--replace did not swap out what appeared during the downloads: ${out(raceReplaced)}`);
+  assert(race.run("verify").status === 0, "verify failed after --replace swapped out what appeared during the downloads");
+
+  // Something that appears at a destination after that last look, right before the rename or link that puts the new
+  // install or wrapper there, is not moved into, overwritten or deleted. These mv and ln stand-ins make it just before
+  // the real tool runs.
+  const appearing = (name: string, path: string, make: string): string => {
+    const dir = join(work, name);
+    mkdirSync(dir);
+    for (const tool of ["mv", "ln"]) {
+      const real = commandPath(tool);
+      assert(real && !real.includes("'"), `${tool} is not on PATH`);
+      writeScript(join(dir, tool), ["for last; do :; done", `if [ "$last" = '${path}' ] && [ ! -e "$last" ] && [ ! -L "$last" ]; then ${make}; fi`, `exec '${real}' "$@"`]);
+    }
+    return dir;
+  };
+  const lateFolder = sandbox();
+  const lateDir = join(lateFolder.cache, "bombadil", V.bombadil);
+  const lateFolderShims = appearing("late-folder-shims", lateDir, 'mkdir "$last" && echo late > "$last/late.txt"');
+  const lateFolderRun = runScript(["install", "--tool", "bombadil", "--apply"], { ...lateFolder.env, PATH: `${lateFolderShims}${delimiter}${lateFolder.env.PATH}` });
+  assert(lateFolderRun.status !== 0 && lateFolderRun.stderr.includes(lateDir), `an install went ahead after a folder appeared at its destination: ${out(lateFolderRun)}`);
+  assert(snapshot(lateFolder.cache) === `bombadil/\nbombadil/${V.bombadil}/\nbombadil/${V.bombadil}/late.txt 644 ${sha256("late\n")}`, `the new install was moved into or over a folder that appeared just before the rename:\n${snapshot(lateFolder.cache)}`);
+  assert(!existsSync(join(lateFolder.bin, "bombadil")), "a wrapper was written for an install that did not happen");
+  const lateWrapper = sandbox();
+  const lateWrapperPath = join(lateWrapper.bin, "bombadil");
+  const lateWrapperShims = appearing("late-wrapper-shims", lateWrapperPath, 'echo late > "$last"');
+  const lateWrapperRun = runScript(["install", "--tool", "bombadil", "--apply"], { ...lateWrapper.env, PATH: `${lateWrapperShims}${delimiter}${lateWrapper.env.PATH}` });
+  assert(lateWrapperRun.status !== 0 && lateWrapperRun.stderr.includes(lateWrapperPath), `a wrapper was written over a file that appeared just before it went into place: ${out(lateWrapperRun)}`);
+  assert(snapshot(lateWrapper.bin) === `bombadil 644 ${sha256("late\n")}`, `the file that appeared in the wrapper's place was changed, or a temp file was left:\n${snapshot(lateWrapper.bin)}`);
+
+  // verify checks a wrapper this script wrote even when the version folder it runs has lost its install record, and
+  // does not run what is in that folder.
+  const unrecorded = sandbox();
+  const unrecordedDir = join(unrecorded.cache, "quint", V.quint);
+  assert(unrecorded.run("install", "--tool", "quint", "--apply").status === 0, "install --tool quint failed");
+  const substituteRan = join(unrecorded.base, "substitute-ran");
+  writeScript(join(unrecordedDir, "bin", "quint"), [`touch '${substituteRan}'`, 'echo "SOMETHING ELSE RUNS HERE"']);
+  rmSync(join(unrecordedDir, RECORD));
+  const noRecord = unrecorded.run("verify");
+  assert(noRecord.status !== 0 && noRecord.stdout.includes(`${unrecordedDir} has no install record`) && noRecord.stdout.includes(join(unrecorded.bin, "quint")) && noRecord.stdout.includes("--replace") && !noRecord.stdout.includes("ok: every installed toolchain"), `verify passed a wrapper of its own that runs a folder without an install record: ${out(noRecord)}`);
+  assert(!existsSync(substituteRan), "verify ran a binary from a folder without an install record");
+  rmSync(unrecordedDir, { recursive: true });
+  const noFolder = unrecorded.run("verify");
+  assert(noFolder.status !== 0 && noFolder.stdout.includes(`fail: quint ${V.quint} is not installed`) && noFolder.stdout.includes(join(unrecorded.bin, "quint")), `verify passed a wrapper of its own whose version folder is gone: ${out(noFolder)}`);
+
   // --tool installs only the tools named.
   const one = sandbox();
   const onlyBombadil = one.run("install", "--tool", "bombadil", "--apply");
   assert(onlyBombadil.status === 0 && readLog(one.log).length === 1 && readdirSync(one.bin).join(",") === "bombadil" && readdirSync(one.cache).filter((name) => !name.startsWith(".")).join(",") === "bombadil", `--tool bombadil installed more than Bombadil: ${out(onlyBombadil)}`);
   const unnamed = one.run("verify", "--tool", "quint");
   assert(unnamed.status !== 0 && unnamed.stdout.includes("was not installed by this script"), "verify --tool quint passed without a Quint install");
+
+  // A wrapper of its own that lost its mode is named by verify and status, and install --apply rewrites it.
+  chmodSync(join(one.bin, "bombadil"), 0o644);
+  const lostMode = one.run("verify", "--tool", "bombadil");
+  assert(lostMode.status !== 0 && lostMode.stdout.includes(`${join(one.bin, "bombadil")} is not mode 0755`), `verify did not name a wrapper that is not mode 0755: ${out(lostMode)}`);
+  assert(one.run("status", "--tool", "bombadil").stdout.includes("is not mode 0755"), "status did not name a wrapper that is not mode 0755");
+  const modeFixed = one.run("install", "--tool", "bombadil", "--apply");
+  assert(modeFixed.status === 0 && modeFixed.stdout.includes(`rewrite the wrapper ${join(one.bin, "bombadil")}`) && (statSync(join(one.bin, "bombadil")).mode & 0o777) === 0o755, `install --apply kept a wrapper that is not mode 0755: ${out(modeFixed)}`);
+  assert(one.run("verify", "--tool", "bombadil").status === 0 && readLog(one.log).length === 1, "verify failed after install --apply rewrote the wrapper, or the rewrite downloaded again");
 
   // A run stopped between moving the old folder aside and moving the new one in puts the old folder back. The mv
   // stand-in sends the script SIGTERM right after the first of those two renames.
@@ -537,4 +664,45 @@ function scriptChecks(work: string): void {
   // Read-only commands take no --apply, and arguments are checked.
   assert(main.run("verify", "--apply").status !== 0 && main.run("status", "--replace").status !== 0, "a read-only command accepted --apply or --replace");
   assert(main.run("install", "--tool", "storybook").status !== 0, "--tool accepted a tool the script does not install");
+
+  removalChecks(work, sandbox());
+}
+
+/**
+ * The removal lines in docs/verification.md, run as written from bash and zsh, and with dash as their sh: they delete
+ * this script's wrappers and recorded version folders, and leave a wrapper someone else wrote, a version folder
+ * unpacked by hand, and a tool that was never installed (Bombadil here) alone.
+ */
+function removalChecks(work: string, box: { base: string; cache: string; bin: string; run: (...args: string[]) => { status: number | null; stdout: string; stderr: string } }): void {
+  const docs = readFileSync(join(ROOT, "docs", "verification.md"), "utf8");
+  const lines = /To remove everything the script installed[\s\S]*?```sh\n([\s\S]*?)```/u.exec(docs)?.[1];
+  assert(lines, "docs/verification.md has no sh block after \"To remove everything the script installed\"");
+  const installed = box.run("install", "--tool", "quint", "--tool", "dafny", "--apply");
+  assert(installed.status === 0, `install --tool quint --tool dafny failed: ${out(installed)}`);
+  writeScript(join(box.bin, "bombadil"), ['echo "my own bombadil"']);
+  mkdirSync(join(box.cache, "dafny", "4.11.0", "dafny"), { recursive: true });
+  writeFileSync(join(box.cache, "dafny", "4.11.0", "dafny", "dafny"), "unpacked by hand\n");
+  const own = readFileSync(join(box.bin, "bombadil"), "utf8");
+  const byHand = ["dafny/", "dafny/4.11.0/", ...snapshot(join(box.cache, "dafny", "4.11.0")).split("\n").map((line) => `dafny/4.11.0/${line}`)].join("\n");
+  const dash = commandPath("dash");
+  const zsh = commandPath("zsh");
+  const runs: Array<[string, string, string | undefined]> = [["bash", commandPath("bash") ?? "bash", undefined]];
+  if (zsh) runs.push(["zsh", zsh, undefined]);
+  if (dash) runs.push(["bash, with dash as sh", commandPath("bash") ?? "bash", dash]);
+  for (const [index, [label, shell, sh]] of runs.entries()) {
+    const copy = join(work, `removal-${index}`);
+    mkdirSync(copy);
+    cpSync(box.cache, join(copy, "cache"), { recursive: true });
+    cpSync(box.bin, join(copy, "bin"), { recursive: true });
+    let path = "/usr/bin:/bin";
+    if (sh) {
+      mkdirSync(join(copy, "shims"));
+      symlinkSync(sh, join(copy, "shims", "sh"));
+      path = `${join(copy, "shims")}:${path}`;
+    }
+    const removed = spawnSync(shell, ["-c", lines], { env: { HOME: join(copy, "home"), PATH: path, CI_AGENT_SYNC_TOOLCHAINS: join(copy, "cache"), CI_AGENT_SYNC_BIN_DIR: join(copy, "bin") }, encoding: "utf8", timeout: 30_000 });
+    assert(removed.status === 0, `the removal lines failed from ${label}: ${out(removed)}`);
+    assert(readdirSync(join(copy, "bin")).join(",") === "bombadil" && readFileSync(join(copy, "bin", "bombadil"), "utf8") === own, `from ${label}, the removal lines did not delete just this script's wrappers:\n${snapshot(join(copy, "bin"))}`);
+    assert(snapshot(join(copy, "cache")) === byHand, `from ${label}, the removal lines did not delete just this script's version folders:\n${snapshot(join(copy, "cache"))}`);
+  }
 }
