@@ -299,7 +299,7 @@ function get(port: number, path: string, headers: Record<string, string> = {}): 
   });
 }
 
-async function startAtlas(workspace: string): Promise<{ port: number; stop: () => Promise<void> }> {
+async function startAtlas(workspace: string): Promise<{ port: number; pid: number; stop: () => Promise<void> }> {
   const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "atlas", "--port", "0"], { cwd: ROOT, env: { ...process.env, CI_ROOT: workspace }, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   const port = await new Promise<number>((resolve, reject) => {
@@ -317,6 +317,7 @@ async function startAtlas(workspace: string): Promise<{ port: number; stop: () =
   });
   return {
     port,
+    pid: child.pid ?? 0,
     stop: () => new Promise((resolve) => {
       if (child.exitCode !== null) return resolve();
       child.once("exit", () => resolve());
@@ -331,8 +332,11 @@ export async function specSimulateChecks(): Promise<string[]> {
   moduleChecks();
   const skipped: string[] = [];
   const quint = resolveQuint(ROOT);
+  // Temporary folders are named after the process that made them, so another process
+  // simulating at the same time (a second test run, say) does not fail this check.
   const leftovers = () => new Set(readdirSync(tmpdir()).filter((name) => name.startsWith("agent-sync-simulate-")));
   const before = leftovers();
+  const ours = [process.pid];
   const workspace = mkdtempSync(join(tmpdir(), "spec-simulate-test-"));
   const paths = [ROOT, homedir(), tmpdir(), realpathSync(tmpdir()), workspace, realpathSync(workspace)];
   const history = (steps: unknown) => Buffer.from(JSON.stringify(steps), "utf8").toString("base64url");
@@ -415,6 +419,7 @@ export async function specSimulateChecks(): Promise<string[]> {
 
     // The route: read-only, behind the console's own checks, and never a path in an answer.
     const atlas = await startAtlas(workspace);
+    ours.push(atlas.pid);
     try {
       const route = (query: string, headers?: Record<string, string>) => get(atlas.port, `/api/console/simulate?${query}`, headers);
       const answers: Answer[] = [];
@@ -452,7 +457,7 @@ export async function specSimulateChecks(): Promise<string[]> {
   } finally {
     rmSync(workspace, { recursive: true, force: true });
   }
-  const left = [...leftovers()].filter((name) => !before.has(name));
+  const left = [...leftovers()].filter((name) => !before.has(name) && ours.some((pid) => name.startsWith(`agent-sync-simulate-${pid}-`)));
   assert(left.length === 0, `the simulator left temporary folders: ${left.join(", ")}`);
   return skipped;
 }

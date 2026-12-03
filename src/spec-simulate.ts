@@ -825,7 +825,9 @@ export async function runSimulation(
     return rel.startsWith("..") ? `${item.moduleName}.qnt` : rel.replace(/\.md$/u, ".qnt");
   };
   const timeoutMs = options.timeoutMs ?? SIMULATION_LIMITS.timeoutMs;
-  const work = mkdtempSync(join(tmpdir(), "agent-sync-simulate-"));
+  // The process id in the name lets a test tell its own folders from those of another
+  // process that is simulating at the same time.
+  const work = mkdtempSync(join(tmpdir(), `agent-sync-simulate-${process.pid}-`));
   const started = Date.now();
   try {
     // Relative imports resolve against the other specs' Quint, laid out as the pipeline lays it out.
