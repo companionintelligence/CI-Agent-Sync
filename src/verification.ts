@@ -66,7 +66,7 @@ export function report(checks: ReadonlyArray<Check>, options: { json: boolean; t
 
 // ── arguments ───────────────────────────────────────────────────────────────────────
 
-const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write", "--vibe", "--unproved"]);
+const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write", "--vibe", "--unproved", "--frozen"]);
 const VALUE_FLAGS = new Set(["--repo", "--only", "--tool", "--changed-from", "--timeout", "--name", "--id", "--n", "--steps", "--seed", "--samples", "--port", "--preview-url"]);
 
 export type SpecArgs = { flags: Set<string>; values: Map<string, string[]>; positional: string[]; problems: string[] };
@@ -710,7 +710,7 @@ const USAGE = `Usage:
   agentctl spec toolchains [--repo DIR] [--only IDS] [--timeout SECONDS] [--json]
   agentctl spec validate [--repo DIR] [--json]
   agentctl spec list [--repo DIR] [--json]
-  agentctl spec check [--repo DIR] [--only IDS] [--tool NAMES] [--changed-from REF] [--json]
+  agentctl spec check [--repo DIR] [--only IDS] [--tool NAMES] [--changed-from REF] [--frozen] [--json]
   agentctl spec init [--repo DIR] [--name REPO] [--apply] [--json]
   agentctl spec block [--repo DIR] [--check | --apply] [--json]
   agentctl spec schema [--check | --write] [--json]
@@ -738,7 +738,7 @@ const ALLOWED: Record<string, ReadonlyArray<string>> = {
   toolchains: ["--json", "--repo", "--only", "--timeout"],
   validate: ["--json", "--repo"],
   list: ["--json", "--repo"],
-  check: ["--json", "--repo", "--only", "--tool", "--changed-from"],
+  check: ["--json", "--repo", "--only", "--tool", "--changed-from", "--frozen"],
   init: ["--json", "--repo", "--name", "--apply"],
   block: ["--json", "--repo", "--check", "--apply"],
   schema: ["--json", "--check", "--write"],
@@ -806,9 +806,19 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
       const { loadLiterateSpecs } = await import("./spec-literate.ts");
       const lit = loadLiterateSpecs(repo);
       if (lit.specs.length > 0 || lit.issues.length > 0) {
-        const { runSpecPipeline } = await import("./spec-pipeline.ts");
+        const { freezeStages, nextStep, runSpecPipeline } = await import("./spec-pipeline.ts");
         const pipeline = await runSpecPipeline(repo);
-        return report([...checks, ...pipeline.checks], { json, title: "Spec checks", extra: { selection, stages: pipeline.stages } });
+        // --frozen is the CI mode: an unaccepted spec change fails instead of waiting.
+        const stages = args.flags.has("--frozen") ? freezeStages(pipeline.stages) : pipeline.stages;
+        // Keep the per-rule findings (model.*, always.*, sometimes.*); only the stage summaries follow the frozen outcome.
+        const findings = pipeline.checks.filter((check) => !check.id.startsWith("stage."));
+        const stageChecks: Check[] = [...findings, ...stages.map((stage) => ({ id: `stage.${stage.stage}`, status: stage.status, detail: stage.reason }))];
+        // A registry problem comes before any stage: nothing is gated until it decodes.
+        const blocking = checks.find((check) => check.status === "error");
+        const next = blocking ? { action: blocking.detail } : nextStep(stages);
+        const code = report([...checks, ...stageChecks], { json, title: "Spec checks", extra: { selection, stages, next, frozen: args.flags.has("--frozen") } });
+        if (!json) console.log(`next: ${next.action}`);
+        return code;
       }
       return report(checks, { json, title: "Spec checks", extra: { selection } });
     }

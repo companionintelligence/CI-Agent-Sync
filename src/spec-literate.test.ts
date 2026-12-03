@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { commandPath } from "./core.ts";
+import { ROOT, commandPath, runCommand } from "./core.ts";
 import {
   deriveModuleName,
   extractStateGraph,
@@ -14,7 +14,10 @@ import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
 import {
   STAGES,
   auditTestCitations,
+  freezeStages,
+  nextStep,
   runSpecPipeline,
+  type StageOutcome,
   saveCounterexample,
   synthesizeLiterateQuintModule,
   validateJsonlTrace,
@@ -371,5 +374,57 @@ pure val initial: BadState = { count: "wrong" }
         `broken Quint type must fail stage.model, got ${JSON.stringify(modelStage)}`,
       );
     }
+  });
+
+  nextStepChecks();
+  await specCheckCliChecks();
+}
+
+/** The `next:` step names the one thing to do first, and never calls a run with skipped stages passing. */
+function nextStepChecks(): void {
+  const all = (status: StageOutcome["status"], reason = "fine"): StageOutcome[] => STAGES.map((stage) => ({ stage, status, reason }));
+  const set = (stages: StageOutcome[], name: string, status: StageOutcome["status"], reason: string): StageOutcome[] =>
+    stages.map((stage) => (stage.stage === name ? { ...stage, status, reason } : stage));
+  const green = all("ok");
+  assert(nextStep(green).action.startsWith("All ten stages pass"), `an all-green run did not point to the hardening loop: ${nextStep(green).action}`);
+  const broken = set(set(green, "tests", "warn", "no citations"), "always", "error", "invariant(s) failed: m.alwaysX");
+  assert(nextStep(broken).stage === "always" && nextStep(broken).action.startsWith("An invariant broke"), "an error did not come before a warning");
+  assert(nextStep(set(green, "tests", "warn", "no citations")).action.startsWith("No test cites"), "a warning did not use its own fix");
+  const missing = set(green, "proof", "skipped", "lsc is not installed");
+  assert(nextStep(missing).stage === "proof" && nextStep(missing).action.includes("never counts as passed"), "a stage skipped for a missing tool was not named");
+  const empty = all("skipped", "no literate specs in spec/");
+  assert(nextStep(empty).action.startsWith("Write the first literate spec"), "a repository without specs was not asked for its first spec");
+  const skipped = set(green, "explore", "skipped", "no index.html, src/index.html, or bombadil config");
+  const said = nextStep(skipped).action;
+  assert(said.startsWith("No stage failed; 1 skipped (explore)") && !said.includes("All ten"), `a run with a skipped stage was called passing: ${said}`);
+
+  const review = set(green, "review", "warn", "2 unaccepted change(s)");
+  const frozen = freezeStages(review);
+  assert(frozen.find((stage) => stage.stage === "review")?.status === "error" && frozen.filter((stage) => stage.status === "error").length === 1, "--frozen did not turn only the review warning into an error");
+  assert(nextStep(frozen).action.startsWith("Unaccepted spec changes in a frozen check"), "a frozen review error did not get its own fix");
+  assert(freezeStages(set(green, "tests", "warn", "no citations")).every((stage) => stage.status !== "error"), "--frozen failed a warning other than review");
+}
+
+/** `spec check` keeps each per-rule finding next to the stage summaries, and carries `next`. */
+async function specCheckCliChecks(): Promise<void> {
+  const check = (repo: string, ...flags: string[]) => {
+    const run = runCommand("node", ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "spec", "check", "--repo", repo, "--json", ...flags], { cwd: ROOT, timeoutMs: 120_000 });
+    return { exitCode: run.exitCode, payload: JSON.parse(run.stdout || "{}") as { checks?: Array<{ id: string; status: string }>; stages?: StageOutcome[]; next?: { action?: string }; frozen?: boolean } };
+  };
+  await withTemp((repo) => {
+    writeRel(repo, "spec/notes.md", "# Notes\n\n## Story: Keep notes\n\n> As a person, I want my notes kept.\n\n### Notes stay\n\n```quint\nvar notes: int\n```\n");
+    const { exitCode, payload } = check(repo);
+    const ids = (payload.checks ?? []).map((item) => item.id);
+    assert(exitCode === 1 && ids.some((id) => id.startsWith("model.spec/notes.md")), `spec check dropped the per-rule finding: ${ids.join(", ")}`);
+    assert(ids.includes("stage.model") && ids.indexOf("stage.model") > ids.findIndex((id) => id.startsWith("model.")), "the stage summaries did not follow the findings");
+    assert(typeof payload.next?.action === "string" && payload.next.action.length > 0 && payload.frozen === false, "spec check --json did not carry next");
+  });
+  await withTemp((repo) => {
+    writeRel(repo, "spec/notes.md", "# Notes\n\n## Story: Keep notes\n\n> As a person, I want my notes kept.\n\n### Notes stay\n\nA saved note is never lost.\n");
+    const open = check(repo).payload.stages?.find((stage) => stage.stage === "review");
+    const frozen = check(repo, "--frozen");
+    const closed = frozen.payload.stages?.find((stage) => stage.stage === "review");
+    assert(open?.status === "warn", `an unsigned spec did not wait for review: ${JSON.stringify(open)}`);
+    assert(closed?.status === "error" && frozen.exitCode === 1 && frozen.payload.frozen === true, `--frozen did not fail an unsigned spec: ${JSON.stringify(closed)}`);
   });
 }

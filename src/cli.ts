@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { skillsCommand } from "./skills.ts";
+import { newCommand } from "./blueprints.ts";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { companionCommand } from "./companion.ts";
@@ -31,7 +32,9 @@ Usage:
   agentctl backup [--dry-run] [--output PATH]
   agentctl redact < TEXT | redact-config INPUT OUTPUT
   agentctl render [--agent NAME] [--machine NAME] [--output PATH] [--force]
-  agentctl spec toolchains|validate|list|check|init|block|schema [options]
+  agentctl new <blueprint> <dir> [--name NAME] [--apply]   (agentctl new list)
+  agentctl skills plan | apply [--confirm] [--harness NAME] | link --repo DIR [--agents A,B] [--guardrails] [--apply]
+  agentctl spec toolchains|validate|list|check [--frozen]|init|block|schema [options]
   agentctl spec stories|gen|traces|index|model|always|sometimes|proof|verify|review|accept [options]
   agentctl <compatibility command> [...]
 
@@ -120,6 +123,8 @@ async function agentctlCommand(args: string[]): Promise<number> {
     case "profile":
     case "profiles": return profileCommand(args);
     case "skills": return skillsCommand(args);
+    case "new":
+    case "create": return newCommand(args);
     case "companion": return companionCommand(args);
     case "kvm": return kvmCommand(args);
     case "tui": return companionCommand(["tui", ...args]);
@@ -170,7 +175,7 @@ async function agentctlCommand(args: string[]): Promise<number> {
     case "openclaw": return runInteractive(join(ROOT, "bin", "openclaw-runtime"), args, process.cwd());
     case "check": {
       const validation = await validateStore({ json: false });
-      const required = ["web/index.html", "web/styles.css", "web/app.js", "web/assets/ci-common/tokens.css"];
+      const required = ["web/index.html", "web/styles.css", "web/app.js", "web/console/index.html", "web/console/console.css", "web/console/console.js", "web/assets/ci-common/tokens.css"];
       const missing = required.filter((file) => !commandPath(join(ROOT, file)));
       if (missing.length) { console.error(`Missing assets: ${missing.join(", ")}`); return 1; }
       return validation.exitCode;

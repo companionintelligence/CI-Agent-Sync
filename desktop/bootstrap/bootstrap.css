@@ -1,0 +1,44 @@
+:root {
+  color-scheme: light dark;
+  --background: #f3faf7;
+  --foreground: #0a222e;
+  --muted: #3a524b;
+  --border: #dfece6;
+  --primary: #0a6358;
+  --primary-foreground: #ffffff;
+  --error: #da302f;
+  --code-bg: #e8f2ec;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #041620;
+    --foreground: #e8f2f4;
+    --muted: #a3babf;
+    --border: #073038;
+    --primary: #c5e8dc;
+    --primary-foreground: #041620;
+    --error: #ef7070;
+    --code-bg: #0a2e38;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { display: grid; place-items: center; margin: 0; padding: 2rem; background: var(--background); color: var(--foreground); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { width: min(36rem, 100%); }
+.kicker { margin: 0 0 .6rem; color: var(--primary); font: 700 .7rem/1 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .14em; text-transform: uppercase; }
+h1 { margin: 0 0 .5rem; font-size: 1.6rem; letter-spacing: -.03em; }
+.detail { margin: 0 0 1.2rem; color: var(--muted); }
+.progress { overflow: hidden; height: 3px; border-radius: 3px; background: var(--border); }
+.progress span { display: block; width: 30%; height: 100%; background: var(--primary); animation: travel 1.4s ease-in-out infinite; }
+@keyframes travel { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+pre { overflow: auto; max-height: 16rem; margin: 0 0 1rem; border-left: 3px solid var(--error); border-radius: 4px; padding: .8rem .9rem; background: var(--code-bg); font: .78rem/1.6 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; }
+.actions { margin: 0 0 1rem; }
+button { min-height: 2.3rem; border: 0; border-radius: 4px; padding: 0 1.1rem; background: var(--primary); color: var(--primary-foreground); font: inherit; font-weight: 700; cursor: pointer; }
+button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.hints { margin: 0; padding-left: 1.1rem; color: var(--muted); font-size: .86rem; }
+.hints li + li { margin-top: .3rem; }
+code { font: .85em ui-monospace, "SF Mono", Menlo, monospace; }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { .progress span { animation: none; width: 100%; opacity: .4; } }

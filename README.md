@@ -32,7 +32,10 @@ identity remain local to each app.
 | --- | --- | --- |
 | Prepare a new machine | `./scripts/bootstrap-machine.zsh` | Installs the safe local shell of the store |
 | Connect credentials | `./bin/agentctl credentials op setup` then `./bin/agentctl credentials op import` | Uses 1Password without copying values into Git |
-| Open the GUI | `./bin/agent-atlas --open` or `./bin/agentctl atlas --open` | Starts the loopback-only CI Agent Sync setup wizard |
+| Open the GUI | `./bin/agent-atlas --open` or `./bin/agentctl atlas --open` | Starts the loopback-only console at `/` (specs, the 10-stage check, blueprints, skills, agents) and the setup wizard at `/setup` |
+| Open the desktop app | `npm run desktop:dev` | The same console in a Tauri window; quitting stops it. See [docs/agent-atlas.md](docs/agent-atlas.md#desktop-app) |
+| Start a privacy-first app | `./bin/agentctl new local-first-app ../my-app --apply` | Copies a blueprint (spec, core, loopback server, cited tests) into a new folder; `new list` shows every blueprint |
+| Link skills into a repo | `./bin/agentctl skills link --repo ../my-app --apply` | Symlinks the first-party skills for Claude Code and Codex, makes `CLAUDE.md` import `AGENTS.md`; `--guardrails` adds Claude Code deny rules |
 | Check the machine | `./bin/agentctl doctor --json` | Reports commands, configs, endpoints, and credential backend status |
 | Check reliability boundaries | `npm test` | Exercises bounded child processes, wizard failure responses, and action-size limits |
 | Check Hub + Memory CLIs | `./bin/agentctl companion status --json` | Runs the native `cihub` and `ci` checks through one stable bridge |
@@ -51,7 +54,7 @@ identity remain local to each app.
 | Back up agent configs | `./bin/agentctl backup` | Creates a redacted snapshot under `local/backups/` |
 | Plan a sync | `./bin/agentctl sync` | Shows what would be distributed; use `--apply` only after review |
 | Check verification toolchains | `./bin/agentctl spec toolchains` | Probes the pinned Quint, Effect, LemmaScript, Dafny, Storybook and Bombadil installs. See [docs/verification.md](docs/verification.md) |
-| Run a repo's spec checks | `./bin/agentctl spec check --repo .` | Runs each spec registry entry's check, bounded; a skipped check never counts as passed |
+| Run a repo's spec checks | `./bin/agentctl spec check --repo .` | Runs each spec registry entry's check, bounded, and with literate specs the ten stages and a `next:` line; a skipped check never counts as passed. `--frozen` fails on unaccepted spec changes, for CI |
 | Start a spec registry | `./bin/agentctl spec init --repo . --apply` | Writes `.agent-configs/specs.toml` from the template, only when the file is absent |
 | Check spec stories and rules | `./bin/agentctl spec stories --repo .` | Validates `spec/**/*.md` and checks every rule against its Quint model. See [docs/spec-format.md](docs/spec-format.md) |
 | Generate code from a spec | `./bin/agentctl spec gen --repo .` | Writes the TypeScript core, Effect adapter, React hook and trace replay from the model; `--check` finds drift. See [docs/spec-gen.md](docs/spec-gen.md) |

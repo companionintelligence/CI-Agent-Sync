@@ -19,8 +19,27 @@ read. They are registered in [integrations/skills.yaml](../integrations/skills.y
 | [sync](sync/SKILL.md) | Iterating on literate `spec/**/*.md`, 10-stage `check`, `spec/lock.json` | Literate specs, `x.json`, `agentctl spec` |
 | [shell](shell/SKILL.md) | Wiring `gen/` state machines into `src/` HTTP/storage/I/O | `mode: "typescript"` / `vibelang` sandbox |
 | [spec-studio](spec-studio/SKILL.md) | Reviewing Stories, live Layout, and States graphs side by side | `agentctl spec studio` |
+| [architect](architect/SKILL.md) | Planning a change across spec, core, shell, UI and data | `agentctl spec check` |
+| [arena](arena/SKILL.md) | Comparing several candidate implementations by the same checks | `git worktree`, `agentctl spec check` |
+| [why](why/SKILL.md) | Tracing a behaviour to the rule, story, test and commit behind it | Spec citations, `spec/lock.json` |
+| [bug-review](bug-review/SKILL.md) | Hardening pass 1: real defects, each proved by a test or counterexample | Tests, `agentctl spec check` |
+| [make-it-secure](make-it-secure/SKILL.md) | Hardening pass 2: senders, boundaries, egress, loopback guards | Tests that fail closed |
+| [make-it-faster](make-it-faster/SKILL.md) | Hardening pass 3: measure, change one thing, measure again | Profilers, the same checks |
+| [make-it-better](make-it-better/SKILL.md) | Hardening pass 4: names, structure, messages and UI states | No behaviour change |
+| [make-it-complete](make-it-complete/SKILL.md) | Hardening pass 5: every story, rule, state and claim covered | `agentctl spec check --frozen` |
+| [design](design/SKILL.md) | Interfaces on the CI-Common tokens, AA contrast, no literal colours | CI-Common tokens |
+| [prototype](prototype/SKILL.md) | Agreeing a flow in throwaway single-file HTML before the spec | `prototype/` |
+| [worktrees](worktrees/SKILL.md) | Working beside other agents: one worktree per task, no destructive git | `git worktree` |
+| [privacy-review](privacy-review/SKILL.md) | Checking data, network, telemetry and secrets against the privacy-first defaults | The privacy defaults table |
 
-Start with `spec-first`; it routes to the others by the kind of rule.
+Start with `spec-first`; it routes to the others by the kind of rule. After a green check, the
+hardening loop runs `bug-review`, `make-it-secure`, `make-it-faster`, `make-it-better` and
+`make-it-complete` in that order; `agentctl spec check` names it on its `next:` line.
+
+To give every harness in a project the same reviewed copy, link the skills instead of copying
+them: `agentctl skills link --repo DIR` shows the plan and `--apply` writes symlinks into
+`.claude/skills` and `.agents/skills`, a `CLAUDE.md` that imports `AGENTS.md`, and a managed
+`.gitignore` block (`--guardrails` adds a Claude Code settings file when none exists).
 
 ## Install
 
@@ -37,7 +56,7 @@ DISABLE_TELEMETRY=1 npx skills@1.9.0 add . --skill quint-spec --global --agent c
 ```
 
 Skills CLI 1.9.0 needs Node 22.20 or newer; `DISABLE_TELEMETRY=1` turns off its usage reporting.
-`npx skills@1.9.0 add . --list` shows the eight skills without installing anything. For harnesses the
+`npx skills@1.9.0 add . --list` lists the skills without installing anything. For harnesses the
 skills CLI does not cover, copy `skills/<id>/SKILL.md` into that harness's skills folder; the
 per-harness commands are in `integrations/skills.yaml`.
 

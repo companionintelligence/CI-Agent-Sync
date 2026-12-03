@@ -1,0 +1,386 @@
+// Console API: the read-only payloads and bounded local actions behind the CI Agent Sync
+// console (the loopback web app and the desktop shell). Every payload is built from the
+// reviewed YAML store or from a repository the workspace scan found; a request never names
+// a path. The spec modules load Effect, so they are imported on demand, as the CLI does.
+
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { HOME, ROOT, labelFor, readYaml } from "./core.ts";
+
+export const CONSOLE_SCHEMA_VERSION = 1;
+const MAX_WORKSPACE_REPOS = 250;
+
+/** The ten stages of `agentctl spec check`, in the order the pipeline runs them. */
+export const CHECK_STAGES = [
+  { id: "model", title: "Model", tool: "Quint", detail: "Every literate spec parses and its Quint module typechecks." },
+  { id: "always", title: "Always", tool: "Quint", detail: "Invariants (`always*`, `step*`) hold on simulated runs." },
+  { id: "sometimes", title: "Sometimes", tool: "Quint", detail: "Each `sometimes*` / `leadsTo*` goal is reached by some run: a witness, not a vacuous pass." },
+  { id: "replay", title: "Replay", tool: "ITF", detail: "Seeded traces replay against the generated TypeScript core." },
+  { id: "types", title: "Types", tool: "TypeScript", detail: "The generated core, adapters and shell typecheck." },
+  { id: "proof", title: "Proof", tool: "LemmaScript + Dafny", detail: "`//@` contracts on pure decision functions are proved in place." },
+  { id: "tests", title: "Tests", tool: "Citation audit", detail: "Tests cite the spec rule they check; drivers import `gen/` as types only." },
+  { id: "traces", title: "Traces", tool: "JSONL conformance", detail: "Recorded `test/traces/*.jsonl` runs conform to the model." },
+  { id: "explore", title: "Explore", tool: "Bombadil", detail: "Temporal properties of the web UI hold under generated input." },
+  { id: "review", title: "Review", tool: "spec/lock.json", detail: "Every changed story, rule and contract has human sign-off." },
+] as const;
+
+/**
+ * The delivery map: the end-to-end path from an idea to a shipped, verified app. Each
+ * phase names the command that runs it here and the gate that stops it, so the console can
+ * show one pipeline whether a team arrives from a template-first stack or a spec-first one.
+ */
+export const DELIVERY_PHASES = [
+  { id: "idea", title: "Idea", command: "agentctl spec new --repo . --name <name>", gate: "A story names the user and the outcome", output: "spec/<name>.md with stories", skills: ["spec-first"] },
+  { id: "spec", title: "Spec", command: "agentctl spec stories --repo .", gate: "Every rule is checked against its Quint model", output: "Stories, rules and a Quint model", skills: ["spec-first", "quint-spec", "sync"] },
+  { id: "verify", title: "Verify", command: "agentctl spec check --repo .", gate: "No stage fails; a skipped stage never counts as passed", output: "10-stage evidence", skills: ["sync", "quint-spec", "bombadil-property"] },
+  { id: "generate", title: "Generate", command: "agentctl spec gen --repo .", gate: "`--check` finds no drift from the model", output: "gen/ core, Effect adapter, React hook, replay", skills: ["sync", "shell"] },
+  { id: "build", title: "Build", command: "agentctl spec verify --repo . --only <id>", gate: "Shell wired through parseEvent/parseState; tests cite rules", output: "Application shell over the generated core", skills: ["shell", "effect-schema-contract", "storybook-contract", "lemmascript-proof"] },
+  { id: "review", title: "Review", command: "agentctl spec review --repo .", gate: "A human reads each finding in spec/lock.json", output: "Review findings", skills: ["spec-studio", "doc-claim-binding"] },
+  { id: "accept", title: "Accept", command: "agentctl spec accept --repo . --apply", gate: "Sign-off records spec, model, generated-file and trace hashes", output: "spec/lock.json", skills: ["sync", "spec-studio"] },
+  { id: "ship", title: "Ship", command: "agentctl platform evidence --strict", gate: "Redacted, hash-addressed release evidence", output: "local/evidence/ bundle", skills: ["doc-claim-binding"] },
+] as const;
+
+type Yaml = Record<string, any>;
+
+function yamlOrEmpty(path: string): Yaml {
+  try {
+    return readYaml<Yaml>(path) || {};
+  } catch {
+    return {};
+  }
+}
+
+function asList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(String);
+  if (typeof value === "string" && value) return [value];
+  return [];
+}
+
+function displayHome(path: string): string {
+  return path === HOME || path.startsWith(`${HOME}/`) ? `~${path.slice(HOME.length)}` : path;
+}
+
+/** The first-party, default and upstream skills with their per-harness install steps. */
+export function skillsCatalog(): Yaml {
+  const file = yamlOrEmpty(join(ROOT, "integrations", "skills.yaml"));
+  const firstParty = file.first_party_skills || {};
+  const template: Record<string, string> = firstParty.installs || {};
+  const skills = (firstParty.skills || []).map((skill: Yaml) => {
+    const path = join(ROOT, String(skill.path || `skills/${skill.id}/SKILL.md`));
+    const body = existsSync(path) ? readFileSync(path, "utf8") : "";
+    const description = /description:\s*>-?\s*\n((?:\s{2,}.*\n)+)/u.exec(body)?.[1].replace(/\s+/gu, " ").trim();
+    return {
+      id: String(skill.id),
+      name: labelFor(String(skill.id)),
+      path: String(skill.path || ""),
+      purpose: String(skill.purpose || ""),
+      load_when: description || "",
+      lines: body ? body.split("\n").length : 0,
+      installs: Object.fromEntries(Object.entries(template).map(([harness, step]) => [harness, String(step).replaceAll("{id}", String(skill.id))])),
+    };
+  });
+  const defaults = (file.default_skills || []).map((skill: Yaml) => ({
+    id: String(skill.id),
+    repository: String(skill.repository || ""),
+    license: String(skill.license || ""),
+    pinned_commit: String(skill.pinned_commit || ""),
+    purpose: String(skill.purpose || ""),
+    installs: skill.installs || {},
+    not_applicable: asList(skill.not_applicable),
+  }));
+  const packs = (file.upstream_skill_packs || []).map((pack: Yaml) => ({
+    id: String(pack.id),
+    repository: String(pack.repository || ""),
+    pinned_commit: String(pack.pinned_commit || ""),
+    license: String(pack.license || ""),
+    purpose: String(pack.purpose || ""),
+    included: (pack.include || []).length,
+    excluded: (pack.exclude || []).length,
+    install: pack.install || {},
+  }));
+  return { policy: file.policy || {}, source: firstParty.source || "", license: firstParty.license || "", first_party: skills, defaults, packs };
+}
+
+/** The pinned verification toolchains and their adoption rings, without probing. */
+export function toolchainCatalog(): Yaml[] {
+  const file = yamlOrEmpty(join(ROOT, "integrations", "verification", "toolchains.yaml"));
+  const entries = file.toolchains || {};
+  const list = Array.isArray(entries) ? entries : Object.entries(entries).map(([id, value]) => ({ id, ...(value as Yaml) }));
+  return list.map((item: Yaml) => ({
+    id: String(item.id),
+    name: String(item.name || labelFor(String(item.id))),
+    kind: String(item.kind || "tool"),
+    ring: String(item.ring || "assess"),
+    version: item.version ? String(item.version) : item.minimum ? `>= ${item.minimum}` : "",
+    purpose: String(item.purpose || ""),
+    provides: asList(item.provides),
+    license: String(item.licence || item.license || ""),
+    traps: asList(item.traps).length,
+  }));
+}
+
+/** The workflow packs: a portable task vocabulary with its approval policy. */
+export function workflowCatalog(): Yaml[] {
+  const packs = yamlOrEmpty(join(ROOT, "integrations", "workflow-packs.yaml")).packs || {};
+  return Object.entries(packs).map(([id, pack]: [string, any]) => ({
+    id,
+    name: labelFor(id),
+    profiles: asList(pack.profiles ?? pack.profile),
+    bundles: asList(pack.bundles ?? pack.bundle),
+    sequence: asList(pack.sequence),
+    command: pack.command ? String(pack.command) : "",
+    writes: String(pack.writes ?? false),
+    requires: asList(pack.requires),
+    output: pack.output ? String(pack.output) : "",
+  }));
+}
+
+/** Blueprints: the reviewed full-stack app templates and the commands that scaffold them. */
+export function blueprintCatalog(): Yaml[] {
+  const file = yamlOrEmpty(join(ROOT, "integrations", "blueprints.yaml"));
+  return Object.entries(file.blueprints || {}).map(([id, item]: [string, any]) => ({
+    id,
+    name: String(item.name || labelFor(id)),
+    summary: String(item.summary || ""),
+    privacy: String(item.privacy || ""),
+    stack: item.stack || {},
+    specs: asList(item.specs),
+    skills: asList(item.skills),
+    bundles: asList(item.bundles),
+    pipeline: asList(item.pipeline),
+    command: String(item.command || `agentctl new ${id} <dir>`),
+  }));
+}
+
+/** Everything the console can show without running anything. */
+export function consoleCatalog(overview: Yaml): Yaml {
+  return {
+    schema_version: CONSOLE_SCHEMA_VERSION,
+    app: overview.app,
+    generated_at: new Date().toISOString(),
+    counts: {
+      ...overview.counts,
+      skills: skillsCatalog().first_party.length,
+      toolchains: toolchainCatalog().length,
+      workflows: workflowCatalog().length,
+      blueprints: blueprintCatalog().length,
+      stages: CHECK_STAGES.length,
+    },
+    stages: CHECK_STAGES,
+    phases: DELIVERY_PHASES,
+    skills: skillsCatalog(),
+    toolchains: toolchainCatalog(),
+    workflows: workflowCatalog(),
+    blueprints: blueprintCatalog(),
+    harnesses: overview.harnesses,
+    providers: overview.providers,
+    bundles: overview.bundles,
+    profiles: overview.profiles,
+    marketplace: overview.marketplace,
+    mcp_servers: mcpCatalog(),
+  };
+}
+
+function mcpCatalog(): Yaml[] {
+  const servers = yamlOrEmpty(join(ROOT, "integrations", "mcp", "registry.yaml")).servers || {};
+  return Object.entries(servers).map(([id, server]: [string, any]) => ({
+    id,
+    name: labelFor(id),
+    owner: String(server.owner || ""),
+    transport: String(server.transport || (server.url ? "http" : "stdio")),
+    state: String(server.state || "disabled_until_reviewed"),
+    capability: String(server.auth?.capability || ""),
+    clients: asList(server.clients),
+    notes: String(server.notes || server.description || ""),
+  }));
+}
+
+// ── workspace repositories ──────────────────────────────────────────────────────────
+
+export type WorkspaceRepo = {
+  readonly id: string;
+  readonly name: string;
+  readonly display: string;
+  readonly self: boolean;
+  readonly specs: boolean;
+  readonly registry: boolean;
+  readonly x: boolean;
+  readonly lock: boolean;
+  readonly gen: boolean;
+};
+
+/** The workspace root that holds the sibling checkouts (CI_ROOT, else ~/devel/ci). */
+export function workspaceRoot(): string {
+  return resolve(process.env.CI_ROOT || join(HOME, "devel", "ci"));
+}
+
+function signals(path: string): Pick<WorkspaceRepo, "specs" | "registry" | "x" | "lock" | "gen"> {
+  return {
+    specs: existsSync(join(path, "spec")),
+    gen: existsSync(join(path, "gen")),
+    registry: existsSync(join(path, ".agent-configs", "specs.toml")),
+    x: existsSync(join(path, "x.json")),
+    lock: existsSync(join(path, "spec", "lock.json")),
+  };
+}
+
+/**
+ * This store first, then every git checkout directly under the workspace root. The id is
+ * the folder name, so a request picks a repository from this list and never sends a path.
+ */
+export function workspaceRepos(root = workspaceRoot()): { root: string; repos: (WorkspaceRepo & { path: string })[] } {
+  const repos: (WorkspaceRepo & { path: string })[] = [{ id: "self", name: "CI-Agent-Sync (this store)", display: displayHome(ROOT), path: ROOT, self: true, ...signals(ROOT) }];
+  let names: string[] = [];
+  try {
+    names = readdirSync(root).filter((name) => !name.startsWith(".")).sort((a, b) => a.localeCompare(b));
+  } catch {
+    names = [];
+  }
+  for (const name of names) {
+    if (repos.length > MAX_WORKSPACE_REPOS) break;
+    const path = join(root, name);
+    try {
+      if (!statSync(path).isDirectory() || !existsSync(join(path, ".git"))) continue;
+    } catch {
+      continue;
+    }
+    if (resolve(path) === resolve(ROOT)) continue;
+    repos.push({ id: name, name, display: displayHome(path), path, self: false, ...signals(path) });
+  }
+  return { root: displayHome(root), repos };
+}
+
+/** The checkout a repo id names, or null when the workspace scan does not list it. */
+export function repoPath(id: string | null | undefined): string | null {
+  const wanted = id || "self";
+  if (!/^[A-Za-z0-9._-]{1,120}$/u.test(wanted)) return null;
+  const found = workspaceRepos().repos.find((repo) => repo.id === wanted);
+  return found ? found.path : null;
+}
+
+// ── spec payloads (loaded on demand) ────────────────────────────────────────────────
+
+/** Literate specs, state graphs, lock review and the registry of one workspace repo. */
+export async function specsPayload(id: string | null): Promise<{ status: number; body: Yaml }> {
+  const path = repoPath(id);
+  if (!path) return { status: 404, body: { status: "error", message: "Pick a repository from the workspace list" } };
+  const [{ buildStudioPayload }, verification] = await Promise.all([import("./spec-studio.ts"), import("./verification.ts")]);
+  const studio = buildStudioPayload(path);
+  const loaded = verification.loadRegistry(path);
+  const registry = "missing" in loaded
+    ? { present: false, entries: [], issues: [] }
+    : loaded.decoded.ok
+      ? { present: true, entries: (loaded.decoded.registry.spec ?? []).map((entry: Yaml) => ({ id: entry.id, title: entry.title, kind: entry.kind, tool: entry.tool, status: entry.status, gate: entry.gate ?? "advisory", covers: entry.covers ?? [], check: entry.check ?? [] })), issues: [] }
+      : { present: true, entries: [], issues: loaded.decoded.issues.map((issue) => `${issue.path || "file"}: ${issue.message}`) };
+  return {
+    status: 200,
+    body: {
+      status: "ok",
+      repo: { id: id || "self", name: path === ROOT ? "CI-Agent-Sync" : basename(path), display: displayHome(path) },
+      config: studio.config,
+      specs: studio.specs.map(({ raw, ...spec }) => ({ ...spec, lines: raw.split("\n").length })),
+      issues: studio.issues,
+      review: studio.review,
+      registry,
+    },
+  };
+}
+
+/** Probe every pinned toolchain (bounded `--version` calls; nothing is installed). */
+export async function toolchainProbe(): Promise<Yaml> {
+  const verification = await import("./verification.ts");
+  const checks = await verification.toolchainsChecks({ repo: ROOT, timeoutMs: 5_000 });
+  return { status: "ok", checks };
+}
+
+/** Run the 10-stage check for one workspace repo. The caller has confirmed it. */
+export async function runStageCheck(id: string | null): Promise<{ status: number; body: Yaml }> {
+  const path = repoPath(id);
+  if (!path) return { status: 404, body: { status: "error", message: "Pick a repository from the workspace list" } };
+  const { nextStep, runSpecPipeline } = await import("./spec-pipeline.ts");
+  const started = Date.now();
+  const result = await runSpecPipeline(path);
+  const failed = result.stages.some((stage) => stage.status === "error");
+  return {
+    status: 200,
+    body: { kind: "spec-check", status: failed ? "error" : "ok", repo: id || "self", duration_ms: Date.now() - started, stages: result.stages, next: nextStep(result.stages) },
+  };
+}
+
+const NO_REPO = { status: 404, body: { status: "error", message: "Pick a repository from the workspace list" } };
+
+/** Write a starter literate spec into the chosen repo's spec folder (never over a non-empty file). */
+export async function newSpec(id: string | null, name: unknown): Promise<{ status: number; body: Yaml }> {
+  const path = repoPath(id);
+  if (!path) return NO_REPO;
+  if (typeof name !== "string" || !/^[a-z][A-Za-z0-9]*(\/[a-z][A-Za-z0-9]*)*$/u.test(name)) return { status: 400, body: { status: "error", message: "Name the area in lower camel case, such as notes or billing/refunds" } };
+  const { scaffoldNewSpec } = await import("./spec-literate.ts");
+  const created = scaffoldNewSpec(path, name);
+  return { status: created.ok ? 200 : 409, body: { kind: "spec-new", status: created.ok ? "ok" : "error", message: created.message, file: created.file } };
+}
+
+/** Save one spec file's Markdown. The path must be a .md file inside the repo's spec folder. */
+export async function saveSpec(id: string | null, file: unknown, content: unknown): Promise<{ status: number; body: Yaml }> {
+  const path = repoPath(id);
+  if (!path) return NO_REPO;
+  const [{ loadLiterateSpecs }, { resolveInsideRepo }, fs, nodePath] = await Promise.all([import("./spec-literate.ts"), import("./verification.ts"), import("node:fs"), import("node:path")]);
+  const { config } = loadLiterateSpecs(path);
+  const rel = typeof file === "string" ? nodePath.posix.normalize(file.replace(/\\/gu, "/")) : "";
+  if (!rel.startsWith(`${config.specDir}/`) || !rel.endsWith(".md") || rel.includes("..") || typeof content !== "string" || content.length > 200_000) {
+    return { status: 400, body: { status: "error", message: `Only .md files inside ${config.specDir}/ can be saved` } };
+  }
+  const resolved = resolveInsideRepo(path, rel);
+  if ("error" in resolved) return { status: 403, body: { status: "error", message: resolved.error } };
+  if (!resolved.exists) return { status: 404, body: { status: "error", message: `${rel} does not exist; create it with New spec` } };
+  fs.writeFileSync(resolved.real, content, "utf8");
+  return { status: 200, body: { kind: "spec-save", status: "ok", message: `Saved ${rel}`, file: rel } };
+}
+
+/** The raw Markdown of one spec, for the editor. */
+export async function specSource(id: string | null, file: string | null): Promise<{ status: number; body: Yaml }> {
+  const path = repoPath(id);
+  if (!path) return NO_REPO;
+  const { loadLiterateSpecs } = await import("./spec-literate.ts");
+  const spec = loadLiterateSpecs(path).specs.find((item) => item.file === file);
+  return spec ? { status: 200, body: { status: "ok", file: spec.file, content: spec.raw } } : { status: 404, body: { status: "error", message: "No such spec" } };
+}
+
+/**
+ * Human sign-off: rerun every stage, refuse while one fails, then record spec/lock.json. The
+ * console asks the person first; an agent never calls this on their behalf.
+ */
+export async function signOff(id: string | null, allowUnproved: boolean): Promise<{ status: number; body: Yaml }> {
+  const path = repoPath(id);
+  if (!path) return NO_REPO;
+  const [{ runSpecPipeline }, { writeLockFile }] = await Promise.all([import("./spec-pipeline.ts"), import("./spec-lock.ts")]);
+  const pipeline = await runSpecPipeline(path);
+  if (pipeline.stages.some((stage) => stage.status === "error")) {
+    return { status: 409, body: { kind: "spec-accept", status: "error", message: "Sign-off refused: a check stage fails", stages: pipeline.stages } };
+  }
+  const saved = writeLockFile(path, { allowUnproved });
+  return { status: saved.ok ? 200 : 400, body: { kind: "spec-accept", status: saved.ok ? "ok" : "error", message: saved.ok ? "Signed off: spec/lock.json records the reviewed specs" : saved.error ?? "spec/lock.json was not written" } };
+}
+
+/** The link plan for one repo, or apply it when the person has confirmed. */
+export async function skillLinks(id: string | null, agents: string[], guardrails: boolean, apply: boolean): Promise<{ status: number; body: Yaml }> {
+  const path = repoPath(id);
+  if (!path) return NO_REPO;
+  const { applyLinks, planLinks } = await import("./skill-links.ts");
+  const plan = planLinks(path, { agents, guardrails });
+  const ops = apply ? applyLinks(plan) : plan.ops;
+  return { status: 200, body: { kind: "skills-link", status: ops.some((op) => op.status === "conflict") ? "warn" : "ok", applied: apply, agents: plan.agents, skills: plan.skills, ops } };
+}
+
+/** Scaffold a blueprint into a new folder directly under the workspace root. */
+export async function scaffold(blueprint: unknown, name: unknown, apply: boolean): Promise<{ status: number; body: Yaml }> {
+  if (typeof blueprint !== "string" || typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/u.test(name)) {
+    return { status: 400, body: { status: "error", message: "Name the new folder with letters, digits, dots, dashes or underscores" } };
+  }
+  const { applyScaffold, blueprints, planScaffold } = await import("./blueprints.ts");
+  const target = join(workspaceRoot(), name);
+  const plan = planScaffold(blueprint, target, name);
+  if (plan.problem) return { status: 409, body: { kind: "scaffold", status: "error", message: plan.problem } };
+  if (apply) applyScaffold(plan);
+  const next = blueprints().find((item) => item.id === blueprint)?.next_steps.map((step) => step.replaceAll("<dir>", displayHome(target))) ?? [];
+  return { status: 200, body: { kind: "scaffold", status: "ok", applied: apply, target: displayHome(target), files: plan.files, next_steps: next, message: apply ? `Created ${name} from ${blueprint}` : `${plan.files.length} files would be written` } };
+}

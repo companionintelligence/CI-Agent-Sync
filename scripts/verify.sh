@@ -80,16 +80,16 @@ quiet ruby -c scripts/test_marketplace_audit.rb
 quiet ruby -c scripts/test_atlas_web.rb
 quiet npm run build
 
-# web/app.js is committed, so a bundle built from an older web/app.ts would ship unnoticed.
-# The check compares the fresh build with HEAD, which is what a push publishes.
+# web/app.js and web/console/console.js are committed, so a bundle built from older sources
+# would ship unnoticed. The check compares the fresh build with HEAD, which is what a push publishes.
 bundle_status=0
-git diff --quiet HEAD -- web/app.js || bundle_status=$?
+git diff --quiet HEAD -- web/app.js web/console/console.js || bundle_status=$?
 if (( bundle_status == 1 )); then
-  print -u2 -- 'verify.sh: web/app.js differs from HEAD after a fresh build; commit the rebuilt bundle (this check compares against HEAD)'
-  git --no-pager diff --stat HEAD -- web/app.js >&2
+  print -u2 -- 'verify.sh: a web bundle differs from HEAD after a fresh build; commit the rebuilt bundle (this check compares against HEAD)'
+  git --no-pager diff --stat HEAD -- web/app.js web/console/console.js >&2
   exit 1
 elif (( bundle_status > 1 )); then
-  print -u2 -- "verify.sh: could not compare web/app.js with HEAD (git exit ${bundle_status})"
+  print -u2 -- "verify.sh: could not compare the web bundles with HEAD (git exit ${bundle_status})"
   exit 1
 fi
 
