@@ -493,9 +493,9 @@ This repository keeps its own registry in `.agent-configs/specs.toml`.
 
 ## The frozen check in CI
 
-`./bin/agentctl ci init --repo ../Some-Repo` plans `.github/workflows/spec-check.yml`
+`./bin/agentctl ci init --repo ../Some-Repo` plans `../Some-Repo/.github/workflows/spec-check.yml`
 from `integrations/ci/spec-check.yml`; `--apply` writes it and records its sha256 in
-`.agent-configs/managed.json`. Commit the two together. The workflow installs Quint,
+`../Some-Repo/.agent-configs/managed.json`. Commit the two together. The workflow installs Quint,
 its evaluator, LemmaScript, Bombadil and Dafny at the versions `toolchains.yaml` pins
 (checking the npm integrity and the evaluator's sha256, with install scripts off),
 fetches CI Agent Sync at a pinned commit on `main` (the tests check it is there, so it
