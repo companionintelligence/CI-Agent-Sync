@@ -2,9 +2,19 @@
 // state, the invariants and the goals change. Quint does the work on the server, which keeps
 // no session: the dock keeps the history and sends all of it with every request, so Back is
 // the same history without its last step.
+//
+// The Specs view builds a new dock whenever it redraws. The history, the last answer and the
+// request in flight belong to the spec, not to one dock, so a redraw never loses a step: the
+// answer is drawn into every dock of that spec still on the page.
+//
+// For keyboard and screen-reader use, a dock keeps its heading and its status line, a live
+// region that reports each answer, for as long as it lives, and changes only their text. While
+// a request runs, its controls stay where they are, marked aria-disabled, so focus stays put.
+// When the answer redraws them, focus goes back to the same control, or to the status line when
+// that control is gone.
 
 import { commandLine, h, mount, pill, type Child } from "../dom.ts";
-import type { LiterateSpec } from "../api.ts";
+import { TOKEN, type LiterateSpec } from "../api.ts";
 
 type SimNode =
   | { kind: "bool"; value: boolean }
@@ -47,24 +57,37 @@ type Simulation = {
 /** A step as the request carries it: the event, then its arguments. */
 type Move = [string, ...unknown[]];
 
-type Dock = {
+/** One dock on the page. */
+type View = {
+  readonly host: HTMLElement;
+  /** Rebuild everything from the spec's simulation. */
+  readonly draw: () => void;
+  /** Mark the controls busy or idle and update the status line, rebuilding nothing. */
+  readonly busy: () => void;
+};
+
+/** One spec's simulation, shared by every dock that shows it. */
+type SpecSimulation = {
+  /** The spec's module, as the last dock built for it names it. */
+  module: string;
   history: Move[];
   result?: Simulation;
   /** The state before the last step, to mark what the step changed. */
   previous?: SimNode;
-  error?: { message: string; detail?: string; retry: boolean };
-  loading: boolean;
-  /** How many steps the request in flight replays. */
-  pending?: number;
-  token: number;
+  /** The last request's failure, with the history it asked for. */
+  error?: { message: string; detail?: string; attempt: Move[]; retry: boolean };
+  /** The history the request in flight replays. */
+  inflight?: Move[];
+  /** A dock was built while a request ran: ask again once it lands, as the spec may have changed. */
+  stale: boolean;
   /** Branches of the state tree someone closed (or opened, past the default depth). */
   toggled: Set<string>;
-  /** What to focus once the next answer is drawn. */
-  focus?: string;
+  views: View[];
 };
 
-/** Each spec's dock, by repository and file, so a redraw of the view keeps the history. */
-const docks = new Map<string, Dock>();
+/** Each spec's simulation, by repository and file, so a redraw of the view keeps the history. */
+const simulations = new Map<string, SpecSimulation>();
+let dockIds = 0;
 
 /** Lists, sets and maps show this many members before a count of the rest. */
 const MEMBERS = 100;
@@ -77,11 +100,14 @@ function base64url(text: string): string {
   return btoa(binary).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
 }
 
-/** A GET like api.get, but the body of a refusal is kept: the dock shows its message and Quint's output. */
+/**
+ * A GET like api.get, but the body of a refusal is kept: the dock shows its message and Quint's
+ * output. The route runs Quint, so it needs the page token, as a local action does.
+ */
 async function fetchSimulation(repo: string, spec: string, history: Move[]): Promise<{ status: number; body: Simulation }> {
   const query = new URLSearchParams({ repo, spec });
   if (history.length) query.set("history", base64url(JSON.stringify(history)));
-  const response = await fetch(`/api/console/simulate?${query.toString()}`, { headers: { accept: "application/json" }, cache: "no-store" });
+  const response = await fetch(`/api/console/simulate?${query.toString()}`, { headers: { accept: "application/json", "x-agent-atlas-token": TOKEN }, cache: "no-store" });
   const text = await response.text();
   try {
     return { status: response.status, body: JSON.parse(text) as Simulation };
@@ -89,6 +115,8 @@ async function fetchSimulation(repo: string, spec: string, history: Move[]): Pro
     return { status: response.status, body: { status: "error", message: text.slice(0, 200) || response.statusText } };
   }
 }
+
+const sameHistory = (a: Move[] | undefined, b: Move[] | undefined): boolean => a !== undefined && b !== undefined && JSON.stringify(a) === JSON.stringify(b);
 
 // ── the state tree ──────────────────────────────────────────────────────────────────
 
@@ -154,7 +182,7 @@ function children(node: SimNode, path: string): { label: string; node: SimNode; 
     case "tuple":
       return node.items.map((item, index) => ({ label: `[${index}]`, node: item, path: `${path}[${index}]` }));
     case "set":
-      return node.items.map((item, index) => ({ label: "•", node: item, path: `${path}{${JSON.stringify(item)}}` }));
+      return node.items.map((item) => ({ label: "•", node: item, path: `${path}{${JSON.stringify(item)}}` }));
     case "map":
       return node.entries.map(([key, value]) => ({ label: `${inline(key, 40) ?? summary(key)} ->`, node: value, path: `${path}<${JSON.stringify(key)}>` }));
     case "variant":
@@ -171,7 +199,7 @@ function signatures(node: SimNode, path = "", out = new Map<string, string>()): 
   return out;
 }
 
-type TreeContext = { dock: Dock; before?: Map<string, string>; budget: { left: number } };
+type TreeContext = { sim: SpecSimulation; before?: Map<string, string>; budget: { left: number } };
 
 function changed(ctx: TreeContext, path: string, node: SimNode): boolean {
   return ctx.before !== undefined && ctx.before.get(path) !== JSON.stringify(node);
@@ -188,13 +216,13 @@ function treeNode(label: string, node: SimNode, path: string, depth: number, ctx
   if (text !== undefined) {
     return h("div", { class: `sim-leaf${isChanged ? " sim-changed" : ""}` }, h("span", { class: "sim-key" }, label), " ", h("code", { class: `sim-value kind-${node.kind}` }, text), isChanged ? changeMark() : null);
   }
-  const open = depth < OPEN_DEPTH !== ctx.dock.toggled.has(path);
+  const open = depth < OPEN_DEPTH !== ctx.sim.toggled.has(path);
   const kids = children(node, path);
   const shown = kids.slice(0, MEMBERS);
   const details = h(
     "details",
     { class: "sim-branch", open },
-    h("summary", { class: isChanged ? "sim-changed" : "" }, h("span", { class: "sim-key" }, label), " ", h("span", { class: "sim-type" }, summary(node)), isChanged ? changeMark() : null),
+    h("summary", { class: isChanged ? "sim-changed" : "", "data-focus": `branch:${path}` }, h("span", { class: "sim-key" }, label), " ", h("span", { class: "sim-type" }, summary(node)), isChanged ? changeMark() : null),
     h(
       "div",
       { class: "sim-children" },
@@ -204,14 +232,14 @@ function treeNode(label: string, node: SimNode, path: string, depth: number, ctx
   );
   details.addEventListener("toggle", () => {
     const wanted = depth < OPEN_DEPTH;
-    if (details.open === wanted) ctx.dock.toggled.delete(path);
-    else ctx.dock.toggled.add(path);
+    if (details.open === wanted) ctx.sim.toggled.delete(path);
+    else ctx.sim.toggled.add(path);
   });
   return details;
 }
 
-function stateTree(state: SimNode, dock: Dock): HTMLElement {
-  const ctx: TreeContext = { dock, budget: { left: 600 }, ...(dock.previous ? { before: signatures(dock.previous) } : {}) };
+function stateTree(state: SimNode, sim: SpecSimulation): HTMLElement {
+  const ctx: TreeContext = { sim, budget: { left: 600 }, ...(sim.previous ? { before: signatures(sim.previous) } : {}) };
   const top = state.kind === "record" ? state.fields.map(([name, value]) => treeNode(name, value, `.${name}`, 0, ctx)) : [treeNode("state", state, "", 0, ctx)];
   return h("div", { class: "sim-tree" }, top);
 }
@@ -226,10 +254,10 @@ function tags(node: SimNode, out = new Set<string>()): Set<string> {
 // ── the dock ────────────────────────────────────────────────────────────────────────
 
 /** Mark the last step's event, the modes in the state and the goals reached on the graph. */
-function markGraph(frame: Element | null, dock: Dock): void {
+function markGraph(frame: Element | null, sim: SpecSimulation): void {
   const graph = frame?.querySelector(".state-graph");
   if (!graph) return;
-  const result = dock.result?.status === "ok" ? dock.result : undefined;
+  const result = sim.result?.status === "ok" ? sim.result : undefined;
   const last = result?.steps?.at(-1)?.event;
   const modes = result?.state ? tags(result.state) : new Set<string>();
   const reached = new Set((result?.goals ?? []).filter((goal) => goal.holds === true).map((goal) => goal.name));
@@ -247,15 +275,20 @@ function seconds(ms: number | undefined): string {
   return ms === undefined ? "" : ` in ${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
 }
 
-function headline(dock: Dock): string {
-  const steps = dock.result?.steps ?? [];
+function headline(sim: SpecSimulation): string {
+  if (sim.result?.status !== "ok") return "Step through the spec";
+  const steps = sim.result.steps ?? [];
   return steps.length ? `Step ${steps.length} · ${steps[steps.length - 1].label}` : "Initial state";
 }
 
-function statusLine(dock: Dock): Child[] {
-  const pending = dock.pending ?? dock.history.length;
-  if (dock.loading) return [h("span", { class: "sim-spinner", "aria-hidden": "true" }), pending ? `Replaying ${pending} step${pending === 1 ? "" : "s"} with Quint…` : "Evaluating the initial state with Quint…"];
-  const result = dock.result;
+/** What the status line says: the request in flight, the last failure, or the last answer. */
+function statusLine(sim: SpecSimulation): Child[] {
+  if (sim.inflight) {
+    const pending = sim.inflight.length;
+    return [h("span", { class: "sim-spinner", "aria-hidden": "true" }), pending ? `Replaying ${pending} step${pending === 1 ? "" : "s"} with Quint…` : "Evaluating the initial state with Quint…"];
+  }
+  const result = sim.result;
+  if (sim.error) return [h("strong", null, sim.error.message), result?.status === "ok" ? " The state below is the one before that request." : ""];
   if (!result) return [];
   if (result.status === "unavailable" || result.machine === false) return [result.message ?? ""];
   const failing = (result.invariants ?? []).filter((item) => item.holds === false);
@@ -278,7 +311,7 @@ function propertyList(items: SimProperty[], goals: boolean, onPick: (key: string
         "li",
         { class: `sim-check tone-${tone}` },
         h("span", { class: "sim-glyph", "aria-hidden": "true" }, glyph),
-        item.ruleKey ? h("button", { class: "link-button", type: "button", title: "Open the rule", onclick: () => onPick(item.ruleKey!) }, item.name) : h("span", null, item.name),
+        item.ruleKey ? h("button", { class: "link-button", type: "button", title: "Open the rule", "data-focus": `rule:${item.name}`, onclick: () => onPick(item.ruleKey!) }, item.name) : h("span", null, item.name),
         pill(label, tone, item.note),
         item.note && item.holds === null ? h("small", null, item.note) : null,
       );
@@ -286,25 +319,24 @@ function propertyList(items: SimProperty[], goals: boolean, onPick: (key: string
   );
 }
 
-function eventList(dock: Dock, events: SimEvent[], apply: (move: Move, label: string) => void): HTMLElement {
-  const full = dock.result?.max_steps !== undefined && dock.history.length >= dock.result.max_steps;
+/** A control that starts a request. While one runs, it stays focusable, marked aria-disabled, and does nothing. */
+function actionButton(props: Record<string, unknown>, ...content: Child[]): HTMLButtonElement {
+  return h("button", { type: "button", "data-sim-action": "", ...props }, ...content);
+}
+
+function eventList(sim: SpecSimulation, events: SimEvent[], apply: (move: Move) => void): HTMLElement {
+  const full = sim.result?.max_steps !== undefined && sim.history.length >= sim.result.max_steps;
   if (!events.length) return h("p", { class: "muted small" }, "No events declared.");
   return h(
     "div",
     { class: "sim-events" },
-    full ? h("p", { class: "muted small" }, `The simulator replays at most ${dock.result!.max_steps} steps; go back or reset to continue.`) : null,
+    full ? h("p", { class: "muted small" }, `The simulator replays at most ${sim.result!.max_steps} steps; go back or reset to continue.`) : null,
     events.map((event) => {
       const signature = event.params.length ? `(${event.params.map((param) => `${param.name}: ${param.type}`).join(", ")})` : "";
       if (event.unsupported) return h("div", { class: "sim-event off" }, h("code", null, event.name, signature), h("small", null, `Not simulated: ${event.unsupported}.`));
       const enabled = event.enabled ?? [];
       const buttons = enabled.map((candidate) =>
-        h("button", {
-          class: "sim-fire",
-          type: "button",
-          "data-label": candidate.label,
-          disabled: dock.loading || full,
-          onclick: () => apply([event.name, ...candidate.args], candidate.label),
-        }, candidate.label),
+        actionButton({ class: "sim-fire", "data-focus": `fire:${candidate.label}`, disabled: full, onclick: () => apply([event.name, ...candidate.args]) }, candidate.label),
       );
       const why = event.guard ? `${event.guard} is false${event.params.length ? ` for every candidate (${event.candidates ?? 0} tried)` : ""}` : "no candidate";
       return h(
@@ -318,90 +350,152 @@ function eventList(dock: Dock, events: SimEvent[], apply: (move: Move, label: st
   );
 }
 
-function historyList(dock: Dock, goTo: (length: number) => void): HTMLElement {
-  const steps = dock.result?.steps ?? [];
-  const rows: Child[] = [h("li", steps.length ? null : { "aria-current": "step" }, steps.length ? h("button", { class: "link-button", type: "button", disabled: dock.loading, onclick: () => goTo(0) }, "initial") : h("strong", null, "initial"))];
+function historyList(sim: SpecSimulation, goTo: (length: number) => void): HTMLElement {
+  const steps = sim.result?.steps ?? [];
+  const rows: Child[] = [h("li", steps.length ? null : { "aria-current": "step" }, steps.length ? actionButton({ class: "link-button", "data-focus": "history:0", onclick: () => goTo(0) }, "initial") : h("strong", null, "initial"))];
   steps.forEach((step, index) => {
     const current = index === steps.length - 1;
-    rows.push(h("li", current ? { "aria-current": "step" } : null, current ? h("strong", null, step.label) : h("button", { class: "link-button", type: "button", title: `Go back to step ${index + 1}`, disabled: dock.loading, onclick: () => goTo(index + 1) }, step.label)));
+    rows.push(h("li", current ? { "aria-current": "step" } : null, current ? h("strong", null, step.label) : actionButton({ class: "link-button", title: `Go back to step ${index + 1}`, "data-focus": `history:${index + 1}`, onclick: () => goTo(index + 1) }, step.label)));
   });
   return h("ol", { class: "sim-history", start: "0" }, rows);
 }
 
-function errorBox(dock: Dock, retry: () => void): HTMLElement | null {
-  const error = dock.error;
-  if (!error) return null;
+/** Quint's output and a retry, under the status line that names the failure. */
+function errorBox(sim: SpecSimulation, retry: () => void): HTMLElement | null {
+  const error = sim.error;
+  if (!error || (!error.detail && !error.retry)) return null;
   return h(
     "div",
-    { class: "sim-error", role: "alert" },
-    h("p", null, error.message),
-    error.detail ? h("details", null, h("summary", null, "Quint's output"), h("pre", null, error.detail)) : null,
-    error.retry ? h("button", { class: "secondary-button", type: "button", onclick: retry }, "Try again") : null,
+    { class: "sim-error" },
+    error.detail ? h("details", null, h("summary", { "data-focus": "detail" }, "Quint's output"), h("pre", null, error.detail)) : null,
+    error.retry ? actionButton({ class: "secondary-button", "data-focus": "retry", onclick: retry }, "Try again") : null,
   );
+}
+
+/** Which control of a dock has focus, so a redraw can focus the same one. */
+function focusKey(host: HTMLElement): string | undefined {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !host.contains(active)) return undefined;
+  return active.closest<HTMLElement>("[data-focus]")?.dataset.focus ?? "status";
+}
+
+/** Focus the control a key names, or the status line when that control is gone or disabled. */
+function restoreFocus(host: HTMLElement, key: string, status: HTMLElement): void {
+  const marked = [...host.querySelectorAll<HTMLElement>("[data-focus]")].find((item) => item.dataset.focus === key);
+  const target = marked?.matches("button, summary, [tabindex]") ? marked : marked?.querySelector<HTMLElement>("button, summary, [tabindex]");
+  target?.focus({ preventScroll: true });
+  if (!target || document.activeElement !== target) status.focus({ preventScroll: true });
+}
+
+/** Draw into every dock of a spec that is on the page, and into the newest, which the view is about to mount. */
+function render(sim: SpecSimulation, full: boolean): void {
+  sim.views = sim.views.filter((view, index) => view.host.isConnected || index === sim.views.length - 1);
+  for (const view of sim.views) (full ? view.draw : view.busy)();
+}
+
+async function load(sim: SpecSimulation, repo: string, history: Move[]): Promise<void> {
+  const before = sim.result?.status === "ok" ? sim.result.state : undefined;
+  const forward = history.length === sim.history.length + 1;
+  const same = sameHistory(history, sim.history);
+  sim.inflight = history;
+  sim.stale = false;
+  render(sim, false);
+  try {
+    const { status, body } = await fetchSimulation(repo, sim.module, history);
+    if (status === 200 && (body.status === "ok" || body.status === "unavailable")) {
+      // A fresh answer for the same history keeps the failure of a step someone just tried.
+      if (!same || sameHistory(sim.error?.attempt, history)) sim.error = undefined;
+      sim.history = history;
+      sim.result = body;
+      sim.previous = forward ? before : same ? sim.previous : undefined;
+    } else {
+      // A refused step leaves the history as it was; only a busy or failed server is worth a retry.
+      sim.error = { message: body.message ?? "The simulator did not answer.", ...(body.detail ? { detail: body.detail } : {}), attempt: history, retry: status === 429 || status >= 500 };
+    }
+  } catch (error) {
+    sim.error = { message: error instanceof Error ? error.message : String(error), attempt: history, retry: true };
+  }
+  sim.inflight = undefined;
+  render(sim, true);
+  if (sim.stale) void load(sim, repo, sim.history);
+}
+
+/** Run `then` once `host` is on the page: the Specs view mounts a dock just after building it. */
+function whenShown(host: HTMLElement, then: () => void, frames = 30): void {
+  if (host.isConnected) then();
+  else if (frames > 0) requestAnimationFrame(() => whenShown(host, then, frames - 1));
 }
 
 /**
  * The dock for one spec. It draws what it last knew at once, then asks the server for the
- * current history again, since the spec may have changed since.
+ * current history again, since the spec may have changed since. While a request is in flight
+ * it waits for that one instead, and asks again once it lands.
  */
 export function simulatorDock(repo: string, spec: LiterateSpec, frame: Element | null, onPick: (key: string) => void): HTMLElement {
   const key = `${repo}\n${spec.file}`;
-  let dock = docks.get(key);
-  if (!dock) {
-    dock = { history: [], loading: false, token: 0, toggled: new Set() };
-    docks.set(key, dock);
+  let found = simulations.get(key);
+  if (!found) {
+    found = { module: spec.moduleName, history: [], stale: false, toggled: new Set(), views: [] };
+    simulations.set(key, found);
   }
-  const state = dock;
-  const titleId = `sim-title-${spec.moduleName}`;
-  const host = h("aside", { class: "sim-dock", "aria-labelledby": titleId });
+  const sim = found;
+  sim.module = spec.moduleName;
+  // Focus in a dock that this one replaces moves to the same control here.
+  const carried = sim.views.map((view) => focusKey(view.host)).find((item) => item !== undefined);
 
-  const load = async (history: Move[], focus?: string): Promise<void> => {
-    const token = ++state.token;
-    const before = state.result?.status === "ok" ? state.result.state : undefined;
-    const forward = history.length === state.history.length + 1;
-    const same = JSON.stringify(history) === JSON.stringify(state.history);
-    state.loading = true;
-    state.pending = history.length;
-    if (focus) state.focus = focus;
-    draw();
-    try {
-      const { status, body } = await fetchSimulation(repo, spec.moduleName, history);
-      if (token !== state.token) return;
-      if (status === 200 && (body.status === "ok" || body.status === "unavailable")) {
-        state.history = history;
-        state.result = body;
-        state.previous = forward ? before : same ? state.previous : undefined;
-        state.error = undefined;
-      } else {
-        // A refused step leaves the history as it was; only a busy or failed server is worth a retry.
-        state.error = { message: body.message ?? "The simulator did not answer.", ...(body.detail ? { detail: body.detail } : {}), retry: status === 429 || status >= 500 };
-        if (focus) state.focus = "status";
-      }
-    } catch (error) {
-      if (token !== state.token) return;
-      state.error = { message: error instanceof Error ? error.message : String(error), retry: true };
-    }
-    state.loading = false;
-    state.pending = undefined;
-    draw();
+  const run = (history: Move[]): void => {
+    if (!sim.inflight) void load(sim, repo, history);
+  };
+  const apply = (move: Move): void => run([...sim.history, move]);
+  const goTo = (length: number): void => run(sim.history.slice(0, length));
+  const retry = (): void => {
+    if (sim.error?.retry) run(sim.error.attempt);
   };
 
-  const apply = (move: Move, label: string) => void load([...state.history, move], `fire:${label}`);
-  const goTo = (length: number, focus = "status") => void load(state.history.slice(0, length), focus);
+  const titleId = `sim-title-${++dockIds}`;
+  const title = h("h3", { id: titleId });
+  const back = actionButton({ class: "secondary-button", title: "Undo the last step", "data-focus": "back", onclick: () => goTo(sim.history.length - 1) }, "Back");
+  const reset = actionButton({ class: "secondary-button", title: "Return to the initial state", "data-focus": "reset", onclick: () => goTo(0) }, "Reset");
+  const status = h("p", { class: "sim-status", role: "status", tabindex: "-1", "data-focus": "status" });
+  const body = h("div", { class: "sim-body" });
+  const host = h(
+    "aside",
+    { class: "sim-dock", "aria-labelledby": titleId },
+    h("header", { class: "sim-head" }, h("div", null, h("span", { class: "kicker" }, "Simulator"), title), h("div", { class: "row" }, back, reset)),
+    status,
+    body,
+  );
 
-  function draw(): void {
-    const result = state.result;
-    const steps = state.history.length;
-    const status = h("p", { class: "sim-status", role: "status", tabindex: "-1" }, statusLine(state));
-    const back = h("button", { class: "secondary-button", type: "button", disabled: state.loading || steps === 0, title: "Undo the last step", onclick: () => goTo(steps - 1, "back") }, "Back");
-    const reset = h("button", { class: "secondary-button", type: "button", disabled: state.loading || steps === 0, title: "Return to the initial state", onclick: () => goTo(0) }, "Reset");
-    const sections: Child[] = [];
-    if (result?.status === "unavailable" && result.quint?.install) sections.push(h("div", { class: "sim-install" }, h("p", { class: "small" }, "Install Quint in this repository:"), commandLine(result.quint.install)));
+  const busy = (): void => {
+    const running = sim.inflight !== undefined;
+    host.classList.toggle("is-busy", running);
+    body.setAttribute("aria-busy", running ? "true" : "false");
+    for (const control of host.querySelectorAll<HTMLElement>("[data-sim-action]")) {
+      if (running) control.setAttribute("aria-disabled", "true");
+      else control.removeAttribute("aria-disabled");
+    }
+    status.classList.toggle("is-error", !running && sim.error !== undefined);
+    // Only a change of text is announced, so the same line is not read out twice.
+    const line = h("span", null, statusLine(sim));
+    if (line.textContent !== status.textContent || !status.firstChild) mount(status, [...line.childNodes]);
+  };
+
+  const draw = (): void => {
+    const keep = focusKey(host);
+    const result = sim.result;
+    title.textContent = headline(sim);
+    back.disabled = sim.history.length === 0;
+    reset.disabled = sim.history.length === 0;
+    const sections: Child[] = [errorBox(sim, retry)];
+    if (result?.status === "unavailable" && result.quint?.install) sections.push(h("div", { class: "sim-install", "data-focus": "install" }, h("p", { class: "small" }, "Install Quint in the CI Agent Sync folder, then reload:"), commandLine(result.quint.install)));
     // Until the server answers, the spec's own lists stand in, unchecked.
     const invariants = result?.invariants ?? spec.graph.invariants.map((item) => ({ name: item.name, kind: "always" as const, ruleKey: item.ruleKey, holds: null }));
     const goals = result?.goals ?? spec.graph.goals.map((item) => ({ name: item.name, kind: item.kind, ruleKey: item.ruleKey, holds: null }));
+    const checks = [
+      h("section", { class: "sim-section", "aria-label": "Invariants" }, h("h4", null, "Invariants"), propertyList(invariants, false, onPick)),
+      h("section", { class: "sim-section", "aria-label": "Goals" }, h("h4", null, "Goals"), propertyList(goals, true, onPick)),
+    ];
     if (result?.status === "ok" && result.machine !== false) {
-      const events = result.events ?? [];
       sections.push(
         h(
           "div",
@@ -409,39 +503,34 @@ export function simulatorDock(repo: string, spec: LiterateSpec, frame: Element |
           h(
             "div",
             { class: "sim-col" },
-            h("section", { class: "sim-section", "aria-label": "Enabled events" }, h("h4", null, "Enabled events"), eventList(state, events, apply)),
-            result.state ? h("section", { class: "sim-section", "aria-label": "Current state" }, h("h4", null, "State", result.stateType ? h("span", { class: "sim-type" }, ` : ${result.stateType}`) : null), stateTree(result.state, state)) : null,
+            h("section", { class: "sim-section", "aria-label": "Enabled events" }, h("h4", null, "Enabled events"), eventList(sim, result.events ?? [], apply)),
+            result.state ? h("section", { class: "sim-section", "aria-label": "Current state" }, h("h4", null, "State", result.stateType ? h("span", { class: "sim-type" }, ` : ${result.stateType}`) : null), stateTree(result.state, sim)) : null,
           ),
-          h(
-            "div",
-            { class: "sim-col" },
-            h("section", { class: "sim-section", "aria-label": "Invariants" }, h("h4", null, "Invariants"), propertyList(invariants, false, onPick)),
-            h("section", { class: "sim-section", "aria-label": "Goals" }, h("h4", null, "Goals"), propertyList(goals, true, onPick)),
-            h("section", { class: "sim-section", "aria-label": "History" }, h("h4", null, "History"), historyList(state, goTo)),
-          ),
+          h("div", { class: "sim-col" }, checks, h("section", { class: "sim-section", "aria-label": "History" }, h("h4", null, "History"), historyList(sim, goTo))),
         ),
       );
     } else {
-      sections.push(h("div", { class: "sim-grid" }, h("section", { class: "sim-section", "aria-label": "Invariants" }, h("h4", null, "Invariants"), propertyList(invariants, false, onPick)), h("section", { class: "sim-section", "aria-label": "Goals" }, h("h4", null, "Goals"), propertyList(goals, true, onPick))));
+      sections.push(h("div", { class: "sim-grid" }, checks));
     }
-    host.setAttribute("aria-busy", state.loading ? "true" : "false");
-    mount(
-      host,
-      h("header", { class: "sim-head" }, h("div", null, h("span", { class: "kicker" }, "Simulator"), h("h3", { id: titleId }, result?.status === "ok" ? headline(state) : "Step through the spec")), h("div", { class: "row" }, back, reset)),
-      status,
-      errorBox(state, () => void load(state.history)),
-      sections,
-    );
-    markGraph(frame, state);
-    const focus = state.focus;
-    if (focus && !state.loading) {
-      state.focus = undefined;
-      const target = focus.startsWith("fire:") ? [...host.querySelectorAll<HTMLElement>("button.sim-fire")].find((button) => button.dataset.label === focus.slice(5)) : focus === "back" && !back.hasAttribute("disabled") ? back : undefined;
-      (target ?? status).focus({ preventScroll: true });
-    }
-  }
+    mount(body, sections);
+    busy();
+    markGraph(frame, sim);
+    if (keep) restoreFocus(host, keep, status);
+  };
 
+  // While a request runs, a click on a control that would start another does nothing, and the control keeps focus.
+  host.addEventListener("click", (event) => {
+    if (sim.inflight && (event.target as Element | null)?.closest("[data-sim-action]")) event.stopImmediatePropagation();
+  }, true);
+
+  sim.views.push({ host, draw, busy });
   draw();
-  void load(state.history);
+  if (sim.inflight) sim.stale = true;
+  else void load(sim, repo, sim.history);
+  if (carried) {
+    whenShown(host, () => {
+      if (document.activeElement === null || document.activeElement === document.body) restoreFocus(host, carried, status);
+    });
+  }
   return host;
 }

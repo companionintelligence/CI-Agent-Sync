@@ -90,7 +90,7 @@ export type WorktreeState = "main" | "registered" | "unregistered" | "missing" |
 export type WorktreeRow = { name: string; where: string | null; branch: string; head: string; base: string; base_commit: string; agent: string; why: string; created_at: string; state: WorktreeState; current: boolean };
 export type WorktreesPayload = { status: string; repo: { id: string; name: string }; registry: { present: boolean; entries: number; ignored?: number; problem?: string }; summary: Record<WorktreeState, number>; worktrees: WorktreeRow[] };
 
-const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="agent-atlas-token"]')?.content ?? "";
+export const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="agent-atlas-token"]')?.content ?? "";
 
 /** This tab's id. It goes with each check the tab starts, so the tab knows its own runs in the live events. */
 export const TAB_ID = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("");

@@ -407,6 +407,10 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .sim-status { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: 0; color: var(--muted-foreground); font-size: .82rem; outline: none; }
 .sim-status strong { color: var(--foreground); }
 .sim-status:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.sim-status.is-error { border-left: 3px solid var(--destructive); padding-left: .55rem; }
+.sim-body { display: grid; gap: .75rem; min-width: 0; }
+.sim-dock [aria-disabled="true"] { cursor: progress; opacity: .55; }
+.sim-dock .sim-fire[aria-disabled="true"]:hover { background: var(--card); box-shadow: none; }
 .sim-spinner { width: .8rem; height: .8rem; border: 2px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: sim-spin .8s linear infinite; }
 @keyframes sim-spin { to { transform: rotate(360deg); } }
 .sim-error { display: grid; gap: .4rem; border: 1px solid color-mix(in srgb, var(--destructive) 45%, transparent); border-left: 3px solid var(--destructive); border-radius: var(--radius-card); padding: .6rem .8rem; background: var(--card); font-size: .84rem; }

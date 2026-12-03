@@ -933,7 +933,7 @@
       try {
         const source = await loadRule(repo, file, rule.key);
         drafts.set(key, { repo, file, rule: rule.key, heading: rule.heading, line: source.line, eol: source.eol, loaded: source.content, base: source.base, text: source.content });
-        render(true);
+        render2(true);
       } catch (error) {
         toast(`Could not open the rule: ${message(error)}`, "error");
         button.disabled = false;
@@ -947,7 +947,7 @@
         if (!ok) return;
       }
       drafts.delete(key);
-      render(false);
+      render2(false);
       card2.querySelector(".rule-edit")?.focus();
     };
     const reload = async (keepText) => {
@@ -968,7 +968,7 @@
       } catch (error) {
         draft.notice = { tone: "error", message: `${message(error)}. Copy your text before you close the editor.` };
       }
-      render(true);
+      render2(true);
     };
     const save = async () => {
       const draft = drafts.get(key);
@@ -1004,7 +1004,7 @@
         const status = error instanceof ApiError ? error.status : 0;
         draft.notice = status === 409 ? { tone: "warn", conflict: true, message: message(error) } : { tone: "error", message: message(error) };
         if (status !== 409 && status !== 400) toast(message(error), "error");
-        render(true);
+        render2(true);
       }
     };
     const noticeView = (draft) => {
@@ -1061,7 +1061,7 @@
         ))
       );
     };
-    function render(focus) {
+    function render2(focus) {
       const draft = drafts.get(key);
       const marker = h("span", { class: "draft-marker" });
       const edit = h("button", { class: "ghost-button rule-edit", type: "button", "aria-label": `Edit rule ${rule.heading}`, onclick: () => void open2(edit) }, "Edit");
@@ -1073,7 +1073,7 @@
       );
       if (focus) card2.querySelector(".rule-source")?.focus({ preventScroll: true });
     }
-    render(false);
+    render2(false);
     return card2;
   }
   function strayDrafts(file, rules) {
@@ -1841,7 +1841,8 @@
   }
 
   // web/console/src/views/simulator.ts
-  var docks = /* @__PURE__ */ new Map();
+  var simulations = /* @__PURE__ */ new Map();
+  var dockIds = 0;
   var MEMBERS = 100;
   var OPEN_DEPTH = 2;
   function base64url(text2) {
@@ -1852,7 +1853,7 @@
   async function fetchSimulation(repo, spec, history) {
     const query = new URLSearchParams({ repo, spec });
     if (history.length) query.set("history", base64url(JSON.stringify(history)));
-    const response = await fetch(`/api/console/simulate?${query.toString()}`, { headers: { accept: "application/json" }, cache: "no-store" });
+    const response = await fetch(`/api/console/simulate?${query.toString()}`, { headers: { accept: "application/json", "x-agent-atlas-token": TOKEN }, cache: "no-store" });
     const text2 = await response.text();
     try {
       return { status: response.status, body: JSON.parse(text2) };
@@ -1860,6 +1861,7 @@
       return { status: response.status, body: { status: "error", message: text2.slice(0, 200) || response.statusText } };
     }
   }
+  var sameHistory = (a, b) => a !== void 0 && b !== void 0 && JSON.stringify(a) === JSON.stringify(b);
   function scalar(node) {
     if (node.kind === "bool") return String(node.value);
     if (node.kind === "int") return node.value;
@@ -1925,7 +1927,7 @@
       case "tuple":
         return node.items.map((item, index) => ({ label: `[${index}]`, node: item, path: `${path}[${index}]` }));
       case "set":
-        return node.items.map((item, index) => ({ label: "\u2022", node: item, path: `${path}{${JSON.stringify(item)}}` }));
+        return node.items.map((item) => ({ label: "\u2022", node: item, path: `${path}{${JSON.stringify(item)}}` }));
       case "map":
         return node.entries.map(([key, value]) => ({ label: `${inline(key, 40) ?? summary(key)} ->`, node: value, path: `${path}<${JSON.stringify(key)}>` }));
       case "variant":
@@ -1952,13 +1954,13 @@
     if (text2 !== void 0) {
       return h("div", { class: `sim-leaf${isChanged ? " sim-changed" : ""}` }, h("span", { class: "sim-key" }, label), " ", h("code", { class: `sim-value kind-${node.kind}` }, text2), isChanged ? changeMark() : null);
     }
-    const open2 = depth < OPEN_DEPTH !== ctx.dock.toggled.has(path);
+    const open2 = depth < OPEN_DEPTH !== ctx.sim.toggled.has(path);
     const kids = children(node, path);
     const shown = kids.slice(0, MEMBERS);
     const details = h(
       "details",
       { class: "sim-branch", open: open2 },
-      h("summary", { class: isChanged ? "sim-changed" : "" }, h("span", { class: "sim-key" }, label), " ", h("span", { class: "sim-type" }, summary(node)), isChanged ? changeMark() : null),
+      h("summary", { class: isChanged ? "sim-changed" : "", "data-focus": `branch:${path}` }, h("span", { class: "sim-key" }, label), " ", h("span", { class: "sim-type" }, summary(node)), isChanged ? changeMark() : null),
       h(
         "div",
         { class: "sim-children" },
@@ -1968,13 +1970,13 @@
     );
     details.addEventListener("toggle", () => {
       const wanted = depth < OPEN_DEPTH;
-      if (details.open === wanted) ctx.dock.toggled.delete(path);
-      else ctx.dock.toggled.add(path);
+      if (details.open === wanted) ctx.sim.toggled.delete(path);
+      else ctx.sim.toggled.add(path);
     });
     return details;
   }
-  function stateTree(state, dock) {
-    const ctx = { dock, budget: { left: 600 }, ...dock.previous ? { before: signatures(dock.previous) } : {} };
+  function stateTree(state, sim) {
+    const ctx = { sim, budget: { left: 600 }, ...sim.previous ? { before: signatures(sim.previous) } : {} };
     const top = state.kind === "record" ? state.fields.map(([name, value]) => treeNode(name, value, `.${name}`, 0, ctx)) : [treeNode("state", state, "", 0, ctx)];
     return h("div", { class: "sim-tree" }, top);
   }
@@ -1983,10 +1985,10 @@
     for (const child of children(node, "")) tags(child.node, out);
     return out;
   }
-  function markGraph(frame, dock) {
+  function markGraph(frame, sim) {
     const graph = frame?.querySelector(".state-graph");
     if (!graph) return;
-    const result = dock.result?.status === "ok" ? dock.result : void 0;
+    const result = sim.result?.status === "ok" ? sim.result : void 0;
     const last = result?.steps?.at(-1)?.event;
     const modes = result?.state ? tags(result.state) : /* @__PURE__ */ new Set();
     const reached = new Set((result?.goals ?? []).filter((goal) => goal.holds === true).map((goal) => goal.name));
@@ -2002,14 +2004,18 @@
   function seconds(ms) {
     return ms === void 0 ? "" : ` in ${(ms / 1e3).toFixed(ms < 1e4 ? 1 : 0)} s`;
   }
-  function headline(dock) {
-    const steps = dock.result?.steps ?? [];
+  function headline(sim) {
+    if (sim.result?.status !== "ok") return "Step through the spec";
+    const steps = sim.result.steps ?? [];
     return steps.length ? `Step ${steps.length} \xB7 ${steps[steps.length - 1].label}` : "Initial state";
   }
-  function statusLine(dock) {
-    const pending3 = dock.pending ?? dock.history.length;
-    if (dock.loading) return [h("span", { class: "sim-spinner", "aria-hidden": "true" }), pending3 ? `Replaying ${pending3} step${pending3 === 1 ? "" : "s"} with Quint\u2026` : "Evaluating the initial state with Quint\u2026"];
-    const result = dock.result;
+  function statusLine(sim) {
+    if (sim.inflight) {
+      const pending3 = sim.inflight.length;
+      return [h("span", { class: "sim-spinner", "aria-hidden": "true" }), pending3 ? `Replaying ${pending3} step${pending3 === 1 ? "" : "s"} with Quint\u2026` : "Evaluating the initial state with Quint\u2026"];
+    }
+    const result = sim.result;
+    if (sim.error) return [h("strong", null, sim.error.message), result?.status === "ok" ? " The state below is the one before that request." : ""];
     if (!result) return [];
     if (result.status === "unavailable" || result.machine === false) return [result.message ?? ""];
     const failing = (result.invariants ?? []).filter((item) => item.holds === false);
@@ -2031,32 +2037,29 @@
           "li",
           { class: `sim-check tone-${tone}` },
           h("span", { class: "sim-glyph", "aria-hidden": "true" }, glyph),
-          item.ruleKey ? h("button", { class: "link-button", type: "button", title: "Open the rule", onclick: () => onPick(item.ruleKey) }, item.name) : h("span", null, item.name),
+          item.ruleKey ? h("button", { class: "link-button", type: "button", title: "Open the rule", "data-focus": `rule:${item.name}`, onclick: () => onPick(item.ruleKey) }, item.name) : h("span", null, item.name),
           pill(label, tone, item.note),
           item.note && item.holds === null ? h("small", null, item.note) : null
         );
       })
     );
   }
-  function eventList(dock, events, apply) {
-    const full = dock.result?.max_steps !== void 0 && dock.history.length >= dock.result.max_steps;
+  function actionButton(props, ...content) {
+    return h("button", { type: "button", "data-sim-action": "", ...props }, ...content);
+  }
+  function eventList(sim, events, apply) {
+    const full = sim.result?.max_steps !== void 0 && sim.history.length >= sim.result.max_steps;
     if (!events.length) return h("p", { class: "muted small" }, "No events declared.");
     return h(
       "div",
       { class: "sim-events" },
-      full ? h("p", { class: "muted small" }, `The simulator replays at most ${dock.result.max_steps} steps; go back or reset to continue.`) : null,
+      full ? h("p", { class: "muted small" }, `The simulator replays at most ${sim.result.max_steps} steps; go back or reset to continue.`) : null,
       events.map((event) => {
         const signature = event.params.length ? `(${event.params.map((param) => `${param.name}: ${param.type}`).join(", ")})` : "";
         if (event.unsupported) return h("div", { class: "sim-event off" }, h("code", null, event.name, signature), h("small", null, `Not simulated: ${event.unsupported}.`));
         const enabled = event.enabled ?? [];
         const buttons = enabled.map(
-          (candidate) => h("button", {
-            class: "sim-fire",
-            type: "button",
-            "data-label": candidate.label,
-            disabled: dock.loading || full,
-            onclick: () => apply([event.name, ...candidate.args], candidate.label)
-          }, candidate.label)
+          (candidate) => actionButton({ class: "sim-fire", "data-focus": `fire:${candidate.label}`, disabled: full, onclick: () => apply([event.name, ...candidate.args]) }, candidate.label)
         );
         const why = event.guard ? `${event.guard} is false${event.params.length ? ` for every candidate (${event.candidates ?? 0} tried)` : ""}` : "no candidate";
         return h(
@@ -2069,80 +2072,127 @@
       })
     );
   }
-  function historyList(dock, goTo) {
-    const steps = dock.result?.steps ?? [];
-    const rows = [h("li", steps.length ? null : { "aria-current": "step" }, steps.length ? h("button", { class: "link-button", type: "button", disabled: dock.loading, onclick: () => goTo(0) }, "initial") : h("strong", null, "initial"))];
+  function historyList(sim, goTo) {
+    const steps = sim.result?.steps ?? [];
+    const rows = [h("li", steps.length ? null : { "aria-current": "step" }, steps.length ? actionButton({ class: "link-button", "data-focus": "history:0", onclick: () => goTo(0) }, "initial") : h("strong", null, "initial"))];
     steps.forEach((step, index) => {
       const current = index === steps.length - 1;
-      rows.push(h("li", current ? { "aria-current": "step" } : null, current ? h("strong", null, step.label) : h("button", { class: "link-button", type: "button", title: `Go back to step ${index + 1}`, disabled: dock.loading, onclick: () => goTo(index + 1) }, step.label)));
+      rows.push(h("li", current ? { "aria-current": "step" } : null, current ? h("strong", null, step.label) : actionButton({ class: "link-button", title: `Go back to step ${index + 1}`, "data-focus": `history:${index + 1}`, onclick: () => goTo(index + 1) }, step.label)));
     });
     return h("ol", { class: "sim-history", start: "0" }, rows);
   }
-  function errorBox(dock, retry) {
-    const error = dock.error;
-    if (!error) return null;
+  function errorBox(sim, retry) {
+    const error = sim.error;
+    if (!error || !error.detail && !error.retry) return null;
     return h(
       "div",
-      { class: "sim-error", role: "alert" },
-      h("p", null, error.message),
-      error.detail ? h("details", null, h("summary", null, "Quint's output"), h("pre", null, error.detail)) : null,
-      error.retry ? h("button", { class: "secondary-button", type: "button", onclick: retry }, "Try again") : null
+      { class: "sim-error" },
+      error.detail ? h("details", null, h("summary", { "data-focus": "detail" }, "Quint's output"), h("pre", null, error.detail)) : null,
+      error.retry ? actionButton({ class: "secondary-button", "data-focus": "retry", onclick: retry }, "Try again") : null
     );
+  }
+  function focusKey(host) {
+    const active2 = document.activeElement;
+    if (!(active2 instanceof HTMLElement) || !host.contains(active2)) return void 0;
+    return active2.closest("[data-focus]")?.dataset.focus ?? "status";
+  }
+  function restoreFocus(host, key, status) {
+    const marked = [...host.querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === key);
+    const target = marked?.matches("button, summary, [tabindex]") ? marked : marked?.querySelector("button, summary, [tabindex]");
+    target?.focus({ preventScroll: true });
+    if (!target || document.activeElement !== target) status.focus({ preventScroll: true });
+  }
+  function render(sim, full) {
+    sim.views = sim.views.filter((view, index) => view.host.isConnected || index === sim.views.length - 1);
+    for (const view of sim.views) (full ? view.draw : view.busy)();
+  }
+  async function load(sim, repo, history) {
+    const before = sim.result?.status === "ok" ? sim.result.state : void 0;
+    const forward = history.length === sim.history.length + 1;
+    const same2 = sameHistory(history, sim.history);
+    sim.inflight = history;
+    sim.stale = false;
+    render(sim, false);
+    try {
+      const { status, body } = await fetchSimulation(repo, sim.module, history);
+      if (status === 200 && (body.status === "ok" || body.status === "unavailable")) {
+        if (!same2 || sameHistory(sim.error?.attempt, history)) sim.error = void 0;
+        sim.history = history;
+        sim.result = body;
+        sim.previous = forward ? before : same2 ? sim.previous : void 0;
+      } else {
+        sim.error = { message: body.message ?? "The simulator did not answer.", ...body.detail ? { detail: body.detail } : {}, attempt: history, retry: status === 429 || status >= 500 };
+      }
+    } catch (error) {
+      sim.error = { message: error instanceof Error ? error.message : String(error), attempt: history, retry: true };
+    }
+    sim.inflight = void 0;
+    render(sim, true);
+    if (sim.stale) void load(sim, repo, sim.history);
+  }
+  function whenShown(host, then, frames = 30) {
+    if (host.isConnected) then();
+    else if (frames > 0) requestAnimationFrame(() => whenShown(host, then, frames - 1));
   }
   function simulatorDock(repo, spec, frame, onPick) {
     const key = `${repo}
 ${spec.file}`;
-    let dock = docks.get(key);
-    if (!dock) {
-      dock = { history: [], loading: false, token: 0, toggled: /* @__PURE__ */ new Set() };
-      docks.set(key, dock);
+    let found = simulations.get(key);
+    if (!found) {
+      found = { module: spec.moduleName, history: [], stale: false, toggled: /* @__PURE__ */ new Set(), views: [] };
+      simulations.set(key, found);
     }
-    const state = dock;
-    const titleId = `sim-title-${spec.moduleName}`;
-    const host = h("aside", { class: "sim-dock", "aria-labelledby": titleId });
-    const load = async (history, focus) => {
-      const token = ++state.token;
-      const before = state.result?.status === "ok" ? state.result.state : void 0;
-      const forward = history.length === state.history.length + 1;
-      const same2 = JSON.stringify(history) === JSON.stringify(state.history);
-      state.loading = true;
-      state.pending = history.length;
-      if (focus) state.focus = focus;
-      draw();
-      try {
-        const { status, body } = await fetchSimulation(repo, spec.moduleName, history);
-        if (token !== state.token) return;
-        if (status === 200 && (body.status === "ok" || body.status === "unavailable")) {
-          state.history = history;
-          state.result = body;
-          state.previous = forward ? before : same2 ? state.previous : void 0;
-          state.error = void 0;
-        } else {
-          state.error = { message: body.message ?? "The simulator did not answer.", ...body.detail ? { detail: body.detail } : {}, retry: status === 429 || status >= 500 };
-          if (focus) state.focus = "status";
-        }
-      } catch (error) {
-        if (token !== state.token) return;
-        state.error = { message: error instanceof Error ? error.message : String(error), retry: true };
-      }
-      state.loading = false;
-      state.pending = void 0;
-      draw();
+    const sim = found;
+    sim.module = spec.moduleName;
+    const carried = sim.views.map((view) => focusKey(view.host)).find((item) => item !== void 0);
+    const run = (history) => {
+      if (!sim.inflight) void load(sim, repo, history);
     };
-    const apply = (move, label) => void load([...state.history, move], `fire:${label}`);
-    const goTo = (length, focus = "status") => void load(state.history.slice(0, length), focus);
-    function draw() {
-      const result = state.result;
-      const steps = state.history.length;
-      const status = h("p", { class: "sim-status", role: "status", tabindex: "-1" }, statusLine(state));
-      const back = h("button", { class: "secondary-button", type: "button", disabled: state.loading || steps === 0, title: "Undo the last step", onclick: () => goTo(steps - 1, "back") }, "Back");
-      const reset = h("button", { class: "secondary-button", type: "button", disabled: state.loading || steps === 0, title: "Return to the initial state", onclick: () => goTo(0) }, "Reset");
-      const sections = [];
-      if (result?.status === "unavailable" && result.quint?.install) sections.push(h("div", { class: "sim-install" }, h("p", { class: "small" }, "Install Quint in this repository:"), commandLine(result.quint.install)));
+    const apply = (move) => run([...sim.history, move]);
+    const goTo = (length) => run(sim.history.slice(0, length));
+    const retry = () => {
+      if (sim.error?.retry) run(sim.error.attempt);
+    };
+    const titleId = `sim-title-${++dockIds}`;
+    const title = h("h3", { id: titleId });
+    const back = actionButton({ class: "secondary-button", title: "Undo the last step", "data-focus": "back", onclick: () => goTo(sim.history.length - 1) }, "Back");
+    const reset = actionButton({ class: "secondary-button", title: "Return to the initial state", "data-focus": "reset", onclick: () => goTo(0) }, "Reset");
+    const status = h("p", { class: "sim-status", role: "status", tabindex: "-1", "data-focus": "status" });
+    const body = h("div", { class: "sim-body" });
+    const host = h(
+      "aside",
+      { class: "sim-dock", "aria-labelledby": titleId },
+      h("header", { class: "sim-head" }, h("div", null, h("span", { class: "kicker" }, "Simulator"), title), h("div", { class: "row" }, back, reset)),
+      status,
+      body
+    );
+    const busy2 = () => {
+      const running = sim.inflight !== void 0;
+      host.classList.toggle("is-busy", running);
+      body.setAttribute("aria-busy", running ? "true" : "false");
+      for (const control of host.querySelectorAll("[data-sim-action]")) {
+        if (running) control.setAttribute("aria-disabled", "true");
+        else control.removeAttribute("aria-disabled");
+      }
+      status.classList.toggle("is-error", !running && sim.error !== void 0);
+      const line2 = h("span", null, statusLine(sim));
+      if (line2.textContent !== status.textContent || !status.firstChild) mount(status, [...line2.childNodes]);
+    };
+    const draw = () => {
+      const keep = focusKey(host);
+      const result = sim.result;
+      title.textContent = headline(sim);
+      back.disabled = sim.history.length === 0;
+      reset.disabled = sim.history.length === 0;
+      const sections = [errorBox(sim, retry)];
+      if (result?.status === "unavailable" && result.quint?.install) sections.push(h("div", { class: "sim-install", "data-focus": "install" }, h("p", { class: "small" }, "Install Quint in the CI Agent Sync folder, then reload:"), commandLine(result.quint.install)));
       const invariants = result?.invariants ?? spec.graph.invariants.map((item) => ({ name: item.name, kind: "always", ruleKey: item.ruleKey, holds: null }));
       const goals = result?.goals ?? spec.graph.goals.map((item) => ({ name: item.name, kind: item.kind, ruleKey: item.ruleKey, holds: null }));
+      const checks = [
+        h("section", { class: "sim-section", "aria-label": "Invariants" }, h("h4", null, "Invariants"), propertyList(invariants, false, onPick)),
+        h("section", { class: "sim-section", "aria-label": "Goals" }, h("h4", null, "Goals"), propertyList(goals, true, onPick))
+      ];
       if (result?.status === "ok" && result.machine !== false) {
-        const events = result.events ?? [];
         sections.push(
           h(
             "div",
@@ -2150,39 +2200,32 @@ ${spec.file}`;
             h(
               "div",
               { class: "sim-col" },
-              h("section", { class: "sim-section", "aria-label": "Enabled events" }, h("h4", null, "Enabled events"), eventList(state, events, apply)),
-              result.state ? h("section", { class: "sim-section", "aria-label": "Current state" }, h("h4", null, "State", result.stateType ? h("span", { class: "sim-type" }, ` : ${result.stateType}`) : null), stateTree(result.state, state)) : null
+              h("section", { class: "sim-section", "aria-label": "Enabled events" }, h("h4", null, "Enabled events"), eventList(sim, result.events ?? [], apply)),
+              result.state ? h("section", { class: "sim-section", "aria-label": "Current state" }, h("h4", null, "State", result.stateType ? h("span", { class: "sim-type" }, ` : ${result.stateType}`) : null), stateTree(result.state, sim)) : null
             ),
-            h(
-              "div",
-              { class: "sim-col" },
-              h("section", { class: "sim-section", "aria-label": "Invariants" }, h("h4", null, "Invariants"), propertyList(invariants, false, onPick)),
-              h("section", { class: "sim-section", "aria-label": "Goals" }, h("h4", null, "Goals"), propertyList(goals, true, onPick)),
-              h("section", { class: "sim-section", "aria-label": "History" }, h("h4", null, "History"), historyList(state, goTo))
-            )
+            h("div", { class: "sim-col" }, checks, h("section", { class: "sim-section", "aria-label": "History" }, h("h4", null, "History"), historyList(sim, goTo)))
           )
         );
       } else {
-        sections.push(h("div", { class: "sim-grid" }, h("section", { class: "sim-section", "aria-label": "Invariants" }, h("h4", null, "Invariants"), propertyList(invariants, false, onPick)), h("section", { class: "sim-section", "aria-label": "Goals" }, h("h4", null, "Goals"), propertyList(goals, true, onPick))));
+        sections.push(h("div", { class: "sim-grid" }, checks));
       }
-      host.setAttribute("aria-busy", state.loading ? "true" : "false");
-      mount(
-        host,
-        h("header", { class: "sim-head" }, h("div", null, h("span", { class: "kicker" }, "Simulator"), h("h3", { id: titleId }, result?.status === "ok" ? headline(state) : "Step through the spec")), h("div", { class: "row" }, back, reset)),
-        status,
-        errorBox(state, () => void load(state.history)),
-        sections
-      );
-      markGraph(frame, state);
-      const focus = state.focus;
-      if (focus && !state.loading) {
-        state.focus = void 0;
-        const target = focus.startsWith("fire:") ? [...host.querySelectorAll("button.sim-fire")].find((button) => button.dataset.label === focus.slice(5)) : focus === "back" && !back.hasAttribute("disabled") ? back : void 0;
-        (target ?? status).focus({ preventScroll: true });
-      }
-    }
+      mount(body, sections);
+      busy2();
+      markGraph(frame, sim);
+      if (keep) restoreFocus(host, keep, status);
+    };
+    host.addEventListener("click", (event) => {
+      if (sim.inflight && event.target?.closest("[data-sim-action]")) event.stopImmediatePropagation();
+    }, true);
+    sim.views.push({ host, draw, busy: busy2 });
     draw();
-    void load(state.history);
+    if (sim.inflight) sim.stale = true;
+    else void load(sim, repo, sim.history);
+    if (carried) {
+      whenShown(host, () => {
+        if (document.activeElement === null || document.activeElement === document.body) restoreFocus(host, carried, status);
+      });
+    }
     return host;
   }
 
@@ -2498,14 +2541,14 @@ ${spec.file}`;
     const agents = /* @__PURE__ */ new Set(["claude", "codex"]);
     let guardrails = false;
     const out = h("div", { class: "link-plan" });
-    const render = (result) => {
+    const render2 = (result) => {
       out.replaceChildren(
         h("ul", { class: "op-list" }, result.ops.map((op) => h("li", null, pill(op.status, op.status === "present" ? "ok" : op.status === "create" || op.status === "update" ? "info" : op.status === "conflict" ? "error" : "muted"), h("code", null, op.path), h("small", null, op.detail))))
       );
     };
     const refresh = async () => {
       try {
-        render(await api.linkPlan(store.repo, [...agents], guardrails));
+        render2(await api.linkPlan(store.repo, [...agents], guardrails));
       } catch (error) {
         out.textContent = error instanceof Error ? error.message : String(error);
       }
@@ -2522,7 +2565,7 @@ ${spec.file}`;
         if (!ok) return;
         try {
           const result = await track("Link skills", () => api.link(store.repo, [...agents], guardrails), (value) => `${value.ops.filter((op) => op.status === "create" || op.status === "update").length} change(s) for ${value.agents.join(", ")}`);
-          render(result);
+          render2(result);
           toast("Skills linked", "ok");
         } catch (error) {
           toast(error instanceof Error ? error.message : String(error), "error");
