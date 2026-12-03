@@ -307,7 +307,7 @@ const opsOf = (result: { stdout: string; stderr: string }): CliOp[] => {
 };
 
 /** What a committed manifest or a typo can make `skills link`, `skills upgrade` and `ci init` do. */
-function upgradeSafetyChecks(): void {
+function upgradeSafetyChecks(): string[] {
   const skills = firstPartySkillIds();
   const repo = tempDir("managed-safety-");
   try {
@@ -360,9 +360,21 @@ function upgradeSafetyChecks(): void {
     rmSync(repo, { recursive: true, force: true });
   }
 
-  // A manifest that cannot be saved is reported by its code, never by an absolute path (the
-  // console sends these details to the browser). Root ignores the folder's permissions.
-  if (process.platform === "win32" || process.getuid?.() === 0) return;
+  // Where the folder's permissions do not hold, the check is skipped with a note, never silently.
+  for (const [platform, uid] of [["linux", 0], ["win32", undefined]] as const) {
+    const notes = lockedManifestChecks(skills, platform, uid);
+    assert(notes.length === 1 && notes[0].includes("(root and Windows can write there)"), `the unwritable-manifest check skips without a note on ${platform}${uid === 0 ? " as root" : ""}: ${JSON.stringify(notes)}`);
+  }
+  return lockedManifestChecks(skills);
+}
+
+/**
+ * A manifest that cannot be saved is reported by its code, never by an absolute path (the
+ * console sends these details to the browser). Root ignores the folder's permissions, and so
+ * does Windows: there it returns a note instead.
+ */
+function lockedManifestChecks(skills: string[], platform: string = process.platform, uid: number | undefined = process.getuid?.()): string[] {
+  if (platform === "win32" || uid === 0) return ["an unwritable managed.json reported by its error code (root and Windows can write there)"];
   const locked = tempDir("managed-locked-");
   try {
     writeFileSync(join(locked, "AGENTS.md"), "# Agents\n");
@@ -375,6 +387,7 @@ function upgradeSafetyChecks(): void {
     chmodSync(join(locked, ".agent-configs"), 0o755);
     rmSync(locked, { recursive: true, force: true });
   }
+  return [];
 }
 
 /**
@@ -382,7 +395,7 @@ function upgradeSafetyChecks(): void {
  * a skill: no link is overwritten unless CI Agent Sync made it and nobody changed it, and none
  * ever leaves the .gitignore block while it is on disk.
  */
-function storeChangeChecks(): void {
+function storeChangeChecks(): string[] {
   const dir = tempDir("managed-stores-");
   try {
     // A second checkout of the store, with this checkout's node_modules.
@@ -428,18 +441,40 @@ function storeChangeChecks(): void {
     assert(again.exitCode === 0 && opsOf(again).find((op) => op.path === `.claude/skills/${other}`)?.status === "kept", `the relinked skill was not kept on the next run: ${again.stdout}${again.stderr}`);
     assert(readFileSync(join(repo, ".gitignore"), "utf8") === block, "a later run dropped a link the block listed");
 
-    // Git agrees: the links and their record are ignored; the manifest is there to commit.
-    if (commandPath("git")) {
-      runCommand("git", ["init", "--quiet"], { cwd: repo, timeoutMs: 30_000 });
-      const seen = runCommand("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: repo, timeoutMs: 30_000 });
-      assert(seen.exitCode === 0 && !seen.stdout.includes(".claude/") && !seen.stdout.includes(LINK_RECORD_FILE) && seen.stdout.includes(MANIFEST_FILE), `git sees a machine-specific file: ${seen.stdout}`);
-    }
+    // Without git that check is skipped with a note, never silently.
+    const withoutGit = withoutCommands(() => gitViewChecks(repo));
+    assert(withoutGit.length === 1 && withoutGit[0].includes("(git is not installed)"), `the git check skips without a note when git is missing: ${JSON.stringify(withoutGit)}`);
+    return gitViewChecks(repo);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-export function managedFileChecks(): void {
+/** Git agrees: the links and their record are ignored; the manifest is there to commit. */
+function gitViewChecks(repo: string): string[] {
+  if (!commandPath("git")) return ["git's view of the skill links, their record and managed.json (git is not installed)"];
+  runCommand("git", ["init", "--quiet"], { cwd: repo, timeoutMs: 30_000 });
+  const seen = runCommand("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: repo, timeoutMs: 30_000 });
+  assert(seen.exitCode === 0 && !seen.stdout.includes(".claude/") && !seen.stdout.includes(LINK_RECORD_FILE) && seen.stdout.includes(MANIFEST_FILE), `git sees a machine-specific file: ${seen.stdout}`);
+  return [];
+}
+
+/** `body` with nothing on PATH, as on a machine without the commands it looks for. */
+function withoutCommands<T>(body: () => T): T {
+  const empty = tempDir("managed-no-commands-");
+  const saved = process.env.PATH;
+  process.env.PATH = empty;
+  try {
+    return body();
+  } finally {
+    if (saved === undefined) delete process.env.PATH;
+    else process.env.PATH = saved;
+    rmSync(empty, { recursive: true, force: true });
+  }
+}
+
+/** Returns notes for what it could not run on this machine. */
+export function managedFileChecks(): string[] {
   const repo = tempDir("managed-files-");
   try {
     mkdirSync(join(repo, "conf"));
@@ -456,6 +491,5 @@ export function managedFileChecks(): void {
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
-  upgradeSafetyChecks();
-  storeChangeChecks();
+  return [...upgradeSafetyChecks(), ...storeChangeChecks()];
 }

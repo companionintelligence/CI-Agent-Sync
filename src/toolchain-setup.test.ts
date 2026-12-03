@@ -346,7 +346,8 @@ async function hintChecks(): Promise<void> {
   assert(!detail("storybook").includes("setup-toolchains"), "a tool the setup script does not install names it");
 }
 
-export async function toolchainSetupChecks(): Promise<void> {
+/** Returns notes for what it could not run on this machine. */
+export async function toolchainSetupChecks(): Promise<string[]> {
   const text = readFileSync(SCRIPT, "utf8");
   for (const pattern of FORBIDDEN) assert(!pattern.test(text), `setup-toolchains.sh matches the forbidden pattern ${pattern}`);
   assert(text.includes(`MARKER="${MARKER}"`), "setup-toolchains.sh lost its wrapper marker");
@@ -354,15 +355,37 @@ export async function toolchainSetupChecks(): Promise<void> {
   const work = mkdtempSync(join(tmpdir(), "toolchain-setup-"));
   try {
     realPinsChecks(work);
-    if (process.platform === "win32" || !commandPath("bash")) return;
-    const missingTools = ["zip", "unzip", "tar"].filter((tool) => !commandPath(tool));
-    if (missingTools.length > 0) {
-      console.log(`skipped: setup-toolchains.sh install, verify and status (${missingTools.join(", ")} not installed)`);
-      return;
+    // Windows, or a machine without bash, gets a note like any other skip, never a silent pass.
+    const bare = join(work, "no-commands");
+    mkdirSync(bare);
+    for (const platform of ["linux", "win32"]) {
+      const notes = withPath(bare, () => scriptChecksHere(work, platform));
+      assert(notes.length === 1 && notes[0].includes(platform === "win32" ? "(this is Windows)" : "bash"), `${platform === "win32" ? "Windows" : "a machine without bash"} skips the setup script checks without a note: ${JSON.stringify(notes)}`);
     }
-    scriptChecks(work);
+    return scriptChecksHere(work);
   } finally {
     rmSync(work, { recursive: true, force: true });
+  }
+}
+
+/** The script checks, or a note when this machine cannot run them: they need bash, zip, unzip and tar, and not Windows. */
+function scriptChecksHere(work: string, platform: string = process.platform): string[] {
+  const missing = ["bash", "zip", "unzip", "tar"].filter((tool) => !commandPath(tool));
+  const why = platform === "win32" ? "this is Windows" : missing.length > 0 ? `${missing.join(", ")} not installed` : "";
+  if (why) return [`setup-toolchains.sh install, verify and status (${why})`];
+  scriptChecks(work);
+  return [];
+}
+
+/** `body` with PATH set to `path`, put back afterwards. */
+function withPath<T>(path: string, body: () => T): T {
+  const saved = process.env.PATH;
+  process.env.PATH = path;
+  try {
+    return body();
+  } finally {
+    if (saved === undefined) delete process.env.PATH;
+    else process.env.PATH = saved;
   }
 }
 
