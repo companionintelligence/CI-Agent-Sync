@@ -291,10 +291,11 @@ export function repoIdResolver(ttlMs = 3_000, scan: () => { path: string; id: st
 
 /**
  * Text from a record with the repository's path shown as `.`, this server's temporary folder
- * as `$TMPDIR` and the home folder as `~`; any other absolute path, such as where a tool is
- * installed or another process's temporary folder, is cut to its last part (`…/quint`). A
- * field that is not a string reads as empty: the log is read as untrusted input, and
- * String() of an object such as {"toString":1} throws.
+ * as `$TMPDIR` and the home folder as `~`, so a path under the home folder reads `~/…` in
+ * full; any other absolute path, such as where a tool is installed or another process's
+ * temporary folder outside the home folder, is cut to its last part (`…/quint`). A field
+ * that is not a string reads as empty: the log is read as untrusted input, and String() of
+ * an object such as {"toString":1} throws.
  */
 function scrubber(repo: string): (text: unknown, limit: number) => string {
   // The longest folder is swapped first, so a repository under the home folder becomes `.`.

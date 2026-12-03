@@ -699,14 +699,18 @@ async function endpointChecks(): Promise<void> {
 
       // A check from a terminal with its own TMPDIR and a quint that rejects the spec: quint's
       // error names the synthesized module in that temporary folder, and the stream cuts it
-      // to the file's name.
+      // to the file's name. A TMPDIR under the home folder (~/tmp, or a sandbox's) reads from
+      // `~` instead, as every path under the home folder does.
       if (process.platform !== "win32") {
         writeFileSync(join(fakeBin, "quint"), '#!/bin/sh\nif [ "$1" = typecheck ]; then echo "error: unexpected token in $2:1:1" >&2; exit 1; fi\nexit 0\n', { mode: 0o755 });
         const rejected = cli(["spec", "check", "--repo", demo, "--json"], { CI_AGENT_SYNC_STATE: state, TMPDIR: otherTmp, PATH: `${fakeBin}${delimiter}${process.env.PATH ?? ""}` });
         await first.waitFor(/event: check\.finished\ndata: [^\n]*quint typecheck failed/u);
         const typecheck = events(first.text(), "check.finished").find((item) => item.stages?.some((stage: any) => stage.reason.includes("quint typecheck failed")));
         const model = typecheck?.stages.find((stage: any) => stage.stage === "model");
-        assert(typecheck?.source === "cli" && rejected.status !== 0 && model?.status === "error" && /unexpected token in …\/index\.qnt:1:1$/u.test(model.reason), `the terminal's quint error reached the stream as: ${JSON.stringify(model)}`);
+        const where = /unexpected token in (\S+)$/u.exec(model?.reason ?? "")?.[1] ?? "";
+        const home = homedir().replace(/\/+$/u, "");
+        const shown = home !== "" && otherTmp.startsWith(`${home}/`) ? where.startsWith(`~${otherTmp.slice(home.length)}/`) && where.endsWith("/index.qnt:1:1") : where === "…/index.qnt:1:1";
+        assert(typecheck?.source === "cli" && rejected.status !== 0 && model?.status === "error" && shown, `the terminal's quint error reached the stream as: ${JSON.stringify(model)}`);
       }
 
       // The worktrees route answers for a scanned repository, by id and without a path.
