@@ -29,6 +29,16 @@ export const APP_VERSION = "0.2.1";
 const WEB_ROOT = join(ROOT, "web");
 const STARTED_AT = new Date().toISOString();
 
+/**
+ * The shell that started this console and holds its stdin open: the desktop app, the
+ * terminal console (`tui/`), or none when it was started from a terminal for a browser.
+ */
+export function consoleShell(env: NodeJS.ProcessEnv = process.env): "desktop" | "tui" | "none" {
+  if (env.CI_AGENT_SYNC_DESKTOP === "1") return "desktop";
+  if (env.CI_AGENT_SYNC_TUI === "1") return "tui";
+  return "none";
+}
+
 /** The pages that carry the token: the console at / and the setup wizard at /setup. */
 const PAGES: Record<string, string> = {
   "/": "console/index.html",
@@ -243,7 +253,7 @@ async function consoleRoute(url: URL): Promise<{ status: number; type: string; b
       return {
         status: 200,
         type: JSON_TYPE,
-        body: json({ status: "ok", name: APP_NAME, version: APP_VERSION, node: process.version, platform: process.platform, started_at: STARTED_AT, desktop: process.env.CI_AGENT_SYNC_DESKTOP === "1" }),
+        body: json({ status: "ok", name: APP_NAME, version: APP_VERSION, node: process.version, platform: process.platform, started_at: STARTED_AT, desktop: consoleShell() === "desktop", shell: consoleShell() }),
       };
     }
   } catch (error) {
@@ -415,9 +425,10 @@ export async function startAtlas(args: string[]): Promise<number> {
     };
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
-    // The desktop shell holds this pipe open for as long as it runs. When the shell exits,
-    // even by a crash or a force quit, the pipe closes and the console stops with it.
-    if (process.env.CI_AGENT_SYNC_DESKTOP === "1") {
+    // The desktop app and the terminal console hold this pipe open for as long as they run.
+    // When the shell exits, even by a crash or a force quit, the pipe closes and the console
+    // stops with it.
+    if (consoleShell() !== "none") {
       process.stdin.once("end", stop);
       process.stdin.once("close", stop);
       process.stdin.resume();

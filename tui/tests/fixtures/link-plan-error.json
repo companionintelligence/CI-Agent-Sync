@@ -1,0 +1,5 @@
+{
+  "kind": "skills-link",
+  "status": "error",
+  "message": "Choose the agents to link: no agent named; choose from claude, codex, gemini, opencode, cursor"
+}

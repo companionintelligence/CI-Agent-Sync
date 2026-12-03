@@ -170,11 +170,11 @@ function specRepo(path: string): void {
   assert(registry.status === 0, `spec init failed: ${registry.stderr || registry.stdout}`);
 }
 
-function startAtlas(env: Record<string, string>): { child: ChildProcess; port: Promise<number>; exited: Promise<number | null> } {
+function startAtlas(env: Record<string, string>, stdin: "ignore" | "pipe" = "ignore"): { child: ChildProcess; port: Promise<number>; exited: Promise<number | null> } {
   const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "atlas", "--port", "0"], {
     cwd: ROOT,
-    env: { ...process.env, CI_AGENT_SYNC_DESKTOP: "", ...env },
-    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, CI_AGENT_SYNC_DESKTOP: "", CI_AGENT_SYNC_TUI: "", ...env },
+    stdio: [stdin, "pipe", "pipe"],
   });
   let output = "";
   const exited = new Promise<number | null>((resolveExit) => child.once("exit", (code) => resolveExit(code)));
@@ -943,7 +943,37 @@ async function linkChecks(): Promise<void> {
   refused.link.stop();
 }
 
+/**
+ * The desktop app and the terminal console each start the console with a pipe on its stdin and
+ * set their variable; when the pipe closes the console stops, and /api/console/runtime names the
+ * shell. Started from a terminal for a browser, a closed stdin changes nothing.
+ */
+async function shellChecks(): Promise<void> {
+  await withTemp("shell-stdin", async (dir) => {
+    const env = { CI_ROOT: dir, CI_AGENT_SYNC_STATE: join(dir, "state") };
+    for (const [variable, shell] of [["CI_AGENT_SYNC_TUI", "tui"], ["CI_AGENT_SYNC_DESKTOP", "desktop"], ["", "none"]] as const) {
+      const atlas = startAtlas(variable ? { ...env, [variable]: "1" } : env, "pipe");
+      try {
+        const port = await atlas.port;
+        const runtime = await (await fetch(`http://127.0.0.1:${port}/api/console/runtime`)).json();
+        assert(runtime.shell === shell && runtime.desktop === (shell === "desktop"), `with ${variable || "no shell variable"} the runtime said shell ${runtime.shell}, desktop ${runtime.desktop}`);
+        atlas.child.stdin?.end();
+        if (shell === "none") {
+          await sleep(500);
+          assert(atlas.child.exitCode === null && atlas.child.signalCode === null, "a console no shell started stopped when its stdin closed");
+          atlas.child.kill("SIGTERM");
+        }
+        const code = await within(atlas.exited, 5_000, `stopping the console started by the ${shell} shell`);
+        assert(code === 0, `the console started by the ${shell} shell exited with ${code}`);
+      } finally {
+        if (atlas.child.exitCode === null && atlas.child.signalCode === null) atlas.child.kill("SIGKILL");
+      }
+    }
+  });
+}
+
 export async function liveChecks(): Promise<string[]> {
+  await shellChecks();
   await runLogChecks();
   payloadChecks();
   const skipped = await toolPathChecks();

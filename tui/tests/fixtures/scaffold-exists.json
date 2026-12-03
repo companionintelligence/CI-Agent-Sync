@@ -1,0 +1,5 @@
+{
+  "kind": "scaffold",
+  "status": "error",
+  "message": "<workspace>/demo-two exists and is not an empty folder; nothing was written"
+}

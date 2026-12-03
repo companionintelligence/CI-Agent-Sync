@@ -1,0 +1,18 @@
+{
+  "status": "ok",
+  "repo": "demo-notes",
+  "folder": true,
+  "prototypes": [
+    {
+      "name": "home",
+      "file": "prototype/home.html",
+      "bytes": 392,
+      "modified": "2026-12-03T20:33:03.252Z",
+      "title": "Notes home",
+      "question": "Does the home screen make the next note obvious?"
+    }
+  ],
+  "skipped": 0,
+  "notes": [],
+  "base": ""
+}

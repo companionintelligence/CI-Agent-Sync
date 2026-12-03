@@ -1,0 +1,324 @@
+{
+  "kind": "skills-link",
+  "status": "ok",
+  "applied": false,
+  "agents": [
+    "claude",
+    "codex"
+  ],
+  "skills": [
+    "spec-first",
+    "quint-spec",
+    "lemmascript-proof",
+    "dafny-reference-model",
+    "effect-schema-contract",
+    "storybook-contract",
+    "bombadil-property",
+    "doc-claim-binding",
+    "sync",
+    "shell",
+    "spec-studio",
+    "architect",
+    "arena",
+    "why",
+    "bug-review",
+    "make-it-secure",
+    "make-it-faster",
+    "make-it-better",
+    "make-it-complete",
+    "design",
+    "prototype",
+    "worktrees",
+    "privacy-review"
+  ],
+  "ops": [
+    {
+      "kind": "link",
+      "path": ".claude/skills/spec-first",
+      "status": "create",
+      "detail": "link to this store's skills/spec-first"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/quint-spec",
+      "status": "create",
+      "detail": "link to this store's skills/quint-spec"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/lemmascript-proof",
+      "status": "create",
+      "detail": "link to this store's skills/lemmascript-proof"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/dafny-reference-model",
+      "status": "create",
+      "detail": "link to this store's skills/dafny-reference-model"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/effect-schema-contract",
+      "status": "create",
+      "detail": "link to this store's skills/effect-schema-contract"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/storybook-contract",
+      "status": "create",
+      "detail": "link to this store's skills/storybook-contract"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/bombadil-property",
+      "status": "create",
+      "detail": "link to this store's skills/bombadil-property"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/doc-claim-binding",
+      "status": "create",
+      "detail": "link to this store's skills/doc-claim-binding"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/sync",
+      "status": "create",
+      "detail": "link to this store's skills/sync"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/shell",
+      "status": "create",
+      "detail": "link to this store's skills/shell"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/spec-studio",
+      "status": "create",
+      "detail": "link to this store's skills/spec-studio"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/architect",
+      "status": "create",
+      "detail": "link to this store's skills/architect"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/arena",
+      "status": "create",
+      "detail": "link to this store's skills/arena"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/why",
+      "status": "create",
+      "detail": "link to this store's skills/why"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/bug-review",
+      "status": "create",
+      "detail": "link to this store's skills/bug-review"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/make-it-secure",
+      "status": "create",
+      "detail": "link to this store's skills/make-it-secure"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/make-it-faster",
+      "status": "create",
+      "detail": "link to this store's skills/make-it-faster"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/make-it-better",
+      "status": "create",
+      "detail": "link to this store's skills/make-it-better"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/make-it-complete",
+      "status": "create",
+      "detail": "link to this store's skills/make-it-complete"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/design",
+      "status": "create",
+      "detail": "link to this store's skills/design"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/prototype",
+      "status": "create",
+      "detail": "link to this store's skills/prototype"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/worktrees",
+      "status": "create",
+      "detail": "link to this store's skills/worktrees"
+    },
+    {
+      "kind": "link",
+      "path": ".claude/skills/privacy-review",
+      "status": "create",
+      "detail": "link to this store's skills/privacy-review"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/spec-first",
+      "status": "create",
+      "detail": "link to this store's skills/spec-first"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/quint-spec",
+      "status": "create",
+      "detail": "link to this store's skills/quint-spec"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/lemmascript-proof",
+      "status": "create",
+      "detail": "link to this store's skills/lemmascript-proof"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/dafny-reference-model",
+      "status": "create",
+      "detail": "link to this store's skills/dafny-reference-model"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/effect-schema-contract",
+      "status": "create",
+      "detail": "link to this store's skills/effect-schema-contract"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/storybook-contract",
+      "status": "create",
+      "detail": "link to this store's skills/storybook-contract"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/bombadil-property",
+      "status": "create",
+      "detail": "link to this store's skills/bombadil-property"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/doc-claim-binding",
+      "status": "create",
+      "detail": "link to this store's skills/doc-claim-binding"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/sync",
+      "status": "create",
+      "detail": "link to this store's skills/sync"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/shell",
+      "status": "create",
+      "detail": "link to this store's skills/shell"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/spec-studio",
+      "status": "create",
+      "detail": "link to this store's skills/spec-studio"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/architect",
+      "status": "create",
+      "detail": "link to this store's skills/architect"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/arena",
+      "status": "create",
+      "detail": "link to this store's skills/arena"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/why",
+      "status": "create",
+      "detail": "link to this store's skills/why"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/bug-review",
+      "status": "create",
+      "detail": "link to this store's skills/bug-review"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/make-it-secure",
+      "status": "create",
+      "detail": "link to this store's skills/make-it-secure"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/make-it-faster",
+      "status": "create",
+      "detail": "link to this store's skills/make-it-faster"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/make-it-better",
+      "status": "create",
+      "detail": "link to this store's skills/make-it-better"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/make-it-complete",
+      "status": "create",
+      "detail": "link to this store's skills/make-it-complete"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/design",
+      "status": "create",
+      "detail": "link to this store's skills/design"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/prototype",
+      "status": "create",
+      "detail": "link to this store's skills/prototype"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/worktrees",
+      "status": "create",
+      "detail": "link to this store's skills/worktrees"
+    },
+    {
+      "kind": "link",
+      "path": ".agents/skills/privacy-review",
+      "status": "create",
+      "detail": "link to this store's skills/privacy-review"
+    },
+    {
+      "kind": "claude-md",
+      "path": "CLAUDE.md",
+      "status": "create",
+      "detail": "create (claude-md v1)"
+    },
+    {
+      "kind": "gitignore",
+      "path": ".gitignore",
+      "status": "create",
+      "detail": "add the managed block (gitignore-links v2); 46 link path(s) and the link record kept out of Git"
+    }
+  ]
+}

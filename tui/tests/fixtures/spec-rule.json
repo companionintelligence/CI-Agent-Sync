@@ -1,0 +1,9 @@
+{
+  "status": "ok",
+  "file": "spec/notes/index.md",
+  "rule": "Story: Keep notes on this machine / A note can be added while the notebook has room",
+  "line": 10,
+  "base": "0efc5728fb009650d5764a1aa72098afee9fef29f7770f7ad4122a9c6c7f918d",
+  "content": "### A note can be added while the notebook has room\n\nThe model keeps the limit small so simulation reaches it; the app passes its own limit.\n\n```quint\ntype Note = { id: int, archived: bool }\ntype State = { notes: List[Note], nextId: int }\n\npure val MAX_NOTES: int = 3\npure val initial: State = { notes: [], nextId: 1 }\n\npure def canAdd(s: State): bool = s.notes.length() < MAX_NOTES\npure def add(s: State): State = { notes: s.notes.append({ id: s.nextId, archived: false }), nextId: s.nextId + 1 }\n```\n\n",
+  "eol": "lf"
+}

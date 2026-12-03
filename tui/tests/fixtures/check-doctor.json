@@ -1,0 +1,57 @@
+{
+  "kind": "doctor",
+  "status": "ok",
+  "exit_code": 0,
+  "data": {
+    "schema_version": 1,
+    "generated_at": "2026-12-03T20:35:29.980Z",
+    "summary": {
+      "ok": 6,
+      "warn": 1,
+      "error": 0,
+      "info": 1
+    },
+    "checks": [
+      {
+        "id": "command.node",
+        "status": "ok",
+        "detail": "v22.22.3 \u2014 ~/.local/bin/node"
+      },
+      {
+        "id": "command.git",
+        "status": "ok",
+        "detail": "git version 2.55.0 \u2014 <path>/git"
+      },
+      {
+        "id": "command.ruby-legacy",
+        "status": "info",
+        "detail": "available for legacy compatibility scripts"
+      },
+      {
+        "id": "config.claude",
+        "status": "ok",
+        "detail": "present"
+      },
+      {
+        "id": "credential-backend.onepassword",
+        "status": "warn",
+        "detail": "1Password CLI installed but not authenticated"
+      },
+      {
+        "id": "store.manifests",
+        "status": "ok",
+        "detail": "YAML and JSON templates parse"
+      },
+      {
+        "id": "runtime.ollama",
+        "status": "ok",
+        "detail": "/api/tags HTTP 200 (1 attempts, 67ms)"
+      },
+      {
+        "id": "workspace.repositories",
+        "status": "ok",
+        "detail": "0 present, 0 dirty, 11 missing"
+      }
+    ]
+  }
+}

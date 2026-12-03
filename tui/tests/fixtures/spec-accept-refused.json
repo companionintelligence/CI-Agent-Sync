@@ -1,0 +1,57 @@
+{
+  "kind": "spec-accept",
+  "status": "error",
+  "message": "Sign-off refused: a check stage fails",
+  "stages": [
+    {
+      "stage": "model",
+      "status": "ok",
+      "reason": "2 spec module(s), 7 rule(s) parsed and typechecked"
+    },
+    {
+      "stage": "always",
+      "status": "error",
+      "reason": "invariant(s) failed: notes.alwaysBounded"
+    },
+    {
+      "stage": "sometimes",
+      "status": "ok",
+      "reason": "3 sometimes witness(es) reached"
+    },
+    {
+      "stage": "replay",
+      "status": "ok",
+      "reason": "trace replay checks ready"
+    },
+    {
+      "stage": "types",
+      "status": "ok",
+      "reason": "mode=typescript; tsconfig.json present"
+    },
+    {
+      "stage": "proof",
+      "status": "skipped",
+      "reason": "lsc not installed"
+    },
+    {
+      "stage": "tests",
+      "status": "ok",
+      "reason": "1 test file(s) audited (1 citing specs)"
+    },
+    {
+      "stage": "traces",
+      "status": "skipped",
+      "reason": "no test/traces/*.jsonl files"
+    },
+    {
+      "stage": "explore",
+      "status": "skipped",
+      "reason": "no index.html, src/index.html, or bombadil config"
+    },
+    {
+      "stage": "review",
+      "status": "warn",
+      "reason": "6 unaccepted change(s) since spec/lock.json; run `agentctl spec accept --apply`"
+    }
+  ]
+}

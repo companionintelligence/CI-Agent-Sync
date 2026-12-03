@@ -81,7 +81,7 @@ export type LinkResult = { kind: string; status: string; applied: boolean; agent
 export type ScaffoldResult = { kind: string; status: string; applied: boolean; target: string; files: string[]; next_steps: string[]; message: string };
 export type ToolchainCheck = { id: string; status: Status; detail: string; ring?: string; pinned?: string; minimum?: string; version?: string };
 export type PlanRow = { skill: string; harness: string; status: string; action: string };
-export type Runtime = { name: string; version: string; node: string; platform: string; started_at: string; desktop: boolean };
+export type Runtime = { name: string; version: string; node: string; platform: string; started_at: string; desktop: boolean; shell?: "desktop" | "tui" | "none" };
 export type ActionResult = { kind?: string; status: string; message?: string; data?: unknown };
 /** A live check event from /api/console/events. The repository is a scan id, never a path. */
 export type CheckEvent = { type: "check.started" | "check.finished"; run: string; repo: string; at: string; source: "cli" | "console"; tab?: string; frozen?: boolean; status?: "ok" | "error" | "stopped"; stages?: StageOutcome[]; next?: { stage?: string; action: string }; duration_ms?: number };

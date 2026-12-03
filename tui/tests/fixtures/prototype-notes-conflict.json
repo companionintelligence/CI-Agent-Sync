@@ -1,0 +1,5 @@
+{
+  "kind": "prototype-notes",
+  "status": "error",
+  "message": "prototype/notes.json changed since the console loaded it. Reload the notes and save again."
+}
