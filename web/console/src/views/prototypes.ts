@@ -41,11 +41,8 @@ function editKey(repo: string, id: string): string {
   return `${repo}\u0000${id}`;
 }
 
-/**
- * A frame a lens built and what to do with a point from it. `shown` records that the frame
- * was seen on the page: one that has left it since is gone for good.
- */
-type FrameTarget = { frame: HTMLIFrameElement; onPoint: (point: CommentPoint) => void; shown: boolean };
+/** A frame a lens built and what to do with a point from it. */
+type FrameTarget = { frame: HTMLIFrameElement; onPoint: (point: CommentPoint) => void };
 /**
  * The frames of the lenses built so far. A render that a newer one replaced before it was
  * mounted (another repository picked, or the same one drawn again) leaves a frame that never
@@ -67,14 +64,13 @@ function onMessage(event: MessageEvent): void {
 }
 
 /**
- * Keep a new lens's frame. Frames that were on the page and have left it are dropped here; one
- * never seen on the page may still be about to be mounted, so only a message drops it.
+ * Keep a new lens's frame and drop every frame that is not on the page. A lens is mounted in
+ * the same run of microtasks that built it (the lens, then the Specs view, then the view's
+ * mount), so no other lens can be built in between: a frame off the page here has left it for
+ * good, and the registry holds at most the frame on screen and the one about to be mounted.
  */
 function register(target: FrameTarget): void {
-  for (const item of frames) {
-    if (item.frame.isConnected) item.shown = true;
-    else if (item.shown) frames.delete(item);
-  }
+  for (const item of frames) if (!item.frame.isConnected) frames.delete(item);
   frames.add(target);
 }
 
@@ -435,7 +431,6 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
 
   register({
     frame,
-    shown: false,
     onPoint: (point) => {
       // A new click moves the note being written; its text stays.
       pending = { repo, prototype: name, point, draft: pending?.repo === repo && pending.prototype === name ? pending.draft : "" };

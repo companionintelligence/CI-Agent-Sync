@@ -1512,10 +1512,7 @@
     target.onPoint({ selector, text: text2, x, y });
   }
   function register(target) {
-    for (const item of frames) {
-      if (item.frame.isConnected) item.shown = true;
-      else if (item.shown) frames.delete(item);
-    }
+    for (const item of frames) if (!item.frame.isConnected) frames.delete(item);
     frames.add(target);
   }
   function focusWhenShown(area, caret) {
@@ -1867,7 +1864,6 @@
     }
     register({
       frame,
-      shown: false,
       onPoint: (point) => {
         pending = { repo, prototype: name, point, draft: pending?.repo === repo && pending.prototype === name ? pending.draft : "" };
         draw();

@@ -6,7 +6,7 @@
 // acts on nothing, and the Source lens treats a CRLF spec as the text it is. The spec save that
 // keeps a file's line endings runs against a scratch workspace.
 
-import { buildSync } from "esbuild";
+import { build, buildSync } from "esbuild";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -468,6 +468,23 @@ const ENTRY = [
   'export { chooseRepo, store } from "./web/console/src/store.ts";',
 ].join("\n");
 
+/**
+ * The same bundle with the Prototypes lens's frame registry exported, so a check can count the
+ * frames it keeps. The console's own sources are not changed.
+ */
+async function bundleViewsWithFrames(dir: string): Promise<string> {
+  const result = await build({
+    stdin: { contents: `${ENTRY}\nexport { __frames } from "./web/console/src/views/prototypes.ts";`, resolveDir: ROOT, sourcefile: "spec-console-views-frames-entry.ts", loader: "ts" },
+    bundle: true, format: "esm", platform: "browser", target: "es2022", write: false, logLevel: "silent",
+    plugins: [{ name: "export-frames", setup(builder) {
+      builder.onLoad({ filter: /views[\\/]prototypes\.ts$/ }, (args) => ({ contents: `${readFileSync(args.path, "utf8")}\nexport const __frames = frames;\n`, loader: "ts" }));
+    } }],
+  });
+  const file = join(dir, "spec-console-views-frames.mjs");
+  writeFileSync(file, result.outputFiles[0].text);
+  return file;
+}
+
 /** The Specs view and the store, bundled for the browser as the console build bundles them. */
 function bundleViews(dir: string): string {
   const result = buildSync({ stdin: { contents: ENTRY, resolveDir: ROOT, sourcefile: "spec-console-views-entry.ts", loader: "ts" }, bundle: true, format: "esm", platform: "browser", target: "es2022", write: false, logLevel: "silent" });
@@ -804,6 +821,36 @@ async function supersededRenderChecks(bundle: string): Promise<void> {
 }
 
 /** The Source lens on a CRLF spec: undoing an edit leaves no draft, so no change to the file looks like a conflict. */
+/**
+ * Moving between the Prototypes lens and another lens keeps only the frame on screen: a lens
+ * left behind does not stay registered, with its frame and payload, until a message comes.
+ */
+async function frameRetentionChecks(bundle: string): Promise<void> {
+  const page = await openPage(bundle, (url) => {
+    const repo = url.searchParams.get("repo") ?? "";
+    if (url.pathname === "/api/console/specs") return { body: specsPayload(repo, true) };
+    if (url.pathname === "/api/console/review-diff") return { body: reviewDiffPayload(repo) };
+    if (url.pathname === "/api/console/prototypes") return { body: prototypesPayload(repo, [note("n1", "Grey it out")]) };
+    return missing(url);
+  });
+  try {
+    const frames = (page.views as unknown as { __frames: Set<{ frame: FakeElement }> }).__frames;
+    page.views.store.repos = [repoRow("alpha")];
+    page.views.chooseRepo("alpha");
+    for (let round = 0; round < 10; round += 1) {
+      await show(page, new URLSearchParams("lens=prototypes"));
+      await show(page, new URLSearchParams("lens=review"));
+    }
+    await show(page, new URLSearchParams("lens=prototypes"));
+    const onPage = [...frames].filter((item) => item.frame.isConnected).length;
+    assert(onPage === 1, `the Prototypes lens on screen has ${onPage} registered frames on the page`);
+    assert(frames.size === 1, `eleven visits to the Prototypes lens left ${frames.size} frames registered, ${frames.size - onPage} of them off the page`);
+    assert(pointOpensComposer(page, "button.primary"), "the frame on screen lost comment mode after the lens was rebuilt");
+  } finally {
+    await page.close();
+  }
+}
+
 async function crlfSourceLensChecks(bundle: string): Promise<void> {
   const first = "# Notes\r\n\r\nKeeps notes.\r\n\r\n## Story: Writing notes\r\n\r\n> As a writer\r\n";
   let file = { content: first, base: "hash-1" };
@@ -884,6 +931,7 @@ export async function specConsoleViewChecks(): Promise<void> {
     await noteEditChecks(bundle);
     await supersededRenderChecks(bundle);
     await crlfSourceLensChecks(bundle);
+    await frameRetentionChecks(await bundleViewsWithFrames(dir));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
