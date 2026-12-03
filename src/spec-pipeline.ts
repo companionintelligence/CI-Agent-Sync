@@ -145,6 +145,12 @@ function collectSpecStringLiterals(allCode: string): string[] {
   return ["a", "b", ...extras];
 }
 
+// A type alias that doubles at each level, such as `type T2 = (T1, T1)`, makes a parameter's
+// binding or domain grow exponentially, and the console synthesizes the step on a request. A
+// parameter past either bound is left unbound, as if the step could not pick its type.
+const MAX_BINDING_LINES = 256;
+const MAX_DOMAIN_CHARS = 4_000;
+
 /** The values the step picks a parameter of a base type from, or the one value it always uses. */
 function baseParamDomain(t: string, strDomain: ReadonlyArray<string>): { readonly pick: string } | { readonly fixed: string } | undefined {
   if (t === "int") return { pick: "Set(-1, 0, 1, 5)" };
@@ -185,6 +191,7 @@ function buildParamBinding(
       const subLines = buildParamBinding(subVar, ftype, typeMap, strDomain, visited);
       if (!subLines) return undefined;
       lines.push(...subLines);
+      if (lines.length > MAX_BINDING_LINES) return undefined;
       fieldAssigns.push(`${fname}: ${subVar}`);
     }
     lines.push(`val ${varName} = { ${fieldAssigns.join(", ")} }`);
@@ -202,6 +209,7 @@ function buildParamBinding(
       const subLines = buildParamBinding(subVar, parts[idx], typeMap, strDomain, visited);
       if (!subLines) return undefined;
       lines.push(...subLines);
+      if (lines.length > MAX_BINDING_LINES) return undefined;
       elems.push(subVar);
     }
     lines.push(`val ${varName} = (${elems.join(", ")})`);
@@ -229,7 +237,8 @@ function buildParamBinding(
 /**
  * Every value the synthesized step tries for a parameter, as one Quint set expression: the
  * same values buildParamBinding picks from, so a simulator offers what simulation explores.
- * Undefined when the step cannot bind the type, as for buildParamBinding.
+ * Undefined when the step cannot bind the type, as for buildParamBinding, or when the set
+ * would be longer than MAX_DOMAIN_CHARS.
  */
 export function paramDomainSet(
   rawType: string,
@@ -238,14 +247,22 @@ export function paramDomainSet(
   visited: ReadonlySet<string> = new Set<string>(),
   depth = 0,
 ): string | undefined {
+  const set = domainSet(rawType, typeMap, strDomain, visited, depth);
+  return set !== undefined && set.length <= MAX_DOMAIN_CHARS ? set : undefined;
+}
+
+function domainSet(rawType: string, typeMap: ReadonlyMap<string, string>, strDomain: ReadonlyArray<string>, visited: ReadonlySet<string>, depth: number): string | undefined {
   const t = rawType.trim();
   const base = baseParamDomain(t, strDomain);
   if (base) return "pick" in base ? base.pick : `Set(${base.fixed})`;
   const sets = (types: ReadonlyArray<string>): string[] | undefined => {
     const out: string[] = [];
+    let length = 0;
     for (const item of types) {
       const set = paramDomainSet(item, typeMap, strDomain, visited, depth + 1);
       if (set === undefined) return undefined;
+      length += set.length;
+      if (length > MAX_DOMAIN_CHARS) return undefined;
       out.push(set);
     }
     return out;

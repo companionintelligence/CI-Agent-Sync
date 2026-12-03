@@ -1522,7 +1522,7 @@ function atlasBoundaryChecks(): void {
   const jsonTypes = ["application/json", "application/json; charset=utf-8"];
   const types = [undefined, ...jsonTypes, "text/plain", "application/x-www-form-urlencoded", "multipart/form-data", "application/jsonp"];
   const tokens = [undefined, token, `${token}x`, token.slice(1), ""];
-  const requests = [["POST", "/api/action/backup"], ["POST", "/api/action/render"], ["GET", "/api/overview"], ["GET", "/api/check/fleet"], ["OPTIONS", "/api/action/backup"], ["GET", "/"], ["GET", "/docs/agent-atlas.md"]];
+  const requests = [["POST", "/api/action/backup"], ["POST", "/api/action/render"], ["GET", "/api/overview"], ["GET", "/api/check/fleet"], ["GET", "/api/console/simulate"], ["OPTIONS", "/api/action/backup"], ["GET", "/"], ["GET", "/docs/agent-atlas.md"]];
   let served = 0;
   let refused = 0;
   for (const host of [...own, ...foreign]) {
@@ -1534,7 +1534,9 @@ function atlasBoundaryChecks(): void {
         const notCrossOrigin = (kind === "absent" || originOwn) && (site === undefined || site === "same-origin" || site === "none");
         const action = method === "POST" && path.startsWith("/api/action/");
         const proof = (originOwn || site === "same-origin") && jsonTypes.includes(type ?? "") && sent === token;
-        const expected = host !== undefined && own.includes(host) && (!path.startsWith("/api/") || (notCrossOrigin && (!action || proof)));
+        // The simulator runs Quint on a read, so it needs the page token as an action does.
+        const tokenRead = path === "/api/console/simulate";
+        const expected = host !== undefined && own.includes(host) && (!path.startsWith("/api/") || (notCrossOrigin && (!action || proof) && (!tokenRead || sent === token)));
         const allowed = refusal(method, path, headers, loopback) === null;
         assert(allowed === expected, `the wizard ${allowed ? "serves" : "refuses"} ${method} ${path} with ${JSON.stringify(headers)}`);
         if (allowed) served += 1;

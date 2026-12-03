@@ -63,8 +63,12 @@ session: every request carries the whole history, and one bounded `quint run`
 in a temporary folder replays it from `initial` with the semantics the 10-stage
 check uses. An argument is a candidate when the step's parameter domain holds it
 or the state already contains it, and a step whose event is not enabled is
-refused. Without Quint in the checkout's `node_modules/.bin` or on `PATH`, the
-dock shows the pinned install command instead of events.
+refused. The Quint that runs is CI Agent Sync's own, from its
+`node_modules/.bin` or `PATH`, never one inside the checkout, so opening a
+clone's spec runs nothing the clone carries. Without it the dock shows the
+pinned install command instead of events. A Quint error names the spec's
+Markdown line and column, and the dock shows the first error, since later ones
+usually follow from it.
 
 Every write is one of the fixed actions below, asks for confirmation in the
 page first, and needs the page token. Sign-off reruns all ten stages and
@@ -251,7 +255,7 @@ arbitrary shell command.
 | `/api/console/review-diff?repo=NAME` | Each review finding as a line diff against the signed-off text in git | No |
 | `/api/console/prototypes?repo=NAME` | The checkout's `prototype/*.html` files and `prototype/notes.json` | No |
 | `/api/console/prototype?repo=NAME&name=FLOW` | One prototype as a sandboxed page, for the console's frame | No |
-| `/api/console/simulate?repo=NAME&spec=MODULE&history=B64` | Replay a history of events on one spec's state machine with Quint (at most 50 steps, 4 KB); the state, invariants, goals and enabled events | No (Quint runs in a temporary folder) |
+| `/api/console/simulate?repo=NAME&spec=MODULE&history=B64` | Replay a history of events on one spec's state machine with Quint (at most 50 steps, 4 KB); the state, invariants, goals and enabled events. Needs the page token | No (Quint runs in a temporary folder) |
 | `/api/console/toolchains` | Probe of the pinned toolchains (version commands only) | No |
 | `/api/console/skills-plan` | Where each default skill is installed | No |
 | `/api/console/link-plan`, `/api/console/scaffold-plan` | What `skills-link` and `scaffold` would do | No |
@@ -301,6 +305,8 @@ server checks each request:
 - Every `/api/action/` route also needs a JSON content type, a same-origin
   `Origin` or `Sec-Fetch-Site` header, and the token the server puts in its own
   pages, sent as `X-Agent-Atlas-Token`. The token is new on every start.
+- `/api/console/simulate` runs Quint, so it needs the same token, although it
+  writes nothing.
 - No other page may frame the wizard (`frame-ancestors 'none'`), and a frame
   in it may load only from this server (`frame-src 'self'`). A prototype is the
   one page that can be framed, and only by the console's own origin

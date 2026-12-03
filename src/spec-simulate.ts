@@ -13,9 +13,11 @@
 //
 // A candidate argument is a value of the parameter's type that the synthesizer's domain holds
 // or that the current state already contains, so archive(id) offers the ids of the notes that
-// exist. Quint runs with the TypeScript backend (it needs no download), in a fresh temporary
-// folder that is always removed, with a time limit and bounded output. Nothing is written to
-// the repository, and no response names a path on this machine.
+// exist. The Quint that runs is this store's own (its node_modules/.bin, then PATH), never one
+// from the checkout being simulated: a clone can carry a node_modules/.bin/quint of its own,
+// and opening a spec must not run it. Quint runs with the TypeScript backend (it needs no
+// download), in a fresh temporary folder that is always removed, with a time limit and bounded
+// output. Nothing is written to the repository, and no response names a path on this machine.
 
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -93,13 +95,30 @@ function enclosed(text: string): boolean {
 }
 
 /**
- * Parse a type as a spec writes it, resolving `type` aliases and sum types from `typeMap`.
- * Anything else (type variables, operators, a recursive reference) is opaque.
+ * Nodes a type may expand to. Aliases that double at each level (`type T2 = (T1, T1)`) would
+ * otherwise expand exponentially, and every walk of the type with them, on the console's
+ * request path. A larger type is opaque: the dock shows its values untyped and takes no
+ * candidates from them.
  */
-export function parseQuintType(text: string, typeMap: ReadonlyMap<string, string>, seen: ReadonlySet<string> = new Set()): QuintType {
+export const TYPE_NODES = 2_000;
+
+/**
+ * Parse a type as a spec writes it, resolving `type` aliases and sum types from `typeMap`.
+ * Anything else (type variables, operators, a recursive reference) is opaque, and so is a
+ * type that expands to more than TYPE_NODES nodes.
+ */
+export function parseQuintType(text: string, typeMap: ReadonlyMap<string, string>): QuintType {
+  const budget = { left: TYPE_NODES };
+  const type = parseWithin(text, typeMap, new Set(), budget);
+  return budget.left < 0 ? { kind: "opaque", text: text.trim() } : type;
+}
+
+function parseWithin(text: string, typeMap: ReadonlyMap<string, string>, seen: ReadonlySet<string>, budget: { left: number }): QuintType {
   const t = text.trim();
   const opaque: QuintType = { kind: "opaque", text: t };
-  const parse = (inner: string): QuintType => parseQuintType(inner, typeMap, seen);
+  budget.left -= 1;
+  if (budget.left < 0) return opaque;
+  const parse = (inner: string, within: ReadonlySet<string> = seen): QuintType => parseWithin(inner, typeMap, within, budget);
   if (!t || splitTop(t, "=>").length > 1) return opaque;
   const arrow = splitTop(t, "->");
   if (arrow.length > 1) return { kind: "map", key: parse(arrow[0]), value: parse(arrow.slice(1).join(" -> ")) };
@@ -109,7 +128,7 @@ export function parseQuintType(text: string, typeMap: ReadonlyMap<string, string
   if (t.startsWith("(") && t.endsWith(")") && enclosed(t)) {
     const parts = splitTop(t.slice(1, -1), ",").filter(Boolean);
     if (parts.length === 1) return parse(parts[0]);
-    return parts.length === 0 ? opaque : { kind: "tuple", items: parts.map(parse) };
+    return parts.length === 0 ? opaque : { kind: "tuple", items: parts.map((part) => parse(part)) };
   }
   if (t.startsWith("{") && t.endsWith("}") && enclosed(t)) {
     const inner = t.slice(1, -1).trim();
@@ -132,17 +151,28 @@ export function parseQuintType(text: string, typeMap: ReadonlyMap<string, string
       for (const variant of variants.filter(Boolean)) {
         const match = /^([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(([\s\S]*)\))?$/u.exec(variant);
         if (!match) return opaque;
-        parsed.push(match[2] === undefined ? { tag: match[1] } : { tag: match[1], payload: parseQuintType(`(${match[2]})`, typeMap, next) });
+        parsed.push(match[2] === undefined ? { tag: match[1] } : { tag: match[1], payload: parse(`(${match[2]})`, next) });
       }
       return parsed.length ? { kind: "sum", name: t, variants: parsed } : opaque;
     }
-    return parseQuintType(def, typeMap, next);
+    return parse(def, next);
   }
   return opaque;
 }
 
+const typeKeys = new WeakMap<QuintType, string>();
+
 /** A canonical spelling: two types with the same key hold the same values. Sum types compare by name. */
 export function typeKey(type: QuintType): string {
+  let key = typeKeys.get(type);
+  if (key === undefined) {
+    key = spellType(type);
+    typeKeys.set(type, key);
+  }
+  return key;
+}
+
+function spellType(type: QuintType): string {
   switch (type.kind) {
     case "int":
     case "bool":
@@ -330,6 +360,59 @@ export function argumentJson(value: ItfValue, type: QuintType): unknown {
   }
 }
 
+/**
+ * Order two arguments of one type, given as argumentJson returns them, the way a person reads
+ * them: integers by value (Quint's trace lists a set's members in its own order, where 10
+ * comes before 5), lists and tuples member by member, records field by field in declared
+ * order, and variants in declared order.
+ */
+export function compareArgs(a: unknown, b: unknown, type: QuintType): number {
+  const lists = (x: unknown, y: unknown, types: (index: number) => QuintType): number => {
+    const left = Array.isArray(x) ? x : [];
+    const right = Array.isArray(y) ? y : [];
+    for (let index = 0; index < Math.min(left.length, right.length); index += 1) {
+      const order = compareArgs(left[index], right[index], types(index));
+      if (order !== 0) return order;
+    }
+    return left.length - right.length;
+  };
+  switch (type.kind) {
+    case "int": {
+      const integer = (value: unknown): bigint => ((typeof value === "number" && Number.isInteger(value)) || (typeof value === "string" && /^-?\d+$/u.test(value)) ? BigInt(value) : 0n);
+      const [x, y] = [integer(a), integer(b)];
+      return x < y ? -1 : x > y ? 1 : 0;
+    }
+    case "bool":
+      return Number(a === true) - Number(b === true);
+    case "str":
+      return String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0;
+    case "list":
+    case "set":
+      return lists(a, b, () => type.elem);
+    case "tuple":
+      return lists(a, b, (index) => type.items[index] ?? { kind: "opaque", text: "" });
+    case "map":
+      return lists(a, b, () => ({ kind: "tuple", items: [type.key, type.value] }));
+    case "record":
+      for (const field of type.fields) {
+        const order = compareArgs(isPlainObject(a) ? a[field.name] : undefined, isPlainObject(b) ? b[field.name] : undefined, field.type);
+        if (order !== 0) return order;
+      }
+      return 0;
+    case "sum": {
+      const tag = (value: unknown): unknown => (isPlainObject(value) ? value.tag : value);
+      const [x, y] = [type.variants.findIndex((item) => item.tag === tag(a)), type.variants.findIndex((item) => item.tag === tag(b))];
+      if (x !== y) return x - y;
+      const payload = type.variants[x]?.payload;
+      return payload && isPlainObject(a) && isPlainObject(b) ? compareArgs(a.value, b.value, payload) : 0;
+    }
+    default: {
+      const [x, y] = [JSON.stringify(a) ?? "", JSON.stringify(b) ?? ""];
+      return x < y ? -1 : x > y ? 1 : 0;
+    }
+  }
+}
+
 /** One node of the state as the dock shows it. Integers are decimal strings, so none is rounded. */
 export type SimNode =
   | { readonly kind: "bool"; readonly value: boolean }
@@ -412,14 +495,17 @@ export function simulationModel(spec: LiterateSpec): SimModel {
     if ((decl.role !== "transition" && !taken.has(decl.name)) || seen.has(decl.name)) continue;
     seen.add(decl.name);
     const event = taken.get(decl.name);
-    const params = decl.params.slice(1).map((param) => ({ name: param.name, type: param.type }));
+    const params = event?.params ?? decl.params.slice(1).map((param) => ({ name: param.name, type: param.type }));
     const ruleKey = rule(decl);
+    // The step binds a parameter from its domain; one the simulator cannot list (past its
+    // size bound) is not offered either.
+    const missing = params.find((param) => paramDomainSet(param.type, synth.typeMap, synth.strDomain) === undefined);
+    const why = missing ? `the parameter ${missing.name}: ${missing.type} has no domain to pick from` : event ? undefined : "the synthesized step does not take it";
     if (event) {
-      events.push({ name: event.name, params: event.params, ...(event.guard ? { guard: event.guard.name } : {}), guardArgs: event.guard?.args ?? [], effects: event.effects, ...(ruleKey ? { ruleKey } : {}) });
+      events.push({ name: event.name, params: event.params, ...(event.guard ? { guard: event.guard.name } : {}), guardArgs: event.guard?.args ?? [], effects: event.effects, ...(ruleKey ? { ruleKey } : {}), ...(why ? { unsupported: why } : {}) });
       continue;
     }
-    const missing = params.find((param) => paramDomainSet(param.type, synth.typeMap, synth.strDomain) === undefined);
-    events.push({ name: decl.name, params, guardArgs: [], effects: false, ...(ruleKey ? { ruleKey } : {}), unsupported: missing ? `the parameter ${missing.name}: ${missing.type} has no domain to pick from` : "the synthesized step does not take it" });
+    events.push({ name: decl.name, params, guardArgs: [], effects: false, ...(ruleKey ? { ruleKey } : {}), unsupported: why ?? "the synthesized step does not take it" });
   }
   const property = (decl: QuintDecl): SimProperty => {
     const kind = decl.role as SimProperty["kind"];
@@ -503,37 +589,43 @@ export function encodeHistory(steps: ReadonlyArray<readonly [string, ...unknown[
 /** One enabled-events field of the generated module's output. */
 type EventSlot = { readonly event: SimEvent; readonly field: string; readonly argTypes: ReadonlyArray<QuintType> };
 
+/** The Markdown line behind a module line, and what to add to a module column to get the Markdown column. */
+export type SourcePlace = { readonly line: number; readonly shift: number };
+
 export type SimulationModule = {
   readonly code: string;
   readonly slots: ReadonlyArray<EventSlot>;
   readonly always: ReadonlyArray<SimProperty>;
   readonly step: ReadonlyArray<SimProperty>;
   readonly goals: ReadonlyArray<SimProperty>;
-  /** The spec line behind each module line (1-based), where there is one. */
-  readonly sourceLines: ReadonlyArray<number | undefined>;
+  /** The spec place behind each module line (index 0 is line 1), where there is one. */
+  readonly sourceLines: ReadonlyArray<SourcePlace | undefined>;
 };
 
 /**
- * The spec's rule blocks as the pipeline joins them, indented, with the spec line behind each
- * module line, so a Quint error can point at the Markdown.
+ * The spec's rule blocks as the pipeline joins them, indented by two spaces, with the spec place
+ * behind each module line, so a Quint error can point at the Markdown. A block's first line
+ * loses its leading whitespace to trim(), which its shift adds back.
  */
-function specCodeLines(spec: LiterateSpec): { lines: string[]; source: (number | undefined)[] } {
+function specCodeLines(spec: LiterateSpec): { lines: string[]; places: (SourcePlace | undefined)[] } {
   const lines: string[] = [];
-  const source: (number | undefined)[] = [];
+  const places: (SourcePlace | undefined)[] = [];
   for (const block of spec.rules.flatMap((rule) => rule.quintBlocks)) {
     const trimmed = block.code.trim();
     if (!trimmed) continue;
     if (lines.length) {
       lines.push("");
-      source.push(undefined);
+      places.push(undefined);
     }
-    const lead = block.code.slice(0, block.code.length - block.code.trimStart().length).split("\n").length - 1;
+    const leading = block.code.slice(0, block.code.length - block.code.trimStart().length);
+    const lead = leading.split("\n").length - 1;
+    const indent = leading.length - leading.lastIndexOf("\n") - 1;
     trimmed.split(/\r?\n/u).forEach((line, index) => {
       lines.push(line.length > 0 ? `  ${line}` : "");
-      source.push(block.startLine + lead + index);
+      places.push({ line: block.startLine + lead + index, shift: (index === 0 ? indent : 0) - 2 });
     });
   }
-  return { lines, source };
+  return { lines, places };
 }
 
 /** The module that replays `steps` and reports the state reached. Needs no Quint; tests read it. */
@@ -545,7 +637,7 @@ export function synthesizeSimulationModule(model: SimModel, steps: ReadonlyArray
   const stateT = parseQuintType(stateType, typeMap);
   const code = specCodeLines(spec);
   const out: string[] = [`module ${spec.moduleName} {`, ...code.lines, "", "  // Simulator: generated for one request and never saved."];
-  const sourceLines: (number | undefined)[] = [undefined, ...code.source];
+  const sourceLines: (SourcePlace | undefined)[] = [undefined, ...code.places];
 
   // Candidates: the synthesizer's domain of each parameter, and the values of its type in the state.
   const valueFns = new Map<string, string | null>();
@@ -721,19 +813,19 @@ export function readSimulationTrace(text: string, module: SimulationModule, mode
     }
     const field = asRecord(value, `ev.${slot.field}`);
     if (!(field.en instanceof Set) || (typeof field.n !== "bigint" && typeof field.n !== "number")) throw new Error(`ev.${slot.field} is not { n, en }`);
-    const enabled: SimCandidate[] = [];
-    let offered = 0;
+    // Every enabled candidate the dock can send back, in reading order; the first ones are listed.
+    const offered: { args: unknown[]; literals: string[] }[] = [];
     for (const item of field.en) {
       const values = event.params.length === 1 ? [item] : Array.isArray(item) ? item : [];
       const args = values.map((member, index) => argumentJson(member, slot.argTypes[index]));
       if (values.length !== event.params.length || args.some((arg) => arg === undefined)) continue;
-      offered += 1;
-      if (enabled.length >= SIMULATION_LIMITS.enabledPerEvent) continue;
       const literals = args.map((arg, index) => quintLiteral(arg, slot.argTypes[index]));
       if (literals.some((literal) => !literal.ok)) continue;
-      enabled.push({ args, label: stepLabel(event.name, literals.map((literal) => (literal.ok ? literal.text : ""))) });
+      offered.push({ args, literals: literals.map((literal) => (literal.ok ? literal.text : "")) });
     }
-    return { ...base, candidates: Number(field.n), enabled, more: offered - enabled.length };
+    offered.sort((x, y) => compareArgs(x.args, y.args, { kind: "tuple", items: slot.argTypes }));
+    const enabled = offered.slice(0, SIMULATION_LIMITS.enabledPerEvent).map(({ args, literals }): SimCandidate => ({ args, label: stepLabel(event.name, literals) }));
+    return { ...base, candidates: Number(field.n), enabled, more: offered.length - enabled.length };
   });
   const stateType = model.stateType ? parseQuintType(model.stateType, model.synth.typeMap) : undefined;
   return { ok: true, state: stateTree(sim.st, stateType), invariants, goals, events };
@@ -780,32 +872,93 @@ export function withoutPaths(text: string, roots: ReadonlyArray<{ readonly path:
   return hideHome(out).replace(/(?:~|(?<![\w.~-])\/)[^\s/:'"()]*\/[^\s:'"()]*/gu, "…");
 }
 
+/** A module the simulator writes for Quint, and the spec place behind each of its lines. */
+export type ModuleSource = {
+  /** The file as Quint names it: relative to the temporary folder. */
+  readonly place: string;
+  readonly spec: LiterateSpec;
+  readonly lines: ReadonlyArray<SourcePlace | undefined>;
+  /** What to call a line that no spec line is behind. */
+  readonly generated: string;
+};
+
 /**
- * Quint's message for the dock: no path on this machine, and a location in the generated
- * module turned into the spec line it came from.
+ * Quint's output with each place in a module the simulator wrote turned into the Markdown line
+ * and column it came from: in `at file:line:column`, and in the code Quint quotes under it,
+ * whose line number and underline move with it.
  */
-function cleanQuintOutput(output: string, work: string, file: string, module: SimulationModule, spec: LiterateSpec, repo: string): string {
-  let text = withoutPaths(output, [{ path: work, as: "" }, { path: repo, as: "" }]);
-  text = text.replace(new RegExp(`${file.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}:(\\d+):(\\d+)`, "gu"), (_all, line: string, column: string) => {
-    const source = module.sourceLines[Number(line) - 1];
-    return source === undefined ? `the generated simulator (line ${line})` : `${spec.file}:${source}:${column}`;
-  });
-  return safeDetail(text, 2_000);
+function mapQuintPlaces(text: string, sources: ReadonlyArray<ModuleSource>): string {
+  if (!sources.length) return text;
+  const byPlace = new Map(sources.map((source) => [source.place, { source, raw: source.spec.raw.split(/\r?\n/u) }]));
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  // A whole file name only: notes.qnt must not match inside sub/notes.qnt.
+  const placeRe = new RegExp(`(?<![\\w./-])(${[...byPlace.keys()].sort((a, b) => b.length - a.length).map(escape).join("|")}):(\\d+):(\\d+)`, "gu");
+  const named = (place: string, line: number, column: number): string => {
+    const { source } = byPlace.get(place)!;
+    const at = source.lines[line - 1];
+    return at ? `${source.spec.file}:${at.line}:${Math.max(1, column + at.shift)}` : `${source.generated} (line ${line})`;
+  };
+  const out: string[] = [];
+  // The module whose code Quint is quoting, and how far to move the underline of the code line just rewritten.
+  let quoted: { source: ModuleSource; raw: string[] } | undefined;
+  let underline: { by: number; min: number } | undefined;
+  for (const line of text.split(/\r?\n/u)) {
+    const at = /^\s*at (\S+):\d+:\d+\s*$/u.exec(line);
+    if (at) quoted = byPlace.get(at[1]);
+    else if (/Error \[QNT\d+\]/u.test(line)) quoted = undefined;
+    const code = quoted && !at ? /^(\s*)(\d+): (.*)$/u.exec(line) : null;
+    const where = code ? quoted!.source.lines[Number(code[2]) - 1] : undefined;
+    if (code && where) {
+      const label = `${code[1]}${where.line}: `;
+      out.push(`${label}${quoted!.raw[where.line - 1] ?? code[3]}`);
+      underline = { by: label.length - (code[1].length + code[2].length + 2) + where.shift, min: label.length };
+      continue;
+    }
+    const carets = underline ? /^(\s*)(\^+)\s*$/u.exec(line) : null;
+    if (carets && underline) {
+      const wanted = carets[1].length + underline.by;
+      const start = Math.max(underline.min, wanted);
+      out.push(`${" ".repeat(start)}${"^".repeat(Math.max(1, carets[2].length - (start - wanted)))}`);
+      underline = undefined;
+      continue;
+    }
+    underline = undefined;
+    out.push(line.replace(placeRe, (_all, place: string, row: string, column: string) => named(place, Number(row), Number(column))));
+  }
+  return out.join("\n");
 }
 
-/** The first message in Quint's output, with the place it names, and what kind of failure it is. */
-function quintFailure(output: string, detail: string, exit: string): string {
-  const error = /Error \[QNT\d+\]:\s*(.+)(?:\r?\n\s*at (\S+:\d+:\d+))?/u.exec(detail);
-  const message = error?.[1]?.trim();
-  const first = message
-    ? `${message}${error?.[2] && !/:\d+:\d+/u.test(message) ? ` (${error[2]})` : ""}`
-    : detail.split("\n").find((line) => line.trim())?.trim() ?? exit;
-  const what = /typecheck|parsing failed|Couldn't unify|Error \[QNT0\d\d\]/u.test(output)
+/**
+ * Quint's failure for the dock, with no path on this machine and every place mapped back to the
+ * Markdown. The message is the first error Quint reports, with its place: later errors usually
+ * follow from it. The detail keeps the start of the output, where that error is.
+ */
+export function describeQuintFailure(
+  output: string,
+  roots: ReadonlyArray<{ readonly path: string; readonly as: string }>,
+  sources: ReadonlyArray<ModuleSource>,
+  exit: string,
+): { readonly message: string; readonly detail: string } {
+  const plain = output.replace(/\u001b\[[0-?]*[ -\/]*[@-~]/gu, "");
+  const text = mapQuintPlaces(withoutPaths(plain, roots), sources);
+  const error = /Error \[QNT\d+\]:[^\S\n]*([^\n]*)/u.exec(text);
+  let first = text.split("\n").find((line) => line.trim())?.trim() ?? exit;
+  if (error?.[1]?.trim()) {
+    const rest = text.slice(error.index + error[0].length);
+    const next = rest.search(/Error \[QNT\d+\]/u);
+    const at = /^\s*at (\S+:\d+:\d+)\s*$/mu.exec(next === -1 ? rest : rest.slice(0, next));
+    const message = error[1].trim();
+    first = `${message}${at && !/:\d+:\d+/u.test(message) ? ` (${at[1]})` : ""}`;
+  }
+  const what = /typecheck|parsing failed|Couldn't unify|Error \[QNT0\d\d\]/u.test(plain)
     ? "Quint rejected the spec or the simulator generated from it"
-    : /Runtime error/u.test(output)
+    : /Runtime error/u.test(plain)
       ? "Quint stopped with a runtime error"
       : "Quint failed";
-  return `${what}: ${first}`;
+  // safeDetail keeps at most 20 lines, the last ones: cut to the first lines before it does.
+  const lines = text.split("\n").filter((line) => line.trim());
+  const head = lines.length > 20 ? [...lines.slice(0, 18), `… ${lines.length - 19} more lines`, lines[lines.length - 1]] : lines;
+  return { message: `${what}: ${safeDetail(first, 400)}`, detail: safeDetail(head.join("\n"), 2_000) };
 }
 
 let running = 0;
@@ -831,13 +984,18 @@ export async function runSimulation(
   const started = Date.now();
   try {
     // Relative imports resolve against the other specs' Quint, laid out as the pipeline lays it out.
+    const sources: ModuleSource[] = [];
     for (const other of loaded?.specs ?? []) {
       if (other.file === spec.file) continue;
-      const target = join(work, placeOf(other));
+      const otherPlace = placeOf(other);
+      const target = join(work, otherPlace);
+      const code = specCodeLines(other);
       mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, `module ${other.moduleName} {\n${specCodeLines(other).lines.join("\n")}\n}\n`, "utf8");
+      writeFileSync(target, `module ${other.moduleName} {\n${code.lines.join("\n")}\n}\n`, "utf8");
+      sources.push({ place: otherPlace, spec: other, lines: [undefined, ...code.places], generated: `the module generated from ${other.file}` });
     }
     const place = loaded ? placeOf(spec) : `${spec.moduleName}.qnt`;
+    sources.push({ place, spec, lines: module.sourceLines, generated: "the generated simulator" });
     const file = join(work, place);
     const tracePath = join(work, "simulation.itf.json");
     mkdirSync(dirname(file), { recursive: true });
@@ -857,8 +1015,8 @@ export async function runSimulation(
     }
     if (result.exitCode !== 0 || size < 0) {
       const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
-      const detail = cleanQuintOutput(output, work, place, module, spec, options.repo);
-      return { ok: false, status: 422, error: quintFailure(output, detail, `exit ${result.exitCode ?? result.errorCode ?? "unknown"}`), detail };
+      const failure = describeQuintFailure(output, [{ path: work, as: "" }, { path: options.repo, as: "" }], sources, `exit ${result.exitCode ?? result.errorCode ?? "unknown"}`);
+      return { ok: false, status: 422, error: failure.message, detail: failure.detail };
     }
     if (size > SIMULATION_LIMITS.traceBytes) return { ok: false, status: 422, error: `The simulated state is larger than ${SIMULATION_LIMITS.traceBytes / 1024 / 1024} MB.` };
     try {
@@ -886,8 +1044,16 @@ function modelSummary(model: SimModel): Record<string, unknown> {
 }
 
 /**
+ * The Quint the simulator runs: this store's own, from its node_modules/.bin or PATH. Never the
+ * checkout's: browsing a clone must not run a program the clone carries.
+ */
+export function simulatorQuint(): string | undefined {
+  return toolBin(ROOT, "quint");
+}
+
+/**
  * GET /api/console/simulate: one spec of one repository, named by its module, and a history.
- * `quint` overrides the lookup (null: as if Quint were missing); the route leaves it unset.
+ * `quint` overrides simulatorQuint (null: as if Quint were missing); the route leaves it unset.
  */
 export async function simulate(repo: string, repoId: string, specId: unknown, history: unknown, options: { quint?: string | null; timeoutMs?: number } = {}): Promise<Reply> {
   try {
@@ -915,7 +1081,7 @@ async function simulateOrThrow(repo: string, repoId: string, specId: unknown, hi
   const decoded = decodeHistory(typeof history === "string" ? history : undefined, model);
   if (!decoded.ok) return failure(400, decoded.error, decoded.step ? { step: decoded.step } : {});
   const steps = decoded.steps.map((step) => ({ event: step.event.name, args: step.args, label: step.label, ...(step.event.ruleKey ? { ruleKey: step.event.ruleKey } : {}) }));
-  const quint = options.quint === undefined ? toolBin(repo, "quint") : options.quint ?? undefined;
+  const quint = options.quint === undefined ? simulatorQuint() : options.quint ?? undefined;
   if (!quint) {
     return {
       status: 200,
@@ -924,7 +1090,7 @@ async function simulateOrThrow(repo: string, repoId: string, specId: unknown, hi
         ...head,
         machine: true,
         quint: { available: false, install: quintInstallCommand() },
-        message: "Quint is not installed in this repository's node_modules/.bin or on PATH, so nothing can be simulated. Install the pinned version in the repository, then reload.",
+        message: "Quint is not installed with CI Agent Sync (in its node_modules/.bin) or on PATH, so nothing can be simulated. Install the pinned version in the CI Agent Sync folder, then reload.",
         steps,
         ...modelSummary(model),
       },

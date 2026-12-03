@@ -80,6 +80,8 @@ export const TOKEN_HEADER = "x-agent-atlas-token";
 const TOKEN_META = '<meta name="agent-atlas-token" content="" />';
 const LOOPBACK_NAMES = new Set(["127.0.0.1", "localhost", "::1"]);
 const OWN_FETCH_SITES = new Set(["same-origin", "none"]);
+/** Reads that run a tool, so only the page may start them: they need its token, as an action does. */
+const TOKEN_READS = new Set(["/api/console/simulate"]);
 
 /** What a request must match to count as this wizard's own. */
 export type Boundary = { port: number; bind: string; allowRemote: boolean; token: string };
@@ -104,8 +106,9 @@ function hasToken(value: string | string[] | undefined, token: string): boolean 
 
 /**
  * Why the wizard refuses a request, or null to serve it. Every request must name this
- * server. An /api/ request must not come from another origin. A local action also needs
- * a JSON body, proof that it is same-origin and the token from the page.
+ * server. An /api/ request must not come from another origin. A read that runs a tool needs
+ * the token from the page. A local action also needs a JSON body, proof that it is
+ * same-origin and the token.
  */
 export function refusal(method: string, pathname: string, headers: IncomingHttpHeaders, boundary: Boundary): { status: number; message: string } | null {
   if (!isOwnHost(headers.host, boundary)) return { status: 403, message: "The wizard does not answer under this host name" };
@@ -114,6 +117,7 @@ export function refusal(method: string, pathname: string, headers: IncomingHttpH
   const origin = headers.origin?.toLowerCase();
   const site = headers["sec-fetch-site"] as string | undefined;
   if ((origin !== undefined && origin !== own) || (site !== undefined && !OWN_FETCH_SITES.has(site))) return { status: 403, message: "Requests from another origin are refused" };
+  if (TOKEN_READS.has(pathname)) return hasToken(headers[TOKEN_HEADER], boundary.token) ? null : { status: 403, message: "Reload the console page and try again" };
   if (method !== "POST" || !pathname.startsWith("/api/action/")) return null;
   if (!/^application\/json\s*(;|$)/i.test(headers["content-type"] ?? "")) return { status: 415, message: "Local actions need a JSON body" };
   if (origin !== own && site !== "same-origin") return { status: 403, message: "Local actions need a same-origin request" };

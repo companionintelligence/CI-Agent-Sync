@@ -1,20 +1,26 @@
 // Checks for the simulator behind the console's States lens (src/spec-simulate.ts): the types,
 // literals and candidates it derives from a spec, the module it generates, the history it
-// accepts, how it reads Quint's trace, and GET /api/console/simulate end to end. The checks
-// that need Quint run when it is installed and are reported as skipped otherwise.
+// accepts, how it reads Quint's trace and maps its errors back to the Markdown, and
+// GET /api/console/simulate end to end. The checks that need Quint run when it is installed
+// and are reported as skipped otherwise.
 
 import { spawn } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { TOKEN_HEADER } from "./atlas-web.ts";
 import { ROOT, readYaml } from "./core.ts";
-import { QUINT_PINNED, resolveQuint } from "./quint-ir.ts";
+import { QUINT_PINNED } from "./quint-ir.ts";
 import { loadLiterateSpecs } from "./spec-literate.ts";
+import { paramDomainSet } from "./spec-pipeline.ts";
 import {
   SIMULATION_LIMITS,
+  TYPE_NODES,
   argumentJson,
+  compareArgs,
   decodeHistory,
+  describeQuintFailure,
   encodeHistory,
   parseQuintType,
   quintInstallCommand,
@@ -22,11 +28,13 @@ import {
   readSimulationTrace,
   simulate,
   simulationModel,
+  simulatorQuint,
   stateTree,
   synthesizeSimulationModule,
   typeKey,
   valuesOfType,
   withoutPaths,
+  type ModuleSource,
 } from "./spec-simulate.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -112,19 +120,83 @@ pure def alwaysNamed(name: str): bool = name != ""
 \`\`\`
 `;
 
+// Two names Quint does not know: the dock names the first, at its Markdown line and column.
+const TYPO = `# Typo
+
+Names nobody declared.
+
+## Story: Misspell names
+
+> As a tester, I want Quint to reject a spec.
+
+### A bump adds a name nobody declared
+
+\`\`\`quint
+type State = { n: int }
+
+pure val initial: State = { n: 0 }
+
+pure def bump(s: State): State = { n: s.n + missing }
+pure def other(s: State): State = { n: s.n + alsoMissing }
+\`\`\`
+`;
+
+// A block whose first line is indented: trim() takes that indent, and columns must add it back.
+const INDENTED = `# Indented
+
+A block that starts indented.
+
+## Story: Count
+
+> As a tester, I want columns that survive indentation.
+
+### A bump counts up
+
+\`\`\`quint
+    type State = { n: int }
+    pure val initial: State = { n: 0 }
+    pure def bump(s: State): State = { n: s.n + 1 }
+\`\`\`
+`;
+
+// Aliases that double at each level: T24 holds 2^24 integers. Nothing may expand it.
+const DOUBLING = `# Doubling
+
+Aliases that double at each level.
+
+## Story: Poke a huge value
+
+> As a tester, I want a type too large to expand.
+
+### A poke takes a value of the largest alias
+
+\`\`\`quint
+type T0 = int
+${Array.from({ length: 24 }, (_, index) => `type T${index + 1} = (T${index}, T${index})`).join("\n")}
+type State = { n: int, seen: List[T24] }
+
+pure val initial: State = { n: 0, seen: [] }
+
+pure def poke(s: State, v: T24): State = { ...s, n: s.n + 1 }
+pure def bump(s: State): State = { ...s, n: s.n + 1 }
+\`\`\`
+`;
+
 /** A checkout the workspace scan lists: a .git folder, the notes blueprint's spec and the fixtures. */
-function fixtureRepo(root: string, name: string, quint?: string): string {
+function fixtureRepo(root: string, name: string): string {
   const repo = join(root, name);
   mkdirSync(join(repo, ".git"), { recursive: true });
   cpSync(NOTES_SPEC, join(repo, "spec"), { recursive: true });
-  writeFileSync(join(repo, "spec", "rich.md"), RICH);
-  writeFileSync(join(repo, "spec", "crash.md"), CRASH);
-  writeFileSync(join(repo, "spec", "plain.md"), PLAIN);
-  if (quint) {
-    mkdirSync(join(repo, "node_modules", ".bin"), { recursive: true });
-    symlinkSync(quint, join(repo, "node_modules", ".bin", "quint"));
-  }
+  for (const [file, text] of [["rich.md", RICH], ["crash.md", CRASH], ["plain.md", PLAIN], ["typo.md", TYPO], ["indented.md", INDENTED], ["doubling.md", DOUBLING]]) writeFileSync(join(repo, "spec", file), text);
   return repo;
+}
+
+/** A node_modules/.bin/quint in the checkout that only leaves a mark: the simulator must never run it. */
+function plantQuint(repo: string, mark: string): void {
+  const planted = join(repo, "node_modules", ".bin", "quint");
+  mkdirSync(join(repo, "node_modules", ".bin"), { recursive: true });
+  writeFileSync(planted, `#!/bin/sh\necho ran > '${mark}'\nexit 1\n`);
+  chmodSync(planted, 0o755);
 }
 
 function noPaths(text: string, what: string, paths: ReadonlyArray<string>): void {
@@ -142,6 +214,50 @@ function typeChecks(): void {
   assert(parseQuintType("int => bool", typeMap).kind === "opaque" && parseQuintType("a", typeMap).kind === "opaque", "an operator or a type variable was not opaque");
   const loop = parseQuintType("Loop", new Map([["Loop", "{ next: Loop }"]]));
   assert(loop.kind === "record" && loop.fields[0].type.kind === "opaque", "a recursive type was expanded");
+
+  // The values the synthesized step picks a parameter from, compound types included: the
+  // simulator offers these, so they must be the same sets the step explores.
+  const domains = new Map([["Note", "{ id: int, archived: bool }"], ["Flag", "On | Off"], ["Mode", "Idle | Busy(int)"]]);
+  const domain = (type: string) => paramDomainSet(type, domains, ["a", "b"]);
+  for (const [type, set] of [
+    ["{ id: int, archived: bool }", "tuples(Set(-1, 0, 1, 5), Set(false, true)).map(__d0 => { id: __d0._1, archived: __d0._2 })"],
+    ["{ n: int }", "Set(-1, 0, 1, 5).map(__d0 => { n: __d0 })"],
+    ["{ a: { b: int } }", "Set(-1, 0, 1, 5).map(__d1 => { b: __d1 }).map(__d0 => { a: __d0 })"],
+    ["{}", "Set({})"],
+    ["(int, str)", 'tuples(Set(-1, 0, 1, 5), Set("a", "b"))'],
+    ["(int)", "Set(-1, 0, 1, 5)"],
+    ["Note", "tuples(Set(-1, 0, 1, 5), Set(false, true)).map(__d0 => { id: __d0._1, archived: __d0._2 })"],
+    ["(Note, Flag)", "tuples(tuples(Set(-1, 0, 1, 5), Set(false, true)).map(__d1 => { id: __d1._1, archived: __d1._2 }), Set(On, Off))"],
+    ["Flag", "Set(On, Off)"],
+    ["Set[str]", 'Set(Set(), Set("a"))'],
+    ["List[int]", "Set(List())"],
+  ] as const) assert(domain(type) === set, `the domain of ${type} is ${domain(type)}, not ${set}`);
+  for (const type of ["Mode", "{ x: Missing }", "{ x }", "Missing"]) assert(domain(type) === undefined, `${type} has a domain: ${domain(type)}`);
+
+  // Aliases that double at each level stop at a bound instead of expanding exponentially.
+  const doubling = new Map<string, string>([["T0", "int"], ...Array.from({ length: 40 }, (_, index): [string, string] => [`T${index + 1}`, `(T${index}, T${index})`])]);
+  const started = performance.now();
+  assert(paramDomainSet("T4", doubling, ["a"])?.startsWith("tuples(tuples(") && paramDomainSet("T40", doubling, ["a"]) === undefined, "the domain of a doubling alias was not bounded");
+  // Parsing T(n) takes 2^(n+2) - 2 steps: the largest that fits the budget is parsed, the next is opaque.
+  const fits = Math.floor(Math.log2(TYPE_NODES + 2)) - 2;
+  assert(parseQuintType(`T${fits}`, doubling).kind === "tuple" && parseQuintType(`T${fits + 1}`, doubling).kind === "opaque", `the type budget of ${TYPE_NODES} nodes was not applied at T${fits + 1}`);
+  const huge = parseQuintType("{ big: T40, n: int }", doubling);
+  assert(huge.kind === "opaque" && typeKey(huge) === "opaque { big: T40, n: int }" && valuesOfType("__s", huge, { kind: "int" }) === undefined, "a type past the budget was expanded");
+  const elapsed = performance.now() - started;
+  assert(elapsed < 2_000, `doubling aliases took ${Math.round(elapsed)} ms`);
+
+  // Candidates in reading order: integers by value (10 after 5), records field by field,
+  // variants in declared order, tuples member by member.
+  const sorted = (values: unknown[], type: string) => JSON.stringify([...values].sort((a, b) => compareArgs(a, b, parseQuintType(type, typeMap))));
+  for (const [values, type, order] of [
+    [[0, 1, 10, 20, 5, 80, -3], "int", "[-3,0,1,5,10,20,80]"],
+    [["1152921504606846976", "5", 7], "int", '["5",7,"1152921504606846976"]'],
+    [["b", "a", "ab"], "str", '["a","ab","b"]'],
+    [[{ id: 10, archived: false }, { id: 5, archived: true }, { id: 5, archived: false }], "Note", '[{"id":5,"archived":false},{"id":5,"archived":true},{"id":10,"archived":false}]'],
+    [[{ tag: "Busy", value: 10 }, "Idle", { tag: "Busy", value: 2 }], "Mode", '["Idle",{"tag":"Busy","value":2},{"tag":"Busy","value":10}]'],
+    [[[2, "b"], [10, "a"], [2, "a"]], "(int, str)", '[[2,"a"],[2,"b"],[10,"a"]]'],
+    [[[3], [1, 2], [1]], "List[int]", "[[1],[1,2],[3]]"],
+  ] as const) assert(sorted([...values], type) === order, `${type} candidates were ordered ${sorted([...values], type)}, not ${order}`);
 
   // Candidates from the state: every value of the parameter's type, wherever it sits.
   const ints = valuesOfType("__s", state, { kind: "int" });
@@ -250,7 +366,7 @@ function moduleChecks(): void {
   ]) assert(lines.includes(line), `the simulation module lacks: ${line.trim()}\n${module.code}`);
   assert(lines.filter((line) => /^\s*var /u.test(line)).length === 1, "the simulation module declares state besides __sim");
   const firstCode = notes.rules.flatMap((rule) => rule.quintBlocks)[0].startLine;
-  assert(module.sourceLines[1] === firstCode && module.sourceLines[0] === undefined, "the module's lines do not map back to the spec");
+  assert(module.sourceLines[1]?.line === firstCode && module.sourceLines[0] === undefined, "the module's lines do not map back to the spec");
 
   // Reading Quint's trace: the first refused step, or the report of the state reached.
   const trace = (sim: Record<string, unknown>) => JSON.stringify({ vars: ["__sim"], states: [{ "#meta": { index: 0 }, __sim: sim }] });
@@ -267,6 +383,18 @@ function moduleChecks(): void {
   assert(report.invariants.map((item) => `${item.name}=${item.holds}`).join(" ") === "alwaysBounded=true alwaysIdsIssued=false", "the invariants were read wrongly");
   assert(report.goals.map((item) => `${item.name}=${item.holds}`).join(" ") === "sometimesFull=false sometimesArchived=true", "the goals were read wrongly");
   assert(JSON.stringify(report.events.map((event) => [event.name, event.candidates, event.enabled?.map((candidate) => candidate.label)])) === '[["add",1,["add"]],["archive",6,["archive(2)"]]]', `the enabled events were read wrongly: ${JSON.stringify(report.events)}`);
+  // Quint lists a set's members in its own order, where 10 comes before 5; the dock lists them
+  // by value, and the first ones when there are more than it shows.
+  const enabledIn = (members: number[]) => {
+    const read = readSimulationTrace(trace({ ...base, cand: [true, true, true], grd: [true, true, true], ev: { e0: true, e1: { n: int(members.length), en: { "#set": members.map(int) } } } }), module, model, steps);
+    assert(read.ok, "a trace with many candidates was not read");
+    return read.events[1];
+  };
+  const ordered = enabledIn([10, 5, 2, 80, 1, 20, 0]);
+  assert(JSON.stringify(ordered.enabled?.map((candidate) => candidate.label)) === '["archive(0)","archive(1)","archive(2)","archive(5)","archive(10)","archive(20)","archive(80)"]' && !ordered.more, `the enabled candidates are not in reading order: ${JSON.stringify(ordered.enabled)}`);
+  const cap = SIMULATION_LIMITS.enabledPerEvent;
+  const capped = enabledIn(Array.from({ length: cap + 5 }, (_, index) => cap + 4 - index));
+  assert(capped.enabled?.length === cap && capped.enabled[0].label === "archive(0)" && capped.enabled[cap - 1].label === `archive(${cap - 1})` && capped.more === 5, `the first ${cap} candidates were not the ones listed: ${capped.enabled?.[0]?.label} … ${capped.enabled?.at(-1)?.label}, ${capped.more} more`);
   let broken = false;
   try {
     readSimulationTrace(trace({ ...base, cand: [true], grd: [true] }), module, model, steps);
@@ -274,6 +402,68 @@ function moduleChecks(): void {
     broken = true;
   }
   assert(broken, "a trace with the wrong number of steps was accepted");
+}
+
+/** Checks on the fixture checkout that need no Quint: candidates of compound types, errors mapped back, a type too large. */
+async function fixtureChecks(repo: string): Promise<void> {
+  const loaded = loadLiterateSpecs(repo);
+  const spec = (name: string) => {
+    const found = loaded.specs.find((item) => item.moduleName === name);
+    assert(found, `the fixture lost its ${name} spec`);
+    return found;
+  };
+
+  // A record parameter's candidates: its domain and the records of its type in the state.
+  const rich = synthesizeSimulationModule(simulationModel(spec("rich")), []).code.split("\n");
+  for (const line of [
+    '  pure def __sim_args_0(__s: State): Set[(int, str)] = tuples(Set(-1, 0, 1, 5).union(__sim_vals_0(__s)), Set("a", "b").union(__sim_vals_1(__s)))',
+    '  pure def __sim_args_1(__s: State): Set[Item] = tuples(Set(-1, 0, 1, 5), Set("a", "b")).map(__d0 => { id: __d0._1, label: __d0._2 }).union(__sim_vals_2(__s))',
+  ]) assert(rich.includes(line), `the rich module lacks: ${line.trim()}`);
+
+  // Quint's errors, mapped back: the first one is the message; every place, quoted line and
+  // underline points at the Markdown, the indent trim() took from a block's first line included.
+  const indented = spec("indented");
+  const module = synthesizeSimulationModule(simulationModel(indented), []);
+  const code = module.code.split("\n");
+  const raw = indented.raw.split("\n");
+  const source: ModuleSource = { place: "indented.qnt", spec: indented, lines: module.sourceLines, generated: "the generated simulator" };
+  const placeOf = (token: string) => {
+    const row = code.findIndex((line) => line.includes(token) && !line.includes("__sim"));
+    const at = module.sourceLines[row];
+    assert(at, `${token} has no spec line`);
+    return { token, row: row + 1, column: code[row].indexOf(token) + 1, line: at.line, markdown: raw[at.line - 1].indexOf(token) + 1 };
+  };
+  const first = placeOf("State = {");
+  const second = placeOf("initial");
+  assert(first.markdown === 10 && second.markdown === 14 && first.column !== first.markdown && second.column !== second.markdown, `the fixture no longer moves columns: ${JSON.stringify([first, second])}`);
+  const quote = (place: { token: string; row: number; column: number }) => [`  at /quint-work/indented.qnt:${place.row}:${place.column}`, `  ${place.row}: ${code[place.row - 1]}`, `${" ".repeat(`  ${place.row}: `.length + place.column - 1)}${"^".repeat(place.token.length)}`];
+  const error = (name: string, place: { token: string; row: number; column: number }) => [` Error [QNT404]: Name '${name}' not found`, "", ...quote(place)];
+  const failure = describeQuintFailure([...error("first", first), ...error("second", second), "error: parsing failed"].join("\n"), [{ path: "/quint-work", as: "" }], [source], "exit 1");
+  assert(failure.message === `Quint rejected the spec or the simulator generated from it: Name 'first' not found (${indented.file}:${first.line}:${first.markdown})`, `the message is not the first error at its Markdown place: ${failure.message}`);
+  const detail = failure.detail.split("\n");
+  for (const place of [first, second]) {
+    const label = `  ${place.line}: `;
+    const quoted = detail.indexOf(`${label}${raw[place.line - 1]}`);
+    assert(detail.includes(`  at ${indented.file}:${place.line}:${place.markdown}`) && quoted !== -1, `the place or the quoted line of ${place.token} is not the Markdown's: ${failure.detail}`);
+    assert(detail[quoted + 1] === `${" ".repeat(label.length + place.markdown - 1)}${"^".repeat(place.token.length)}`, `the underline is not under ${place.token}: ${failure.detail}`);
+  }
+  const generatedRow = code.findIndex((line) => line.includes("__sim_s0")) + 1;
+  const generated = describeQuintFailure(` Error [QNT000]: Broken\n  at /quint-work/indented.qnt:${generatedRow}:3\n  ${generatedRow}: ${code[generatedRow - 1]}\n    ^`, [{ path: "/quint-work", as: "" }], [source], "exit 1");
+  assert(generated.message === "Quint rejected the spec or the simulator generated from it: Broken" && generated.detail.includes(`at the generated simulator (line ${generatedRow})`) && generated.detail.includes(code[generatedRow - 1]), `a place in the generated code was mapped wrongly: ${JSON.stringify(generated)}`);
+  // Past 20 lines the detail keeps the start, where the first error is, not the end.
+  const many = describeQuintFailure(Array.from({ length: 12 }, (_, index) => error(`n${index}`, second)).flat().join("\n"), [{ path: "/quint-work", as: "" }], [source], "exit 1");
+  const manyLines = many.detail.split("\n");
+  assert(many.message === `Quint failed: Name 'n0' not found (${indented.file}:${second.line}:${second.markdown})` && manyLines.length === 20 && manyLines[0] === " Error [QNT404]: Name 'n0' not found" && many.detail.includes("… 29 more lines"), `a long output lost its first error: ${JSON.stringify(many)}`);
+
+  // A spec whose types double at each level: modelled at once, the event that takes one left unsupported.
+  const started = performance.now();
+  const big = simulationModel(spec("doubling"));
+  const bigModule = synthesizeSimulationModule(big, []);
+  const answer = await simulate(repo, "sim-fixture", "doubling", "", { quint: null });
+  const elapsed = performance.now() - started;
+  assert(elapsed < 3_000, `a spec of doubling aliases took ${Math.round(elapsed)} ms to model`);
+  assert(big.events.find((event) => event.name === "poke")?.unsupported?.includes("has no domain to pick from") && big.events.find((event) => event.name === "bump")?.unsupported === undefined, `the doubling events are wrong: ${JSON.stringify(big.events)}`);
+  assert(bigModule.code.length < 100_000 && answer.status === 200 && answer.body.status === "unavailable", `the doubling spec was not answered: ${answer.status} ${bigModule.code.length}`);
 }
 
 type Answer = { status: number; type: string; text: string; body: Record<string, any> };
@@ -331,7 +521,8 @@ export async function specSimulateChecks(): Promise<string[]> {
   typeChecks();
   moduleChecks();
   const skipped: string[] = [];
-  const quint = resolveQuint(ROOT);
+  // The Quint the simulator runs: this store's own.
+  const quint = simulatorQuint();
   // Temporary folders are named after the process that made them, so another process
   // simulating at the same time (a second test run, say) does not fail this check.
   const leftovers = () => new Set(readdirSync(tmpdir()).filter((name) => name.startsWith("agent-sync-simulate-")));
@@ -341,9 +532,15 @@ export async function specSimulateChecks(): Promise<string[]> {
   const paths = [ROOT, homedir(), tmpdir(), realpathSync(tmpdir()), workspace, realpathSync(workspace)];
   const history = (steps: unknown) => Buffer.from(JSON.stringify(steps), "utf8").toString("base64url");
   try {
-    const repo = fixtureRepo(workspace, "sim-fixture", quint);
+    const repo = fixtureRepo(workspace, "sim-fixture");
+    // A clone can carry a node_modules/.bin/quint of its own; opening its spec must not run it.
+    const mark = join(workspace, "checkout-quint-ran");
+    if (process.platform !== "win32") plantQuint(repo, mark);
+    assert(quint !== join(repo, "node_modules", ".bin", "quint"), "the simulator would run the checkout's Quint");
     const notes = loadLiterateSpecs(repo).specs.find((spec) => spec.moduleName === "notes")!;
     const firstCode = notes.rules.flatMap((rule) => rule.quintBlocks)[0].startLine;
+    const firstLine = notes.raw.split("\n")[firstCode - 1];
+    await fixtureChecks(repo);
 
     // Without Quint the dock says so, with the pinned install command, and offers no event.
     const missing = await simulate(repo, "sim-fixture", "notes", "", { quint: null });
@@ -362,7 +559,9 @@ export async function specSimulateChecks(): Promise<string[]> {
       writeFileSync(fails, '#!/bin/sh\nfor last; do :; done\necho "Error [QNT510]: Out of bounds at $last:2:3" >&2\necho "  at $PWD/x.js:1:1 and $HOME/elsewhere/y.ts:9:9" >&2\necho "error: Runtime error" >&2\nexit 1\n');
       chmodSync(fails, 0o755);
       const failed = await simulate(repo, "sim-fixture", "notes", history([["add"]]), { quint: fails });
-      assert(failed.status === 422 && failed.body.message === `Quint stopped with a runtime error: Out of bounds at spec/notes/index.md:${firstCode}:3`, `Quint's error was not mapped to the spec: ${JSON.stringify(failed.body)}`);
+      // Column 3 of the module's line 2 is the first character of the spec's first code line.
+      const column = firstLine.length - firstLine.trimStart().length + 1;
+      assert(failed.status === 422 && failed.body.message === `Quint stopped with a runtime error: Out of bounds at spec/notes/index.md:${firstCode}:${column}`, `Quint's error was not mapped to the spec: ${JSON.stringify(failed.body)}`);
       noPaths(JSON.stringify(failed.body), "a Quint error", paths);
       const slow = join(workspace, "quint-slow");
       writeFileSync(slow, "#!/bin/sh\nsleep 5\n");
@@ -411,17 +610,30 @@ export async function specSimulateChecks(): Promise<string[]> {
       const popLine = CRASH.split("\n").findIndex((line) => line.startsWith("pure def pop")) + 1;
       assert(crashed.status === 422 && new RegExp(`^Quint stopped with a runtime error: Out of bounds.* \\(spec/crash\\.md:${popLine}:\\d+\\)$`, "u").test(String(crashed.body.message)), `the runtime error was not reported at the spec line ${popLine}: ${JSON.stringify(crashed.body)}`);
       noPaths(JSON.stringify(crashed.body), "a runtime error", paths);
+      // A spec Quint rejects: the first error, at the Markdown line and column of the name.
+      const typo = await run("typo", []);
+      const typoLines = TYPO.split("\n");
+      const typoLine = typoLines.findIndex((line) => line.includes("+ missing }")) + 1;
+      const typoColumn = typoLines[typoLine - 1].indexOf("missing") + 1;
+      assert(typo.status === 422 && typo.body.message === `Quint rejected the spec or the simulator generated from it: Name 'missing' not found (spec/typo.md:${typoLine}:${typoColumn})`, `the first Quint error was not reported at its Markdown place: ${JSON.stringify(typo.body)}`);
+      assert(String(typo.body.detail).split("\n")[0].includes("Name 'missing' not found") && String(typo.body.detail).includes(`  ${typoLine}: ${typoLines[typoLine - 1]}`), `the detail does not start with the first error at the Markdown line: ${typo.body.detail}`);
+      noPaths(JSON.stringify(typo.body), "a Quint rejection", paths);
       const timedOut = await simulate(repo, "sim-fixture", "notes", "", { timeoutMs: 1 });
       assert(timedOut.status === 504, `a Quint run past its time limit answered ${timedOut.status}`);
     } else {
       skipped.push("the simulator against Quint (quint is not installed)");
     }
 
-    // The route: read-only, behind the console's own checks, and never a path in an answer.
+    // The route: read-only, behind the console's own checks and the page token, since it runs
+    // Quint, and never a path in an answer.
     const atlas = await startAtlas(workspace);
     ours.push(atlas.pid);
     try {
-      const route = (query: string, headers?: Record<string, string>) => get(atlas.port, `/api/console/simulate?${query}`, headers);
+      const page = await get(atlas.port, "/");
+      const token = /<meta name="agent-atlas-token" content="([A-Za-z0-9_-]+)" \/>/u.exec(page.text)?.[1];
+      assert(page.status === 200 && token, "the console page carries no token");
+      const fromPage = { [TOKEN_HEADER]: token };
+      const route = (query: string, headers: Record<string, string> = fromPage) => get(atlas.port, `/api/console/simulate?${query}`, headers);
       const answers: Answer[] = [];
       const expect = async (query: string, status: number, what: string, headers?: Record<string, string>): Promise<Answer> => {
         const answer = await route(query, headers);
@@ -439,7 +651,9 @@ export async function specSimulateChecks(): Promise<string[]> {
       await expect(`repo=sim-fixture&spec=notes&history=${history({ add: 1 })}`, 400, "a history that is not a list");
       await expect(`repo=sim-fixture&spec=notes&history=${history([["nope"]])}`, 400, "an unknown event");
       await expect("repo=sim-fixture&spec=plain", 200, "a spec without a state machine");
-      await expect("repo=sim-fixture&spec=notes", 403, "a cross-site request", { "sec-fetch-site": "cross-site" });
+      await expect("repo=sim-fixture&spec=notes", 403, "a request without the page token", {});
+      await expect("repo=sim-fixture&spec=notes", 403, "a request with another token", { [TOKEN_HEADER]: `${token}x` });
+      await expect("repo=sim-fixture&spec=notes", 403, "a cross-site request", { ...fromPage, "sec-fetch-site": "cross-site" });
       if (quint) {
         const ok = await expect(`repo=sim-fixture&spec=notes&history=${history([["add"], ["add"], ["archive", 1]])}`, 200, "add, add, archive(1)");
         assert(ok.body.status === "ok" && ok.type.includes("application/json"), "the route did not simulate");
@@ -454,6 +668,7 @@ export async function specSimulateChecks(): Promise<string[]> {
     } finally {
       await atlas.stop();
     }
+    assert(!existsSync(mark), "the simulator ran the checkout's node_modules/.bin/quint");
   } finally {
     rmSync(workspace, { recursive: true, force: true });
   }
