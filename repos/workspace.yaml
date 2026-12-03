@@ -9,7 +9,7 @@ layers:
   cloud_plane: [CI-Portal, CI-Marketplace]
   appliance_core: [CI-Server, CI-Hub, CI-Gateway, CI-OS]
   capture: [CI-Browser-Extension, CI-Applet, Companion-Pipe, CI-Import-Tools, CI-OMI, CI-MaixCAM]
-  clients: [CI-Connect, CI-Mobile-Flutter-Testbed, CI-Earth-2, CI-Spatial, CI-Spatial-Web, CI-Spatial-Web-Meta, CI-Spatial-Atlas, CI-Spatial-Photo, CI-Spatial-Photos-2, CI-Spatial-Unity, CI-Spatial-Agent-Web, CI-Spatial-Agent-Web-2, CI-Spatial-Agent-Unity]
+  clients: [CI-Connect, CI-Mobile-Flutter-Testbed, CI-Earth-2, CI-Spatial, companion-compass, CI-Spatial-Web-Meta, CI-Spatial-Atlas, CI-Spatial-Photo, CI-Spatial-Photos-2, CI-Spatial-Unity, CI-Spatial-Agent-Web, CI-Spatial-Agent-Web-2, CI-Spatial-Agent-Unity]
   apps_and_agents: [CI-Active-Inference, JustInCase, Local-Bench, CI-Marketing, CI-Hermes, CI-OpenClaw]
   devices: [CI-OMI, CI-MaixCAM, CI-Mentra, CI-Even-Realities, CI-Pebble]
   docs_and_ops: [CI-Engineering, CI-Docs, CI-Operations, CI-Local-CICD]
