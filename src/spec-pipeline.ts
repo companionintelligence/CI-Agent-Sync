@@ -50,7 +50,8 @@ export type CitationIssue = {
   readonly reason: string;
 };
 
-function toolBin(repo: string, binName: string): string | undefined {
+/** A tool for `repo`: its node_modules/.bin, then PATH (and, for Dafny, $DAFNY and the toolchain cache). */
+export function toolBin(repo: string, binName: string): string | undefined {
   const local = join(repo, "node_modules", ".bin", binName);
   if (existsSync(local)) return local;
   if (binName === "dafny" && process.env.DAFNY && existsSync(process.env.DAFNY)) {
@@ -144,6 +145,19 @@ function collectSpecStringLiterals(allCode: string): string[] {
   return ["a", "b", ...extras];
 }
 
+/** The values the step picks a parameter of a base type from, or the one value it always uses. */
+function baseParamDomain(t: string, strDomain: ReadonlyArray<string>): { readonly pick: string } | { readonly fixed: string } | undefined {
+  if (t === "int") return { pick: "Set(-1, 0, 1, 5)" };
+  if (t === "bool") return { pick: "Set(false, true)" };
+  if (t === "str") return { pick: `Set(${strDomain.map((s) => JSON.stringify(s)).join(", ")})` };
+  if (/^Set\s*\[\s*str\s*\]$/u.test(t)) return { pick: `Set(Set(), Set(${JSON.stringify(strDomain[0] ?? "a")}))` };
+  if (/^Set\s*\[\s*int\s*\]$/u.test(t)) return { pick: "Set(Set(), Set(1))" };
+  if (/^Set\s*\[/u.test(t)) return { fixed: "Set()" };
+  if (/^List\s*\[/u.test(t)) return { fixed: "List()" };
+  if (/^Map\s*\[/u.test(t)) return { fixed: "Map()" };
+  return undefined;
+}
+
 function buildParamBinding(
   varName: string,
   rawType: string,
@@ -152,21 +166,8 @@ function buildParamBinding(
   visited = new Set<string>(),
 ): string[] | undefined {
   const t = rawType.trim();
-  if (t === "int") return [`nondet ${varName} = oneOf(Set(-1, 0, 1, 5))`];
-  if (t === "bool") return [`nondet ${varName} = oneOf(Set(false, true))`];
-  if (t === "str") {
-    return [`nondet ${varName} = oneOf(Set(${strDomain.map((s) => JSON.stringify(s)).join(", ")}))`];
-  }
-  if (/^Set\s*\[\s*str\s*\]$/u.test(t)) {
-    const sampleStr = JSON.stringify(strDomain[0] ?? "a");
-    return [`nondet ${varName} = oneOf(Set(Set(), Set(${sampleStr})))`];
-  }
-  if (/^Set\s*\[\s*int\s*\]$/u.test(t)) {
-    return [`nondet ${varName} = oneOf(Set(Set(), Set(1)))`];
-  }
-  if (/^Set\s*\[/u.test(t)) return [`val ${varName} = Set()`];
-  if (/^List\s*\[/u.test(t)) return [`val ${varName} = List()`];
-  if (/^Map\s*\[/u.test(t)) return [`val ${varName} = Map()`];
+  const base = baseParamDomain(t, strDomain);
+  if (base) return "pick" in base ? [`nondet ${varName} = oneOf(${base.pick})`] : [`val ${varName} = ${base.fixed}`];
 
   // Inline record `{ f1: T1, ... }`
   if (t.startsWith("{") && t.endsWith("}")) {
@@ -225,14 +226,83 @@ function buildParamBinding(
   return undefined;
 }
 
-type SynthesizedModule = {
+/**
+ * Every value the synthesized step tries for a parameter, as one Quint set expression: the
+ * same values buildParamBinding picks from, so a simulator offers what simulation explores.
+ * Undefined when the step cannot bind the type, as for buildParamBinding.
+ */
+export function paramDomainSet(
+  rawType: string,
+  typeMap: ReadonlyMap<string, string>,
+  strDomain: ReadonlyArray<string>,
+  visited: ReadonlySet<string> = new Set<string>(),
+  depth = 0,
+): string | undefined {
+  const t = rawType.trim();
+  const base = baseParamDomain(t, strDomain);
+  if (base) return "pick" in base ? base.pick : `Set(${base.fixed})`;
+  const sets = (types: ReadonlyArray<string>): string[] | undefined => {
+    const out: string[] = [];
+    for (const item of types) {
+      const set = paramDomainSet(item, typeMap, strDomain, visited, depth + 1);
+      if (set === undefined) return undefined;
+      out.push(set);
+    }
+    return out;
+  };
+  const bound = `__d${depth}`;
+  if (t.startsWith("{") && t.endsWith("}")) {
+    const inner = t.slice(1, -1).trim();
+    if (!inner) return "Set({})";
+    const fields = splitTopLevel(inner, ",").map((field) => ({ colon: field.indexOf(":"), field }));
+    if (fields.some(({ colon }) => colon === -1)) return undefined;
+    const names = fields.map(({ colon, field }) => field.slice(0, colon).trim());
+    const domains = sets(fields.map(({ colon, field }) => field.slice(colon + 1).trim()));
+    if (!domains) return undefined;
+    if (domains.length === 1) return `${domains[0]}.map(${bound} => { ${names[0]}: ${bound} })`;
+    return `tuples(${domains.join(", ")}).map(${bound} => { ${names.map((name, index) => `${name}: ${bound}._${index + 1}`).join(", ")} })`;
+  }
+  if (t.startsWith("(") && t.endsWith(")")) {
+    const parts = splitTopLevel(t.slice(1, -1), ",");
+    if (parts.length === 1) return paramDomainSet(parts[0], typeMap, strDomain, visited, depth);
+    const domains = sets(parts);
+    return domains ? `tuples(${domains.join(", ")})` : undefined;
+  }
+  if (typeMap.has(t) && !visited.has(t)) {
+    const def = typeMap.get(t)!;
+    if (def.includes("|")) {
+      const variants = def.split("|").map((v) => v.trim()).filter(Boolean);
+      return variants.length > 0 && variants.every((v) => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(v)) ? `Set(${variants.join(", ")})` : undefined;
+    }
+    return paramDomainSet(def, typeMap, strDomain, new Set([...visited, t]), depth);
+  }
+  return undefined;
+}
+
+/** A transition the synthesized step takes: its parameters after the state, its guard and whether it returns effects. */
+export type SynthesizedEvent = {
+  readonly name: string;
+  readonly params: ReadonlyArray<{ readonly name: string; readonly type: string }>;
+  /** The guard the step checks, with the index in `params` behind each guard argument after the state. */
+  readonly guard?: { readonly name: string; readonly args: ReadonlyArray<number> };
+  /** The transition returns `{ state, out }`; the next state is its `.state`. */
+  readonly effects: boolean;
+};
+
+export type SynthesizedModule = {
   readonly code: string;
   readonly hasMachine: boolean;
   readonly alwaysInvs: ReadonlyArray<{ readonly name: string; readonly invName: string }>;
   readonly sometimesInvs: ReadonlyArray<{ readonly name: string; readonly invName: string }>;
+  readonly stateType?: string;
+  /** The transitions in the step, in declaration order. */
+  readonly events: ReadonlyArray<SynthesizedEvent>;
+  /** `type` definitions by name, and the strings a `str` parameter is picked from. */
+  readonly typeMap: ReadonlyMap<string, string>;
+  readonly strDomain: ReadonlyArray<string>;
 };
 
-function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): SynthesizedModule {
+export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): SynthesizedModule {
   const blockTexts = spec.rules.flatMap((r) => r.quintBlocks.map((b) => b.code.trim())).filter(Boolean);
   const allCode = blockTexts.join("\n\n");
   const initialDecl = spec.declarations.find((d) => d.role === "initial");
@@ -258,6 +328,7 @@ function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): SynthesizedModule 
   const typeMap = parseTypeDefinitions(allCode);
   const strDomain = collectSpecStringLiterals(allCode);
   const stepArms: string[] = [];
+  const events: SynthesizedEvent[] = [];
 
   if (initialDecl && stateType && transitions.length > 0) {
     for (const t of transitions) {
@@ -281,6 +352,7 @@ function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): SynthesizedModule 
       const capName = `can${t.name.charAt(0).toUpperCase()}${t.name.slice(1)}`;
       const guard = guardsByTarget.get(t.name) ?? spec.declarations.find((d) => d.role === "guard" && d.name === capName);
       let guardCall: string | undefined;
+      const guardIndexes: number[] = [];
 
       if (guard && guard.params.length >= 1 && guard.params[0].type === stateType) {
         const guardArgs = ["__state"];
@@ -293,6 +365,7 @@ function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): SynthesizedModule 
             break;
           }
           guardArgs.push(`__p${fallbackIdx + 1}`);
+          guardIndexes.push(fallbackIdx);
         }
         if (guardMatched) {
           guardCall = `${guard.name}(${guardArgs.join(", ")})`;
@@ -300,6 +373,12 @@ function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): SynthesizedModule 
       }
 
       const isEffectsReturn = t.returnType !== stateType && (t.returnType ?? "").includes("state:");
+      events.push({
+        name: t.name,
+        params: extraParams.map((param) => ({ name: param.name, type: param.type })),
+        ...(guard && guardCall ? { guard: { name: guard.name, args: guardIndexes } } : {}),
+        effects: isEffectsReturn,
+      });
       const assignStmt = `__state' = ${t.name}(${callArgs.join(", ")})${isEffectsReturn ? ".state" : ""}`;
 
       if (bindingLines.length === 0) {
@@ -361,7 +440,7 @@ function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): SynthesizedModule 
   }
 
   const code = `module ${spec.moduleName} {\n${bodyParts.join("\n\n")}\n}\n`;
-  return { code, hasMachine, alwaysInvs, sometimesInvs };
+  return { code, hasMachine, alwaysInvs, sometimesInvs, ...(stateType ? { stateType } : {}), events, typeMap, strDomain };
 }
 
 /** Wrap a literate spec's Quint rule blocks into a runnable Quint module when it defines a state machine. */
