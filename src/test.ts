@@ -1553,12 +1553,21 @@ function rawRequest(port: number, { method = "GET", path, headers = {}, body }: 
 
 /** The console at / and its JSON routes: reads are open to the page, writes keep every guard. */
 async function consoleRouteChecks(port: number, origin: string, token: string): Promise<void> {
-  const page = await fetch(`${origin}/`);
-  const html = await page.text();
-  assert(page.status === 200 && html.includes("/console/console.js") && html.includes("CI Agent Sync"), "/ does not serve the console");
-  const setup = await fetch(`${origin}/setup`);
-  assert(setup.status === 200 && /<meta name="agent-atlas-token" content="[A-Za-z0-9_-]{43}" \/>/.test(await setup.text()), "/setup does not serve the wizard with its token");
-  for (const asset of ["/console/console.js", "/console/console.css"]) assert((await fetch(`${origin}${asset}`)).status === 200, `${asset} is not served`);
+  // Read every body. Node's fetch (undici) leaves its parser paused on an unread body larger
+  // than its buffer, and newer releases assert, crashing the run, when the server then ends
+  // that socket.
+  const get = async (path: string): Promise<{ status: number; text: string }> => {
+    const response = await fetch(`${origin}${path}`);
+    return { status: response.status, text: await response.text() };
+  };
+  const page = await get("/");
+  assert(page.status === 200 && page.text.includes("/console/console.js") && page.text.includes("CI Agent Sync"), "/ does not serve the console");
+  const setup = await get("/setup");
+  assert(setup.status === 200 && /<meta name="agent-atlas-token" content="[A-Za-z0-9_-]{43}" \/>/.test(setup.text), "/setup does not serve the wizard with its token");
+  for (const asset of ["/console/console.js", "/console/console.css"]) {
+    const served = await get(asset);
+    assert(served.status === 200 && served.text.length > 0, `${asset} is not served`);
+  }
   const catalog = await fetch(`${origin}/api/console/catalog`);
   const body = await catalog.json() as any;
   assert(catalog.status === 200 && body.stages?.length === 10 && body.phases?.length === 8, "console catalog lost its stages or phases");
@@ -1568,10 +1577,10 @@ async function consoleRouteChecks(port: number, origin: string, token: string): 
   const repoBody = await repos.json() as any;
   assert(repos.status === 200 && repoBody.repos?.[0]?.id === "self" && repoBody.repos.every((repo: any) => !("path" in repo)), "console repos leak paths or lost the store itself");
   for (const traversal of ["../etc", "..", "a/b", "%2e%2e"]) {
-    const response = await fetch(`${origin}/api/console/specs?repo=${encodeURIComponent(traversal)}`);
+    const response = await get(`/api/console/specs?repo=${encodeURIComponent(traversal)}`);
     assert(response.status === 404, `console specs answered ${response.status} for repo ${traversal}`);
   }
-  assert((await fetch(`${origin}/api/console/nothing`)).status === 404, "an unknown console payload did not 404");
+  assert((await get("/api/console/nothing")).status === 404, "an unknown console payload did not 404");
   const fromPage = { "content-type": "application/json", origin, [TOKEN_HEADER]: token };
   const action = (name: string, headers: Record<string, string>, body: unknown) => rawRequest(port, { method: "POST", path: `/api/action/${name}`, headers, body: JSON.stringify(body) });
   for (const name of ["spec-check", "spec-new", "spec-save", "spec-accept", "skills-link", "scaffold"]) {
