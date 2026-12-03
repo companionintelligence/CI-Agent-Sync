@@ -435,7 +435,10 @@ export async function signOff(id: string | null, allowUnproved: boolean): Promis
 export async function skillLinks(id: string | null, agents: string[], guardrails: boolean, apply: boolean): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return NO_REPO;
-  const { applyLinks, planLinks } = await import("./skill-links.ts");
+  const { applyLinks, planLinks, selectionProblem } = await import("./skill-links.ts");
+  // No agent ticked links nothing rather than the defaults.
+  const problem = selectionProblem({ agents });
+  if (problem) return { status: 400, body: { kind: "skills-link", status: "error", message: `Choose the agents to link: ${problem}` } };
   const plan = planLinks(path, { agents, guardrails });
   const ops = apply ? applyLinks(plan) : plan.ops;
   return { status: 200, body: { kind: "skills-link", status: ops.some((op) => op.status === "kept") ? "warn" : "ok", applied: apply, agents: plan.agents, skills: plan.skills, ops: ops.map(({ target: _target, ...op }) => op) } };

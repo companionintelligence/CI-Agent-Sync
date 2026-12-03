@@ -4,7 +4,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { HOME, directoryExists, parseArgs, readYaml } from "./core.ts";
 import { childWithin } from "./path-containment.ts";
 import { STATUS_ICON } from "./managed-files.ts";
-import { applyLinks, planLinks } from "./skill-links.ts";
+import { applyLinks, planLinks, selectionProblem } from "./skill-links.ts";
 import { upgradeCommand } from "./skills-upgrade.ts";
 
 export type DefaultSkill = {
@@ -63,14 +63,22 @@ export function skillsPlan(): SkillPlanRow[] {
 
 /** `skills link --repo DIR [--agents a,b] [--skills a,b|all] [--guardrails] [--apply] [--json]` */
 function linkCommand(args: string[]): number {
+  const usage = "usage: agentctl skills link --repo DIR [--agents claude,codex] [--skills ID,ID|all] [--guardrails] [--apply] [--json]";
   const parsed = parseArgs(args);
   const repo = parsed.values.get("--repo");
-  if (!repo) {
-    console.error("usage: agentctl skills link --repo DIR [--agents claude,codex] [--skills ID,ID|all] [--guardrails] [--apply] [--json]");
+  if (!repo || parsed.flags.has("--agents") || parsed.flags.has("--skills")) {
+    console.error(usage);
     return 2;
   }
-  const list = (key: string) => (parsed.values.get(key) || "").split(",").map((item) => item.trim()).filter(Boolean);
-  const plan = planLinks(repo, { agents: list("--agents"), skills: list("--skills"), guardrails: parsed.flags.has("--guardrails") });
+  // Left out, an option takes the default; given, it must name what to link.
+  const list = (key: string) => (parsed.values.has(key) ? (parsed.values.get(key) || "").split(",").map((item) => item.trim()).filter(Boolean) : undefined);
+  const selection = { agents: list("--agents"), skills: list("--skills") };
+  const problem = selectionProblem(selection);
+  if (problem) {
+    console.error(`${problem}\n${usage}`);
+    return 2;
+  }
+  const plan = planLinks(repo, { ...selection, guardrails: parsed.flags.has("--guardrails") });
   const apply = parsed.flags.has("--apply");
   const ops = apply ? applyLinks(plan) : plan.ops;
   if (parsed.flags.has("--json")) process.stdout.write(`${JSON.stringify({ schema_version: 1, applied: apply, repo: plan.repo, agents: plan.agents, skills: plan.skills, ops }, null, 2)}\n`);

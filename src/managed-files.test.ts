@@ -1,12 +1,14 @@
 // Managed files: the manifest that lets `skills upgrade` and `ci init` replace only what CI
 // Agent Sync wrote and nobody has edited since. Every check runs in a fresh temporary folder.
 
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { ROOT, runCommand } from "./core.ts";
-import { MANIFEST_FILE, applyManaged, diffManaged, emptyManifest, planManaged, readManifest, renderManifest, sha256Text, unifiedDiff, writeManifest, type BlockTarget, type FileTarget, type Manifest } from "./managed-files.ts";
-import { IMPORTS_BEGIN, LINKS_BEGIN, LINKS_END, applyLinks, firstPartySkillIds, planLinks } from "./skill-links.ts";
+import { dirname, join, resolve } from "node:path";
+import { CI_WORKFLOW, applyCiInit, planCiInit } from "./ci-init.ts";
+import { ROOT, commandPath, runCommand } from "./core.ts";
+import { LINK_RECORD_FILE, readLinkRecord } from "./link-record.ts";
+import { MANIFEST_FILE, applyManaged, diffManaged, emptyManifest, planManaged, readManifest, renderManifest, resolveInRepo, sha256Text, unifiedDiff, writeManifest, type BlockTarget, type FileTarget, type Manifest } from "./managed-files.ts";
+import { IMPORTS_BEGIN, LINKS_BEGIN, LINKS_END, applyLinks, firstPartySkillIds, planLinks, selectionProblem } from "./skill-links.ts";
 import { applyUpgrade, planUpgrade } from "./skills-upgrade.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -82,11 +84,15 @@ function fileChecks(repo: string): void {
     writeFileSync(join(outside, "target.txt"), "outside\n");
     symlinkSync(join(outside, "target.txt"), join(repo, "conf", "link.txt"));
     symlinkSync(outside, join(repo, "escape"));
-    for (const [rel, why] of [["conf/link.txt", "symlink"], ["escape/new.txt", "symlinked folder"], ["../new.txt", "leaves the repository"]] as const) {
+    for (const [rel, why] of [["conf/link.txt", "symlink"], ["escape/new.txt", "symlinked folder"], ["../new.txt", "leaves the repository"], [".git/config", "inside .git"], [".GIT/hooks/pre-commit", "inside .git"]] as const) {
       const target: FileTarget = { ...fileTarget("x\n"), path: rel };
       const result = run(repo, target, emptyManifest());
       assert(result.planned.status === "kept" && result.planned.detail.includes(why), `${rel} was planned as ${result.planned.status}: ${result.planned.detail}`);
+      // --diff gives the same refusal, never "applying would create it".
+      const diff = diffManaged(repo, target);
+      assert(diff.includes(why) && !diff.includes("would create"), `the diff of ${rel} promises a write: ${diff}`);
     }
+    assert(!existsSync(join(repo, ".git")) && !existsSync(join(repo, ".GIT")), "a write went into .git");
     assert(readFileSync(join(outside, "target.txt"), "utf8") === "outside\n" && readdirSync(outside).length === 1, "a write went through a symlink");
   } finally {
     rmSync(outside, { recursive: true, force: true });
@@ -111,6 +117,7 @@ function blockChecks(repo: string): void {
   writeFileSync(path, "# sample:begin\nno end marker\n");
   step = run(repo, blockTarget("C", 3), emptyManifest());
   assert(step.planned.status === "kept" && step.planned.detail.includes("markers"), "a block with a missing end marker was rewritten");
+  assert(diffManaged(repo, blockTarget("C", 3)).includes("markers"), "the diff of a block with a missing end marker calls it absent");
 }
 
 function manifestChecks(repo: string): void {
@@ -127,6 +134,8 @@ function manifestChecks(repo: string): void {
     [JSON.stringify({ schema_version: 2, managed: {} }), "schema_version"],
     [JSON.stringify({ schema_version: 1, managed: { "x.txt": { kind: "file", template: "t", version: 1, sha256: "nope" } } }), "sha256"],
     [JSON.stringify({ schema_version: 1, managed: { "../x.txt": { kind: "file", template: "t", version: 1, sha256: sha256Text("") } } }), "repository-relative"],
+    [JSON.stringify({ schema_version: 1, managed: { ".git/config": { kind: "file", template: "ci-spec-check", version: 0, sha256: sha256Text("") } } }), "inside .git"],
+    [JSON.stringify({ schema_version: 1, managed: { "sub/.Git/hooks/post-checkout": { kind: "file", template: "t", version: 0, sha256: sha256Text("") } } }), "inside .git"],
     [JSON.stringify({ schema_version: 1, skills_link: { agents: "all" }, managed: {} }), "skills_link"],
   ];
   for (const [content, why] of bad) {
@@ -159,7 +168,11 @@ function linkChecks(repo: string): void {
   let manifest = readManifest(repo);
   assert(!manifest.problem && manifest.manifest.managed["CLAUDE.md"]?.template === "claude-md" && manifest.manifest.managed[".gitignore#agent-sync:links"]?.template === "gitignore-links", "skills link --apply did not record what it wrote");
   assert(JSON.stringify(manifest.manifest.skills_link) === JSON.stringify({ agents: ["claude"], skills: [skills[0]], guardrails: false }), "the link selection was not recorded");
-  for (const value of Object.values(manifest.manifest.managed)) assert(!JSON.stringify(value).includes(repo), "the manifest records a machine-specific path");
+  const committed = readFileSync(join(repo, MANIFEST_FILE), "utf8");
+  assert(!committed.includes(repo) && !committed.includes(ROOT), "managed.json, which is committed, records a machine-specific path");
+  // Where each link points is machine-specific: it goes to the link record, which Git never sees.
+  assert(readLinkRecord(repo).record.links[`.claude/skills/${skills[0]}`]?.target === join(ROOT, "skills", skills[0]), "the link record does not hold where the link points");
+  assert(gitignore.includes(`\n/${LINK_RECORD_FILE}\n`), "the .gitignore block does not keep the link record out of Git");
 
   // A later run adds to the selection; upgrade links the new skill and grows the block.
   applyLinks(planLinks(repo, { agents: ["claude"], skills: [skills[1]] }));
@@ -221,6 +234,151 @@ function linkChecks(repo: string): void {
   }
 }
 
+const agentctl = (store: string, ...args: string[]) =>
+  runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(store, "src", "cli.ts"), ...args], { cwd: store, timeoutMs: 60_000 });
+
+type CliOp = { kind: string; path: string; status: string; detail: string };
+const opsOf = (result: { stdout: string; stderr: string }): CliOp[] => {
+  try {
+    return (JSON.parse(result.stdout) as { ops: CliOp[] }).ops;
+  } catch {
+    throw new Error(`agentctl printed no JSON: ${result.stdout}${result.stderr}`);
+  }
+};
+
+/** What a committed manifest or a typo can make `skills link`, `skills upgrade` and `ci init` do. */
+function upgradeSafetyChecks(): void {
+  const skills = firstPartySkillIds();
+  const repo = tempDir("managed-safety-");
+  try {
+    mkdirSync(join(repo, ".git"));
+    mkdirSync(join(repo, ".agent-configs"));
+    writeFileSync(join(repo, ".git", "config"), "[core]\n");
+    writeFileSync(join(repo, "package.json"), "{}\n");
+    writeFileSync(join(repo, "AGENTS.md"), "# Agents\n");
+    const manifestWith = (managed: Record<string, unknown>, extra: Record<string, unknown> = {}) => writeFileSync(join(repo, MANIFEST_FILE), JSON.stringify({ schema_version: 1, ...extra, managed }));
+
+    // A manifest that names a file in .git, or puts the workflow anywhere else, writes nothing.
+    manifestWith({ ".git/config": { kind: "file", template: "ci-spec-check", version: 0, sha256: sha256Text("[core]\n") } });
+    const refused = agentctl(ROOT, "skills", "upgrade", "--repo", repo, "--apply");
+    assert(refused.exitCode === 1 && refused.stderr.includes("inside .git"), `a manifest naming .git/config was acted on: ${refused.stdout}${refused.stderr}`);
+    manifestWith({ "package.json": { kind: "file", template: "ci-spec-check", version: 0, sha256: sha256Text("{}\n") } });
+    const elsewhere = agentctl(ROOT, "skills", "upgrade", "--repo", repo, "--apply", "--json");
+    assert(elsewhere.exitCode === 0 && opsOf(elsewhere).some((op) => op.path === "package.json" && op.status === "skip"), `a workflow record at package.json was planned: ${elsewhere.stdout}`);
+    assert(readFileSync(join(repo, "package.json"), "utf8") === "{}\n" && readFileSync(join(repo, ".git", "config"), "utf8") === "[core]\n", "skills upgrade wrote over a file the manifest named");
+    for (const rel of [".git/config", ".git./config", "git~1/config", "sub/.GIT/x"]) {
+      const result = resolveInRepo(repo, rel);
+      assert(typeof result !== "string" && result.problem.includes(".git"), `${rel} is accepted as a write target`);
+    }
+    rmSync(join(repo, MANIFEST_FILE));
+
+    // A typo fails instead of linking nothing (or, once recorded, everything).
+    assert(selectionProblem({ skills: ["spec-frist"] })?.includes("spec-frist") && selectionProblem({ agents: ["claud"] })?.includes("claud") && selectionProblem({ agents: [] }) && selectionProblem({ agents: ["claude"], skills: [skills[0]] }) === undefined, "selectionProblem misjudges a selection");
+    const typo = agentctl(ROOT, "skills", "link", "--repo", repo, "--agents", "claude", "--skills", "spec-frist", "--apply");
+    assert(typo.exitCode === 2 && typo.stderr.includes("spec-frist") && !existsSync(join(repo, MANIFEST_FILE)) && !existsSync(join(repo, "CLAUDE.md")), "skills link went ahead with an unknown skill");
+    assert(!planLinks(repo, { agents: [], skills: [] }).ops.some((op) => op.kind === "link" && op.status === "create"), "an empty selection planned links");
+    manifestWith({}, { skills_link: { agents: ["claude"], skills: [], guardrails: false } });
+    assert(!(planUpgrade(repo).links?.ops ?? []).some((op) => op.kind === "link" && op.status === "create"), "a recorded empty selection grew to every skill");
+    rmSync(join(repo, MANIFEST_FILE));
+
+    // Before anything is recorded, the plan's hint for a kept file still shows the difference.
+    mkdirSync(join(repo, ".claude"));
+    writeFileSync(join(repo, ".claude", "settings.json"), "{\"mine\": true}\n");
+    const hinted = planLinks(repo, { agents: ["claude"], skills: [skills[0]], guardrails: true }).ops.find((op) => op.kind === "guardrails");
+    assert(hinted?.status === "kept" && hinted.detail.includes("skills upgrade --repo . --diff .claude/settings.json"), `the guardrails hint changed: ${hinted?.detail}`);
+    const diff = agentctl(ROOT, "skills", "upgrade", "--repo", repo, "--diff", ".claude/settings.json");
+    assert(diff.exitCode === 0 && diff.stdout.includes("-{\"mine\": true}") && diff.stdout.includes("+++ .claude/settings.json (claude-guardrails"), `the hinted diff does not work before the first apply: ${diff.stdout}${diff.stderr}`);
+
+    // Two commands planned against the same manifest: each save keeps the other's records.
+    const links = planLinks(repo, { agents: ["claude"], skills: [skills[0]] });
+    const ci = planCiInit(repo);
+    applyCiInit(ci);
+    applyLinks(links);
+    const keys = Object.keys(readManifest(repo).manifest.managed);
+    assert(keys.includes(CI_WORKFLOW) && keys.includes("CLAUDE.md") && keys.includes(".gitignore#agent-sync:links"), `one save dropped the other command's records: ${keys.join(", ")}`);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+
+  // A manifest that cannot be saved is reported by its code, never by an absolute path (the
+  // console sends these details to the browser). Root ignores the folder's permissions.
+  if (process.platform === "win32" || process.getuid?.() === 0) return;
+  const locked = tempDir("managed-locked-");
+  try {
+    writeFileSync(join(locked, "AGENTS.md"), "# Agents\n");
+    mkdirSync(join(locked, ".agent-configs"));
+    chmodSync(join(locked, ".agent-configs"), 0o555);
+    const ops = applyLinks(planLinks(locked, { agents: ["claude"], skills: [skills[0]] }));
+    assert(ops.some((op) => op.path === MANIFEST_FILE && op.status === "kept" && op.detail.includes("EACCES")), `an unwritable manifest was not reported: ${JSON.stringify(ops)}`);
+    assert(!JSON.stringify(ops.map(({ target: _target, ...op }) => op)).includes(locked), "an operation's detail carries an absolute path");
+  } finally {
+    chmodSync(join(locked, ".agent-configs"), 0o755);
+    rmSync(locked, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Links made from one checkout of the store and upgraded from another, then a store that drops
+ * a skill: no link is overwritten unless CI Agent Sync made it and nobody changed it, and none
+ * ever leaves the .gitignore block while it is on disk.
+ */
+function storeChangeChecks(): void {
+  const dir = tempDir("managed-stores-");
+  try {
+    // A second checkout of the store, with this checkout's node_modules.
+    const store = join(dir, "store");
+    mkdirSync(store);
+    for (const name of ["src", "skills", "integrations"]) cpSync(join(ROOT, name), join(store, name), { recursive: true });
+    copyFileSync(join(ROOT, "package.json"), join(store, "package.json"));
+    symlinkSync(join(ROOT, "node_modules"), join(store, "node_modules"), "dir");
+
+    const repo = join(dir, "project");
+    mkdirSync(repo);
+    writeFileSync(join(repo, "AGENTS.md"), "# Agents\n");
+    const [mine, dropped, other] = firstPartySkillIds();
+    const link = (id: string) => join(repo, ".claude", "skills", id);
+    const pointsAt = (id: string) => resolve(dirname(link(id)), readlinkSync(link(id)));
+    const made = applyLinks(planLinks(repo, { agents: ["claude"], skills: [mine, dropped, other] }));
+    assert(made.filter((op) => op.kind === "link").every((op) => op.status === "create"), `the first link run did not make every link: ${JSON.stringify(made)}`);
+    const block = readFileSync(join(repo, ".gitignore"), "utf8");
+
+    // Upgraded from the other checkout: unedited links follow it; the block stays as it was.
+    const moved = agentctl(store, "skills", "upgrade", "--repo", repo, "--apply", "--json");
+    const movedOps = opsOf(moved).filter((op) => op.kind === "link");
+    assert(moved.exitCode === 0 && movedOps.length === 3 && movedOps.every((op) => op.status === "upgrade"), `links made from another checkout were not repointed: ${moved.stdout}${moved.stderr}`);
+    for (const id of [mine, dropped, other]) assert(pointsAt(id) === join(store, "skills", id), `${id} does not point at the checkout that upgraded it`);
+    assert(readFileSync(join(repo, ".gitignore"), "utf8") === block, "the .gitignore block changed when the store moved");
+
+    // A link a person points elsewhere is theirs: kept, and still kept out of Git.
+    const own = join(dir, "my-skill");
+    mkdirSync(own);
+    rmSync(link(other));
+    symlinkSync(own, link(other), "dir");
+    // The other checkout drops a skill: its link is reported and left alone, still ignored.
+    rmSync(join(store, "skills", dropped), { recursive: true, force: true });
+    const later = agentctl(store, "skills", "upgrade", "--repo", repo, "--apply", "--json");
+    const laterOps = opsOf(later);
+    const status = (id: string) => laterOps.find((op) => op.path === `.claude/skills/${id}`);
+    assert(later.exitCode === 0 && status(other)?.status === "kept" && status(dropped)?.status === "skip" && /no longer has/u.test(status(dropped)?.detail ?? ""), `a relinked or dropped skill's link was not reported: ${later.stdout}${later.stderr}`);
+    assert(pointsAt(other) === own && lstatSync(link(dropped)).isSymbolicLink() && pointsAt(mine) === join(store, "skills", mine), "skills upgrade changed a link it did not make or no longer offers");
+    assert(readFileSync(join(repo, ".gitignore"), "utf8") === block, "the .gitignore block dropped a link that is still on disk");
+    assert(!readLinkRecord(repo).record.links[`.claude/skills/${other}`], "a link the person changed is still recorded as CI Agent Sync's");
+    // Unrecorded from now on, that link stays listed because the block listed it.
+    const again = agentctl(store, "skills", "upgrade", "--repo", repo, "--apply", "--json");
+    assert(again.exitCode === 0 && opsOf(again).find((op) => op.path === `.claude/skills/${other}`)?.status === "kept", `the relinked skill was not kept on the next run: ${again.stdout}${again.stderr}`);
+    assert(readFileSync(join(repo, ".gitignore"), "utf8") === block, "a later run dropped a link the block listed");
+
+    // Git agrees: the links and their record are ignored; the manifest is there to commit.
+    if (commandPath("git")) {
+      runCommand("git", ["init", "--quiet"], { cwd: repo, timeoutMs: 30_000 });
+      const seen = runCommand("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: repo, timeoutMs: 30_000 });
+      assert(seen.exitCode === 0 && !seen.stdout.includes(".claude/") && !seen.stdout.includes(LINK_RECORD_FILE) && seen.stdout.includes(MANIFEST_FILE), `git sees a machine-specific file: ${seen.stdout}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export function managedFileChecks(): void {
   const repo = tempDir("managed-files-");
   try {
@@ -237,4 +395,6 @@ export function managedFileChecks(): void {
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
+  upgradeSafetyChecks();
+  storeChangeChecks();
 }

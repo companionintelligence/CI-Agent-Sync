@@ -1598,7 +1598,12 @@ async function consoleRouteChecks(port: number, origin: string, token: string): 
     assert(response.status === 404, `console specs answered ${response.status} for repo ${traversal}`);
   }
   assert((await get("/api/console/nothing")).status === 404, "an unknown console payload did not 404");
-  const fromPage = { "content-type": "application/json", origin, [TOKEN_HEADER]: token };
+  // No agent ticked, or one the store does not know, links nothing instead of the defaults.
+  for (const [agents, why] of [["", "no agent named"], ["claud", "unknown agent: claud"]]) {
+    const plan = await get(`/api/console/link-plan?repo=self&agents=${agents}&guardrails=0`);
+    assert(plan.status === 400 && plan.text.includes(why), `the link plan for agents "${agents}" answered ${plan.status}: ${plan.text.slice(0, 200)}`);
+  }
+  const fromPage ={ "content-type": "application/json", origin, [TOKEN_HEADER]: token };
   const action = (name: string, headers: Record<string, string>, body: unknown) => rawRequest(port, { method: "POST", path: `/api/action/${name}`, headers, body: JSON.stringify(body) });
   for (const name of ["spec-check", "spec-new", "spec-save", "spec-accept", "skills-link", "scaffold"]) {
     assert(await action(name, { "content-type": "application/json", origin }, { repo: "self", confirm: true }) === 403, `${name} ran without the page token`);

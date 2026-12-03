@@ -42,7 +42,11 @@ them: `agentctl skills link --repo DIR` shows the plan and `--apply` writes syml
 `.gitignore` block (`--guardrails` adds a Claude Code settings file when none exists). It records
 what it wrote in `.agent-configs/managed.json` (commit it), so that later
 `agentctl skills upgrade --repo DIR --apply` replaces only what still matches that record and
-keeps your local edits.
+keeps your local edits. Where each link points belongs to one machine, so that goes in
+`.agent-configs/managed.local.json`, which the `.gitignore` block keeps out of Git. An upgrade
+from another checkout of this store repoints the links it made; a link you changed, or one whose
+skill the store no longer has, is reported and left alone, and stays listed in `.gitignore`.
+An agent or skill name the store does not know stops the command before anything is written.
 
 ## Install
 

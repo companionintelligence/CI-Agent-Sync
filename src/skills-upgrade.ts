@@ -1,15 +1,16 @@
 // `agentctl skills upgrade --repo DIR [--apply] [--json] [--diff [PATH]]`: bring what CI Agent
 // Sync manages in a repository up to the current templates: the skill links `skills link`
-// made (new skills in the store included), CLAUDE.md, the .gitignore links block, the Claude
-// Code guardrails and the CI workflow. Plan-first: without --apply it only reports. Content is
-// replaced only while it still matches .agent-configs/managed.json; an edit is kept, and
-// --diff shows what the template would change.
+// made (new skills in the store included, and links made from another checkout of the store),
+// CLAUDE.md, the .gitignore links block, the Claude Code guardrails and the CI workflow.
+// Plan-first: without --apply it only reports. Content is replaced only while it still matches
+// .agent-configs/managed.json; an edit is kept, and --diff shows what the template would change.
 
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "./core.ts";
-import { ciTemplate, isCiTemplate, triggersOf } from "./ci-init.ts";
-import { MANIFEST_FILE, STATUS_ICON, applyManaged, diffManaged, planManaged, readManifest, writeManifest, type ManagedOp, type Manifest } from "./managed-files.ts";
+import { CI_WORKFLOW, ciTemplate, isCiTemplate, triggersOf } from "./ci-init.ts";
+import { readLinkRecord } from "./link-record.ts";
+import { MANIFEST_FILE, STATUS_ICON, applyManaged, diffManaged, planManaged, readManifest, writeManifest, type ManagedOp, type ManagedTarget, type Manifest } from "./managed-files.ts";
 import { applyLinks, isLinkTemplate, planLinks, type LinkOp, type LinkPlan } from "./skill-links.ts";
 
 export type UpgradePlan = {
@@ -26,6 +27,7 @@ export type UpgradePlan = {
 
 const hint = (path: string) => `agentctl skills upgrade --repo . --diff ${path}`;
 const asLinkOp = (op: ManagedOp): LinkOp => ({ kind: isCiTemplate(op.target.template) ? "workflow" : "managed", path: op.target.path, status: op.status, detail: op.detail });
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** Plan every record in the repository's manifest. Reads only. */
 export function planUpgrade(repoDir: string): UpgradePlan {
@@ -34,22 +36,34 @@ export function planUpgrade(repoDir: string): UpgradePlan {
   if (read.problem) return { repo, managed: [], others: [], manifest: read.manifest, problem: read.problem };
   const records = Object.entries(read.manifest.managed);
   const selection = read.manifest.skills_link;
-  const links = selection || records.some(([, record]) => isLinkTemplate(record.template))
-    ? planLinks(repo, { agents: selection?.agents, skills: selection?.skills, guardrails: selection?.guardrails })
+  const linked = Object.keys(readLinkRecord(repo).record.links).length > 0;
+  // The recorded selection as it is: an empty list links nothing, and no selection at all
+  // plans only the files and links already recorded.
+  const links = selection || linked || records.some(([, record]) => isLinkTemplate(record.template))
+    ? planLinks(repo, { agents: selection?.agents ?? [], skills: selection?.skills ?? [], guardrails: selection?.guardrails ?? false })
     : undefined;
+  if (links?.problem) return { repo, links, managed: [], others: [], manifest: links.manifest, problem: links.problem };
   // One manifest object for both parts, so applying one cannot drop the other's records.
   const manifest = links?.manifest ?? read.manifest;
-  // A workflow keeps the trigger variant it was given (`ci init --triggers`).
-  const workflows = records.filter(([, record]) => isCiTemplate(record.template) && record.kind === "file").map(([key, record]) => ciTemplate(key, triggersOf(record.template)));
-  const managed = planManaged(repo, workflows, manifest, { hint });
+  // `ci init` writes one file, so a workflow record anywhere else is never acted on, whatever
+  // the committed manifest says. A workflow keeps the trigger variant it was given.
+  const workflows = records.filter(([key, record]) => key === CI_WORKFLOW && isCiTemplate(record.template) && record.kind === "file");
+  let managed: ManagedOp[];
+  try {
+    managed = planManaged(repo, workflows.map(([key, record]) => ciTemplate(key, triggersOf(record.template))), manifest, { hint });
+  } catch (error) {
+    return { repo, links, managed: [], others: [], manifest, problem: message(error) };
+  }
   const planned = new Set([...(links?.managed ?? []), ...managed].map((op) => op.key));
   const others: LinkOp[] = records.filter(([key]) => !planned.has(key)).map(([key, record]) => ({
     kind: "managed",
     path: key,
     status: "skip",
-    detail: isLinkTemplate(record.template)
-      ? `recorded as ${record.template} v${record.version} but outside the recorded selection; left alone`
-      : `written by ${record.template} v${record.version}, a template this CI Agent Sync does not know; left alone`,
+    detail: isCiTemplate(record.template)
+      ? `recorded as ${record.template} v${record.version}, but \`ci init\` writes only ${CI_WORKFLOW}; left alone`
+      : isLinkTemplate(record.template)
+        ? `recorded as ${record.template} v${record.version} but outside the recorded selection; left alone`
+        : `written by ${record.template} v${record.version}, a template this CI Agent Sync does not know; left alone`,
   }));
   return { repo, links, managed, others, manifest };
 }
@@ -69,8 +83,18 @@ export function applyUpgrade(plan: UpgradePlan): { ops: LinkOp[]; problem?: stri
     writeManifest(plan.repo, plan.manifest);
     return { ops };
   } catch (error) {
-    return { ops, problem: `${MANIFEST_FILE} was not written (${error instanceof Error ? error.message : String(error)})` };
+    return { ops, problem: message(error) };
   }
+}
+
+/**
+ * The managed files `skills link` and `ci init` would write here even before anything is
+ * recorded, so a plan's "see the difference" hint works before the first apply: the default
+ * selection with the guardrails, and the workflow.
+ */
+function candidateTargets(repo: string, plan: UpgradePlan): ManagedTarget[] {
+  const recorded = plan.manifest.managed[CI_WORKFLOW];
+  return [...planLinks(repo, { guardrails: true }).managed.map((op) => op.target), ciTemplate(CI_WORKFLOW, recorded && isCiTemplate(recorded.template) ? triggersOf(recorded.template) : "manual")];
 }
 
 export function upgradeCommand(args: string[]): number {
@@ -86,6 +110,16 @@ export function upgradeCommand(args: string[]): number {
     console.error(`${repoArg} is not a folder`);
     return 1;
   }
+  try {
+    return upgrade(repo, parsed);
+  } catch (error) {
+    // A template this store cannot use (a broken checkout of it): say so, without a stack trace.
+    console.error(`${message(error)}; nothing was changed`);
+    return 1;
+  }
+}
+
+function upgrade(repo: string, parsed: ReturnType<typeof parseArgs>): number {
   const plan = planUpgrade(repo);
   if (plan.problem) {
     console.error(`${plan.problem}; nothing is planned until it is fixed`);
@@ -94,14 +128,19 @@ export function upgradeCommand(args: string[]): number {
   const planned = upgradeOps(plan);
   if (parsed.flags.has("--diff") || parsed.values.has("--diff")) {
     const only = parsed.values.get("--diff");
-    const targets = [...(plan.links?.managed ?? []), ...plan.managed];
-    const chosen = only ? targets.filter((op) => op.target.path === only || op.key === only) : targets.filter((op) => op.status === "kept" || op.status === "upgrade");
+    const targets = [...(plan.links?.managed ?? []), ...plan.managed].map((op) => ({ target: op.target, key: op.key, status: op.status }));
+    let chosen = only ? targets.filter((op) => op.target.path === only || op.key === only).map((op) => op.target) : targets.filter((op) => op.status === "kept" || op.status === "upgrade").map((op) => op.target);
     if (only && !chosen.length) {
-      console.error(`${only} is not managed here (managed: ${targets.map((op) => op.key).join(", ") || "nothing yet"})`);
-      return 1;
+      // Not recorded yet: compare with what `skills link` or `ci init` would write.
+      const candidates = candidateTargets(repo, plan);
+      chosen = candidates.filter((target) => target.path === only);
+      if (!chosen.length) {
+        console.error(`${only} is not a file CI Agent Sync manages (it manages ${[...new Set([...targets.map((op) => op.key), ...candidates.map((target) => target.path)])].join(", ")})`);
+        return 1;
+      }
     }
     if (!chosen.length) console.log("Nothing to compare: every managed file matches its template or is not there yet.");
-    for (const op of chosen) process.stdout.write(diffManaged(plan.repo, op.target));
+    for (const target of chosen) process.stdout.write(diffManaged(repo, target));
     return 0;
   }
   const apply = parsed.flags.has("--apply");

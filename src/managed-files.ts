@@ -11,7 +11,9 @@
 // Kept means nothing is written, ever; the caller's hint says how to see the difference.
 // Planning only reads. Applying checks each file again first, so an edit made after the plan
 // is kept too, and writes through a temporary file renamed into place. Paths stay inside the
-// repository and a symlink is never written through.
+// repository and out of .git, and a symlink is never written through. Saving the manifest
+// starts from the file as it is then and applies only this run's changes, so two commands
+// that overlap (the console's Link skills and a terminal `ci init`) both keep their records.
 
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -68,9 +70,23 @@ export function emptyManifest(): Manifest {
 
 const SHA256_RE = /^[0-9a-f]{64}$/u;
 const KEY_RE = /^[A-Za-z0-9._@+-][A-Za-z0-9._@+/-]*(#[A-Za-z0-9:._-]+)?$/u;
+/** .git, and the spellings that reach it on case-insensitive and Windows file systems. */
+const GIT_SEGMENT = /^(?:\.git[. ]*|git~1)$/iu;
+
+/** Whether a repository-relative path is inside .git, which belongs to Git and is never written. */
+export function insideGit(rel: string): boolean {
+  return rel.split(/[\\/]/u).some((part) => GIT_SEGMENT.test(part));
+}
+
+/** The error code of a failed file operation; its message would carry an absolute path. */
+export function errorCode(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof code === "string" && code ? code : "error";
+}
 
 function decodeRecord(key: string, raw: unknown): ManagedRecord | string {
-  if (!KEY_RE.test(key) || key.split("#")[0].split("/").some((part) => part === "" || part === "." || part === "..")) return `"${key}" is not a repository-relative path`;
+  if (!KEY_RE.test(key) || key === "__proto__" || key.split("#")[0].split("/").some((part) => part === "" || part === "." || part === "..")) return `"${key}" is not a repository-relative path`;
+  if (insideGit(key.split("#")[0])) return `"${key}" is inside .git, which CI Agent Sync never writes`;
   const value = raw as Partial<ManagedRecord> | null;
   if (!value || typeof value !== "object") return `${key}: not an object`;
   if (value.kind !== "file" && value.kind !== "block") return `${key}: kind must be file or block`;
@@ -87,6 +103,38 @@ function decodeSelection(raw: unknown): LinkSelection | string {
   return { agents: [...(value.agents as string[])], skills: [...(value.skills as string[])], guardrails: value.guardrails };
 }
 
+const unique = (items: ReadonlyArray<string>): string[] => [...new Set(items)];
+
+/** Everything either selection links: selections only grow, so an upgrade keeps all of it current. */
+export function unionSelection(a: LinkSelection | undefined, b: LinkSelection | undefined): LinkSelection | undefined {
+  if (!a || !b) return a ?? b;
+  const skills = a.skills.includes("all") || b.skills.includes("all") ? ["all"] : unique([...a.skills, ...b.skills]);
+  return { agents: unique([...a.agents, ...b.agents]), skills, guardrails: a.guardrails || b.guardrails };
+}
+
+const sameSelection = (a: LinkSelection | undefined, b: LinkSelection | undefined): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const sameRecord = (a: ManagedRecord | undefined, b: ManagedRecord | undefined): boolean =>
+  a === b || (a !== undefined && b !== undefined && a.kind === b.kind && a.template === b.template && a.version === b.version && a.sha256 === b.sha256);
+
+/** Apply to `onDisk` what `ours` changed since `base`: entries added, replaced or removed. */
+export function mergeChanges<T>(base: Readonly<Record<string, T>>, ours: Readonly<Record<string, T>>, onDisk: Readonly<Record<string, T>>, same: (a: T | undefined, b: T | undefined) => boolean): Record<string, T> {
+  const merged: Record<string, T> = { ...onDisk };
+  for (const key of new Set([...Object.keys(base), ...Object.keys(ours)])) {
+    if (same(base[key], ours[key])) continue;
+    if (ours[key] === undefined) delete merged[key];
+    else merged[key] = ours[key];
+  }
+  return merged;
+}
+
+/** Each manifest object as it was read or last saved, so a save applies only what changed since. */
+const SAVED = new WeakMap<Manifest, Manifest>();
+const copyOf = (manifest: Manifest): Manifest => JSON.parse(JSON.stringify(manifest)) as Manifest;
+const remember = (manifest: Manifest): { manifest: Manifest } => {
+  SAVED.set(manifest, copyOf(manifest));
+  return { manifest };
+};
+
 /**
  * The repository's manifest: empty when there is none, and a problem when it cannot be read.
  * A caller must not apply anything while there is a problem, or the records would be lost.
@@ -99,8 +147,8 @@ export function readManifest(repo: string): { manifest: Manifest; problem?: stri
   try {
     text = readFileSync(file, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { manifest: emptyManifest() };
-    return { manifest: emptyManifest(), problem: `${MANIFEST_FILE} could not be read (${(error as NodeJS.ErrnoException).code ?? "error"})` };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return remember(emptyManifest());
+    return { manifest: emptyManifest(), problem: `${MANIFEST_FILE} could not be read (${errorCode(error)})` };
   }
   let raw: any;
   try {
@@ -122,7 +170,7 @@ export function readManifest(repo: string): { manifest: Manifest; problem?: stri
     if (typeof selection === "string") return { manifest: emptyManifest(), problem: `${MANIFEST_FILE}: ${selection}` };
     manifest.skills_link = selection;
   }
-  return { manifest };
+  return remember(manifest);
 }
 
 export function renderManifest(manifest: Manifest): string {
@@ -134,23 +182,50 @@ export function renderManifest(manifest: Manifest): string {
   return `${JSON.stringify(ordered, null, 2)}\n`;
 }
 
-/** Write the manifest when it changed. Returns whether it wrote. */
+/**
+ * Save the manifest and return whether the file changed. The file is read again first and only
+ * what this run changed since `manifest` was read (or last saved) is applied to it, so records
+ * another command saved in the meantime stay. A failure throws an error whose message names
+ * the manifest by its repository path and gives the error code, never an absolute path.
+ */
 export function writeManifest(repo: string, manifest: Manifest): boolean {
   const file = resolveInRepo(repo, MANIFEST_FILE);
   if (typeof file !== "string") throw new Error(file.problem);
-  const text = renderManifest(manifest);
-  if (existsSync(file) && readFileSync(file, "utf8") === text) return false;
-  writeAtomic(file, text, { exclusive: false });
-  return true;
+  const onDisk = readManifest(repo);
+  if (onDisk.problem) throw new Error(`${onDisk.problem}; nothing was saved`);
+  const base = SAVED.get(manifest) ?? emptyManifest();
+  const merged = emptyManifest();
+  merged.managed = mergeChanges(base.managed, manifest.managed, onDisk.manifest.managed, sameRecord);
+  const selection = sameSelection(base.skills_link, manifest.skills_link) ? onDisk.manifest.skills_link : unionSelection(onDisk.manifest.skills_link, manifest.skills_link);
+  if (selection) merged.skills_link = selection;
+  const text = renderManifest(merged);
+  let wrote = false;
+  try {
+    if (!existsSync(file) || readFileSync(file, "utf8") !== text) {
+      writeAtomic(file, text, { exclusive: false });
+      wrote = true;
+    }
+  } catch (error) {
+    throw new Error(`${MANIFEST_FILE} could not be written (${errorCode(error)})`);
+  }
+  // This object now holds what is saved, so a later save in the same run starts from here.
+  manifest.managed = merged.managed;
+  if (merged.skills_link) manifest.skills_link = merged.skills_link;
+  else delete manifest.skills_link;
+  remember(manifest);
+  return wrote;
 }
 
 /**
  * The absolute path of a repository-relative file, or why it may not be written: it leaves the
- * repository, sits under a symlinked folder that leads out of it, or is itself a symlink or a
- * folder. The nearest existing ancestor is resolved, so a folder that does not exist yet is fine.
+ * repository, is inside .git, sits under a symlinked folder that leads out of it, or is itself a
+ * symlink or a folder. The nearest existing ancestor is resolved, so a folder that does not exist
+ * yet is fine. With `link`, the path itself may be a symlink (one `skills link` made or will make);
+ * it is still never written through.
  */
-export function resolveInRepo(repo: string, rel: string): string | { problem: string } {
+export function resolveInRepo(repo: string, rel: string, options: { link?: boolean } = {}): string | { problem: string } {
   if (isAbsolute(rel) || rel.split(/[\\/]/u).some((part) => part === "..")) return { problem: `${rel} leaves the repository` };
+  if (insideGit(rel)) return { problem: `${rel} is inside .git, which CI Agent Sync never writes` };
   const root = resolve(repo);
   const path = resolve(root, rel);
   if (!childWithin(root, path, sep)) return { problem: `${rel} leaves the repository` };
@@ -168,6 +243,7 @@ export function resolveInRepo(repo: string, rel: string): string | { problem: st
   } catch {
     return { problem: `${rel} could not be resolved` };
   }
+  if (options.link) return path;
   try {
     const stat = lstatSync(path);
     if (stat.isSymbolicLink()) return { problem: `${rel} is a symlink; it is never written through` };
@@ -341,20 +417,31 @@ export function applyManaged(repo: string, ops: ReadonlyArray<ManagedOp>, manife
   });
 }
 
-/** The current text of a target (the whole file, or just its block), or null when absent. */
-export function currentText(repo: string, target: ManagedTarget): string | null {
+/**
+ * The current text of a target (the whole file, or just its block), null when absent, or why it
+ * is never written: the same refusals the plan gives, so a diff does not promise a write.
+ */
+export function currentText(repo: string, target: ManagedTarget): string | null | { problem: string } {
   const path = resolveInRepo(repo, target.path);
-  if (typeof path !== "string") return null;
-  const text = readIfPresent(path);
+  if (typeof path !== "string") return path;
+  let text: string | null;
+  try {
+    text = readIfPresent(path);
+  } catch {
+    return { problem: `${target.path} could not be read` };
+  }
   if (text === null || target.kind === "file") return text;
   const found = findBlock(text, target);
-  return typeof found === "object" ? found.text : null;
+  if (found === "broken") return { problem: `the ${target.begin} and ${target.end} markers in ${target.path} are not a pair on lines of their own` };
+  return found === "absent" ? null : found.text;
 }
 
 /** A unified diff from the repository's copy to the template, for a person deciding what to merge. */
 export function diffManaged(repo: string, target: ManagedTarget): string {
   const current = currentText(repo, target);
   const where = target.kind === "file" ? target.path : `${target.path} (${target.block} block)`;
+  // Each problem names the file already.
+  if (current !== null && typeof current === "object") return `${current.problem}; nothing is compared, and applying writes nothing there.\n`;
   if (current === null) return `${where} is absent; applying would create it from ${target.template} v${target.version}.\n`;
   if (current === target.content) return `${where} matches ${target.template} v${target.version}.\n`;
   return unifiedDiff(current, target.content, `${where} (this repository)`, `${where} (${target.template} v${target.version})`);
