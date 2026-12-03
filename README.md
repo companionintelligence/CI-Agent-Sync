@@ -238,6 +238,8 @@ install. `--dry-run` shows the plan. The first pack is
 (30 of its 82 skills, for Unity and Meta Quest work); its Meta and Unity copies are
 left out because the vendors' own installers provide them (`metavr skills`,
 `unity skill sync`).
+`skills apply` is a dry run; with `--confirm` it writes only the pinned,
+hash-checked `SKILL.md` to declared targets and never overwrites a file.
 
 ## Capability bundle guide
 

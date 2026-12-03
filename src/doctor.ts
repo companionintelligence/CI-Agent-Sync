@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import {
   HOME,
   ROOT,
@@ -24,9 +24,12 @@ function add(checks: Check[], id: string, status: Check["status"], detail: strin
 function commandVersionText(command: string): string | null {
   const probe: [string, string[]] | null = command === "hermes"
     ? hermesMetadataCommand(process.env.AGENT_CONFIGS_HERMES_BIN?.trim() || commandPath("hermes"))
-    : [command, ["--version"]];
+    // Same entry point as conformance: an older npm CLI on PATH can reject the desktop config.
+    : command === "openclaw"
+      ? [join(ROOT, "bin", "openclaw-runtime"), ["--version"]]
+      : [command, ["--version"]];
   if (!probe) return null;
-  const result = runCommand(probe[0], probe[1], { timeoutMs: 2_500 });
+  const result = runCommand(probe[0], probe[1], { timeoutMs: command === "openclaw" ? 10_000 : 2_500 });
   return result.exitCode === 0 ? result.stdout.split(/\r?\n/).find((line) => line.trim())?.trim() || null : null;
 }
 
@@ -177,8 +180,13 @@ export async function doctor(options: { json?: boolean; strict?: boolean } = {})
   const optional = ["code", "hermes", "openclaw", "claude", "codex", "gemini", "copilot", "opencode", "ollama", "wrangler", "cihub", "tailscale", "npx", "pnpm", "yarn", "docker"];
   for (const command of optional) {
     const path = commandPath(command);
-    add(checks, `command.${command}`, path ? "ok" : "warn", path ? `${commandVersionText(command) || "installed"} — ${path}` : "not installed on this machine");
+    // OpenClaw's version comes from the runtime selector, so name that rather than the PATH entry.
+    const source = command === "openclaw" ? "bin/openclaw-runtime" : path;
+    add(checks, `command.${command}`, path ? "ok" : "warn", path ? `${commandVersionText(command) || "installed"} — ${source}` : "not installed on this machine");
   }
+
+  const installs = [...new Set((process.env.PATH || "").split(delimiter).filter(Boolean).map((dir) => join(dir, "openclaw")))].filter((path) => existsSync(path));
+  if (installs.length > 1) add(checks, "command.openclaw.shadowed", "warn", `${installs.length} openclaw installs on PATH (${installs.join(", ")}); remove the stale ones`);
 
   for (const [name, path] of Object.entries(configPaths())) add(checks, `config.${name}`, existsSync(path) ? "ok" : "warn", existsSync(path) ? "present" : "missing");
 
