@@ -42,7 +42,11 @@ Usage:
   agentctl ci init --repo DIR [--triggers manual|pr] [--apply] [--json] [--diff]
   agentctl spec toolchains|validate|list|check [--frozen]|init|block|schema [options]
   agentctl spec stories|gen|traces|index|model|always|sometimes|proof|verify|review|accept [options]
-  agentctl worktrees list|add|record|forget|prune [--repo DIR] [--json]   (who made each worktree, and why)
+  agentctl worktrees list [--repo DIR] [--json]   (who made each worktree, and why)
+  agentctl worktrees add PATH --branch NAME [--base REF] --agent NAME --why TEXT [--repo DIR] [--json]
+  agentctl worktrees record PATH --agent NAME --why TEXT [--base REF] [--repo DIR] [--json]
+  agentctl worktrees forget PATH [--repo DIR] [--json]
+  agentctl worktrees prune [--repo DIR] [--json]
   agentctl <compatibility command> [...]
 
 The TypeScript control plane owns the wizard, doctor, validation, profile,

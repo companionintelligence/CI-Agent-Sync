@@ -270,6 +270,8 @@ for (let index = 0; index < ${rounds}; index += 1) {
 
     // The command line: usage errors exit 2, failures 1, and --json is JSON.
     assert(agentctl(repo).status === 2 && agentctl(repo, "nope").status === 2, "a missing or unknown subcommand did not exit 2");
+    const forms = agentctl(repo, "help").stdout.split("\n").filter((line) => line.startsWith("  agentctl worktrees ")), top = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "--help"], { encoding: "utf8", timeout: 60_000 }).stdout;
+    assert(forms.length === 5 && forms.every((form) => top.includes(form)), `agentctl --help does not give each form agentctl worktrees help gives: ${forms.filter((form) => !top.includes(form)).join(" | ") || "none found"}`);
     assert(agentctl(repo, "add", "../x", "--branch", "agent/x", "--agent", "codex").status === 2, "add without --why did not exit 2");
     assert(agentctl(repo, "list", "--branch", "x").status === 2 && agentctl(repo, "list", "--json=yes").status === 2, "a flag that does not apply did not exit 2");
     const viaCli = agentctl(repo, "add", "../wt-cli", "--branch", "agent/cli", "--agent", "codex", "--why=Made from the command line", "--json");
