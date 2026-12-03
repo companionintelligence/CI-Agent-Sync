@@ -186,6 +186,7 @@
     runtime: () => get("/api/console/runtime"),
     check: (kind) => get(`/api/check/${kind}`),
     specCheck: (repo) => act("spec-check", { repo, tab: TAB_ID }),
+    worktrees: (repo) => get(`/api/console/worktrees?repo=${encodeURIComponent(repo)}`),
     specSource: (repo, file) => get(`/api/console/spec-source?repo=${encodeURIComponent(repo)}&file=${encodeURIComponent(file)}`),
     specNew: (repo, name) => act("spec-new", { repo, name }),
     /** `base` is the hash the text was loaded with; the server refuses the save (409) when the file changed since. */
@@ -337,7 +338,8 @@
     ["skills", "Skills"],
     ["agents", "Harnesses & MCP"],
     ["workflows", "Workflows"],
-    ["operate", "Operate"]
+    ["operate", "Operate"],
+    ["worktrees", "Worktrees"]
   ];
   var BASE_COMMANDS = [
     ["./bin/agentctl doctor --json", "Check the machine"],
@@ -348,7 +350,8 @@
     ["./bin/agentctl render --agent all", "Generate portable config"],
     ["./bin/agentctl backup --dry-run", "Preview a redacted backup"],
     ["./bin/agentctl sync", "Plan a sync (no writes)"],
-    ["./bin/agentctl platform preflight --json", "Read-only platform preflight"]
+    ["./bin/agentctl platform preflight --json", "Read-only platform preflight"],
+    ["./bin/agentctl worktrees list", "Who made each worktree of this repository, and why"]
   ];
   function items() {
     const catalog = store.catalog;
@@ -2448,6 +2451,118 @@
     );
   }
 
+  // web/console/src/views/worktrees.ts
+  var STATES = {
+    main: { label: "main checkout", tone: "muted", hint: "The repository itself; it needs no record." },
+    registered: { label: "registered", tone: "ok", hint: "" },
+    unregistered: { label: "unregistered", tone: "warn", hint: "Nobody recorded who made it or why." },
+    missing: { label: "missing", tone: "error", hint: "Its folder is gone." },
+    orphaned: { label: "not a worktree", tone: "warn", hint: "Git no longer lists this folder as a worktree." }
+  };
+  function shellWord(text2) {
+    if (/^[A-Za-z0-9._/~@+-]*$/u.test(text2)) return text2;
+    return `'${text2.replaceAll("'", "'\\''")}'`;
+  }
+  function shellPath(display) {
+    if (display.startsWith("~/") && !/^[A-Za-z0-9._/~@+-]*$/u.test(display)) return `~/${shellWord(display.slice(2))}`;
+    return shellWord(display);
+  }
+  function age(iso) {
+    const ms = Date.now() - Date.parse(iso);
+    if (!iso || !Number.isFinite(ms)) return "\u2014";
+    const minutes = Math.floor(Math.max(0, ms) / 6e4);
+    if (minutes < 1) return "<1 min";
+    if (minutes < 60) return `${minutes} min`;
+    const hours = Math.round(minutes / 60);
+    return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} d`;
+  }
+  function fix(row, repoFlag) {
+    if (row.state === "unregistered") {
+      const path = row.where ?? `<path to ${row.name}>`;
+      return commandLine(`./bin/agentctl worktrees record ${shellWord(path)}${repoFlag} --agent <who> --why "<what it is for>"`);
+    }
+    if (row.state === "missing") return commandLine(row.agent ? `./bin/agentctl worktrees prune${repoFlag}` : "git worktree prune");
+    if (row.state === "orphaned") return commandLine(`./bin/agentctl worktrees forget ${shellWord(row.where ?? `<path to ${row.name}>`)}${repoFlag}`);
+    return null;
+  }
+  function rowView(row, repoFlag) {
+    const state = STATES[row.state];
+    return h(
+      "tr",
+      { class: row.current ? "current" : "" },
+      h("td", null, h("strong", null, row.name), row.current ? pill("picked", "info") : null, h("small", { class: "mono" }, row.where ?? "outside the repository's folder")),
+      h("td", null, h("code", null, row.branch || "\u2014"), row.head ? h("small", { class: "mono" }, row.head) : null),
+      h("td", null, row.agent || h("span", { class: "muted" }, "\u2014")),
+      h("td", { class: "worktree-why" }, row.why ? h("p", null, row.why) : h("span", { class: "muted" }, "\u2014"), fix(row, repoFlag)),
+      h("td", { class: "mono small", title: row.created_at ? new Date(row.created_at).toLocaleString() : void 0 }, row.created_at ? age(row.created_at) : "\u2014"),
+      h("td", null, pill(state.label, state.tone), state.hint ? h("small", null, state.hint) : null)
+    );
+  }
+  async function worktreesView() {
+    const repo = currentRepo();
+    const name = repo?.name ?? "this repository";
+    const head = h(
+      "header",
+      { class: "view-head" },
+      h("div", null, h("span", { class: "kicker" }, "Operate"), h("h1", null, "Worktrees"), h("p", { class: "lede" }, "Every worktree of ", h("strong", null, name), ", with the agent that made it and why. Agents record their worktrees with ", h("code", null, "agentctl worktrees add"), "; this view only reads."))
+    );
+    let payload;
+    try {
+      payload = await api.worktrees(store.repo);
+    } catch (error) {
+      return h("div", { class: "view" }, head, emptyState("The worktrees could not be listed", error instanceof Error ? error.message : String(error)));
+    }
+    const repoFlag = repo && !repo.self ? ` --repo ${shellPath(repo.display)}` : "";
+    const folder = repo?.self ? "CI-Agent-Sync" : repo?.name ?? "repo";
+    const add = `./bin/agentctl worktrees add ../${folder}-<task>${repoFlag} --branch <owner>/<task> --agent claude-code --why "<what it is for, in one line>"`;
+    const summary = payload.summary;
+    return h(
+      "div",
+      { class: "view" },
+      head,
+      h(
+        "div",
+        { class: "signal-row" },
+        pill(`${summary.registered} registered`, summary.registered ? "ok" : "muted"),
+        pill(`${summary.unregistered} unregistered`, summary.unregistered ? "warn" : "muted"),
+        pill(`${summary.missing} missing`, summary.missing ? "error" : "muted"),
+        summary.orphaned ? pill(`${summary.orphaned} not worktrees any more`, "warn") : null,
+        payload.registry.present ? null : pill("No registry yet", "muted", "Nothing has been recorded for this repository"),
+        payload.registry.problem ? pill("Registry unreadable", "error", payload.registry.problem) : null
+      ),
+      payload.worktrees.length ? h(
+        "div",
+        { class: "table-wrap" },
+        h(
+          "table",
+          { class: "table worktrees" },
+          h("thead", null, h("tr", null, ["Worktree", "Branch", "Agent", "Why", "Age", "State"].map((label) => h("th", null, label)))),
+          h("tbody", null, payload.worktrees.map((row) => rowView(row, repoFlag)))
+        )
+      ) : emptyState("No worktrees", "Git lists no worktree for this repository."),
+      h(
+        "section",
+        { class: "panel" },
+        h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "New worktree"), h("h2", null, "One task, one worktree, one branch")),
+        h("p", { class: "muted small" }, "Makes the worktree on a new branch with git worktree add, then records who made it and why. A relative path is taken from the repository's folder. Pass --base to branch from something other than HEAD."),
+        commandBlock(add, "Make and record a worktree")
+      ),
+      h(
+        "div",
+        { class: "quiet-note" },
+        h("strong", null, "Where the record lives. "),
+        "In the repository's git folder (",
+        h("code", null, ".git/ci-agent-sync/worktrees.json"),
+        "), shared by all of its worktrees and never committed. ",
+        h("code", null, "forget"),
+        " and ",
+        h("code", null, "prune"),
+        " change only that file; no worktree or branch is ever deleted.",
+        commandLine(`./bin/agentctl worktrees list${repoFlag}`)
+      )
+    );
+  }
+
   // web/console/src/live.ts
   var live = { state: "connecting" };
   var MAX_DELAY_MS = 3e4;
@@ -2601,7 +2716,8 @@
     { id: "skills", title: "Skills", group: "Agents", hint: "Skills for every harness, audit-first", render: skillsView },
     { id: "agents", title: "Harnesses & MCP", group: "Agents", hint: "Agents, providers, MCP servers and bundles", render: agentsView },
     { id: "workflows", title: "Workflows", group: "Agents", hint: "Workflow packs and their approval gates", render: workflowsView },
-    { id: "operate", title: "Operate", group: "Operate", hint: "Render, back up and read-only checks", render: operateView }
+    { id: "operate", title: "Operate", group: "Operate", hint: "Render, back up and read-only checks", render: operateView },
+    { id: "worktrees", title: "Worktrees", group: "Operate", hint: "Which agent made each worktree, and why", render: worktreesView }
   ];
   var THEME_KEY = "ci-agent-sync.console.theme";
   function parseHash() {
@@ -2733,7 +2849,7 @@
   function shellQuote(text2) {
     return `'${text2.replaceAll("'", "'\\''")}'`;
   }
-  function shellPath(display) {
+  function shellPath2(display) {
     if (/^~?[A-Za-z0-9._/-]*$/u.test(display)) return display;
     if (display.startsWith("~/")) return `"$HOME"/${shellQuote(display.slice(2))}`;
     return shellQuote(display);
@@ -2752,10 +2868,10 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
     ].join("\n");
   }
   function claudeCommand(repo, prompt) {
-    return `cd ${shellPath(repo?.display ?? ".")} && claude -p ${shellQuote(prompt)} --permission-mode acceptEdits --allowedTools "${CLAUDE_ALLOWED}" --disallowedTools "${CLAUDE_DENIED}"`;
+    return `cd ${shellPath2(repo?.display ?? ".")} && claude -p ${shellQuote(prompt)} --permission-mode acceptEdits --allowedTools "${CLAUDE_ALLOWED}" --disallowedTools "${CLAUDE_DENIED}"`;
   }
   function codexCommand(repo, prompt) {
-    return `codex exec -C ${shellPath(repo?.display ?? ".")} -s workspace-write ${shellQuote(prompt)}`;
+    return `codex exec -C ${shellPath2(repo?.display ?? ".")} -s workspace-write ${shellQuote(prompt)}`;
   }
   function clock(iso) {
     return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });

@@ -407,6 +407,12 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .table td p { margin: 0; }
 .table td .pill + small { margin-top: .2rem; }
 .panel .table-wrap { border-radius: var(--radius-control); }
+.table.worktrees tr.current td { background: var(--accent); color: var(--accent-foreground); }
+.table.worktrees td .pill { margin-right: .3rem; }
+.table.worktrees td:first-child, .table.worktrees td.mono { white-space: nowrap; }
+.table.worktrees td:first-child .pill { margin: 0 0 0 .4rem; }
+.worktree-why { min-width: 14rem; max-width: 30rem; }
+.worktree-why .command-line { margin-top: .45rem; }
 .matrix td, .matrix th { text-align: center; }
 .matrix td:first-child, .matrix th:first-child { position: sticky; left: 0; background: var(--card); font-weight: 650; text-align: left; }
 .ring-legend { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; color: var(--muted-foreground); font-size: .78rem; }

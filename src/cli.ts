@@ -40,6 +40,7 @@ Usage:
   agentctl skills plan | apply [--confirm] [--harness NAME] | link --repo DIR [--agents A,B] [--guardrails] [--apply]
   agentctl spec toolchains|validate|list|check [--frozen]|init|block|schema [options]
   agentctl spec stories|gen|traces|index|model|always|sometimes|proof|verify|review|accept [options]
+  agentctl worktrees list|add|record|forget|prune [--repo DIR] [--json]   (who made each worktree, and why)
   agentctl <compatibility command> [...]
 
 The TypeScript control plane owns the wizard, doctor, validation, profile,
@@ -150,6 +151,7 @@ async function agentctlCommand(args: string[]): Promise<number> {
       }
       return verification.specCommand(args);
     }
+    case "worktrees": return (await import("./worktrees.ts")).worktreesCommand(args);
     case "inventory": return runStore(["inventory", ...args]);
     case "credentials":
     case "audit":

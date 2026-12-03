@@ -21,6 +21,7 @@ import { skillsPlan } from "./skills.ts";
 import { saveSpecRule, specRule } from "./spec-rule-edit.ts";
 import { reviewDiff } from "./spec-review-diff.ts";
 import { prototypePage, prototypesPayload, savePrototypeNotes } from "./prototypes.ts";
+import { worktreesPayload } from "./console-api.ts";
 import { EVENTS_PATH, createEventHub } from "./run-events.ts";
 
 export const APP_NAME = "CI Agent Sync";
@@ -226,6 +227,10 @@ async function consoleRoute(url: URL): Promise<{ status: number; type: string; b
     }
     if (name === "toolchains") return { status: 200, type: JSON_TYPE, body: json(await toolchainProbe()) };
     if (name === "skills-plan") return { status: 200, type: JSON_TYPE, body: json({ status: "ok", rows: skillsPlan() }) };
+    if (name === "worktrees") {
+      const result = await worktreesPayload(url.searchParams.get("repo"));
+      return { status: result.status, type: JSON_TYPE, body: json(result.body) };
+    }
     if (name === "runtime") {
       return {
         status: 200,

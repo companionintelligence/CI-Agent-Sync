@@ -18,6 +18,7 @@ import { toolchainsView } from "./views/toolchains.ts";
 import { agentsView } from "./views/agents.ts";
 import { workflowsView } from "./views/workflows.ts";
 import { operateView } from "./views/operate.ts";
+import { worktreesView } from "./views/worktrees.ts";
 import { liveChip, startLive } from "./live.ts";
 
 export type Route = { id: string; title: string; group: string; hint: string; render: (params: URLSearchParams) => Child | Promise<Child> };
@@ -32,6 +33,7 @@ export const ROUTES: Route[] = [
   { id: "agents", title: "Harnesses & MCP", group: "Agents", hint: "Agents, providers, MCP servers and bundles", render: agentsView },
   { id: "workflows", title: "Workflows", group: "Agents", hint: "Workflow packs and their approval gates", render: workflowsView },
   { id: "operate", title: "Operate", group: "Operate", hint: "Render, back up and read-only checks", render: operateView },
+  { id: "worktrees", title: "Worktrees", group: "Operate", hint: "Which agent made each worktree, and why", render: worktreesView },
 ];
 
 const THEME_KEY = "ci-agent-sync.console.theme";

@@ -29,7 +29,7 @@ read. They are registered in [integrations/skills.yaml](../integrations/skills.y
 | [make-it-complete](make-it-complete/SKILL.md) | Hardening pass 5: every story, rule, state and claim covered | `agentctl spec check --frozen` |
 | [design](design/SKILL.md) | Interfaces on the CI-Common tokens, AA contrast, no literal colours | CI-Common tokens |
 | [prototype](prototype/SKILL.md) | Agreeing a flow in throwaway single-file HTML before the spec | `prototype/` |
-| [worktrees](worktrees/SKILL.md) | Working beside other agents: one worktree per task, no destructive git | `git worktree` |
+| [worktrees](worktrees/SKILL.md) | Working beside other agents: one worktree per task, recorded with who made it and why, no destructive git | `agentctl worktrees`, `git worktree` |
 | [privacy-review](privacy-review/SKILL.md) | Checking data, network, telemetry and secrets against the privacy-first defaults | The privacy defaults table |
 
 Start with `spec-first`; it routes to the others by the kind of rule. After a green check, the

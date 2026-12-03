@@ -443,3 +443,16 @@ export async function scaffold(blueprint: unknown, name: unknown, apply: boolean
   const next = blueprints().find((item) => item.id === blueprint)?.next_steps.map((step) => step.replaceAll("<dir>", displayHome(target))) ?? [];
   return { status: 200, body: { kind: "scaffold", status: "ok", applied: apply, target: displayHome(target), files: plan.files, next_steps: next, message: apply ? `Created ${name} from ${blueprint}` : `${plan.files.length} files would be written` } };
 }
+
+/**
+ * The worktrees of one workspace repo, with who made each and why (`agentctl worktrees`).
+ * Read-only, and without absolute paths: a worktree is named by its folder, or by its path
+ * from the repository.
+ */
+export async function worktreesPayload(id: string | null): Promise<{ status: number; body: Yaml }> {
+  const path = repoPath(id);
+  if (!path) return NO_REPO;
+  const { consoleWorktrees } = await import("./worktrees.ts");
+  const result = consoleWorktrees(path);
+  return { status: result.status, body: { ...result.body, repo: { id: id || "self", name: path === ROOT ? "CI-Agent-Sync" : basename(path) } } };
+}

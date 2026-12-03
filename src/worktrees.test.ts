@@ -1,0 +1,322 @@
+// The worktree registry (src/worktrees.ts) against a throwaway repository with real git:
+// add, record, list, forget and prune; two writers at once; refusals; git failures; and the
+// console's copy, which must carry no absolute path.
+
+import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { worktreesPayload } from "./console-api.ts";
+import { ROOT, runCommand } from "./core.ts";
+import {
+  addWorktree,
+  consoleWorktrees,
+  forgetWorktree,
+  gitCommonDir,
+  listWorktrees,
+  parseWorktreeArgs,
+  parseWorktreeList,
+  pruneWorktrees,
+  readRegistry,
+  recordWorktree,
+  registryFile,
+  updateRegistry,
+  withRegistryLock,
+  type WorktreeEntry,
+  type WorktreeRow,
+} from "./worktrees.ts";
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+// Git with a fixed identity and no hooks or signing, whatever the user's config says.
+function git(cwd: string, ...args: string[]): string {
+  const result = runCommand("git", ["-C", cwd, "-c", "user.name=Agent Sync Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { timeoutMs: 30_000 });
+  assert(result.exitCode === 0, `git ${args.join(" ")} failed: ${result.stderr || result.stdout}`);
+  return result.stdout;
+}
+
+function entries(file: string): WorktreeEntry[] {
+  const read = readRegistry(file);
+  assert(!("error" in read), `the registry could not be read: ${"error" in read ? read.error : ""}`);
+  return read.entries;
+}
+
+function rows(repo: string): WorktreeRow[] {
+  const listed = listWorktrees(repo);
+  assert(!("error" in listed), `listing failed: ${"error" in listed ? listed.error : ""}`);
+  return listed.rows;
+}
+
+function stateOf(list: WorktreeRow[], path: string): string | undefined {
+  return list.find((row) => row.path === path)?.state;
+}
+
+/** Every string in a JSON value. */
+function strings(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(strings);
+  if (value && typeof value === "object") return Object.values(value).flatMap(strings);
+  return [];
+}
+
+function noPaths(value: unknown, folders: string[], what: string): void {
+  const text = JSON.stringify(value);
+  const absolute = strings(value).filter((item) => /(^|[\s"'`(=:])(\/[\w.~-]+){2,}/u.test(item) || /^[A-Za-z]:[\\/]/u.test(item));
+  assert(absolute.length === 0, `${what} carries an absolute path: ${absolute.join(" | ")}`);
+  const home = homedir();
+  for (const folder of [...folders, tmpdir(), realpathSync(tmpdir()), ...(home.length > 1 ? [home] : [])]) assert(!text.includes(folder), `${what} names a private folder`);
+}
+
+function agentctl(cwd: string, ...args: string[]): SpawnSyncReturns<string> {
+  return spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "worktrees", ...args], { cwd, env: process.env, encoding: "utf8", timeout: 60_000 });
+}
+
+function exited(child: ReturnType<typeof spawn>): Promise<{ code: number | null; stderr: string }> {
+  let stderr = "";
+  child.stderr?.on("data", (chunk) => {
+    stderr += String(chunk);
+  });
+  return new Promise((resolveExit) => child.once("close", (code) => resolveExit({ code, stderr })));
+}
+
+function parserChecks(): void {
+  const nul = parseWorktreeList("worktree /r\0HEAD 1111111\0branch refs/heads/main\0\0worktree /w\0HEAD 2222222\0detached\0locked because\0prunable gitdir file points to non-existent location\0\0", true);
+  assert(nul.length === 2 && nul[0].main && nul[0].branch === "main" && !nul[1].main && nul[1].detached && nul[1].locked && nul[1].prunable && nul[1].head === "2222222", `the -z worktree list was misread: ${JSON.stringify(nul)}`);
+  const lines = parseWorktreeList("worktree /r\nbare\n\nworktree /w x\nHEAD 3333333\nbranch refs/heads/agent/a b\n", false);
+  assert(lines.length === 2 && lines[0].bare && lines[1].path === "/w x" && lines[1].branch === "agent/a b", `the line worktree list was misread: ${JSON.stringify(lines)}`);
+  const inline = parseWorktreeArgs(["../x", "--why=a = b", "--agent", "codex", "--json"]);
+  assert(inline.values.get("--why") === "a = b" && inline.values.get("--agent") === "codex" && inline.json && inline.positional.join() === "../x" && inline.problems.length === 0, `inline values were misread: ${JSON.stringify([...inline.values])}`);
+  const missing = parseWorktreeArgs(["--why", "--json", "--nope"]);
+  assert(missing.problems.includes("--why needs a value") && missing.json && missing.problems.includes("unknown option --nope"), `a missing value was not reported: ${missing.problems.join("; ")}`);
+}
+
+export async function worktreeChecks(): Promise<string[]> {
+  parserChecks();
+  const skipped: string[] = [];
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "agent-sync-worktrees-")));
+  // Git must not find a repository above the test folder.
+  const ceiling = process.env.GIT_CEILING_DIRECTORIES;
+  process.env.GIT_CEILING_DIRECTORIES = dirname(base);
+  try {
+    // Three folders down, so a worktree beside `base` is more than two folders up.
+    const parent = join(base, "nest", "one");
+    const repo = join(parent, "repo");
+    mkdirSync(repo, { recursive: true });
+    git(repo, "init", "-q");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "start");
+    const registry = registryFile(join(repo, ".git"));
+    const common = gitCommonDir(repo);
+    assert("dir" in common && registryFile(common.dir) === registry, `the registry is not in the common git folder: ${JSON.stringify(common)}`);
+
+    // add: a worktree on a new branch from HEAD, recorded with who made it and why.
+    const now = new Date("2026-01-02T03:04:05.000Z");
+    const wtOne = join(parent, "wt-one");
+    const one = addWorktree(repo, { path: "../wt-one", branch: "agent/one", agent: "claude-code", why: "  Try the first idea  ", now });
+    assert(one.ok && existsSync(join(wtOne, ".git")), `add failed: ${one.message}`);
+    assert(git(repo, "branch", "--list", "agent/one").includes("agent/one"), "add made no branch");
+    const added = entries(registry);
+    assert(added.length === 1 && added[0].path === wtOne && added[0].branch === "agent/one" && added[0].base === "HEAD" && added[0].agent === "claude-code" && added[0].why === "Try the first idea" && added[0].created_at === now.toISOString(), `add recorded ${JSON.stringify(added)}`);
+    assert(git(repo, "status", "--porcelain") === "", "the registry shows up in git status");
+
+    // Refused before anything is made: an existing path, a bad or taken branch, a base that is
+    // not a commit, a missing or multi-line why, an agent name with a space.
+    writeFileSync(join(parent, "a-file"), "");
+    const refusals: Array<[string, { path: string; branch: string; base?: string; agent?: string; why?: string }, string]> = [
+      ["an existing folder", { path: "../wt-one", branch: "agent/again" }, "already exists"],
+      ["an existing file", { path: join(parent, "a-file"), branch: "agent/again" }, "already exists"],
+      ["a bad branch name", { path: "../wt-bad", branch: "bad..name" }, "not a valid branch name"],
+      ["a branch name like an option", { path: "../wt-bad", branch: "-b" }, "not a valid branch name"],
+      ["a branch shorthand", { path: "../wt-bad", branch: "@{-1}" }, "not a valid branch name"],
+      ["a taken branch", { path: "../wt-bad", branch: "agent/one" }, "already exists"],
+      ["a base that is not a commit", { path: "../wt-bad", branch: "agent/bad", base: "no-such-ref" }, "is not a commit"],
+      ["a base like an option", { path: "../wt-bad", branch: "agent/bad", base: "--orphan" }, "is not a commit"],
+      ["no why", { path: "../wt-bad", branch: "agent/bad", why: "  " }, "--why"],
+      ["a two-line why", { path: "../wt-bad", branch: "agent/bad", why: "one\ntwo" }, "one line"],
+      ["an agent with a space", { path: "../wt-bad", branch: "agent/bad", agent: "two words" }, "--agent"],
+    ];
+    for (const [name, options, said] of refusals) {
+      const outcome = addWorktree(repo, { agent: "codex", why: "A refused worktree", ...options });
+      assert(!outcome.ok && outcome.message.includes(said), `${name} was not refused as expected: ${outcome.message}`);
+    }
+    assert(!existsSync(join(parent, "wt-bad")) && !git(repo, "branch", "--list", "agent/bad", "agent/again").trim(), "a refused add left a folder or a branch");
+    assert(entries(registry).length === 1, "a refused add changed the registry");
+
+    // record: a worktree made with plain git is unregistered until it is recorded.
+    const wtTwo = join(parent, "wt-two");
+    git(repo, "worktree", "add", "-q", "-b", "agent/two", wtTwo);
+    const before = rows(repo);
+    assert(stateOf(before, repo) === "main" && stateOf(before, wtOne) === "registered" && stateOf(before, wtTwo) === "unregistered", `list marked ${JSON.stringify(before.map((row) => [row.path, row.state]))}`);
+    const recorded = recordWorktree(repo, { path: wtTwo, agent: "codex", why: "Second idea", base: "main" });
+    assert(recorded.ok && recorded.entry?.branch === "agent/two" && recorded.entry.base === "main", `record failed: ${recorded.message}`);
+    // Recording again replaces who and why, and keeps when it was made and from what.
+    const again = recordWorktree(repo, { path: "../wt-two", agent: "person", why: "Taken over", now: new Date(Date.now() + 60_000) });
+    const two = entries(registry).find((entry) => entry.path === wtTwo);
+    assert(again.ok && entries(registry).length === 2 && two?.agent === "person" && two.why === "Taken over" && two.base === "main" && two.created_at === recorded.entry?.created_at, `recording again went wrong: ${JSON.stringify(two)}`);
+    // Only linked worktrees: not the main checkout, nor a folder git does not list.
+    const plain = join(base, "plain");
+    mkdirSync(plain);
+    assert(!recordWorktree(repo, { path: repo, agent: "codex", why: "The main checkout" }).ok, "the main checkout was recorded");
+    assert(!recordWorktree(repo, { path: plain, agent: "codex", why: "Not a worktree" }).ok, "a plain folder was recorded");
+    // Every worktree shares the registry.
+    assert(stateOf(rows(wtOne), wtTwo) === "registered", "a worktree sees a different registry");
+
+    // Two agents recording at once both keep their entries: two CLI processes, then two
+    // processes that each write many times, started at the same moment.
+    const wtA = join(parent, "wt-a");
+    const wtB = join(parent, "wt-b");
+    git(repo, "worktree", "add", "-q", "-b", "agent/a", wtA);
+    git(repo, "worktree", "add", "-q", "-b", "agent/b", wtB);
+    const cli = (path: string, agent: string) => spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "worktrees", "record", path, "--agent", agent, "--why", `Parallel work for ${agent}`, "--repo", repo], { cwd: ROOT, env: process.env, stdio: ["ignore", "ignore", "pipe"] });
+    const [a, b] = await Promise.all([exited(cli(wtA, "agent-a")), exited(cli(wtB, "agent-b"))]);
+    assert(a.code === 0 && b.code === 0, `a parallel record failed: ${a.stderr}${b.stderr}`);
+    const both = entries(registry);
+    assert(both.some((entry) => entry.path === wtA && entry.agent === "agent-a") && both.some((entry) => entry.path === wtB && entry.agent === "agent-b"), `a parallel record was lost: ${JSON.stringify(both.map((entry) => entry.agent))}`);
+    const rounds = 25;
+    const goAt = Date.now() + 2_500;
+    const writer = (tag: string) =>
+      spawn(
+        process.execPath,
+        [
+          "--experimental-strip-types",
+          "--no-warnings",
+          "--input-type=module",
+          "-e",
+          `import { updateRegistry } from ${JSON.stringify(pathToFileURL(join(ROOT, "src", "worktrees.ts")).href)};
+await new Promise((resolve) => setTimeout(resolve, Math.max(0, ${goAt} - Date.now())));
+for (let index = 0; index < ${rounds}; index += 1) {
+  updateRegistry(${JSON.stringify(registry)}, (list) => [...list, { path: ${JSON.stringify(join(base, "race"))} + "/${tag}-" + index, branch: "race/${tag}", base: "HEAD", agent: "${tag}", why: "race", created_at: new Date().toISOString() }]);
+}`,
+        ],
+        { cwd: ROOT, env: process.env, stdio: ["ignore", "ignore", "pipe"] },
+      );
+    const raced = await Promise.all([exited(writer("left")), exited(writer("right"))]);
+    assert(raced.every((result) => result.code === 0), `a racing writer failed: ${raced.map((result) => result.stderr).join("")}`);
+    const afterRace = entries(registry);
+    for (const tag of ["left", "right"]) {
+      const kept = new Set(afterRace.filter((entry) => entry.agent === tag).map((entry) => entry.path));
+      assert(kept.size === rounds, `${rounds - kept.size} of ${tag}'s ${rounds} entries were lost to a concurrent writer`);
+    }
+    assert(!existsSync(`${registry}.lock`), "the registry lock was left behind");
+
+    // The lock: a live holder makes others wait and then give up; a dead or old one is cleared.
+    const lock = `${registry}.lock`;
+    writeFileSync(lock, `${process.pid} ${new Date().toISOString()}\n`);
+    let waited = "";
+    try {
+      withRegistryLock(registry, () => undefined, 150);
+    } catch (error) {
+      waited = error instanceof Error ? error.message : String(error);
+    }
+    assert(waited.includes("another agentctl holds"), `a held lock was not respected: ${waited || "it was taken"}`);
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(lock, old, old);
+    assert(withRegistryLock(registry, () => "ran", 150) === "ran" && !existsSync(lock), "an old lock was not cleared");
+    writeFileSync(lock, "2000000000 2026-01-01T00:00:00.000Z\n");
+    assert(withRegistryLock(registry, () => "ran", 150) === "ran" && !existsSync(lock), "a lock whose process is gone was not cleared");
+
+    // prune drops the entries whose folder is gone; git, its worktree list and the branches stay.
+    rmSync(wtTwo, { recursive: true, force: true });
+    assert(stateOf(rows(repo), wtTwo) === "missing", "a removed worktree was not marked missing");
+    const pruned = pruneWorktrees(repo);
+    assert(pruned.ok && pruned.dropped?.length === 1 + 2 * rounds && pruned.dropped.some((entry) => entry.path === wtTwo), `prune dropped ${pruned.dropped?.length}: ${pruned.message}`);
+    assert(git(repo, "branch", "--list", "agent/two").includes("agent/two") && git(repo, "worktree", "list", "--porcelain").includes(wtTwo), "prune changed git's branches or worktree list");
+    assert(entries(registry).map((entry) => entry.path).sort().join() === [wtA, wtB, wtOne].sort().join(), `prune kept ${entries(registry).map((entry) => entry.path).join()}`);
+    assert(pruneWorktrees(repo).message === "every recorded worktree still exists", "a second prune dropped more");
+
+    // forget drops one entry and nothing else.
+    const forgot = forgetWorktree(repo, "../wt-one");
+    assert(forgot.ok && existsSync(wtOne) && git(repo, "branch", "--list", "agent/one").includes("agent/one") && !entries(registry).some((entry) => entry.path === wtOne), `forget went wrong: ${forgot.message}`);
+    assert(!forgetWorktree(repo, "../wt-one").ok, "forgetting an unknown worktree succeeded");
+    assert(stateOf(rows(repo), wtOne) === "unregistered", "a forgotten worktree is not listed as unregistered");
+
+    // An entry for a folder git no longer lists is marked, not dropped.
+    updateRegistry(registry, (list) => [...list, { path: plain, branch: "", base: "", agent: "codex", why: "Old", created_at: now.toISOString() }]);
+    assert(stateOf(rows(repo), plain) === "orphaned", "an entry git does not list was not marked orphaned");
+
+    // The command line: usage errors exit 2, failures 1, and --json is JSON.
+    assert(agentctl(repo).status === 2 && agentctl(repo, "nope").status === 2, "a missing or unknown subcommand did not exit 2");
+    assert(agentctl(repo, "add", "../x", "--branch", "agent/x", "--agent", "codex").status === 2, "add without --why did not exit 2");
+    assert(agentctl(repo, "list", "--branch", "x").status === 2 && agentctl(repo, "list", "--json=yes").status === 2, "a flag that does not apply did not exit 2");
+    const viaCli = agentctl(repo, "add", "../wt-cli", "--branch", "agent/cli", "--agent", "codex", "--why=Made from the command line", "--json");
+    const viaCliBody = JSON.parse(viaCli.stdout);
+    assert(viaCli.status === 0 && viaCliBody.status === "ok" && viaCliBody.entry.path === join(parent, "wt-cli") && viaCliBody.entry.why === "Made from the command line", `agentctl worktrees add failed: ${viaCli.stderr || viaCli.stdout}`);
+    const refusedCli = agentctl(repo, "add", "../wt-cli", "--branch", "agent/cli2", "--agent", "codex", "--why", "Again");
+    assert(refusedCli.status === 1 && refusedCli.stderr.includes("already exists"), "an existing path did not exit 1 from the command line");
+    const listed = JSON.parse(agentctl(repo, "list", "--json").stdout);
+    assert(listed.schema_version === 1 && listed.summary.main === 1 && listed.summary.registered === 3 && listed.summary.unregistered === 1 && listed.summary.missing === 1 && listed.summary.orphaned === 1, `list --json summarised ${JSON.stringify(listed.summary)}`);
+
+    // Git failures are reported, never thrown: a folder that is not a repository, and a
+    // worktree folder git cannot make.
+    const notGit = listWorktrees(plain);
+    assert("error" in notGit && notGit.error.includes("git rev-parse"), `a folder outside git was listed: ${JSON.stringify(notGit)}`);
+    const notGitAdd = addWorktree(plain, { path: "wt", branch: "agent/none", agent: "codex", why: "Outside git" });
+    assert(!notGitAdd.ok && notGitAdd.message.includes("git rev-parse"), `add outside git said: ${notGitAdd.message}`);
+    const notGitList = agentctl(plain, "list");
+    assert(notGitList.status === 1 && notGitList.stderr.includes("git rev-parse"), "list outside git did not exit 1");
+    if (process.platform === "win32" || process.getuid?.() === 0) {
+      skipped.push("worktrees add under a read-only folder (root and Windows can write there)");
+    } else {
+      const locked = join(base, "locked");
+      mkdirSync(locked);
+      chmodSync(locked, 0o500);
+      try {
+        const kept = entries(registry).length;
+        const blocked = addWorktree(repo, { path: join(locked, "wt"), branch: "agent/blocked", agent: "codex", why: "Cannot be made" });
+        assert(!blocked.ok && blocked.message.includes("git worktree add failed") && entries(registry).length === kept, `a failed git worktree add was not reported: ${blocked.message}`);
+        if (git(repo, "branch", "--list", "agent/blocked").trim()) assert(blocked.message.includes("left the new branch agent/blocked behind"), "the branch git left behind was not named");
+      } finally {
+        chmodSync(locked, 0o700);
+      }
+    }
+
+    // A registry that is not JSON: reported, never overwritten.
+    const saved = readFileSync(registry, "utf8");
+    writeFileSync(registry, "{ not json");
+    const broken = recordWorktree(repo, { path: wtA, agent: "codex", why: "Broken registry" });
+    const brokenList = listWorktrees(repo);
+    assert(!broken.ok && broken.message.includes("not valid JSON") && readFileSync(registry, "utf8") === "{ not json", `a broken registry was not reported: ${broken.message}`);
+    assert(!("error" in brokenList) && brokenList.problem?.includes("not valid JSON"), "list did not report a broken registry");
+    const brokenView = consoleWorktrees(repo);
+    assert(brokenView.status === 200 && typeof (brokenView.body.registry as any).problem === "string", "the console did not report a broken registry");
+    noPaths(brokenView.body, [base], "the console payload for a broken registry");
+    writeFileSync(registry, saved);
+
+    // The console's copy: folder names and short relative paths, never an absolute path.
+    const far = join(base, "far");
+    git(repo, "worktree", "add", "-q", "-b", "agent/far", far);
+    assert(recordWorktree(repo, { path: far, agent: "codex", why: `Read ${homedir()}/notes for this` }).ok, "the far worktree was not recorded");
+    const view = consoleWorktrees(repo);
+    assert(view.status === 200, `the console payload failed: ${JSON.stringify(view.body)}`);
+    noPaths(view.body, [base, parent, repo], "the console payload");
+    const listedRows = view.body.worktrees as any[];
+    const named = (name: string) => listedRows.find((row) => row.name === name);
+    assert(named("repo")?.where === "." && named("repo")?.current === true && named("repo")?.state === "main", `the main checkout row is wrong: ${JSON.stringify(named("repo"))}`);
+    assert(named("wt-a")?.where === "../wt-a" && named("wt-a")?.agent === "agent-a" && named("wt-a")?.head.length === 7, `a sibling worktree row is wrong: ${JSON.stringify(named("wt-a"))}`);
+    assert(named("far")?.where === null && named("far")?.why === "Read ~/notes for this", `a far worktree row is wrong: ${JSON.stringify(named("far"))}`);
+    assert(named("plain")?.state === "orphaned" && (view.body.summary as any).orphaned === 1, "the orphaned entry is missing from the console payload");
+    const failed = consoleWorktrees(plain);
+    assert(failed.status === 409 && typeof failed.body.message === "string", `a folder outside git answered ${failed.status}`);
+    noPaths(failed.body, [base, plain], "the console's git error");
+
+    // Through the console route's own function: the scan picks the repository by id.
+    const workspace = process.env.CI_ROOT;
+    process.env.CI_ROOT = parent;
+    try {
+      const payload = await worktreesPayload("repo");
+      assert(payload.status === 200 && (payload.body as any).repo?.id === "repo" && (payload.body as any).repo?.name === "repo", `worktreesPayload answered ${payload.status}`);
+      noPaths(payload.body, [base, parent, repo], "the worktrees route");
+      assert((await worktreesPayload("../repo")).status === 404 && (await worktreesPayload("no-such-repo")).status === 404, "an unknown repository id was answered");
+    } finally {
+      if (workspace === undefined) delete process.env.CI_ROOT;
+      else process.env.CI_ROOT = workspace;
+    }
+  } finally {
+    if (ceiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+    else process.env.GIT_CEILING_DIRECTORIES = ceiling;
+    rmSync(base, { recursive: true, force: true });
+  }
+  return skipped;
+}

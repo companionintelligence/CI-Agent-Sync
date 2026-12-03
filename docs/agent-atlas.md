@@ -44,6 +44,7 @@ own scan of the workspace and never accepts a path.
 | Harnesses & MCP | Harnesses, capability bundles, the MCP registry and provider routes | Nothing |
 | Workflows | Workflow packs and their approval gates | Nothing |
 | Operate | Read-only doctor, fleet, Marketplace and backup checks | Portable config and a redacted backup under `local/` |
+| Worktrees | Every git worktree of the checkout, with the agent that made it, why, its age and whether anyone recorded it | Nothing |
 
 The top bar shows the last 10-stage run as one dot per stage with a headline,
 the number of changes waiting for sign-off, the Activity drawer and the Run
@@ -142,6 +143,34 @@ most 8 streams open (the next request gets 503), follows the log only while a
 stream is open, and sends a comment line every 15 seconds so a quiet stream
 stays open.
 
+### Worktrees
+
+The Worktrees view lists every worktree of the picked checkout from
+`git worktree list`, joined with the registry that `agentctl worktrees` keeps
+at `<git common dir>/ci-agent-sync/worktrees.json`, shared by all of the
+checkout's worktrees and never committed. Each row shows the branch, the agent
+that made the worktree, why, its age and its state: registered, unregistered
+(nobody recorded it), missing (its folder is gone) or no longer a worktree. The
+view runs nothing. It offers the command that fixes each row and the
+`agentctl worktrees add` command for a new worktree, and names a worktree by
+its folder, or by its path from the checkout when that is at most two folders
+up, never by an absolute path.
+
+```sh
+./bin/agentctl worktrees add ../CI-Agent-Sync-docs --branch me/docs --agent claude-code --why "Rewrite the setup guide"
+./bin/agentctl worktrees record ../CI-Agent-Sync-spike --agent codex --why "Try the new parser"
+./bin/agentctl worktrees list --repo ../CI-Server --json
+./bin/agentctl worktrees prune        # drop the entries whose folder is gone
+./bin/agentctl worktrees forget ../CI-Agent-Sync-docs
+```
+
+`add` runs `git worktree add` on a new branch, without a shell, and refuses a
+path that exists, a branch that exists or that git would not accept, and a base
+that is not a commit. `forget` and `prune` change only the registry: no
+worktree, folder or branch is ever deleted. Each change is written to a
+temporary file and renamed into place under a lock file, so two agents
+recording at once both keep their entries.
+
 ## Desktop app
 
 `desktop/` holds a Tauri v2 shell around the same console. It opens on a small
@@ -198,6 +227,7 @@ arbitrary shell command.
 | `/api/console/link-plan`, `/api/console/scaffold-plan` | What `skills-link` and `scaffold` would do | No |
 | `/api/console/runtime` | Version, Node, platform, and whether the desktop app started it | No |
 | `/api/console/events` | Live check events as server-sent events, naming checkouts without paths | No |
+| `/api/console/worktrees?repo=NAME` | One checkout's worktrees, with who made each and why, without absolute paths | No |
 | `/api/overview` | Redacted provider, harness, bundle, profile, and Marketplace inventory | No |
 | `/api/check/backup-plan` | Preview available agent config files | No |
 | `/api/check/doctor` | Existing machine doctor JSON | No |

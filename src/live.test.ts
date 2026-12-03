@@ -553,6 +553,16 @@ async function endpointChecks(): Promise<void> {
       const consoleDone = events(first.text(), "check.finished").find((item) => item.tab === "tab_fromTest01");
       assert(consoleRun?.repo === "demo" && consoleDone?.run === consoleRun.run && consoleDone.stages.length === 10 && consoleDone.status === checkBody.status, `the console check's events are wrong: ${JSON.stringify(consoleDone)}`);
 
+      // The worktrees route answers for a scanned repository, by id and without a path.
+      const worktrees = await fetch(`${origin}/api/console/worktrees?repo=demo`);
+      const worktreesText = await worktrees.text();
+      const worktreesBody = JSON.parse(worktreesText);
+      assert(worktrees.status === 200 && worktreesBody.repo?.id === "demo" && worktreesBody.worktrees?.[0]?.state === "main" && worktreesBody.worktrees[0].where === ".", `the worktrees route answered ${worktrees.status}: ${worktreesText.slice(0, 300)}`);
+      assert(absolutePaths(worktreesText).length === 0 && privatePaths(dir, workspace, demo).every((path) => !worktreesText.includes(path)), "the worktrees route sent a path");
+      const unknown = await fetch(`${origin}/api/console/worktrees?repo=..%2Fescape`);
+      await unknown.text();
+      assert(unknown.status === 404, `an unknown repository got ${unknown.status}`);
+
       // Nothing in any stream names a path.
       for (const stream of streams) {
         const text = stream.text();

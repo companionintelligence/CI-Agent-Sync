@@ -16,6 +16,7 @@ const VIEWS: [string, string][] = [
   ["agents", "Harnesses & MCP"],
   ["workflows", "Workflows"],
   ["operate", "Operate"],
+  ["worktrees", "Worktrees"],
 ];
 
 const BASE_COMMANDS: [string, string][] = [
@@ -28,6 +29,7 @@ const BASE_COMMANDS: [string, string][] = [
   ["./bin/agentctl backup --dry-run", "Preview a redacted backup"],
   ["./bin/agentctl sync", "Plan a sync (no writes)"],
   ["./bin/agentctl platform preflight --json", "Read-only platform preflight"],
+  ["./bin/agentctl worktrees list", "Who made each worktree of this repository, and why"],
 ];
 
 function items(): Item[] {

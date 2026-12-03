@@ -33,6 +33,7 @@ import { reviewDiffChecks } from "./spec-review-diff.test.ts";
 import { prototypeChecks } from "./prototypes.test.ts";
 import { specConsoleRouteChecks } from "./spec-console-routes.test.ts";
 import { liveChecks } from "./live.test.ts";
+import { worktreeChecks } from "./worktrees.test.ts";
 import { parseQuintJson, resolveQuint, sha256, type ModelIr } from "./quint-ir.ts";
 import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
 import { ITF_TEMPLATE, SPEC_GEN_VERSION, generate, itfTemplate } from "./spec-gen.ts";
@@ -1649,6 +1650,7 @@ async function main(): Promise<void> {
   contrastGateChecks();
   docsCheckChecks();
   await liveChecks();
+  skipped.push(...(await worktreeChecks()));
   assert(!safeDetail('{"apiKey":"not-for-output"}').includes("not-for-output"), "structured secret detail was not redacted");
   assert((redactSecrets({ apiKey: "not-for-output", status: "ok" }) as any).apiKey === "<redacted>", "structured payload secret was not redacted");
   const tailnet = summarizeTailscaleStatus({
