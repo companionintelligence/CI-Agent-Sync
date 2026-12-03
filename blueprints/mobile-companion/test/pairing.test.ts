@@ -22,15 +22,18 @@ test("a code is offered while there is room, and a new offer replaces the old on
 
 // spec/pairing/index.md, "A device pairs with the live code, once"
 // spec/pairing/index.md, "A code works at most once"
+// spec/pairing/index.md, "Some run pairs a device"
 test("the live code pairs one device and is then used up", () => {
   const result = pair(offered(initial));
   assert.equal(result.device?.id, 1);
+  assert.ok(result.state.devices.length > 0, "no run from the start paired a device");
   assert.equal(result.state.offer, null);
   assert.equal(pair(result.state).refusal, "no-code");
 });
 
 // spec/pairing/index.md, "A wrong code counts against the offer, and too many withdraw it"
 // spec/pairing/index.md, "An offered code has not used up its guesses"
+// spec/pairing/index.md, "Some run withdraws a code after wrong guesses"
 test("wrong codes count, and the last allowed miss withdraws the code", () => {
   let state = offered(initial);
   for (const expected of ["wrong-code", "wrong-code", "withdrawn"]) {
@@ -61,13 +64,14 @@ test("a revoked device is gone and an unknown id changes nothing", () => {
 
 // spec/pairing/index.md, "Never more devices than the limit"
 // spec/pairing/index.md, "Every device id was issued once"
+// spec/pairing/index.md, "Some run fills every device slot"
 test("devices stay within the limit and ids are never reused", () => {
   let state: Pairing = initial;
   for (let n = 0; n < 5; n += 1) {
     const next = offer(state, "123456", n, limits);
     if (next) state = pair(next, "123456", n).state;
   }
-  assert.equal(state.devices.length, 2);
+  assert.equal(state.devices.length, limits.maxDevices, "no run filled every device slot");
   assert.ok(alwaysBounded(state, limits));
   state = pair(offered(revoke(state, 1)!), "123456").state;
   assert.deepEqual(state.devices.map((device) => device.id), [2, 3]);

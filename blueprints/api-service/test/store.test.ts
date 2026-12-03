@@ -19,10 +19,12 @@ test("accounts open until the limit, each with its own key hash", () => {
 });
 
 // spec/accounts/index.md, "An open account adds items up to its quota"
+// spec/accounts/index.md, "Some account fills its quota"
 test("an open account adds items until its quota, and an unknown account adds none", () => {
   let store = open(initial, 1);
   store = add(store, 1)!.store;
   store = add(store, 1)!.store;
+  assert.equal(store.items.filter((item) => item.owner === 1).length, limits.quota, "no run filled an account's quota");
   assert.equal(add(store, 1), undefined);
   assert.equal(add(store, 2), undefined);
 });
@@ -69,11 +71,12 @@ test("an export holds the account's own items, its id and creation time, and no 
 });
 
 // spec/accounts/index.md, "An account can erase itself and everything it holds"
+// spec/accounts/index.md, "Some run erases an account that held items"
 test("an erase removes the account and its items, once", () => {
   let store = open(initial, 1);
   store = add(add(store, 1)!.store, 1)!.store;
   const erased = eraseAccount(store, 1)!;
-  assert.equal(erased.erasedItems, 2);
+  assert.equal(erased.erasedItems, 2, "no run erased an account that held items");
   assert.deepEqual(erased.store.accounts, []);
   assert.deepEqual(erased.store.items, []);
   assert.equal(eraseAccount(erased.store, 1), undefined);

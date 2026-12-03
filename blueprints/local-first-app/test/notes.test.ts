@@ -6,6 +6,7 @@ const at = "2026-01-01T00:00:00.000Z";
 const add = (state: State, text = "note", limit = 3) => step(state, { type: "add", text, at }, limit);
 
 // spec/notes/index.md, "A note can be added while the notebook has room"
+// spec/notes/index.md, "Some run fills the notebook"
 test("a note is added while there is room, and refused when the notebook is full", () => {
   let state: State = initial;
   for (let index = 0; index < 3; index += 1) state = add(state)!;
@@ -28,6 +29,7 @@ test("ids are issued in order and stored state that breaks the rule is rejected"
 });
 
 // spec/notes/index.md, "Only a live note can be archived"
+// spec/notes/index.md, "Some run archives a note"
 test("a live note archives once; an archived or unknown note does not", () => {
   const state = add(initial)!;
   assert.ok(canArchive(state, 1));

@@ -62,6 +62,10 @@ async function blueprintCheck(id: string, root: string, tools: Tools): Promise<v
   const loaded = loadLiterateSpecs(dir);
   assert(loaded.issues.length === 0, `${id}: the specs have issues: ${loaded.issues.map((issue) => issue.message).join("; ")}`);
   assert(loaded.specs.length > 0 && loaded.specs.every((spec) => spec.rules.length > 0), `${id}: the blueprint has no spec with rules`);
+  // Every rule, the "Some run ..." witnesses included, is cited by a test that checks it.
+  const citations = readdirSync(join(dir, "test")).filter((name) => name.endsWith(".ts")).map((name) => readFileSync(join(dir, "test", name), "utf8")).join("\n");
+  const uncited = loaded.specs.flatMap((spec) => spec.rules.filter((rule) => !citations.includes(`// ${spec.file}, "${rule.heading}"`)).map((rule) => `${spec.file}, "${rule.heading}"`));
+  assert(uncited.length === 0, `${id}: no test cites ${uncited.join("; ")}`);
   const validate = await agentctl(["spec", "validate", "--repo", dir, "--json"], dir);
   assert(validate.exitCode === 0, `${id}: .agent-configs/specs.toml does not validate: ${output(validate)}`);
 
