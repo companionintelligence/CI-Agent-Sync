@@ -6,7 +6,7 @@
 
 import { confirmDialog, copy, h, mount, toast } from "../dom.ts";
 import { ApiError, api, type LiterateSpec } from "../api.ts";
-import { currentRepo, emit, store, track } from "../store.ts";
+import { emit, store, track } from "../store.ts";
 import { diffView } from "../diff-view.ts";
 import { lineDiff } from "../../../../src/line-diff.ts";
 
@@ -29,8 +29,8 @@ export function hasSourceDraft(repo: string, file: string): boolean {
   return drafts.has(draftKey(repo, file));
 }
 
-export async function sourceLens(spec: LiterateSpec): Promise<HTMLElement> {
-  const repo = store.repo;
+/** The Source lens of one spec in `repo`, the repository the Specs view shows. */
+export async function sourceLens(repo: string, spec: LiterateSpec): Promise<HTMLElement> {
   const source = await api.specSource(repo, spec.file);
   const key = draftKey(repo, spec.file);
   // A draft with no edits of its own is nothing to keep, even when the file moved on.
@@ -120,7 +120,7 @@ export async function sourceLens(spec: LiterateSpec): Promise<HTMLElement> {
     const ok = await confirmDialog(
       "Save this spec?",
       h("div", null,
-        h("p", null, "Writes ", h("code", null, spec.file), " in ", h("strong", null, currentRepo()?.name ?? "the repository"), ". Changed rules show up in Review until someone signs off."),
+        h("p", null, "Writes ", h("code", null, spec.file), " in ", h("strong", null, store.repos.find((item) => item.id === repo)?.name ?? "the repository"), ". Changed rules show up in Review until someone signs off."),
         diffView(lineDiff(source.content, area.value), { removed: "in the file", added: "your edit" })),
       "Save spec",
     );

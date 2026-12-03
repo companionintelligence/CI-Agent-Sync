@@ -33,6 +33,7 @@ import { specRuleEditChecks } from "./spec-rule-edit.test.ts";
 import { reviewDiffChecks } from "./spec-review-diff.test.ts";
 import { prototypeChecks } from "./prototypes.test.ts";
 import { specConsoleRouteChecks } from "./spec-console-routes.test.ts";
+import { specConsoleViewChecks } from "./spec-console-views.test.ts";
 import { liveChecks } from "./live.test.ts";
 import { worktreeChecks } from "./worktrees.test.ts";
 import { specSimulateChecks } from "./spec-simulate.test.ts";
@@ -1738,6 +1739,7 @@ async function main(): Promise<void> {
   await reviewDiffChecks();
   await prototypeChecks();
   await specConsoleRouteChecks();
+  await specConsoleViewChecks();
   skipped.push(...(await specSimulateChecks()));
   if (bareBinDir !== undefined) rmSync(bareBinDir, { recursive: true, force: true });
   rmSync(runState, { recursive: true, force: true });

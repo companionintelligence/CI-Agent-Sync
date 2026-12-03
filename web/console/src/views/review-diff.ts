@@ -27,13 +27,16 @@ type ReviewDiff = {
 };
 type ReviewDiffPayload = { status: string; repo: string; lock: { file: string; commit?: string; date?: string; subject?: string }; reason?: string; diffs: ReviewDiff[] };
 
-/** One request per spec payload: a reload of the specs fetches the diffs again. */
+/**
+ * One request per spec payload, for the payload's own repository, so the answer kept for a
+ * payload is always its repository's: a reload of the specs fetches the diffs again.
+ */
 const cache = new WeakMap<SpecsPayload, Promise<ReviewDiffPayload>>();
 
-function reviewDiffs(repo: string, payload: SpecsPayload): Promise<ReviewDiffPayload> {
+function reviewDiffs(payload: SpecsPayload): Promise<ReviewDiffPayload> {
   let pending = cache.get(payload);
   if (!pending) {
-    pending = get<ReviewDiffPayload>(`/api/console/review-diff?repo=${encodeURIComponent(repo)}`);
+    pending = get<ReviewDiffPayload>(`/api/console/review-diff?repo=${encodeURIComponent(payload.repo.id)}`);
     cache.set(payload, pending);
     pending.catch(() => cache.delete(payload));
   }
@@ -100,10 +103,10 @@ function findingItem(group: FindingGroup, slot: HTMLElement, loaded: boolean, he
 }
 
 /**
- * The findings part of the Review lens: `selected` is the spec on screen (none when the
- * repository has no spec left), `highlight` a section key to mark.
+ * The findings part of the Review lens for the payload's repository: `selected` is the spec on
+ * screen (none when the repository has no spec left), `highlight` a section key to mark.
  */
-export function reviewFindings(repo: string, payload: SpecsPayload, selected: string | undefined, highlight: string | null): HTMLElement {
+export function reviewFindings(payload: SpecsPayload, selected: string | undefined, highlight: string | null): HTMLElement {
   const files = payload.specs.map((spec) => spec.file);
   const loaded = new Set(files);
   const { here, elsewhere, outside } = groupFindings(payload.review.findings, files, selected);
@@ -152,7 +155,7 @@ export function reviewFindings(repo: string, payload: SpecsPayload, selected: st
   if (slots.length) {
     source.textContent = "Reading the signed-off text from git…";
     const openAll = slots.length <= 3;
-    reviewDiffs(repo, payload).then(
+    reviewDiffs(payload).then(
       (diffs) => {
         mount(source, sourceLine(diffs));
         for (const [group, slot] of slots) mount(slot, groupDiff(diffs, group, openAll || (group.spec === selected && group.key === highlight), loaded));

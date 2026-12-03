@@ -12,7 +12,7 @@
 
 import { confirmDialog, copy, emptyState, h, mount, pill, toast, type Child } from "../dom.ts";
 import { ApiError, act, get } from "../api.ts";
-import { currentRepo, store, track } from "../store.ts";
+import { store, track } from "../store.ts";
 import { COMMENT_MODE_MESSAGE, NOTE_LIMITS, NOTES_FILE, isCommentPoint, mergeNotes, validateNotes, type CommentPoint, type PrototypeNote } from "../../../../src/prototype-notes.ts";
 
 type PrototypeEntry = { name: string; file: string; bytes: number; modified: string; title?: string; question?: string };
@@ -26,17 +26,42 @@ const working = new Map<string, Working>();
 let commentMode = false;
 /** A clicked point waiting for its comment, with what has been typed for it so far. */
 let pending: { repo: string; prototype: string; point: CommentPoint; draft: string } | null = null;
-/** The one frame whose messages count, and what to do with a point from it. */
-let active: { frame: HTMLIFrameElement; onPoint: (point: CommentPoint) => void } | null = null;
+
+/**
+ * A frame a lens built and what to do with a point from it. `shown` records that the frame
+ * was seen on the page: one that has left it since is gone for good.
+ */
+type FrameTarget = { frame: HTMLIFrameElement; onPoint: (point: CommentPoint) => void; shown: boolean };
+/**
+ * The frames of the lenses built so far. A render that a newer one replaced before it was
+ * mounted (another repository picked, or the same one drawn again) leaves a frame that never
+ * reaches the page, so no lens can take the messages of the frame on screen from another.
+ */
+const frames = new Set<FrameTarget>();
 let listening = false;
 
 function onMessage(event: MessageEvent): void {
-  const current = active;
-  // Only the frame on screen, which has an opaque origin, and only a well-formed point.
-  if (!current || !current.frame.isConnected || event.source !== current.frame.contentWindow) return;
-  if (event.origin !== "null" || !commentMode || !isCommentPoint(event.data)) return;
+  let target: FrameTarget | undefined;
+  for (const item of frames) {
+    if (!item.frame.isConnected) frames.delete(item);
+    else if (event.source !== null && event.source === item.frame.contentWindow) target = item;
+  }
+  // Only a frame on screen, the one that posted, which has an opaque origin, and only a well-formed point.
+  if (!target || event.origin !== "null" || !commentMode || !isCommentPoint(event.data)) return;
   const { selector, text, x, y } = event.data;
-  current.onPoint({ selector, text, x, y });
+  target.onPoint({ selector, text, x, y });
+}
+
+/**
+ * Keep a new lens's frame. Frames that were on the page and have left it are dropped here; one
+ * never seen on the page may still be about to be mounted, so only a message drops it.
+ */
+function register(target: FrameTarget): void {
+  for (const item of frames) {
+    if (item.frame.isConnected) item.shown = true;
+    else if (item.shown) frames.delete(item);
+  }
+  frames.add(target);
 }
 
 function clone(notes: ReadonlyArray<PrototypeNote>): PrototypeNote[] {
@@ -98,16 +123,14 @@ function frameUrl(repo: string, name: string): string {
   return `/api/console/prototype?repo=${encodeURIComponent(repo)}&name=${encodeURIComponent(name)}`;
 }
 
-/** The Prototypes lens for the chosen repository; `params` is the view's hash query. */
-export async function prototypesLens(params: URLSearchParams): Promise<HTMLElement> {
-  const repo = store.repo;
+/** The Prototypes lens for `repo`, the repository the Specs view shows; `params` is the view's hash query. */
+export async function prototypesLens(repo: string, params: URLSearchParams): Promise<HTMLElement> {
   const payload = await get<PrototypesPayload>(`/api/console/prototypes?repo=${encodeURIComponent(repo)}`);
   if (!listening) {
     window.addEventListener("message", onMessage);
     listening = true;
   }
   if (!payload.folder || !payload.prototypes.length) {
-    active = null;
     return h(
       "div",
       { class: "prototypes" },
@@ -276,7 +299,7 @@ export async function prototypesLens(params: URLSearchParams): Promise<HTMLEleme
     const counts = changes(state);
     const ok = await confirmDialog(
       "Save the notes?",
-      h("p", null, "Writes ", h("code", null, NOTES_FILE), " in ", h("strong", null, currentRepo()?.name ?? "the repository"), `: ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed. An agent applies the open ones from there.`),
+      h("p", null, "Writes ", h("code", null, NOTES_FILE), " in ", h("strong", null, store.repos.find((item) => item.id === repo)?.name ?? "the repository"), `: ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed. An agent applies the open ones from there.`),
       "Save notes",
     );
     if (!ok) return;
@@ -366,14 +389,15 @@ export async function prototypesLens(params: URLSearchParams): Promise<HTMLEleme
     drawFooter();
   }
 
-  active = {
+  register({
     frame,
+    shown: false,
     onPoint: (point) => {
       // A new click moves the note being written; its text stays.
       pending = { repo, prototype: name, point, draft: pending?.repo === repo && pending.prototype === name ? pending.draft : "" };
       draw();
     },
-  };
+  });
   draw();
 
   return h(

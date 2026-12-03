@@ -1129,10 +1129,10 @@
 
   // web/console/src/views/review-diff.ts
   var cache = /* @__PURE__ */ new WeakMap();
-  function reviewDiffs(repo, payload) {
+  function reviewDiffs(payload) {
     let pending3 = cache.get(payload);
     if (!pending3) {
-      pending3 = get(`/api/console/review-diff?repo=${encodeURIComponent(repo)}`);
+      pending3 = get(`/api/console/review-diff?repo=${encodeURIComponent(payload.repo.id)}`);
       cache.set(payload, pending3);
       pending3.catch(() => cache.delete(payload));
     }
@@ -1188,7 +1188,7 @@
       slot
     );
   }
-  function reviewFindings(repo, payload, selected, highlight) {
+  function reviewFindings(payload, selected, highlight) {
     const files = payload.specs.map((spec) => spec.file);
     const loaded = new Set(files);
     const { here, elsewhere, outside } = groupFindings(payload.review.findings, files, selected);
@@ -1233,7 +1233,7 @@
     if (slots.length) {
       source.textContent = "Reading the signed-off text from git\u2026";
       const openAll = slots.length <= 3;
-      reviewDiffs(repo, payload).then(
+      reviewDiffs(payload).then(
         (diffs) => {
           mount(source, sourceLine(diffs));
           for (const [group, slot] of slots) mount(slot, groupDiff(diffs, group, openAll || group.spec === selected && group.key === highlight, loaded));
@@ -1257,8 +1257,7 @@
   function hasSourceDraft(repo, file) {
     return drafts2.has(draftKey2(repo, file));
   }
-  async function sourceLens(spec) {
-    const repo = store.repo;
+  async function sourceLens(repo, spec) {
     const source = await api.specSource(repo, spec.file);
     const key = draftKey2(repo, spec.file);
     const held = drafts2.get(key);
@@ -1350,7 +1349,7 @@
         h(
           "div",
           null,
-          h("p", null, "Writes ", h("code", null, spec.file), " in ", h("strong", null, currentRepo()?.name ?? "the repository"), ". Changed rules show up in Review until someone signs off."),
+          h("p", null, "Writes ", h("code", null, spec.file), " in ", h("strong", null, store.repos.find((item) => item.id === repo)?.name ?? "the repository"), ". Changed rules show up in Review until someone signs off."),
           diffView(lineDiff(source.content, area.value), { removed: "in the file", added: "your edit" })
         ),
         "Save spec"
@@ -1470,14 +1469,24 @@
   var working = /* @__PURE__ */ new Map();
   var commentMode = false;
   var pending = null;
-  var active = null;
+  var frames = /* @__PURE__ */ new Set();
   var listening = false;
   function onMessage(event) {
-    const current = active;
-    if (!current || !current.frame.isConnected || event.source !== current.frame.contentWindow) return;
-    if (event.origin !== "null" || !commentMode || !isCommentPoint(event.data)) return;
+    let target;
+    for (const item of frames) {
+      if (!item.frame.isConnected) frames.delete(item);
+      else if (event.source !== null && event.source === item.frame.contentWindow) target = item;
+    }
+    if (!target || event.origin !== "null" || !commentMode || !isCommentPoint(event.data)) return;
     const { selector, text: text2, x, y } = event.data;
-    current.onPoint({ selector, text: text2, x, y });
+    target.onPoint({ selector, text: text2, x, y });
+  }
+  function register(target) {
+    for (const item of frames) {
+      if (item.frame.isConnected) item.shown = true;
+      else if (item.shown) frames.delete(item);
+    }
+    frames.add(target);
   }
   function clone(notes) {
     return notes.map((note) => ({ ...note }));
@@ -1528,15 +1537,13 @@
   function frameUrl(repo, name) {
     return `/api/console/prototype?repo=${encodeURIComponent(repo)}&name=${encodeURIComponent(name)}`;
   }
-  async function prototypesLens(params) {
-    const repo = store.repo;
+  async function prototypesLens(repo, params) {
     const payload = await get(`/api/console/prototypes?repo=${encodeURIComponent(repo)}`);
     if (!listening) {
       window.addEventListener("message", onMessage);
       listening = true;
     }
     if (!payload.folder || !payload.prototypes.length) {
-      active = null;
       return h(
         "div",
         { class: "prototypes" },
@@ -1720,7 +1727,7 @@
       const counts = changes(state);
       const ok = await confirmDialog(
         "Save the notes?",
-        h("p", null, "Writes ", h("code", null, NOTES_FILE), " in ", h("strong", null, currentRepo()?.name ?? "the repository"), `: ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed. An agent applies the open ones from there.`),
+        h("p", null, "Writes ", h("code", null, NOTES_FILE), " in ", h("strong", null, store.repos.find((item) => item.id === repo)?.name ?? "the repository"), `: ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed. An agent applies the open ones from there.`),
         "Save notes"
       );
       if (!ok) return;
@@ -1805,13 +1812,14 @@
       drawNotes();
       drawFooter();
     }
-    active = {
+    register({
       frame,
+      shown: false,
       onPoint: (point) => {
         pending = { repo, prototype: name, point, draft: pending?.repo === repo && pending.prototype === name ? pending.draft : "" };
         draw();
       }
-    };
+    });
     draw();
     return h(
       "div",
@@ -2092,9 +2100,9 @@
     );
   }
   function focusKey(host) {
-    const active2 = document.activeElement;
-    if (!(active2 instanceof HTMLElement) || !host.contains(active2)) return void 0;
-    return active2.closest("[data-focus]")?.dataset.focus ?? "status";
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !host.contains(active)) return void 0;
+    return active.closest("[data-focus]")?.dataset.focus ?? "status";
   }
   function restoreFocus(host, key, status) {
     const marked = [...host.querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === key);
@@ -2130,9 +2138,9 @@
     render(sim, true);
     if (sim.stale) void load(sim, repo, sim.history);
   }
-  function whenShown(host, then, frames = 30) {
+  function whenShown(host, then, frames2 = 30) {
     if (host.isConnected) then();
-    else if (frames > 0) requestAnimationFrame(() => whenShown(host, then, frames - 1));
+    else if (frames2 > 0) requestAnimationFrame(() => whenShown(host, then, frames2 - 1));
   }
   function simulatorDock(repo, spec, frame, onPick) {
     const key = `${repo}
@@ -2321,9 +2329,9 @@ ${spec.file}`;
         );
         if (!ok) return;
         try {
-          const result = await track("Sign off", () => api.specAccept(store.repo));
+          const result = await track("Sign off", () => api.specAccept(payload.repo.id));
           toast(result.message ?? "Signed off", result.status === "ok" ? "ok" : "error");
-          store.specs.delete(store.repo);
+          store.specs.delete(payload.repo.id);
           emit();
         } catch (error) {
           toast(error instanceof Error ? error.message : String(error), "error");
@@ -2335,18 +2343,18 @@ ${spec.file}`;
       { class: "review" },
       h("div", { class: "review-head" }, h("p", null, payload.review.lockPresent ? `${all.length} change${all.length === 1 ? "" : "s"} in this repository await sign-off${spec ? `; ${mine} in this spec` : ""}.` : "No spec/lock.json yet: the first sign-off creates it."), signOff),
       // Grouped by section, with what no spec holds (contracts, removed spec files) and each diff.
-      reviewFindings(store.repo, payload, spec?.file, highlight),
+      reviewFindings(payload, spec?.file, highlight),
       commandLine("./bin/agentctl spec review --repo .")
     );
   }
-  async function newSpecButton() {
+  async function newSpecButton(repo) {
     const input = h("input", { type: "text", placeholder: "notes or billing/refunds", "aria-label": "Spec area name", autocomplete: "off" });
     const ok = await confirmDialog("New spec", h("div", null, h("p", null, "Writes a starter ", h("code", null, "spec/<area>/index.md"), " with one story and rule. It never overwrites a file with content."), input), "Create spec");
     if (!ok) return;
     try {
-      const result = await track("New spec", () => api.specNew(store.repo, input.value.trim()));
+      const result = await track("New spec", () => api.specNew(repo, input.value.trim()));
       toast(result.message ?? "Created", result.status === "ok" ? "ok" : "error");
-      store.specs.delete(store.repo);
+      store.specs.delete(repo);
       emit();
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), "error");
@@ -2354,16 +2362,18 @@ ${spec.file}`;
   }
   async function specsView(params) {
     const payload = await loadSpecs();
+    if (payload.repo.id !== store.repo) return h("div", { class: "loading" }, "Loading the specs\u2026");
+    const id = payload.repo.id;
     const repo = currentRepo();
     const head = h(
       "header",
       { class: "view-head" },
       h("div", null, h("span", { class: "kicker" }, "Specs"), h("h1", null, `${payload.specs.length} literate spec${payload.specs.length === 1 ? "" : "s"}`), h("p", { class: "lede" }, `${repo?.name ?? payload.repo.name} \xB7 ${payload.config.specDir}/ \xB7 mode ${payload.config.mode} (${payload.config.source})`)),
-      h("div", { class: "head-actions" }, h("button", { class: "secondary-button", type: "button", onclick: () => void newSpecButton() }, "New spec"))
+      h("div", { class: "head-actions" }, h("button", { class: "secondary-button", type: "button", onclick: () => void newSpecButton(id) }, "New spec"))
     );
     const lens = LENSES.includes(params.get("lens") ?? "") ? params.get("lens") : "stories";
     if (!payload.specs.length) {
-      if (lens === "prototypes") return h("div", { class: "view" }, head, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Prototypes")), await prototypesLens(params)), registryPanel(payload));
+      if (lens === "prototypes") return h("div", { class: "view" }, head, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Prototypes")), await prototypesLens(id, params)), registryPanel(payload));
       const pending3 = payload.review.findings.length;
       if (lens === "review" && pending3) return h("div", { class: "view" }, head, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Review")), reviewLens(void 0, payload, params.get("rule"))), registryPanel(payload));
       return h("div", { class: "view" }, head, emptyState("No literate specs in this repository", h("span", null, "Create one with New spec, or run ", h("code", null, "agentctl spec new --repo . --name <area>"), ". Pick another repository in the sidebar to browse its specs."), h("div", { class: "row wrap" }, pending3 ? h("a", { class: "secondary-button", href: "#/specs?lens=review" }, `Review ${pending3} change${pending3 === 1 ? "" : "s"}`) : null, h("a", { class: "secondary-button", href: "#/specs?lens=prototypes" }, "Open prototypes"))), registryPanel(payload));
@@ -2394,8 +2404,8 @@ ${spec.file}`;
       "div",
       { class: "lens-tabs", role: "tablist" },
       LENSES.map((item) => {
-        const drafted = item === "stories" ? draftCount(store.repo, selected.file) : 0;
-        const label = item === "review" ? `Review${payload.review.findings.length ? ` ${payload.review.findings.length}` : ""}` : drafted ? `Stories \xB7 ${drafted} unsaved` : item === "source" && hasSourceDraft(store.repo, selected.file) ? "Source \xB7 unsaved" : LENS_TITLES[item];
+        const drafted = item === "stories" ? draftCount(id, selected.file) : 0;
+        const label = item === "review" ? `Review${payload.review.findings.length ? ` ${payload.review.findings.length}` : ""}` : drafted ? `Stories \xB7 ${drafted} unsaved` : item === "source" && hasSourceDraft(id, selected.file) ? "Source \xB7 unsaved" : LENS_TITLES[item];
         return h("button", { type: "button", role: "tab", "aria-selected": item === lens ? "true" : "false", class: item === lens ? "active" : "", onclick: () => go({ lens: item }) }, label);
       }),
       h("label", { class: "toggle" }, h("input", { type: "checkbox", checked: showQuint, onchange: (event) => {
@@ -2407,13 +2417,13 @@ ${spec.file}`;
     if (lens === "stories") mount(body, storiesLens(selected, highlight));
     else if (lens === "states") {
       const states = statesLens(selected, pick, false);
-      mount(body, h("div", { class: "sim-layout" }, states, simulatorDock(store.repo, selected, states, pick)));
+      mount(body, h("div", { class: "sim-layout" }, states, simulatorDock(id, selected, states, pick)));
     } else if (lens === "split") mount(body, h("div", { class: "split" }, storiesLens(selected, highlight), statesLens(selected, (key) => {
       highlight = key;
       pick(key);
     })));
-    else if (lens === "source") mount(body, await sourceLens(selected));
-    else if (lens === "prototypes") mount(body, await prototypesLens(params));
+    else if (lens === "source") mount(body, await sourceLens(id, selected));
+    else if (lens === "prototypes") mount(body, await prototypesLens(id, params));
     else mount(body, reviewLens(selected, payload, highlight));
     if (highlight) queueMicrotask(() => document.getElementById(`rule-${encodeURIComponent(highlight)}`)?.scrollIntoView({ block: "center", behavior: "smooth" }));
     const issues = payload.issues.filter((issue) => issue.file === selected.file);
@@ -3367,7 +3377,7 @@ ${spec.file}`;
       h("small", { title: repo?.display }, repo ? repo.display : store.workspaceRoot)
     );
   }
-  function sidebarContent(active2) {
+  function sidebarContent(active) {
     const groups = [...new Set(ROUTES.map((route) => route.group))];
     const runtime = store.runtime;
     return [
@@ -3382,7 +3392,7 @@ ${spec.file}`;
             { class: "nav-group" },
             h("span", { class: "kicker" }, group),
             ROUTES.filter((route) => route.group === group).map(
-              (route) => h("a", { href: `#/${route.id}`, class: route.id === active2.id ? "active" : "", "aria-current": route.id === active2.id ? "page" : void 0 }, route.title)
+              (route) => h("a", { href: `#/${route.id}`, class: route.id === active.id ? "active" : "", "aria-current": route.id === active.id ? "page" : void 0 }, route.title)
             )
           )
         )

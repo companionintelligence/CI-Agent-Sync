@@ -110,9 +110,9 @@ function reviewLens(spec: LiterateSpec | undefined, payload: SpecsPayload, highl
       );
       if (!ok) return;
       try {
-        const result = await track("Sign off", () => api.specAccept(store.repo));
+        const result = await track("Sign off", () => api.specAccept(payload.repo.id));
         toast(result.message ?? "Signed off", result.status === "ok" ? "ok" : "error");
-        store.specs.delete(store.repo);
+        store.specs.delete(payload.repo.id);
         emit();
       } catch (error) {
         toast(error instanceof Error ? error.message : String(error), "error");
@@ -124,19 +124,19 @@ function reviewLens(spec: LiterateSpec | undefined, payload: SpecsPayload, highl
     { class: "review" },
     h("div", { class: "review-head" }, h("p", null, payload.review.lockPresent ? `${all.length} change${all.length === 1 ? "" : "s"} in this repository await sign-off${spec ? `; ${mine} in this spec` : ""}.` : "No spec/lock.json yet: the first sign-off creates it."), signOff),
     // Grouped by section, with what no spec holds (contracts, removed spec files) and each diff.
-    reviewFindings(store.repo, payload, spec?.file, highlight),
+    reviewFindings(payload, spec?.file, highlight),
     commandLine("./bin/agentctl spec review --repo ."),
   );
 }
 
-async function newSpecButton(): Promise<void> {
+async function newSpecButton(repo: string): Promise<void> {
   const input = h("input", { type: "text", placeholder: "notes or billing/refunds", "aria-label": "Spec area name", autocomplete: "off" }) as HTMLInputElement;
   const ok = await confirmDialog("New spec", h("div", null, h("p", null, "Writes a starter ", h("code", null, "spec/<area>/index.md"), " with one story and rule. It never overwrites a file with content."), input), "Create spec");
   if (!ok) return;
   try {
-    const result = await track("New spec", () => api.specNew(store.repo, input.value.trim()));
+    const result = await track("New spec", () => api.specNew(repo, input.value.trim()));
     toast(result.message ?? "Created", result.status === "ok" ? "ok" : "error");
-    store.specs.delete(store.repo);
+    store.specs.delete(repo);
     emit();
   } catch (error) {
     toast(error instanceof Error ? error.message : String(error), "error");
@@ -145,17 +145,22 @@ async function newSpecButton(): Promise<void> {
 
 export async function specsView(params: URLSearchParams): Promise<Child> {
   const payload = await loadSpecs();
+  // Another repository was picked while the specs loaded: its own render is on the way and
+  // replaces this one, so draw nothing that would act on one repository with another's specs.
+  if (payload.repo.id !== store.repo) return h("div", { class: "loading" }, "Loading the specs…");
+  // Everything below acts on this payload's repository, never on whatever is picked later.
+  const id = payload.repo.id;
   const repo = currentRepo();
   const head = h(
     "header",
     { class: "view-head" },
     h("div", null, h("span", { class: "kicker" }, "Specs"), h("h1", null, `${payload.specs.length} literate spec${payload.specs.length === 1 ? "" : "s"}`), h("p", { class: "lede" }, `${repo?.name ?? payload.repo.name} · ${payload.config.specDir}/ · mode ${payload.config.mode} (${payload.config.source})`)),
-    h("div", { class: "head-actions" }, h("button", { class: "secondary-button", type: "button", onclick: () => void newSpecButton() }, "New spec")),
+    h("div", { class: "head-actions" }, h("button", { class: "secondary-button", type: "button", onclick: () => void newSpecButton(id) }, "New spec")),
   );
   const lens = (LENSES as readonly string[]).includes(params.get("lens") ?? "") ? (params.get("lens") as Lens) : "stories";
   if (!payload.specs.length) {
     // Prototypes come before specs in the pipeline, so the lens works without any spec.
-    if (lens === "prototypes") return h("div", { class: "view" }, head, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Prototypes")), await prototypesLens(params)), registryPanel(payload));
+    if (lens === "prototypes") return h("div", { class: "view" }, head, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Prototypes")), await prototypesLens(id, params)), registryPanel(payload));
     // Contracts and removed spec files still need a sign-off when no spec is left.
     const pending = payload.review.findings.length;
     if (lens === "review" && pending) return h("div", { class: "view" }, head, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Review")), reviewLens(undefined, payload, params.get("rule"))), registryPanel(payload));
@@ -189,8 +194,8 @@ export async function specsView(params: URLSearchParams): Promise<Child> {
     "div",
     { class: "lens-tabs", role: "tablist" },
     LENSES.map((item) => {
-      const drafted = item === "stories" ? draftCount(store.repo, selected.file) : 0;
-      const label = item === "review" ? `Review${payload.review.findings.length ? ` ${payload.review.findings.length}` : ""}` : drafted ? `Stories · ${drafted} unsaved` : item === "source" && hasSourceDraft(store.repo, selected.file) ? "Source · unsaved" : LENS_TITLES[item];
+      const drafted = item === "stories" ? draftCount(id, selected.file) : 0;
+      const label = item === "review" ? `Review${payload.review.findings.length ? ` ${payload.review.findings.length}` : ""}` : drafted ? `Stories · ${drafted} unsaved` : item === "source" && hasSourceDraft(id, selected.file) ? "Source · unsaved" : LENS_TITLES[item];
       return h("button", { type: "button", role: "tab", "aria-selected": item === lens ? "true" : "false", class: item === lens ? "active" : "", onclick: () => go({ lens: item }) }, label);
     }),
     h("label", { class: "toggle" }, h("input", { type: "checkbox", checked: showQuint, onchange: (event: Event) => { showQuint = (event.target as HTMLInputElement).checked; localStorage.setItem("ci-agent-sync.console.quint", showQuint ? "1" : "0"); emit(); } }), "Show Quint"),
@@ -199,11 +204,11 @@ export async function specsView(params: URLSearchParams): Promise<Child> {
   if (lens === "stories") mount(body, storiesLens(selected, highlight));
   else if (lens === "states") {
     const states = statesLens(selected, pick, false);
-    mount(body, h("div", { class: "sim-layout" }, states, simulatorDock(store.repo, selected, states, pick)));
+    mount(body, h("div", { class: "sim-layout" }, states, simulatorDock(id, selected, states, pick)));
   }
   else if (lens === "split") mount(body, h("div", { class: "split" }, storiesLens(selected, highlight), statesLens(selected, (key) => { highlight = key; pick(key); })));
-  else if (lens === "source") mount(body, await sourceLens(selected));
-  else if (lens === "prototypes") mount(body, await prototypesLens(params));
+  else if (lens === "source") mount(body, await sourceLens(id, selected));
+  else if (lens === "prototypes") mount(body, await prototypesLens(id, params));
   else mount(body, reviewLens(selected, payload, highlight));
 
   if (highlight) queueMicrotask(() => document.getElementById(`rule-${encodeURIComponent(highlight!)}`)?.scrollIntoView({ block: "center", behavior: "smooth" }));
