@@ -59,6 +59,7 @@ identity remain local to each app.
 | Back up agent configs | `./bin/agentctl backup` | Creates a redacted snapshot under `local/backups/` |
 | Plan a sync | `./bin/agentctl sync` | Shows what would be distributed; use `--apply` only after review |
 | Check verification toolchains | `./bin/agentctl spec toolchains` | Probes the pinned Quint, Effect, LemmaScript, Dafny, Storybook and Bombadil installs. See [docs/verification.md](docs/verification.md) |
+| Install the verification tools | `./scripts/setup-toolchains.sh status` then `./scripts/setup-toolchains.sh install --apply` | Installs the pinned Quint (with Apalache and its evaluator), Dafny and Bombadil releases, each checked against its sha256, with wrappers in `~/.local/bin`; `install` alone prints the plan. See [docs/verification.md](docs/verification.md#installing-the-toolchains-on-a-machine) |
 | Run a repo's spec checks | `./bin/agentctl spec check --repo .` | Runs each spec registry entry's check, bounded, and with literate specs the ten stages and a `next:` line; a skipped check never counts as passed. `--frozen` fails on unaccepted spec changes, for CI |
 | Start a spec registry | `./bin/agentctl spec init --repo . --apply` | Writes `.agent-configs/specs.toml` from the template, only when the file is absent |
 | Check spec stories and rules | `./bin/agentctl spec stories --repo .` | Validates `spec/**/*.md` and checks every rule against its Quint model. See [docs/spec-format.md](docs/spec-format.md) |

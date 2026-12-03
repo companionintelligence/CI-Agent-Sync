@@ -24,6 +24,7 @@ import { redactConfigChecks } from "./redact-config.test.ts";
 import { specLiterateChecks } from "./spec-literate.test.ts";
 import { storeCommandChecks } from "./store-commands.test.ts";
 import { phoneToolChecks } from "./phone-tools.test.ts";
+import { toolchainSetupChecks } from "./toolchain-setup.test.ts";
 import { skillsApplyChecks } from "./skills-apply.test.ts";
 import { contrastGateChecks } from "./contrast.test.ts";
 import { docsCheckChecks } from "./docs-check.test.ts";
@@ -1651,6 +1652,7 @@ async function main(): Promise<void> {
   docsCheckChecks();
   skipped.push(...(await liveChecks()));
   skipped.push(...(await worktreeChecks()));
+  await toolchainSetupChecks();
   assert(!safeDetail('{"apiKey":"not-for-output"}').includes("not-for-output"), "structured secret detail was not redacted");
   assert((redactSecrets({ apiKey: "not-for-output", status: "ok" }) as any).apiKey === "<redacted>", "structured payload secret was not redacted");
   const tailnet = summarizeTailscaleStatus({

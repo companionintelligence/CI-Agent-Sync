@@ -332,6 +332,10 @@ async function mapLimited<T, R>(items: ReadonlyArray<T>, limit: number, task: (i
   return results;
 }
 
+/** The toolchains scripts/setup-toolchains.sh installs from their checksummed releases. */
+const SETUP_SCRIPT_TOOLCHAINS: ReadonlyArray<string> = ["quint", "dafny", "bombadil"];
+const SETUP_HINT = "; to install the pinned release with its checksums checked, run ./scripts/setup-toolchains.sh install --apply in CI Agent Sync";
+
 export async function toolchainsChecks(options: { repo: string; only?: ReadonlyArray<string>; timeoutMs?: number; toolchains?: ReadonlyArray<Toolchain> }): Promise<Check[]> {
   const loaded = options.toolchains ? { toolchains: [...options.toolchains], checks: [] as Check[] } : loadToolchains();
   const checks = [...loaded.checks];
@@ -344,7 +348,7 @@ export async function toolchainsChecks(options: { repo: string; only?: ReadonlyA
     checks.push({
       id: `toolchain.${probe.id}`,
       status: probe.status,
-      detail: probe.detail,
+      detail: probe.status === "not-installed" && SETUP_SCRIPT_TOOLCHAINS.includes(probe.id) ? `${probe.detail}${SETUP_HINT}` : probe.detail,
       ring: toolchain.ring,
       ...(toolchain.version ? { pinned: toolchain.version } : {}),
       ...(toolchain.minimum ? { minimum: toolchain.minimum } : {}),

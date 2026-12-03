@@ -13,6 +13,7 @@ a managed section of `AGENTS.md` and `CLAUDE.md`.
 | Registry template | `integrations/verification/specs.toml.example` |
 | Policy | `integrations/verification/policy.yaml` |
 | Toolchains | `integrations/verification/toolchains.yaml` |
+| Toolchain install | `scripts/setup-toolchains.sh`, which reads the pins through `scripts/toolchain-pins.mjs` ([below](#installing-the-toolchains-on-a-machine)) |
 | Commands | `agentctl spec toolchains`, `validate`, `list`, `check`, `init`, `block`, `schema` (`src/verification.ts`) |
 | Trace replay | `src/itf.ts`, a decoder for Quint's ITF traces |
 | Spec kit | `spec/**/*.md` stories and rules with Quint models: the format in [spec-format.md](spec-format.md), the generator in [spec-gen.md](spec-gen.md), commands in `src/spec-kit.ts` |
@@ -271,6 +272,114 @@ A repository that uses Yarn Plug'n'Play has no `node_modules`, so its npm tools
 are reported as not installed, with a note, and `check` does not run the
 entries that require them. Run those checks with `yarn` directly until probes
 can read Plug'n'Play installs.
+
+### Installing the toolchains on a machine
+
+`scripts/setup-toolchains.sh` installs Quint, Dafny and Bombadil from the GitHub
+release assets that `toolchains.yaml` pins, so `agentctl spec check` and the
+spec pipeline run them instead of skipping. It takes every version, URL and
+sha256 from `toolchains.yaml`, which `scripts/toolchain-pins.mjs` reads with the
+repository's `yaml` package, so run `npm ci` first.
+
+```sh
+./scripts/setup-toolchains.sh status            # read-only: pins, cache, wrappers, PATH
+./scripts/setup-toolchains.sh install           # the plan: assets, URLs, sha256s, folders
+./scripts/setup-toolchains.sh install --apply   # download, check and install
+./scripts/setup-toolchains.sh verify            # read-only: is the install as recorded?
+```
+
+`--tool quint`, `--tool dafny` or `--tool bombadil` (repeatable) limits a run
+to those tools. `agentctl spec toolchains` names the script when one of the
+three is missing.
+
+What it installs:
+
+- Quint 0.34.0, the standalone binary. Its version folder is the `QUINT_HOME`
+  the wrapper sets, pre-seeded with Apalache 0.62.4 and the Quint Rust
+  evaluator 0.8.0 from their checksummed archives, so Quint finds them there
+  instead of downloading unchecked copies on first use.
+- Dafny 4.11.0, the release zip, which bundles Z3.
+- Bombadil 0.8.0, the standalone binary.
+
+On macOS arm64 that is about 360 MB to download (Apalache alone is 192 MB) and
+about 430 MB on disk. Dafny publishes no Linux arm64 zip and Bombadil no Intel
+macOS binary, so on those platforms the plan skips the tool and prints the other
+install channel `toolchains.yaml` lists, with its note: `dotnet tool install
+dafny`, which needs .NET 8 and a separate Z3, or Bombadil's npm package, which
+has no Intel macOS binary either. The script installs neither Java 21, which
+`quint verify` needs, nor Chromium, which Bombadil drives.
+
+Where it puts them:
+
+```text
+~/.cache/ci-agent-sync/toolchains/       CI_AGENT_SYNC_TOOLCHAINS moves it
+  quint/0.34.0/                          QUINT_HOME for the quint wrapper
+    bin/quint
+    apalache-dist-0.62.4/apalache/bin/apalache-mc
+    rust-evaluator-v0.8.0/quint_evaluator
+    .ci-agent-sync-install               the install record
+  dafny/4.11.0/dafny/dafny
+  bombadil/0.8.0/bin/bombadil
+~/.local/bin/quint, dafny, bombadil      CI_AGENT_SYNC_BIN_DIR moves them
+```
+
+Checksums come first. `install --apply` downloads every asset of the selected
+tools and checks each against its pinned sha256 before anything is unpacked,
+moved or run. On a mismatch it deletes the download and stops, naming the asset,
+the expected sha256 and the one it got, and nothing is installed. curl runs
+over https only, redirects included, with `--fail`, connect and total timeouts
+and retries, and ignores `~/.curlrc`. An archive member with an absolute path
+or `..` is refused. Each tool is unpacked into a temp folder beside its cache
+folder and renamed into place. A run that fails or is stopped puts back any
+folder it had moved aside, so each tool is left as its previous install or its
+complete new one. The pins helper refuses a floating tag such as `latest`, a
+tag that does not name the pinned version, a URL that is not
+`https://github.com/`, and a sha256 that is not 64 lowercase hex digits.
+
+Each version folder holds an install record, `.ci-agent-sync-install`: the
+assets with their URL and sha256, and the sha256 of every file installed.
+`verify` checks every file against the record, the record against the current
+pins, and each wrapper against the one the script writes, and exits 1 on any
+difference. `install --apply` keeps a folder that matches its record and
+installs again over one of its own that does not. A new pin installs beside the
+old version folder and moves the wrapper to it; delete the old folder yourself.
+
+Each wrapper is a POSIX `sh` script, mode 0755, with a comment that marks it as
+this script's. It runs the cached binary with the arguments it was given. The
+quint wrapper sets `QUINT_HOME` to its version folder only when `QUINT_HOME` is
+unset, so a value you set wins. The dafny wrapper sets
+`DOTNET_CLI_TELEMETRY_OPTOUT=1`. The script edits no shell startup file: when
+the wrapper folder is not on `PATH`, it prints the `export PATH=...` line to add.
+It never asks for root.
+
+The script does not overwrite what it did not write. A wrapper without its
+marker, a symlink in a wrapper's place, or a cache folder without an install
+record (one unpacked by hand, say) stops the run before anything downloads.
+`--replace` swaps them out, and only after the new downloads are checked. It
+replaces a link itself and leaves what the link pointed to alone.
+
+`CI_AGENT_SYNC_TOOLCHAINS_FILE` points the script at another pins file and
+`CI_AGENT_SYNC_PLATFORM` (`darwin-arm64`, `darwin-x64`, `linux-x64` or
+`linux-arm64`) overrides the detected platform. The tests use both, with a
+temp `HOME`, cache and wrapper folder.
+
+LemmaScript is not installed by the script. It installs only as an exact-pinned
+devDependency of the repository that uses it
+(`npm install --save-dev --save-exact --ignore-scripts lemmascript@0.6.14`), so
+its lockfile pins what it pulls in. `status` shows whether this checkout's
+`package.json` pins it exactly and what `node_modules` holds.
+
+To remove everything the script installed, delete the wrappers that carry its
+marker, then the cache's quint, dafny and bombadil folders with every version
+in them:
+
+```sh
+bin="${CI_AGENT_SYNC_BIN_DIR:-$HOME/.local/bin}"
+for tool in quint dafny bombadil; do
+  grep -qs "Installed by CI-Agent-Sync scripts/setup-toolchains.sh" "$bin/$tool" && rm "$bin/$tool"
+done
+rm -rf "${CI_AGENT_SYNC_TOOLCHAINS:-$HOME/.cache/ci-agent-sync/toolchains}"/{quint,dafny,bombadil}
+```
 
 ### Exit 0 is not evidence
 
