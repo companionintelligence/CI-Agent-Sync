@@ -2,10 +2,13 @@
 // click-to-comment notes saved to prototype/notes.json for an agent to apply.
 //
 // The frame runs someone else's HTML and script, so its sandbox allows scripts and nothing
-// else: it has an opaque origin, cannot read this page or the console's token, and the
-// server's response loads nothing from the network. In comment mode the server's
-// script in the frame posts the clicked element; the console takes a message only from that
-// frame's window and only in the expected shape.
+// else: it has an opaque origin and cannot read this page or the console's token. The
+// server's headers refuse every fetch and embed, and this page allows frames from its own
+// server only, so the prototype cannot navigate its frame to another site either. No header
+// controls WebRTC or connection hints such as preconnect, so a prototype's script could still
+// reach a host it names that way. The server never serves a prototype as a page of its own. In comment mode the server's script in the frame
+// posts the clicked element; the console takes a message only from that frame's window and
+// only in the expected shape.
 
 import { confirmDialog, copy, emptyState, h, mount, pill, toast, type Child } from "../dom.ts";
 import { ApiError, act, get } from "../api.ts";
@@ -149,8 +152,8 @@ export async function prototypesLens(params: URLSearchParams): Promise<HTMLEleme
     modeState.textContent = commentMode ? "on" : "off";
     stage.classList.toggle("commenting", commentMode);
     hint.textContent = commentMode
-      ? "Click any element in the prototype to note what should change there. Clicks do not reach the prototype while comment mode is on."
-      : "The prototype runs in a sandbox: its own scripts, no network and no access to this console. Turn on comment mode to note changes.";
+      ? "Click any element in the prototype, or focus it and press Enter, to note what should change there. Clicks do not reach the prototype while comment mode is on."
+      : "The prototype runs in a sandbox with its own scripts and no access to this console. It cannot fetch, embed or open pages from the network, though browser features no header controls, such as WebRTC, could still let its script reach a host it names. Turn on comment mode to note changes.";
   };
   modeButton.addEventListener("click", () => {
     commentMode = !commentMode;
@@ -385,8 +388,8 @@ export async function prototypesLens(params: URLSearchParams): Promise<HTMLEleme
         "div",
         { class: "row wrap" },
         modeButton,
+        // No "open in a tab": a prototype on a page of its own could navigate that page anywhere.
         h("button", { class: "secondary-button", type: "button", onclick: () => { frame.src = frameUrl(repo, name); } }, "Reload"),
-        h("a", { class: "secondary-button", href: frameUrl(repo, name), target: "_blank", rel: "noopener noreferrer" }, "Open in a tab"),
       ),
     ),
     hint,

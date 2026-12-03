@@ -129,9 +129,10 @@ export const api = {
   runtime: () => get<Runtime & { status: string }>("/api/console/runtime"),
   check: (kind: string) => get<{ kind: string; status: string; data?: unknown; message?: string; exit_code?: number }>(`/api/check/${kind}`),
   specCheck: (repo: string) => act<StageRun>("spec-check", { repo }),
-  specSource: (repo: string, file: string) => get<{ status: string; file: string; content: string }>(`/api/console/spec-source?repo=${encodeURIComponent(repo)}&file=${encodeURIComponent(file)}`),
+  specSource: (repo: string, file: string) => get<{ status: string; file: string; content: string; base: string }>(`/api/console/spec-source?repo=${encodeURIComponent(repo)}&file=${encodeURIComponent(file)}`),
   specNew: (repo: string, name: string) => act<ActionResult & { file?: string }>("spec-new", { repo, name }),
-  specSave: (repo: string, file: string, content: string) => act<ActionResult>("spec-save", { repo, file, content }),
+  /** `base` is the hash the text was loaded with; the server refuses the save (409) when the file changed since. */
+  specSave: (repo: string, file: string, content: string, base: string) => act<ActionResult & { base?: string }>("spec-save", { repo, file, content, base }),
   specAccept: (repo: string, allowUnproved = false) => act<ActionResult & { stages?: StageOutcome[] }>("spec-accept", { repo, allowUnproved }),
   linkPlan: (repo: string, agents: string[], guardrails: boolean) => get<LinkResult>(`/api/console/link-plan?repo=${encodeURIComponent(repo)}&agents=${encodeURIComponent(agents.join(","))}&guardrails=${guardrails ? "1" : "0"}`),
   link: (repo: string, agents: string[], guardrails: boolean) => act<LinkResult>("skills-link", { repo, agents, guardrails }),

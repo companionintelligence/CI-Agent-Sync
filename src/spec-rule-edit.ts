@@ -24,6 +24,12 @@ function refuse(status: number, message: string, extra: Record<string, unknown> 
   return { status, body: { kind: "spec-rule-save", status: "error", message, ...extra } };
 }
 
+/** An error's code (EACCES, ENOENT), never its message: the message names a path of this machine. */
+function errorCode(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === "string" && /^[A-Z0-9_]{1,20}$/u.test(code) ? ` (${code})` : "";
+}
+
 /** `file` when it is one of the repo's loaded literate specs, read from disk now. */
 async function specFile(repo: string, file: unknown): Promise<SpecFile | Reply> {
   const [{ loadLiterateSpecs }, { resolveInsideRepo }] = await Promise.all([import("./spec-literate.ts"), import("./verification.ts")]);
@@ -33,7 +39,12 @@ async function specFile(repo: string, file: unknown): Promise<SpecFile | Reply> 
   const resolved = resolveInsideRepo(repo, spec.file);
   if ("error" in resolved) return refuse(403, resolved.error);
   if (!resolved.exists) return refuse(404, `${spec.file} no longer exists`);
-  const bytes = readFileSync(resolved.real);
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(resolved.real);
+  } catch (error) {
+    return refuse(403, `${spec.file} cannot be read${errorCode(error)}`);
+  }
   const text = bytes.toString("utf8");
   // Decoding and encoding again must give the same bytes, or a save would change bytes
   // outside the rule.
@@ -94,8 +105,12 @@ export async function saveRuleAt(repo: string, file: unknown, rule: unknown, bas
     });
   }
   // Compare and swap: the file must still hold the bytes this edit was made against.
-  if (!readFileSync(found.real).equals(found.bytes)) return refuse(409, `${found.file} changed while the rule was being saved. Reload the rule and try again.`);
-  writeFileSync(found.real, edit.text, "utf8");
+  try {
+    if (!readFileSync(found.real).equals(found.bytes)) return refuse(409, `${found.file} changed while the rule was being saved. Reload the rule and try again.`);
+    writeFileSync(found.real, edit.text, "utf8");
+  } catch (error) {
+    return refuse(500, `${found.file} could not be written${errorCode(error)}`);
+  }
   return { status: 200, body: { kind: "spec-rule-save", status: "ok", message: `Saved "${edit.key}" in ${found.file}`, file: found.file, rule: edit.key, base: sectionHash(edit.section) } };
 }
 

@@ -129,13 +129,13 @@
       confirmButton.focus();
     });
   }
-  function toast(message2, tone = "info") {
+  function toast(message3, tone = "info") {
     let host = document.getElementById("toasts");
     if (!host) {
       host = h("div", { id: "toasts", class: "toasts", "aria-live": "polite" });
       document.body.appendChild(host);
     }
-    const item = h("div", { class: `toast tone-${tone}` }, message2);
+    const item = h("div", { class: `toast tone-${tone}` }, message3);
     host.appendChild(item);
     window.setTimeout(() => item.remove(), 5200);
   }
@@ -143,8 +143,8 @@
   // web/console/src/api.ts
   var TOKEN = document.querySelector('meta[name="agent-atlas-token"]')?.content ?? "";
   var ApiError = class extends Error {
-    constructor(message2, status) {
-      super(message2);
+    constructor(message3, status) {
+      super(message3);
       this.status = status;
     }
   };
@@ -183,7 +183,8 @@
     specCheck: (repo) => act("spec-check", { repo }),
     specSource: (repo, file) => get(`/api/console/spec-source?repo=${encodeURIComponent(repo)}&file=${encodeURIComponent(file)}`),
     specNew: (repo, name) => act("spec-new", { repo, name }),
-    specSave: (repo, file, content) => act("spec-save", { repo, file, content }),
+    /** `base` is the hash the text was loaded with; the server refuses the save (409) when the file changed since. */
+    specSave: (repo, file, content, base) => act("spec-save", { repo, file, content, base }),
     specAccept: (repo, allowUnproved = false) => act("spec-accept", { repo, allowUnproved }),
     linkPlan: (repo, agents, guardrails) => get(`/api/console/link-plan?repo=${encodeURIComponent(repo)}&agents=${encodeURIComponent(agents.join(","))}&guardrails=${guardrails ? "1" : "0"}`),
     link: (repo, agents, guardrails) => act("skills-link", { repo, agents, guardrails }),
@@ -842,17 +843,18 @@
       h("span", { class: "diff-text" }, line2.op === "+" ? h("span", { class: "sr-only" }, "Added: ") : line2.op === "-" ? h("span", { class: "sr-only" }, "Removed: ") : null, line2.text || " ")
     );
   }
-  function diffView(lines, labels = DEFAULT_LABELS, context = 3) {
+  function diffView(lines, labels = DEFAULT_LABELS, options = {}) {
     const { added, removed } = diffStats(lines);
+    const unit = options.unit ?? "line";
     const legend = h(
       "div",
       { class: "diff-legend" },
       h("span", { class: "diff-key del" }, h("span", { class: "diff-mark", "aria-hidden": "true" }, "-"), ` ${labels.removed}`),
       h("span", { class: "diff-key add" }, h("span", { class: "diff-mark", "aria-hidden": "true" }, "+"), ` ${labels.added}`),
-      h("span", { class: "diff-count" }, `${removed} line${removed === 1 ? "" : "s"} removed, ${added} added`)
+      h("span", { class: "diff-count" }, `${removed} ${unit}${removed === 1 ? "" : "s"} removed, ${added} added`)
     );
-    if (!added && !removed) return h("div", { class: "diff" }, legend, h("p", { class: "diff-same muted small" }, "No line differs: only line endings or the final line break changed."));
-    const hunks = diffHunks(lines, context);
+    if (!added && !removed) return h("div", { class: "diff" }, legend, h("p", { class: "diff-same muted small" }, options.empty ?? "No line differs: only line endings or the final line break changed."));
+    const hunks = diffHunks(lines, options.context ?? 3);
     const body = h("div", { class: "diff-body", role: "group", "aria-label": `Changes: ${removed} removed, ${added} added` });
     let shown = 0;
     for (const hunk of hunks) {
@@ -1058,6 +1060,38 @@
     return notice;
   }
 
+  // src/review-findings.ts
+  function groupFindings(findings, specFiles, selected) {
+    const groups = /* @__PURE__ */ new Map();
+    for (const finding of findings) {
+      const id = `${finding.specFile ?? ""}\0${finding.key}`;
+      const known = groups.get(id);
+      if (!known) {
+        groups.set(id, { ...finding.specFile !== void 0 ? { spec: finding.specFile } : {}, key: finding.key, kinds: [finding.kind], details: [finding.detail] });
+        continue;
+      }
+      if (!known.kinds.includes(finding.kind)) known.kinds.push(finding.kind);
+      if (!known.details.includes(finding.detail)) known.details.push(finding.detail);
+    }
+    const loaded = new Set(specFiles);
+    const here = [];
+    const outside = [];
+    const counts = /* @__PURE__ */ new Map();
+    for (const group of groups.values()) {
+      if (group.spec !== void 0 && group.spec === selected) here.push(group);
+      else if (group.spec !== void 0 && loaded.has(group.spec)) counts.set(group.spec, (counts.get(group.spec) ?? 0) + 1);
+      else outside.push(group);
+    }
+    const elsewhere = specFiles.filter((file) => counts.has(file)).map((file) => ({ file, sections: counts.get(file) ?? 0 }));
+    return { here, elsewhere, outside };
+  }
+  function sectionTitle(group, loaded) {
+    if (group.spec === void 0) return group.key;
+    if (group.key === "@document") return loaded ? "Title, introduction and links" : `${group.spec} (the whole file)`;
+    const name = group.key.startsWith("## ") ? group.key.slice(3) : group.key;
+    return loaded ? name : `${group.spec}: ${name}`;
+  }
+
   // web/console/src/views/review-diff.ts
   var cache = /* @__PURE__ */ new WeakMap();
   function reviewDiffs(repo, payload) {
@@ -1084,30 +1118,227 @@
       "."
     );
   }
-  function findingDiff(diffs, finding, open2) {
-    const diff = diffs.diffs.find((item) => item.key === finding.key && item.spec === finding.specFile);
-    if (!diff) return null;
+  function reviewHref(file, key) {
+    const query = new URLSearchParams({ spec: file, lens: "review", ...key ? { rule: key } : {} });
+    return `#/specs?${query.toString()}`;
+  }
+  function summaryText(diff) {
+    if (diff.compares === "links") return `Links since sign-off \xB7 ${diff.removed} removed, ${diff.added} added`;
+    if (!diff.added && !diff.removed) return "Text since sign-off \xB7 no line differs";
+    return `Changes since sign-off \xB7 ${diff.removed} removed, ${diff.added} added`;
+  }
+  function groupDiff(diffs, group, open2, loaded) {
+    const diff = diffs.diffs.find((item) => item.key === group.key && item.spec === group.spec);
+    if (!diff) return group.kinds.every((kind) => kind === "obsolete-exception") ? null : h("p", { class: "muted small" }, "There is no text to compare for this change.");
+    const dependency = diff.dependency;
+    const dependencyLink = dependency && diffs.diffs.some((item) => item.spec === dependency.spec && item.key === dependency.key) && loaded.has(dependency.spec) ? h("p", { class: "small" }, "Its model changed through ", h("code", null, dependency.symbol), ": ", h("a", { href: reviewHref(dependency.spec, dependency.key) }, `see the diff of \u201C${dependency.key}\u201D`), ".") : null;
     return h(
       "details",
       { class: "finding-diff", open: open2 },
-      h("summary", null, "Changes since sign-off", h("span", { class: "muted" }, ` \xB7 ${diff.removed} removed, ${diff.added} added`)),
+      h("summary", null, summaryText(diff)),
       diff.reason ? h("p", { class: "muted small" }, diff.reason) : null,
-      diffView(diff.lines, { removed: "signed off", added: "now" }),
+      dependencyLink,
+      diffView(diff.lines, { removed: "signed off", added: "now" }, { empty: "No line of this section differs from the signed-off text.", unit: diff.compares === "links" ? "link" : "line" }),
       diff.truncated ? h("p", { class: "muted small" }, "Each side shows its first 1,000 lines.") : null
     );
   }
-  function showReviewDiffs(repo, payload, source, slots) {
-    if (!slots.length) return;
-    source.textContent = "Reading the signed-off text from git\u2026";
-    reviewDiffs(repo, payload).then(
-      (diffs) => {
-        mount(source, sourceLine(diffs));
-        for (const [finding, slot] of slots) mount(slot, findingDiff(diffs, finding, slots.length <= 3));
-      },
-      (error) => {
-        source.textContent = `The diffs could not load: ${error instanceof Error ? error.message : String(error)}`;
-      }
+  function findingItem(group, slot, loaded, here, highlight) {
+    const details = group.details.map((detail) => group.spec !== void 0 && detail.startsWith(`${group.spec}: `) ? detail.slice(group.spec.length + 2) : detail);
+    return h(
+      "li",
+      { class: `finding${here && highlight === group.key ? " highlight" : ""}`, ...here ? { id: `rule-${encodeURIComponent(group.key)}` } : {} },
+      group.kinds.map((kind) => pill(kind, kind === "declassify" ? "error" : "warn")),
+      h("strong", null, sectionTitle(group, loaded)),
+      h("span", { class: "finding-details muted small" }, details.join("; ")),
+      slot
     );
+  }
+  function reviewFindings(repo, payload, selected, highlight) {
+    const files = payload.specs.map((spec) => spec.file);
+    const loaded = new Set(files);
+    const { here, elsewhere, outside } = groupFindings(payload.review.findings, files, selected);
+    const source = h("p", { class: "review-source muted small", "aria-live": "polite" });
+    const slots = [];
+    const list = (groups, mine) => h(
+      "ul",
+      { class: "finding-list" },
+      groups.map((group) => {
+        const slot = h("div", { class: "finding-diff-slot" });
+        slots.push([group, slot]);
+        return findingItem(group, slot, group.spec === void 0 || loaded.has(group.spec), mine, highlight);
+      })
+    );
+    const parts = [];
+    const total = here.length + outside.length + elsewhere.length;
+    if (!total) {
+      parts.push(emptyState("Nothing to review", "Every story, rule and contract in this repository matches its signed-off fingerprint."));
+    } else {
+      parts.push(source);
+      if (selected !== void 0) {
+        parts.push(here.length ? list(here, true) : h("p", { class: "muted" }, "Nothing to review in this spec: every story and rule matches its signed-off fingerprint. The changes below are elsewhere in the repository."));
+      }
+      if (elsewhere.length) {
+        parts.push(h(
+          "p",
+          { class: "review-elsewhere small" },
+          selected === void 0 ? "Specs with changes: " : "Other specs with changes: ",
+          elsewhere.map((item, index) => [index ? ", " : "", h("a", { href: reviewHref(item.file) }, item.file), ` (${item.sections} section${item.sections === 1 ? "" : "s"})`])
+        ));
+      }
+      if (outside.length) {
+        parts.push(h(
+          "section",
+          { class: "review-outside", "aria-label": "Changes outside the specs" },
+          h("h3", null, selected === void 0 ? "Changes in this repository" : "Outside this spec"),
+          h("p", { class: "muted small" }, "These belong to no spec in the list: ", h("code", null, "//@"), " contracts in the source, spec files removed since the last sign-off and unproved exceptions that no longer apply. A sign-off covers them as well."),
+          list(outside, false)
+        ));
+      }
+    }
+    if (slots.length) {
+      source.textContent = "Reading the signed-off text from git\u2026";
+      const openAll = slots.length <= 3;
+      reviewDiffs(repo, payload).then(
+        (diffs) => {
+          mount(source, sourceLine(diffs));
+          for (const [group, slot] of slots) mount(slot, groupDiff(diffs, group, openAll || group.spec === selected && group.key === highlight, loaded));
+        },
+        (error) => {
+          source.textContent = `The diffs could not load: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      );
+    }
+    return h("div", { class: "review-findings" }, parts);
+  }
+
+  // web/console/src/views/source-editor.ts
+  var drafts2 = /* @__PURE__ */ new Map();
+  function draftKey2(repo, file) {
+    return `${repo}\0${file}`;
+  }
+  function message2(error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  function hasSourceDraft(repo, file) {
+    return drafts2.has(draftKey2(repo, file));
+  }
+  async function sourceLens(spec) {
+    const repo = store.repo;
+    const source = await api.specSource(repo, spec.file);
+    const key = draftKey2(repo, spec.file);
+    const held = drafts2.get(key);
+    if (held && held.text === held.loaded) drafts2.delete(key);
+    const stale = () => {
+      const draft = drafts2.get(key);
+      return draft !== void 0 && draft.base !== source.base;
+    };
+    const status = h("span", { class: "muted small" });
+    const notice = h("div", { class: "source-notice-slot" });
+    const area = h("textarea", {
+      class: "source-editor",
+      spellcheck: "false",
+      "aria-label": `Markdown of ${spec.file}`,
+      oninput: () => {
+        const draft = drafts2.get(key);
+        if (draft) draft.text = area.value;
+        else if (area.value !== source.content) drafts2.set(key, { text: area.value, loaded: source.content, base: source.base });
+        if (drafts2.get(key)?.text === source.content && !stale()) drafts2.delete(key);
+        describe();
+      }
+    }, drafts2.get(key)?.text ?? source.content);
+    const save = h("button", { class: "primary-button", type: "button", onclick: () => void saveDraft() }, "Save spec");
+    const discard = h("button", {
+      class: "secondary-button",
+      type: "button",
+      onclick: async () => {
+        if (drafts2.has(key) && !await confirmDialog("Discard your changes?", h("p", null, "The editor goes back to ", h("code", null, spec.file), " as it is in the file now."), "Discard", "danger")) return;
+        area.value = source.content;
+        drafts2.delete(key);
+        describe();
+      }
+    }, "Discard");
+    function describe() {
+      status.textContent = `${spec.file} \xB7 ${area.value.split("\n").length} lines${drafts2.has(key) ? " \xB7 unsaved changes" : ""}`;
+      save.disabled = stale();
+      drawNotice();
+    }
+    function drawNotice() {
+      const draft = drafts2.get(key);
+      if (!draft || !stale()) {
+        mount(notice);
+        return;
+      }
+      const changes2 = h("div", { class: "source-file-changes", hidden: true }, diffView(lineDiff(draft.loaded, source.content), { removed: "when you started", added: "in the file now" }, { empty: "Only line endings or the final line break changed in the file." }));
+      const toggle = h("button", { class: "secondary-button", type: "button", "aria-expanded": "false" }, "Show the file's changes");
+      toggle.addEventListener("click", () => {
+        changes2.hidden = !changes2.hidden;
+        toggle.setAttribute("aria-expanded", changes2.hidden ? "false" : "true");
+        toggle.textContent = changes2.hidden ? "Show the file's changes" : "Hide the file's changes";
+      });
+      const copyButton = h("button", { class: "ghost-button", type: "button", onclick: () => copy(area.value, copyButton) }, "Copy my text");
+      mount(
+        notice,
+        h(
+          "div",
+          { class: "rule-notice tone-warn", role: "alert" },
+          h("p", null, h("code", null, spec.file), " changed since you started editing it, for example by a rule saved in the Stories lens or by an agent. Saving your text as it is would undo those changes, so Save waits until you choose."),
+          h(
+            "div",
+            { class: "row wrap" },
+            toggle,
+            h("button", { class: "secondary-button", type: "button", onclick: () => {
+              draft.loaded = source.content;
+              draft.base = source.base;
+              describe();
+            } }, "Keep my text"),
+            h("button", { class: "secondary-button", type: "button", onclick: async () => {
+              if (!await confirmDialog("Take the file's version?", h("p", null, "Your text is replaced by ", h("code", null, spec.file), " as it is now."), "Take the file's version", "danger")) return;
+              area.value = source.content;
+              drafts2.delete(key);
+              describe();
+            } }, "Take the file's version"),
+            copyButton
+          ),
+          changes2
+        )
+      );
+    }
+    async function saveDraft() {
+      const draft = drafts2.get(key);
+      if (!draft || area.value === source.content) {
+        toast("No changes to save", "muted");
+        return;
+      }
+      if (stale()) return;
+      const ok = await confirmDialog(
+        "Save this spec?",
+        h(
+          "div",
+          null,
+          h("p", null, "Writes ", h("code", null, spec.file), " in ", h("strong", null, currentRepo()?.name ?? "the repository"), ". Changed rules show up in Review until someone signs off."),
+          diffView(lineDiff(source.content, area.value), { removed: "in the file", added: "your edit" })
+        ),
+        "Save spec"
+      );
+      if (!ok) return;
+      try {
+        await track("Save spec", () => api.specSave(repo, spec.file, area.value, draft.base));
+        drafts2.delete(key);
+        store.specs.delete(repo);
+        toast(`Saved ${spec.file}`, "ok");
+        emit();
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 409) {
+          toast(message2(error), "warn");
+          store.specs.delete(repo);
+          emit();
+        } else {
+          toast(message2(error), "error");
+        }
+      }
+    }
+    describe();
+    return h("div", { class: "source" }, notice, h("div", { class: "source-bar" }, status, h("div", { class: "row" }, discard, save)), area);
   }
 
   // src/prototype-notes.ts
@@ -1309,7 +1540,7 @@
       modeButton.setAttribute("aria-pressed", commentMode ? "true" : "false");
       modeState.textContent = commentMode ? "on" : "off";
       stage.classList.toggle("commenting", commentMode);
-      hint.textContent = commentMode ? "Click any element in the prototype to note what should change there. Clicks do not reach the prototype while comment mode is on." : "The prototype runs in a sandbox: its own scripts, no network and no access to this console. Turn on comment mode to note changes.";
+      hint.textContent = commentMode ? "Click any element in the prototype, or focus it and press Enter, to note what should change there. Clicks do not reach the prototype while comment mode is on." : "The prototype runs in a sandbox with its own scripts and no access to this console. It cannot fetch, embed or open pages from the network, though browser features no header controls, such as WebRTC, could still let its script reach a host it names. Turn on comment mode to note changes.";
     };
     modeButton.addEventListener("click", () => {
       commentMode = !commentMode;
@@ -1559,10 +1790,10 @@
           "div",
           { class: "row wrap" },
           modeButton,
+          // No "open in a tab": a prototype on a page of its own could navigate that page anywhere.
           h("button", { class: "secondary-button", type: "button", onclick: () => {
             frame.src = frameUrl(repo, name);
-          } }, "Reload"),
-          h("a", { class: "secondary-button", href: frameUrl(repo, name), target: "_blank", rel: "noopener noreferrer" }, "Open in a tab")
+          } }, "Reload")
         )
       ),
       hint,
@@ -1645,57 +1876,9 @@
       )
     );
   }
-  var drafts2 = /* @__PURE__ */ new Map();
-  async function sourceLens(spec) {
-    const source = await api.specSource(store.repo, spec.file);
-    const draftKey2 = `${store.repo}:${spec.file}`;
-    const status = h("span", { class: "muted small" });
-    const describe = () => {
-      status.textContent = `${spec.file} \xB7 ${area.value.split("\n").length} lines${drafts2.has(draftKey2) ? " \xB7 unsaved changes" : ""}`;
-    };
-    const area = h("textarea", {
-      class: "source-editor",
-      spellcheck: "false",
-      "aria-label": `Markdown of ${spec.file}`,
-      oninput: () => {
-        if (area.value === source.content) drafts2.delete(draftKey2);
-        else drafts2.set(draftKey2, area.value);
-        describe();
-      }
-    }, drafts2.get(draftKey2) ?? source.content);
-    describe();
-    const save = h("button", {
-      class: "primary-button",
-      type: "button",
-      onclick: async () => {
-        if (area.value === source.content) return toast("No changes to save", "muted");
-        const ok = await confirmDialog("Save this spec?", h("p", null, "Writes ", h("code", null, spec.file), " in ", h("strong", null, currentRepo()?.name ?? "the repository"), ". Changed rules show up in Review until someone signs off."), "Save spec");
-        if (!ok) return;
-        try {
-          await track("Save spec", () => api.specSave(store.repo, spec.file, area.value));
-          source.content = area.value;
-          drafts2.delete(draftKey2);
-          store.specs.delete(store.repo);
-          toast(`Saved ${spec.file}`, "ok");
-          emit();
-        } catch (error) {
-          toast(error instanceof Error ? error.message : String(error), "error");
-        }
-      }
-    }, "Save spec");
-    const discard = h("button", { class: "secondary-button", type: "button", onclick: () => {
-      area.value = source.content;
-      drafts2.delete(draftKey2);
-      describe();
-    } }, "Discard");
-    return h("div", { class: "source" }, h("div", { class: "source-bar" }, status, h("div", { class: "row" }, discard, save)), area);
-  }
-  function reviewLens(spec, payload) {
-    const findings = payload.review.findings.filter((finding) => finding.specFile === spec.file || finding.key.startsWith(spec.file));
-    const source = h("p", { class: "review-source muted small", "aria-live": "polite" });
-    const slots = findings.map((finding) => [finding, h("div", { class: "finding-diff-slot" })]);
-    showReviewDiffs(store.repo, payload, source, slots);
+  function reviewLens(spec, payload, highlight) {
     const all = payload.review.findings;
+    const mine = spec ? all.filter((finding) => finding.specFile === spec.file).length : 0;
     const signOff = h("button", {
       class: "primary-button",
       type: "button",
@@ -1726,9 +1909,9 @@
     return h(
       "div",
       { class: "review" },
-      h("div", { class: "review-head" }, h("p", null, payload.review.lockPresent ? `${all.length} change${all.length === 1 ? "" : "s"} in this repository await sign-off; ${findings.length} in this spec.` : "No spec/lock.json yet: the first sign-off creates it."), signOff),
-      findings.length ? source : null,
-      findings.length ? h("ul", { class: "finding-list" }, slots.map(([finding, slot]) => h("li", null, pill(finding.kind, finding.kind === "declassify" ? "error" : "warn"), h("span", null, finding.detail), slot))) : emptyState("Nothing to review here", "Every story, rule and contract in this spec matches its signed-off fingerprint."),
+      h("div", { class: "review-head" }, h("p", null, payload.review.lockPresent ? `${all.length} change${all.length === 1 ? "" : "s"} in this repository await sign-off${spec ? `; ${mine} in this spec` : ""}.` : "No spec/lock.json yet: the first sign-off creates it."), signOff),
+      // Grouped by section, with what no spec holds (contracts, removed spec files) and each diff.
+      reviewFindings(store.repo, payload, spec?.file, highlight),
       commandLine("./bin/agentctl spec review --repo .")
     );
   }
@@ -1757,7 +1940,9 @@
     const lens = LENSES.includes(params.get("lens") ?? "") ? params.get("lens") : "stories";
     if (!payload.specs.length) {
       if (lens === "prototypes") return h("div", { class: "view" }, head, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Prototypes")), await prototypesLens(params)), registryPanel(payload));
-      return h("div", { class: "view" }, head, emptyState("No literate specs in this repository", h("span", null, "Create one with New spec, or run ", h("code", null, "agentctl spec new --repo . --name <area>"), ". Pick another repository in the sidebar to browse its specs."), h("a", { class: "secondary-button", href: "#/specs?lens=prototypes" }, "Open prototypes")), registryPanel(payload));
+      const pending3 = payload.review.findings.length;
+      if (lens === "review" && pending3) return h("div", { class: "view" }, head, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Review")), reviewLens(void 0, payload, params.get("rule"))), registryPanel(payload));
+      return h("div", { class: "view" }, head, emptyState("No literate specs in this repository", h("span", null, "Create one with New spec, or run ", h("code", null, "agentctl spec new --repo . --name <area>"), ". Pick another repository in the sidebar to browse its specs."), h("div", { class: "row wrap" }, pending3 ? h("a", { class: "secondary-button", href: "#/specs?lens=review" }, `Review ${pending3} change${pending3 === 1 ? "" : "s"}`) : null, h("a", { class: "secondary-button", href: "#/specs?lens=prototypes" }, "Open prototypes"))), registryPanel(payload));
     }
     const selected = payload.specs.find((spec) => spec.file === params.get("spec")) ?? payload.specs[0];
     let highlight = params.get("rule");
@@ -1786,7 +1971,7 @@
       { class: "lens-tabs", role: "tablist" },
       LENSES.map((item) => {
         const drafted = item === "stories" ? draftCount(store.repo, selected.file) : 0;
-        const label = item === "review" ? `Review${payload.review.findings.length ? ` ${payload.review.findings.length}` : ""}` : drafted ? `Stories \xB7 ${drafted} unsaved` : LENS_TITLES[item];
+        const label = item === "review" ? `Review${payload.review.findings.length ? ` ${payload.review.findings.length}` : ""}` : drafted ? `Stories \xB7 ${drafted} unsaved` : item === "source" && hasSourceDraft(store.repo, selected.file) ? "Source \xB7 unsaved" : LENS_TITLES[item];
         return h("button", { type: "button", role: "tab", "aria-selected": item === lens ? "true" : "false", class: item === lens ? "active" : "", onclick: () => go({ lens: item }) }, label);
       }),
       h("label", { class: "toggle" }, h("input", { type: "checkbox", checked: showQuint, onchange: (event) => {
@@ -1803,7 +1988,7 @@
     })));
     else if (lens === "source") mount(body, await sourceLens(selected));
     else if (lens === "prototypes") mount(body, await prototypesLens(params));
-    else mount(body, reviewLens(selected, payload));
+    else mount(body, reviewLens(selected, payload, highlight));
     if (highlight) queueMicrotask(() => document.getElementById(`rule-${encodeURIComponent(highlight)}`)?.scrollIntoView({ block: "center", behavior: "smooth" }));
     const issues = payload.issues.filter((issue) => issue.file === selected.file);
     return h(

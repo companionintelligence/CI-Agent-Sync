@@ -1,9 +1,10 @@
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { commandPath, runCommand } from "./core.ts";
+import { basename, dirname, join } from "node:path";
+import { commandPath, runCommand, runCommandAsync } from "./core.ts";
+import { groupFindings, sectionTitle } from "./review-findings.ts";
 import { writeLockFile } from "./spec-lock.ts";
-import { insideRelative, reviewDiffAt, type ReviewDiff, type ReviewDiffPayload } from "./spec-review-diff.ts";
+import { dependencyOf, insideRelative, reviewDiffAt, type ReviewDiff, type ReviewDiffPayload } from "./spec-review-diff.ts";
 import { ADD_RULE, NOTES_SPEC } from "./spec-rule-edit.test.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -32,9 +33,109 @@ function find(payload: ReviewDiffPayload, spec: string | undefined, key: string)
   return payload.diffs.find((diff) => diff.spec === spec && diff.key === key);
 }
 
+/** The Review lens's grouping: one entry per section, and what no spec in the list holds. */
+function groupingChecks(): void {
+  const findings = [
+    { kind: "prose-changed", specFile: "spec/a.md", key: "Story: A / Rule", detail: "spec/a.md: Story: A / Rule prose changed" },
+    { kind: "transitive-changed", specFile: "spec/a.md", key: "Story: A / Rule", detail: "spec/a.md: Story: A / Rule model changed through x (Story: A / Other)" },
+    { kind: "new", specFile: "spec/b.md", key: "## Story: B", detail: "spec/b.md: ## Story: B is new" },
+    { kind: "contract-changed", key: "src/math.ts", detail: "contract src/math.ts is new or changed" },
+    { kind: "removed", specFile: "spec/gone.md", key: "@document", detail: "spec/gone.md: removed spec pending acceptance" },
+    { kind: "removed", key: "src/old.ts", detail: "contract src/old.ts removed" },
+  ];
+  const grouped = groupFindings(findings, ["spec/a.md", "spec/b.md"], "spec/a.md");
+  assert(grouped.here.length === 1 && JSON.stringify(grouped.here[0].kinds) === JSON.stringify(["prose-changed", "transitive-changed"]) && grouped.here[0].details.length === 2, `two findings on one rule are not one section: ${JSON.stringify(grouped.here)}`);
+  assert(JSON.stringify(grouped.elsewhere) === JSON.stringify([{ file: "spec/b.md", sections: 1 }]), `the other specs are wrong: ${JSON.stringify(grouped.elsewhere)}`);
+  assert(JSON.stringify(grouped.outside.map((group) => [group.spec ?? null, group.key])) === JSON.stringify([[null, "src/math.ts"], ["spec/gone.md", "@document"], [null, "src/old.ts"]]), `contracts and removed specs are not listed outside the spec: ${JSON.stringify(grouped.outside)}`);
+  const none = groupFindings(findings, [], undefined);
+  assert(none.here.length === 0 && none.elsewhere.length === 0 && none.outside.length === 5, "without a spec on screen, a finding was lost");
+  assert(sectionTitle({ spec: "spec/gone.md", key: "@document" }, false) === "spec/gone.md (the whole file)" && sectionTitle({ key: "src/math.ts" }, true) === "src/math.ts" && sectionTitle({ spec: "spec/b.md", key: "## Story: B" }, true) === "Story: B" && sectionTitle({ spec: "spec/a.md", key: "@document" }, true) === "Title, introduction and links", "a section is named wrongly");
+
+  // The rule a transitive finding names, wherever it is.
+  const specs = [{ file: "spec/a.md", rules: [{ key: "Story: A / Rule" }, { key: "Story: A / Other" }] }, { file: "spec/c.md", rules: [{ key: "Story: C / Base" }] }];
+  assert(JSON.stringify(dependencyOf("spec/a.md: Story: A / Rule model changed through x (Story: A / Other)", "spec/a.md", "Story: A / Rule", specs)) === JSON.stringify({ symbol: "x", spec: "spec/a.md", key: "Story: A / Other" }), "a dependency in the same spec was misread");
+  assert(JSON.stringify(dependencyOf("spec/a.md: Story: A / Rule model changed through Item (spec/c.md: Story: C / Base)", "spec/a.md", "Story: A / Rule", specs)) === JSON.stringify({ symbol: "Item", spec: "spec/c.md", key: "Story: C / Base" }), "a dependency in another spec was misread");
+  assert(JSON.stringify(dependencyOf("spec/a.md: Story: A / Rule model changed through y (Story: A / Gone)", "spec/a.md", "Story: A / Rule", specs)) === JSON.stringify({ label: "y (Story: A / Gone)" }) && dependencyOf("spec/a.md: Story: A / Rule prose changed", "spec/a.md", "Story: A / Rule", specs) === undefined, "an unknown dependency or another finding was misread");
+}
+
+/** Sections the ledger lists although their own text is the same: the diff says why. */
+async function unchangedSectionChecks(root: string): Promise<void> {
+  const repo = join(root, "deps");
+  mkdirSync(repo);
+  const linked = NOTES_SPEC.replace("### The count is shown\n", "### The count is shown\n\nSee [the notes](./notes.md).\n");
+  writeRel(repo, "spec/notes.md", linked);
+  writeRel(repo, "spec/old.md", "# Old\n\nA spec that goes away.\n\n## Story: Old\n\n### Old rule\n\n```quint\npure val oldValue = 1\n```\n");
+  git(repo, "init", "-q");
+  assert(writeLockFile(repo).ok, "the linked spec could not be signed off");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "--no-verify", "-m", "Sign off the linked spec");
+
+  // The first rule's model changes, so every rule that uses its State changes through it; a
+  // link in a rule changes too, which the document's fingerprint covers; a spec file goes.
+  writeRel(repo, "spec/notes.md", linked.replace("s.count >= 0", "s.count >= 0 and s.count < 100").replace("](./notes.md)", "](./notes.md#top)"));
+  rmSync(join(repo, "spec", "old.md"));
+  const payload = (await reviewDiffAt(repo, "deps")).body;
+  const ids = payload.diffs.map((diff) => `${diff.spec ?? ""} ${diff.key}`);
+  assert(new Set(ids).size === ids.length, `a section has more than one diff: ${JSON.stringify(ids)}`);
+
+  const base = find(payload, "spec/notes.md", "Story: Writing notes / Notes start empty");
+  assert(JSON.stringify(changes(base)) === JSON.stringify(["-pure def alwaysNonNegative(s: State): bool = s.count >= 0", "+pure def alwaysNonNegative(s: State): bool = s.count >= 0 and s.count < 100"]), `the changed model's diff is wrong: ${JSON.stringify(changes(base))}`);
+  const through = find(payload, "spec/notes.md", ADD_RULE);
+  const dependency = { symbol: "State", spec: "spec/notes.md", key: "Story: Writing notes / Notes start empty" };
+  assert(through && JSON.stringify(through.kinds) === JSON.stringify(["transitive-changed"]) && through.added === 0 && through.removed === 0 && JSON.stringify(through.dependency) === JSON.stringify(dependency), `a rule that changed through another rule is wrong: ${JSON.stringify(through)}`);
+  assert(through.reason?.includes('Its model uses State from "Story: Writing notes / Notes start empty"') && !through.reason.includes("line endings"), `a rule that changed through another rule does not say so: ${JSON.stringify(through.reason)}`);
+  const both = find(payload, "spec/notes.md", "Story: Reading notes / The count is shown");
+  assert(both && JSON.stringify(both.kinds) === JSON.stringify(["prose-changed", "transitive-changed"]) && both.reason === undefined && JSON.stringify(changes(both)) === JSON.stringify(["-See [the notes](./notes.md).", "+See [the notes](./notes.md#top)."]), `a rule with two findings is not one diff of its text: ${JSON.stringify(both)}`);
+  const document = find(payload, "spec/notes.md", "@document");
+  assert(document?.compares === "links" && JSON.stringify(changes(document)) === JSON.stringify(["-[the notes](./notes.md)", "+[the notes](./notes.md#top)"]) && document.reason?.includes("links elsewhere in it changed") && !document.reason.includes("line endings"), `a link change does not show as one: ${JSON.stringify(document)}`);
+  const gone = find(payload, "spec/old.md", "@document");
+  assert(gone && JSON.stringify(gone.kinds) === JSON.stringify(["removed"]) && gone.added === 0 && changes(gone)[0] === "-# Old" && changes(gone).includes("-### Old rule"), `a removed spec file does not show its signed-off text: ${JSON.stringify(gone)}`);
+
+  // Signed off, edited, then committed with the edit: the committed file is the one now, so no
+  // line differs, and the reason says that plainly. A file signed off but never committed and
+  // then removed has no text in git at all.
+  const late = join(root, "late");
+  mkdirSync(late);
+  writeRel(late, "spec/notes.md", NOTES_SPEC);
+  writeRel(late, "spec/draft.md", "# Draft\n\nNever committed.\n\n## Story: Draft\n\n### Draft rule\n\n```quint\npure val draftValue = 1\n```\n");
+  git(late, "init", "-q");
+  assert(writeLockFile(late).ok, "the late spec could not be signed off");
+  writeRel(late, "spec/notes.md", NOTES_SPEC.replace("grows the count by one", "grows the count by two"));
+  git(late, "add", "spec/notes.md", "spec/lock.json");
+  git(late, "commit", "-q", "--no-verify", "-m", "Sign off, then edit before the commit");
+  rmSync(join(late, "spec", "draft.md"));
+  const lateBody = (await reviewDiffAt(late, "late")).body;
+  const same = find(lateBody, "spec/notes.md", ADD_RULE);
+  assert(same && same.added === 0 && same.removed === 0 && same.reason?.startsWith("No line of this section differs from spec/notes.md as committed in ") && !same.reason.includes("line endings"), `a section whose committed text is the current text is not explained: ${JSON.stringify(same)}`);
+  const draft = find(lateBody, "spec/draft.md", "@document");
+  assert(draft && draft.lines.length === 0 && draft.reason === "spec/draft.md is not in the sign-off commit either, so its signed-off text is not in git.", `a removed file that git never held is not explained: ${JSON.stringify(draft)}`);
+
+  // A lock file that cannot be read: the payload says so without naming a path of this machine.
+  if (process.getuid?.() === 0) {
+    console.log("skipped: an unreadable lock file (running as root, which reads any file)");
+    return;
+  }
+  const lockFile = join(late, "spec", "lock.json");
+  chmodSync(lockFile, 0o000);
+  try {
+    const unreadable = (await reviewDiffAt(late, "late")).body;
+    assert(unreadable.reason === "spec/lock.json cannot be read (EACCES), so the signed-off text is unknown." && !JSON.stringify(unreadable).includes(basename(root)), `an unreadable lock file was not reported plainly: ${JSON.stringify(unreadable.reason)}`);
+  } finally {
+    chmodSync(lockFile, 0o644);
+  }
+}
+
 export async function reviewDiffChecks(): Promise<void> {
   for (const path of ["spec/a.md", "src/x.ts", "a/b/c.md"]) assert(insideRelative(path), `${path} was taken for a path outside the repo`);
   for (const path of ["", "/etc/passwd", "../x", "spec/../../x", "spec//a.md", "./spec/a.md", "C:/x", "a\\b", "spec/\u0000x", 7]) assert(!insideRelative(path), `${JSON.stringify(path)} was taken for a path inside the repo`);
+  groupingChecks();
+
+  // Command output is decoded whole: a character split across two chunks stays one character.
+  const split = await runCommandAsync(process.execPath, ["-e", "process.stdout.write(Buffer.from([0xe2, 0x82])); setTimeout(() => process.stdout.write(Buffer.from([0xac, 0x0a])), 150);"], { timeoutMs: 10_000 });
+  assert(split.exitCode === 0 && split.stdout === "€\n", `a character split across two chunks was not decoded whole: ${JSON.stringify(split.stdout)}`);
+  const cut = await runCommandAsync(process.execPath, ["-e", "process.stdout.write(Buffer.from([0x61, 0xe2, 0x82]))"], { timeoutMs: 10_000 });
+  assert(cut.stdout === "a\ufffd", `output that ends inside a character lost its last bytes: ${JSON.stringify(cut.stdout)}`);
+
   if (!commandPath("git")) {
     console.log("skipped: review diffs against git history (git is not installed)");
     return;
@@ -72,6 +173,17 @@ export async function reviewDiffChecks(): Promise<void> {
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "--no-verify", "-m", "Sign off the notes spec");
     const signedCommit = git(repo, "rev-parse", "HEAD").trim();
+
+    // A later commit changes the rule without a sign-off: the diff still compares against the
+    // commit that last changed the lock, not HEAD.
+    writeRel(repo, "spec/notes.md", NOTES_SPEC.replace("grows the count by one", "grows the count by two"));
+    git(repo, "commit", "-q", "--no-verify", "-am", "Count by two without a sign-off");
+    const later = git(repo, "rev-parse", "HEAD").trim();
+    const afterSignOff = (await reviewDiffAt(repo, "app")).body;
+    assert(later !== signedCommit && afterSignOff.reason === undefined && afterSignOff.lock.commit !== undefined && signedCommit.startsWith(afterSignOff.lock.commit) && !later.startsWith(afterSignOff.lock.commit), `the payload named HEAD, not the sign-off commit: ${JSON.stringify(afterSignOff.lock)}`);
+    const committedRule = find(afterSignOff, "spec/notes.md", ADD_RULE);
+    assert(JSON.stringify(changes(committedRule)) === JSON.stringify(["-Each add grows the count by one.", "+Each add grows the count by two."]) && committedRule?.reason === undefined, `a rule committed after the sign-off was not compared with the sign-off commit: ${JSON.stringify(changes(committedRule))}`);
+
     const changed = NOTES_SPEC
       .replace("grows the count by one", "grows the count by exactly one")
       .replace("> As a writer, I want my notes kept.", "> As a writer, I want every note kept.")
@@ -130,6 +242,8 @@ export async function reviewDiffChecks(): Promise<void> {
     writeRel(copy, "spec/notes.md", NOTES_SPEC.replace("grows the count by one", "grows the count by three"));
     const copied = (await reviewDiffAt(copy, "copy")).body;
     assert(copied.reason?.includes("not a git repository") || copied.reason?.includes("never been committed"), `a copy without .git did not explain the missing history: ${JSON.stringify(copied.reason)}`);
+
+    await unchangedSectionChecks(root);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

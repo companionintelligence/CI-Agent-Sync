@@ -3,8 +3,9 @@
 // reviewed YAML store or from a repository the workspace scan found; a request never names
 // a path. The spec modules load Effect, so they are imported on demand, as the CLI does.
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, join, resolve, sep } from "node:path";
 import { HOME, ROOT, labelFor, readYaml } from "./core.ts";
 
 export const CONSOLE_SCHEMA_VERSION = 1;
@@ -250,6 +251,33 @@ export function workspaceRepos(root = workspaceRoot()): { root: string; repos: (
   return { root: displayHome(root), repos };
 }
 
+function realOrSame(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * Error text for the browser with the workspace root, this store and the home folder named
+ * instead of spelled out (`<workspace>/demo/spec/a.md`), so an error the routes did not expect
+ * still shows no path of this machine.
+ */
+export function hidePaths(text: string): string {
+  const labels = new Map<string, string>();
+  for (const [path, label] of [[workspaceRoot(), "<workspace>"], [ROOT, "<store>"], [HOME, "~"]] as const) {
+    for (const variant of [path, realOrSame(path)]) if (variant && variant !== sep && !labels.has(variant)) labels.set(variant, label);
+  }
+  let hidden = text;
+  // The longest first, so a store inside the workspace reads as the store.
+  for (const [path, label] of [...labels].sort((a, b) => b[0].length - a[0].length)) {
+    const escaped = path.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    hidden = hidden.replace(new RegExp(`${escaped}(?=$|[\\\\/\\s'"\`),:;\\]])`, "gu"), label);
+  }
+  return hidden;
+}
+
 /** The checkout a repo id names, or null when the workspace scan does not list it. */
 export function repoPath(id: string | null | undefined): string | null {
   const wanted = id || "self";
@@ -279,7 +307,8 @@ export async function specsPayload(id: string | null): Promise<{ status: number;
       repo: { id: id || "self", name: path === ROOT ? "CI-Agent-Sync" : basename(path), display: displayHome(path) },
       config: studio.config,
       specs: studio.specs.map(({ raw, ...spec }) => ({ ...spec, lines: raw.split("\n").length })),
-      issues: studio.issues,
+      // A file the loader could not read is reported with the error's path: keep it relative.
+      issues: (studio.issues as ReadonlyArray<{ message: string }>).map((issue) => ({ ...issue, message: hidePaths(issue.message) })),
       review: studio.review,
       registry,
     },
@@ -319,8 +348,17 @@ export async function newSpec(id: string | null, name: unknown): Promise<{ statu
   return { status: created.ok ? 200 : 409, body: { kind: "spec-new", status: created.ok ? "ok" : "error", message: created.message, file: created.file } };
 }
 
-/** Save one spec file's Markdown. The path must be a .md file inside the repo's spec folder. */
-export async function saveSpec(id: string | null, file: unknown, content: unknown): Promise<{ status: number; body: Yaml }> {
+/** The hash a Source editor loads a spec with and sends back with its save. */
+export function specTextHash(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+/**
+ * Save one spec file's Markdown. The path must be a .md file inside the repo's spec folder.
+ * `base` is the hash of the text the editor loaded (spec-source sends it): a file that changed
+ * since (a rule saved on its own, an agent, another tab) is not overwritten (409).
+ */
+export async function saveSpec(id: string | null, file: unknown, content: unknown, base: unknown): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return NO_REPO;
   const [{ loadLiterateSpecs }, { resolveInsideRepo }, fs, nodePath] = await Promise.all([import("./spec-literate.ts"), import("./verification.ts"), import("node:fs"), import("node:path")]);
@@ -332,8 +370,17 @@ export async function saveSpec(id: string | null, file: unknown, content: unknow
   const resolved = resolveInsideRepo(path, rel);
   if ("error" in resolved) return { status: 403, body: { status: "error", message: resolved.error } };
   if (!resolved.exists) return { status: 404, body: { status: "error", message: `${rel} does not exist; create it with New spec` } };
-  fs.writeFileSync(resolved.real, content, "utf8");
-  return { status: 200, body: { kind: "spec-save", status: "ok", message: `Saved ${rel}`, file: rel } };
+  if (typeof base !== "string") return { status: 400, body: { status: "error", message: "Send base, the hash the spec was loaded with, so a newer file is never overwritten" } };
+  try {
+    if (specTextHash(fs.readFileSync(resolved.real, "utf8")) !== base) {
+      return { status: 409, body: { kind: "spec-save", status: "error", message: `${rel} changed since the editor loaded it, for example by a rule saved on its own or an agent. Review the file's changes before you save.` } };
+    }
+    fs.writeFileSync(resolved.real, content, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return { status: 500, body: { kind: "spec-save", status: "error", message: `${rel} could not be saved${typeof code === "string" && /^[A-Z0-9_]{1,20}$/u.test(code) ? ` (${code})` : ""}` } };
+  }
+  return { status: 200, body: { kind: "spec-save", status: "ok", message: `Saved ${rel}`, file: rel, base: specTextHash(content) } };
 }
 
 /** The raw Markdown of one spec, for the editor. */
@@ -342,7 +389,7 @@ export async function specSource(id: string | null, file: string | null): Promis
   if (!path) return NO_REPO;
   const { loadLiterateSpecs } = await import("./spec-literate.ts");
   const spec = loadLiterateSpecs(path).specs.find((item) => item.file === file);
-  return spec ? { status: 200, body: { status: "ok", file: spec.file, content: spec.raw } } : { status: 404, body: { status: "error", message: "No such spec" } };
+  return spec ? { status: 200, body: { status: "ok", file: spec.file, content: spec.raw, base: specTextHash(spec.raw) } } : { status: 404, body: { status: "error", message: "No such spec" } };
 }
 
 /**

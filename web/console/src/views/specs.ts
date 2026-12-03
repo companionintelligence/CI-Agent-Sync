@@ -3,7 +3,8 @@ import { api, type LiterateSpec, type Rule, type SpecsPayload } from "../api.ts"
 import { currentRepo, emit, loadSpecs, store, track } from "../store.ts";
 import { stateGraphSvg } from "../graph.ts";
 import { draftCount, editableRule, strayDrafts } from "./rule-editor.ts";
-import { showReviewDiffs } from "./review-diff.ts";
+import { reviewFindings } from "./review-diff.ts";
+import { hasSourceDraft, sourceLens } from "./source-editor.ts";
 import { prototypesLens } from "./prototypes.ts";
 
 /** One glyph per rule role, so a rule's kind reads at a glance. */
@@ -87,57 +88,10 @@ function statesLens(spec: LiterateSpec, onPick: (key: string) => void): HTMLElem
   );
 }
 
-/** Unsaved editor text by repo and file, so a redraw never loses what someone typed. */
-const drafts = new Map<string, string>();
-
-async function sourceLens(spec: LiterateSpec): Promise<HTMLElement> {
-  const source = await api.specSource(store.repo, spec.file);
-  const draftKey = `${store.repo}:${spec.file}`;
-  const status = h("span", { class: "muted small" });
-  const describe = () => {
-    status.textContent = `${spec.file} · ${area.value.split("\n").length} lines${drafts.has(draftKey) ? " · unsaved changes" : ""}`;
-  };
-  const area = h("textarea", {
-    class: "source-editor",
-    spellcheck: "false",
-    "aria-label": `Markdown of ${spec.file}`,
-    oninput: () => {
-      if (area.value === source.content) drafts.delete(draftKey);
-      else drafts.set(draftKey, area.value);
-      describe();
-    },
-  }, drafts.get(draftKey) ?? source.content) as HTMLTextAreaElement;
-  describe();
-  const save = h("button", {
-    class: "primary-button",
-    type: "button",
-    onclick: async () => {
-      if (area.value === source.content) return toast("No changes to save", "muted");
-      const ok = await confirmDialog("Save this spec?", h("p", null, "Writes ", h("code", null, spec.file), " in ", h("strong", null, currentRepo()?.name ?? "the repository"), ". Changed rules show up in Review until someone signs off."), "Save spec");
-      if (!ok) return;
-      try {
-        await track("Save spec", () => api.specSave(store.repo, spec.file, area.value));
-        source.content = area.value;
-        drafts.delete(draftKey);
-        store.specs.delete(store.repo);
-        toast(`Saved ${spec.file}`, "ok");
-        emit();
-      } catch (error) {
-        toast(error instanceof Error ? error.message : String(error), "error");
-      }
-    },
-  }, "Save spec");
-  const discard = h("button", { class: "secondary-button", type: "button", onclick: () => { area.value = source.content; drafts.delete(draftKey); describe(); } }, "Discard");
-  return h("div", { class: "source" }, h("div", { class: "source-bar" }, status, h("div", { class: "row" }, discard, save)), area);
-}
-
-function reviewLens(spec: LiterateSpec, payload: SpecsPayload): HTMLElement {
-  const findings = payload.review.findings.filter((finding) => finding.specFile === spec.file || finding.key.startsWith(spec.file));
-  // Each finding's diff against the signed-off text arrives from git after the lens is drawn.
-  const source = h("p", { class: "review-source muted small", "aria-live": "polite" });
-  const slots = findings.map((finding) => [finding, h("div", { class: "finding-diff-slot" })] as const);
-  showReviewDiffs(store.repo, payload, source, slots);
+/** `spec` is the spec on screen, or none when the repository has no spec left to show. */
+function reviewLens(spec: LiterateSpec | undefined, payload: SpecsPayload, highlight: string | null): HTMLElement {
   const all = payload.review.findings;
+  const mine = spec ? all.filter((finding) => finding.specFile === spec.file).length : 0;
   const signOff = h("button", {
     class: "primary-button",
     type: "button",
@@ -166,11 +120,9 @@ function reviewLens(spec: LiterateSpec, payload: SpecsPayload): HTMLElement {
   return h(
     "div",
     { class: "review" },
-    h("div", { class: "review-head" }, h("p", null, payload.review.lockPresent ? `${all.length} change${all.length === 1 ? "" : "s"} in this repository await sign-off; ${findings.length} in this spec.` : "No spec/lock.json yet: the first sign-off creates it."), signOff),
-    findings.length ? source : null,
-    findings.length
-      ? h("ul", { class: "finding-list" }, slots.map(([finding, slot]) => h("li", null, pill(finding.kind, finding.kind === "declassify" ? "error" : "warn"), h("span", null, finding.detail), slot)))
-      : emptyState("Nothing to review here", "Every story, rule and contract in this spec matches its signed-off fingerprint."),
+    h("div", { class: "review-head" }, h("p", null, payload.review.lockPresent ? `${all.length} change${all.length === 1 ? "" : "s"} in this repository await sign-off${spec ? `; ${mine} in this spec` : ""}.` : "No spec/lock.json yet: the first sign-off creates it."), signOff),
+    // Grouped by section, with what no spec holds (contracts, removed spec files) and each diff.
+    reviewFindings(store.repo, payload, spec?.file, highlight),
     commandLine("./bin/agentctl spec review --repo ."),
   );
 }
@@ -202,7 +154,10 @@ export async function specsView(params: URLSearchParams): Promise<Child> {
   if (!payload.specs.length) {
     // Prototypes come before specs in the pipeline, so the lens works without any spec.
     if (lens === "prototypes") return h("div", { class: "view" }, head, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Prototypes")), await prototypesLens(params)), registryPanel(payload));
-    return h("div", { class: "view" }, head, emptyState("No literate specs in this repository", h("span", null, "Create one with New spec, or run ", h("code", null, "agentctl spec new --repo . --name <area>"), ". Pick another repository in the sidebar to browse its specs."), h("a", { class: "secondary-button", href: "#/specs?lens=prototypes" }, "Open prototypes")), registryPanel(payload));
+    // Contracts and removed spec files still need a sign-off when no spec is left.
+    const pending = payload.review.findings.length;
+    if (lens === "review" && pending) return h("div", { class: "view" }, head, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Review")), reviewLens(undefined, payload, params.get("rule"))), registryPanel(payload));
+    return h("div", { class: "view" }, head, emptyState("No literate specs in this repository", h("span", null, "Create one with New spec, or run ", h("code", null, "agentctl spec new --repo . --name <area>"), ". Pick another repository in the sidebar to browse its specs."), h("div", { class: "row wrap" }, pending ? h("a", { class: "secondary-button", href: "#/specs?lens=review" }, `Review ${pending} change${pending === 1 ? "" : "s"}`) : null, h("a", { class: "secondary-button", href: "#/specs?lens=prototypes" }, "Open prototypes"))), registryPanel(payload));
   }
   const selected = payload.specs.find((spec) => spec.file === params.get("spec")) ?? payload.specs[0];
   let highlight = params.get("rule");
@@ -233,7 +188,7 @@ export async function specsView(params: URLSearchParams): Promise<Child> {
     { class: "lens-tabs", role: "tablist" },
     LENSES.map((item) => {
       const drafted = item === "stories" ? draftCount(store.repo, selected.file) : 0;
-      const label = item === "review" ? `Review${payload.review.findings.length ? ` ${payload.review.findings.length}` : ""}` : drafted ? `Stories · ${drafted} unsaved` : LENS_TITLES[item];
+      const label = item === "review" ? `Review${payload.review.findings.length ? ` ${payload.review.findings.length}` : ""}` : drafted ? `Stories · ${drafted} unsaved` : item === "source" && hasSourceDraft(store.repo, selected.file) ? "Source · unsaved" : LENS_TITLES[item];
       return h("button", { type: "button", role: "tab", "aria-selected": item === lens ? "true" : "false", class: item === lens ? "active" : "", onclick: () => go({ lens: item }) }, label);
     }),
     h("label", { class: "toggle" }, h("input", { type: "checkbox", checked: showQuint, onchange: (event: Event) => { showQuint = (event.target as HTMLInputElement).checked; localStorage.setItem("ci-agent-sync.console.quint", showQuint ? "1" : "0"); emit(); } }), "Show Quint"),
@@ -244,7 +199,7 @@ export async function specsView(params: URLSearchParams): Promise<Child> {
   else if (lens === "split") mount(body, h("div", { class: "split" }, storiesLens(selected, highlight), statesLens(selected, (key) => { highlight = key; pick(key); })));
   else if (lens === "source") mount(body, await sourceLens(selected));
   else if (lens === "prototypes") mount(body, await prototypesLens(params));
-  else mount(body, reviewLens(selected, payload));
+  else mount(body, reviewLens(selected, payload, highlight));
 
   if (highlight) queueMicrotask(() => document.getElementById(`rule-${encodeURIComponent(highlight!)}`)?.scrollIntoView({ block: "center", behavior: "smooth" }));
 

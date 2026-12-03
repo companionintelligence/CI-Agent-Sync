@@ -1,15 +1,18 @@
 // The rule editor, review diff and prototype routes over HTTP, against a console started on
-// port 0 with a scratch workspace: what each serves, the sandbox headers on a prototype, and
-// that both new actions keep the token, confirmation and same-origin guards.
+// port 0 with a scratch workspace: what each serves, the sandbox headers on a prototype, that
+// the new actions keep the token, confirmation and same-origin guards, that a body decodes whole
+// however it arrives, and that an error never shows a path of this machine.
 
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { TOKEN_HEADER } from "./atlas-web.ts";
-import { ROOT, commandPath } from "./core.ts";
-import { serializeNotes } from "./prototype-notes.ts";
+import { basename, dirname, join, sep } from "node:path";
+import { PAGE_POLICY, TOKEN_HEADER, publicDetail } from "./atlas-web.ts";
+import { hidePaths } from "./console-api.ts";
+import { HOME, ROOT, commandPath } from "./core.ts";
+import { serializeNotes, type PrototypeNote } from "./prototype-notes.ts";
 import { sectionHash, sectionText } from "./spec-sections.ts";
 import { ADD_RULE, NOTES_SPEC } from "./spec-rule-edit.test.ts";
 import { FLOW_HTML, sampleNote } from "./prototypes.test.ts";
@@ -37,6 +40,50 @@ function call(port: number, method: string, path: string, headers: Record<string
     sent.on("error", reject);
     sent.end(body);
   });
+}
+
+/**
+ * A POST whose body arrives in two writes, cut at byte `at` (inside a character when `at` is),
+ * the way a slow connection can deliver it.
+ */
+function callSplit(port: number, path: string, headers: Record<string, string>, body: string, at: number): Promise<Answer> {
+  const bytes = Buffer.from(body, "utf8");
+  return new Promise((resolveAnswer, reject) => {
+    const sent = httpRequest({ host: "127.0.0.1", port, method: "POST", path, headers: { ...headers, "content-length": String(bytes.length) } }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () => resolveAnswer({ status: response.statusCode ?? 0, headers: response.headers, text: Buffer.concat(chunks).toString("utf8") }));
+      response.on("error", reject);
+    });
+    sent.on("error", reject);
+    sent.write(bytes.subarray(0, at));
+    setTimeout(() => sent.end(bytes.subarray(at)), 50);
+  });
+}
+
+/** The byte just inside the first "€" of `body` as JSON: a cut there splits the character. */
+function insideEuro(body: string): number {
+  const at = Buffer.from(body, "utf8").indexOf(Buffer.from("€", "utf8"));
+  assert(at >= 0, "the body has no character to split");
+  return at + 1;
+}
+
+/** Paths in an error the routes did not expect are named, never spelled out. */
+function pathHidingChecks(workspace: string): void {
+  const saved = process.env.CI_ROOT;
+  process.env.CI_ROOT = workspace;
+  try {
+    const shown = publicDetail(new Error(`EACCES: permission denied, open '${join(workspace, "demo", "spec", "notes.md")}'`));
+    assert(shown === `Error: EACCES: permission denied, open '<workspace>${sep}demo${sep}spec${sep}notes.md'`, `a workspace path reached the page: ${shown}`);
+    const resolved = publicDetail(new Error(`ENOENT: no such file or directory, open '${join(realpathSync(workspace), "x.md")}'`));
+    assert(resolved === `Error: ENOENT: no such file or directory, open '<workspace>${sep}x.md'`, `a resolved workspace path reached the page: ${resolved}`);
+    assert(hidePaths(`${join(ROOT, "src", "cli.ts")} failed`) === `<store>${sep}src${sep}cli.ts failed`, "this store's path reached the page");
+    assert(hidePaths(`read ${join(HOME, "notes.txt")}: denied`) === `read ~${sep}notes.txt: denied`, "the home folder reached the page");
+    assert(hidePaths(`${HOME}x${sep}notes.txt`) === `${HOME}x${sep}notes.txt` && hidePaths("plain text") === "plain text", "a path that only starts like a named folder was renamed");
+  } finally {
+    if (saved === undefined) delete process.env.CI_ROOT;
+    else process.env.CI_ROOT = saved;
+  }
 }
 
 function startConsole(workspace: string): Promise<{ port: number; stop: () => void }> {
@@ -82,6 +129,7 @@ export async function specConsoleRouteChecks(): Promise<void> {
   }
 
   const workspace = mkdtempSync(join(tmpdir(), "ci-console-routes-"));
+  pathHidingChecks(workspace);
   const demo = join(workspace, "demo");
   writeRel(demo, "spec/notes.md", NOTES_SPEC);
   writeRel(demo, "prototype/flow.html", FLOW_HTML);
@@ -104,6 +152,8 @@ export async function specConsoleRouteChecks(): Promise<void> {
     const page = await call(port, "GET", "/");
     const token = /<meta name="agent-atlas-token" content="([A-Za-z0-9_-]{43})" \/>/u.exec(page.text)?.[1] ?? "";
     assert(token !== "", "the console page carries no token");
+    // No page may frame the console, and a frame in it cannot leave this server.
+    assert(page.headers["content-security-policy"] === PAGE_POLICY && PAGE_POLICY === "frame-ancestors 'none'; frame-src 'self'", `the console page's frame policy is wrong: ${page.headers["content-security-policy"]}`);
     const read = (path: string, headers: Record<string, string> = {}) => call(port, "GET", path, headers);
     const fromPage = { "content-type": "application/json", origin, [TOKEN_HEADER]: token };
     const post = (name: string, body: unknown, headers: Record<string, string> = fromPage) => call(port, "POST", `/api/action/${name}`, headers, typeof body === "string" ? body : JSON.stringify(body));
@@ -135,6 +185,10 @@ export async function specConsoleRouteChecks(): Promise<void> {
       assert(answer.status === status, `${path} answered ${answer.status}, not ${status}`);
     }
     assert((await read("/api/console/prototype?repo=demo&name=flow", { "sec-fetch-site": "cross-site" })).status === 403, "another site could load a prototype through the console");
+    // A prototype loads in a frame only: as a page of its own it could navigate anywhere.
+    const asPage = await read("/api/console/prototype?repo=demo&name=flow", { "sec-fetch-site": "same-origin", "sec-fetch-dest": "document" });
+    assert(asPage.status === 403 && !asPage.text.includes("Save flow") && String(asPage.headers["content-security-policy"]).startsWith("sandbox allow-scripts"), `a prototype opened as a page of its own: ${asPage.status}`);
+    assert(served.headers["x-dns-prefetch-control"] === "off", "a prototype may prefetch DNS");
 
     // ---- prototype notes ----
     const note = sampleNote();
@@ -171,6 +225,38 @@ export async function specConsoleRouteChecks(): Promise<void> {
     assert(stale.status === 409 && readFileSync(notesPath, "utf8") === serializeNotes([note]), "a stale notes save overwrote the file");
     const relisted = json(await read("/api/console/prototypes?repo=demo"));
     assert(relisted.base === savedBody.base && relisted.notes.length === 1 && relisted.notes[0].id === note.id, "the saved notes are not listed with their hash");
+
+    // A body whose characters arrive split across two chunks is decoded whole.
+    const euroNotes: PrototypeNote[] = Array.from({ length: 15 }, (_, index) => sampleNote({ id: `e${index}`, comment: "€".repeat(2_000) }));
+    const euroBody = JSON.stringify({ repo: "demo", notes: euroNotes, base: relisted.base, confirm: true });
+    const euroSaved = await callSplit(port, "/api/action/prototype-notes", fromPage, euroBody, insideEuro(euroBody));
+    assert(euroSaved.status === 200 && readFileSync(notesPath, "utf8") === serializeNotes(euroNotes), `notes split across chunks were not saved whole: ${euroSaved.status} ${euroSaved.text.slice(0, 200)}`);
+
+    // Files the server cannot read are refused by their path in the repository.
+    if (process.getuid?.() === 0) {
+      console.log("skipped: unreadable files over HTTP (running as root, which reads any file)");
+    } else {
+      writeRel(demo, "prototype/locked.html", FLOW_HTML);
+      writeRel(demo, "spec/locked.md", "# Locked\n\nUnreadable.\n");
+      const shut = [join(demo, "prototype", "locked.html"), notesPath, join(demo, "spec", "locked.md")];
+      for (const path of shut) chmodSync(path, 0o000);
+      try {
+        const lockedPage = await read("/api/console/prototype?repo=demo&name=locked", { "sec-fetch-site": "same-origin", "sec-fetch-dest": "iframe" });
+        assert(lockedPage.status === 403 && lockedPage.text === "prototype/locked.html cannot be read (EACCES)\n", `an unreadable prototype answered ${lockedPage.status}: ${lockedPage.text}`);
+        const lockedList = await read("/api/console/prototypes?repo=demo");
+        assert(json(lockedList).issue === "prototype/notes.json cannot be read (EACCES)", `unreadable notes were not reported: ${lockedList.text.slice(0, 300)}`);
+        const lockedSave = await post("prototype-notes", { repo: "demo", notes: [note], base: "", confirm: true });
+        assert(lockedSave.status === 409 && json(lockedSave).message.startsWith("prototype/notes.json cannot be read (EACCES)"), `notes that could not be read were not protected: ${lockedSave.text}`);
+        const specs = await read("/api/console/specs?repo=demo");
+        const issue = (json(specs).issues as Array<{ file: string; message: string }>).find((item) => item.file === "spec/locked.md");
+        assert(specs.status === 200 && issue?.message.includes(`<workspace>${sep}demo${sep}spec${sep}locked.md`) && !issue.message.includes(basename(workspace)), `an unreadable spec was not reported without its path: ${JSON.stringify(issue)}`);
+        for (const answer of [lockedPage, lockedList, lockedSave]) assert(!answer.text.includes(basename(workspace)), `a reply names a path of this machine: ${answer.text.slice(0, 300)}`);
+      } finally {
+        for (const path of shut) chmodSync(path, 0o644);
+        rmSync(join(demo, "spec", "locked.md"));
+      }
+      assert(readFileSync(notesPath, "utf8") === serializeNotes(euroNotes), "unreadable notes were overwritten");
+    }
 
     // ---- one rule's section ----
     const specPath = join(demo, "spec", "notes.md");
@@ -209,6 +295,35 @@ export async function specConsoleRouteChecks(): Promise<void> {
     assert(ruleSavedBody.base === sectionHash(sectionText(after, ADD_RULE) ?? "") && json(await read(ruleQuery)).base === ruleSavedBody.base, "the saved rule's hash differs from the file's");
     const conflict = await post("spec-rule-save", ruleSave({ content: ruleBody.content }));
     assert(conflict.status === 409 && readFileSync(specPath, "utf8") === after, "a save from a stale hash overwrote the rule");
+
+    // A rule whose characters arrive split across two chunks is saved byte for byte.
+    const euroRule = edited.replace("Each add grows", `Each add ${"€".repeat(25_000)} grows`);
+    const euroRuleBody = JSON.stringify(ruleSave({ base: ruleSavedBody.base, content: euroRule }));
+    const euroRuleSaved = await callSplit(port, "/api/action/spec-rule-save", fromPage, euroRuleBody, insideEuro(euroRuleBody));
+    const euroAfter = after.replace(sectionText(after, ADD_RULE) ?? "", euroRule);
+    assert(euroRuleSaved.status === 200 && readFileSync(specPath).equals(Buffer.from(euroAfter, "utf8")), `a rule split across chunks was not saved whole: ${euroRuleSaved.status} ${euroRuleSaved.text.slice(0, 200)}`);
+
+    // ---- the whole file ----
+    // The Source editor loads the file with its hash. A rule saved on its own since makes that
+    // text stale, and a save from it would undo the rule: it is refused, and so is a save
+    // without a hash.
+    const sourceQuery = `/api/console/spec-source?repo=demo&file=${encodeURIComponent("spec/notes.md")}`;
+    const source = json(await read(sourceQuery));
+    assert(source.content === euroAfter && source.base === createHash("sha256").update(readFileSync(specPath)).digest("hex"), "the spec source is not sent with the hash of its bytes");
+    const ruleNow = json(await read(ruleQuery));
+    const inline = await post("spec-rule-save", ruleSave({ base: ruleNow.base, content: ruleNow.content.replace("Each add", "Every add") }));
+    const withRule = readFileSync(specPath, "utf8");
+    assert(inline.status === 200 && withRule.includes("Every add"), `a rule save before the whole-file save failed: ${inline.text.slice(0, 200)}`);
+    const staleSave = await post("spec-save", { repo: "demo", file: "spec/notes.md", content: source.content, base: source.base, confirm: true });
+    assert(staleSave.status === 409 && readFileSync(specPath, "utf8") === withRule, `a whole-file save from stale text answered ${staleSave.status} or undid a rule saved on its own`);
+    for (const base of [undefined, null, 7]) {
+      const answer = await post("spec-save", { repo: "demo", file: "spec/notes.md", content: source.content, base, confirm: true });
+      assert(answer.status === 400 && readFileSync(specPath, "utf8") === withRule, `a whole-file save with base ${String(base)} answered ${answer.status}`);
+    }
+    const fresh = json(await read(sourceQuery));
+    const wholeSave = await post("spec-save", { repo: "demo", file: "spec/notes.md", content: `${fresh.content}\n`, base: fresh.base, confirm: true });
+    const wholeBody = json(wholeSave);
+    assert(wholeSave.status === 200 && readFileSync(specPath, "utf8") === `${withRule}\n` && wholeBody.base === json(await read(sourceQuery)).base, `a whole-file save from the current text failed: ${wholeSave.text.slice(0, 200)}`);
 
     // ---- review diffs ----
     const review = await read("/api/console/review-diff?repo=demo");

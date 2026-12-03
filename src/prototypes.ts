@@ -3,11 +3,17 @@
 // saved beside them in prototype/notes.json for an agent to apply.
 //
 // A prototype is someone else's HTML and script, so it never runs with the console's origin:
-// the response carries a CSP sandbox (scripts only, an opaque origin), loads nothing from the
-// network and carries no token. The console frames it with sandbox="allow-scripts" as well.
+// the response carries a CSP sandbox (scripts only, an opaque origin) that refuses every fetch
+// and embed, and carries no token. The console frames it with sandbox="allow-scripts" as well,
+// and its own pages allow frames from this server only (frame-src 'self'), so the prototype
+// cannot navigate its frame to another site. It is never served as a page of its own, where it
+// could. Browser features no header controls (WebRTC, connection hints such as preconnect)
+// remain a way for its script to reach a host it names.
+//
+// Errors name files relative to the repository: the browser never sees a path of this machine.
 
 import { createHash, randomBytes } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { realPathWithin } from "./core.ts";
 import { repoPath } from "./console-api.ts";
@@ -23,7 +29,16 @@ export const PROTOTYPE_SANDBOX = "sandbox allow-scripts; default-src 'none'; sty
  */
 export function prototypeHeaders(consoleOrigin: string): Record<string, string> {
   const named = /^http:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?$/u.test(consoleOrigin) ? ` ${consoleOrigin.toLowerCase()}` : "";
-  return { "Content-Security-Policy": `${PROTOTYPE_SANDBOX}; frame-ancestors 'self'${named}`, "X-Frame-Options": "SAMEORIGIN", "Referrer-Policy": "no-referrer" };
+  // DNS prefetching is on by default for http pages and no CSP directive covers it.
+  return { "Content-Security-Policy": `${PROTOTYPE_SANDBOX}; frame-ancestors 'self'${named}`, "X-Frame-Options": "SAMEORIGIN", "Referrer-Policy": "no-referrer", "X-DNS-Prefetch-Control": "off" };
+}
+
+/** Where a prototype may load: a frame. A page of its own could navigate itself anywhere. */
+const FRAME_DESTINATIONS = new Set(["iframe", "frame"]);
+
+function errorCode(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === "string" && /^[A-Z0-9_]{1,20}$/u.test(code) ? ` (${code})` : "";
 }
 const MAX_PROTOTYPE_BYTES = 5 * 1024 * 1024;
 const MAX_LISTED = 200;
@@ -48,9 +63,13 @@ function prototypeFolder(repo: string): { dir: string } | Refusal {
   } catch {
     return { status: 404, message: "This repository has no prototype/ folder" };
   }
-  if (!realPathWithin(repo, dir) || realpathSync(dir) === realpathSync(repo)) return { status: 403, message: "prototype/ leads outside the repository" };
-  if (!statSync(dir).isDirectory()) return { status: 404, message: "prototype is not a folder" };
-  return { dir: realpathSync(dir) };
+  try {
+    if (!realPathWithin(repo, dir) || realpathSync(dir) === realpathSync(repo)) return { status: 403, message: "prototype/ leads outside the repository" };
+    if (!statSync(dir).isDirectory()) return { status: 404, message: "prototype is not a folder" };
+    return { dir: realpathSync(dir) };
+  } catch (error) {
+    return { status: 403, message: `prototype/ cannot be read${errorCode(error)}` };
+  }
 }
 
 /** The file `prototype/<name>.html` names, once links are resolved, if it stays inside prototype/. */
@@ -67,7 +86,13 @@ function prototypeFile(repo: string, name: unknown): { path: string; name: strin
   }
   // A link may lead to another file in prototype/, never anywhere else.
   if (!realPathWithin(folder.dir, real) || real === folder.dir || !real.endsWith(".html")) return { status: 403, message: `prototype/${name}.html leads outside prototype/` };
-  const stat = statSync(real);
+  let stat;
+  try {
+    stat = statSync(real);
+    if (stat.isFile()) accessSync(real, constants.R_OK);
+  } catch (error) {
+    return { status: 403, message: `prototype/${name}.html cannot be read${errorCode(error)}` };
+  }
   if (!stat.isFile()) return { status: 404, message: `prototype/${name}.html is not a file` };
   if (stat.size > MAX_PROTOTYPE_BYTES) return { status: 413, message: `prototype/${name}.html is over ${MAX_PROTOTYPE_BYTES / 1024 / 1024} MB` };
   return { path: real, name, bytes: stat.size, modified: stat.mtime.toISOString() };
@@ -97,7 +122,13 @@ function readNotes(dir: string): { notes: PrototypeNote[]; base: string; issue?:
     return { notes: [], base: "" };
   }
   if (stat.isSymbolicLink() || !stat.isFile()) return { notes: [], base: "", issue: `${NOTES_FILE} is a link or not a file; the console neither reads nor writes through it` };
-  const bytes = readFileSync(path);
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(path);
+  } catch (error) {
+    // Unread notes are never overwritten: the issue blocks a save.
+    return { notes: [], base: "", issue: `${NOTES_FILE} cannot be read${errorCode(error)}` };
+  }
   const parsed = parseNotesFile(bytes.toString("utf8"));
   return parsed.ok ? { notes: parsed.notes, base: sha256(bytes) } : { notes: [], base: sha256(bytes), issue: `${NOTES_FILE} is not valid: ${parsed.message}` };
 }
@@ -111,7 +142,13 @@ export function prototypesAt(repo: string, id = "self"): Reply {
   }
   const prototypes: PrototypeEntry[] = [];
   let skipped = 0;
-  const names = readdirSync(folder.dir).filter((entry) => entry.endsWith(".html")).sort((a, b) => a.localeCompare(b));
+  let entries: string[];
+  try {
+    entries = readdirSync(folder.dir);
+  } catch (error) {
+    return { status: 403, body: { status: "error", message: `prototype/ cannot be listed${errorCode(error)}` } };
+  }
+  const names = entries.filter((entry) => entry.endsWith(".html")).sort((a, b) => a.localeCompare(b));
   for (const entry of names) {
     const file = prototypeFile(repo, entry.slice(0, -".html".length));
     if ("status" in file || prototypes.length >= MAX_LISTED) {
@@ -128,7 +165,9 @@ export function prototypesAt(repo: string, id = "self"): Reply {
  * The script the server adds to a served prototype. It does nothing until the console turns
  * comment mode on; then a click is not passed to the prototype but posted to the console:
  * a short CSS selector path, up to 120 characters of the element's text and the click as
- * fractions of the viewport. It posts only to the console's own origin.
+ * fractions of the viewport. A click from the keyboard (Enter or Space on a focused element)
+ * has no pointer position, so it reports the middle of the element. It posts only to the
+ * console's own origin.
  */
 export function commentScript(consoleOrigin: string): string {
   const target = JSON.stringify(consoleOrigin).replace(/</gu, "\\u003c");
@@ -168,7 +207,14 @@ export function commentScript(consoleOrigin: string): string {
     var element = event.target && event.target.nodeType === 1 ? event.target : event.target && event.target.parentElement;
     if (!element) return;
     var text = String(element.innerText || element.textContent || "").replace(/[\\u0000-\\u001f\\u007f]+/g, " ").replace(/\\s+/g, " ").trim().slice(0, 120);
-    window.parent.postMessage({ type: ${JSON.stringify(COMMENT_MESSAGE)}, selector: selectorOf(element) || element.tagName.toLowerCase(), text: text, x: clamp(event.clientX / (window.innerWidth || 1)), y: clamp(event.clientY / (window.innerHeight || 1)) }, target);
+    var x = event.clientX;
+    var y = event.clientY;
+    if (event.detail === 0 || (x === 0 && y === 0)) {
+      var box = element.getBoundingClientRect();
+      x = box.left + box.width / 2;
+      y = box.top + box.height / 2;
+    }
+    window.parent.postMessage({ type: ${JSON.stringify(COMMENT_MESSAGE)}, selector: selectorOf(element) || element.tagName.toLowerCase(), text: text, x: clamp(x / (window.innerWidth || 1)), y: clamp(y / (window.innerHeight || 1)) }, target);
   }, true);
 })();`;
 }
@@ -183,11 +229,24 @@ export function injectCommentScript(html: string, script: string): string {
   return tag + html;
 }
 
-/** GET /api/console/prototype: one prototype as a sandboxed page. Errors are plain text in the same sandbox. */
-export function prototypePageAt(repo: string, name: unknown, consoleOrigin: string): Page {
+function plainPage(status: number, message: string, consoleOrigin: string): Page {
+  return { status, type: "text/plain; charset=utf-8", body: `${message}\n`, headers: prototypeHeaders(consoleOrigin) };
+}
+
+/**
+ * GET /api/console/prototype: one prototype as a sandboxed page, for a frame only. `dest` is the
+ * request's Sec-Fetch-Dest. Errors are plain text in the same sandbox.
+ */
+export function prototypePageAt(repo: string, name: unknown, consoleOrigin: string, dest?: string): Page {
+  if (dest !== undefined && !FRAME_DESTINATIONS.has(dest)) return plainPage(403, "A prototype opens only in the console's Prototypes lens", consoleOrigin);
   const file = prototypeFile(repo, name);
-  if ("status" in file) return { status: file.status, type: "text/plain; charset=utf-8", body: `${file.message}\n`, headers: prototypeHeaders(consoleOrigin) };
-  const html = readFileSync(file.path, "utf8");
+  if ("status" in file) return plainPage(file.status, file.message, consoleOrigin);
+  let html: string;
+  try {
+    html = readFileSync(file.path, "utf8");
+  } catch (error) {
+    return plainPage(403, `prototype/${file.name}.html cannot be read${errorCode(error)}`, consoleOrigin);
+  }
   return { status: 200, type: "text/html; charset=utf-8", body: injectCommentScript(html, commentScript(consoleOrigin)), headers: prototypeHeaders(consoleOrigin) };
 }
 
@@ -214,7 +273,7 @@ export function saveNotesAt(repo: string, notes: unknown, base: unknown): Reply 
     renameSync(temporary, target);
   } catch (error) {
     rmSync(temporary, { force: true });
-    throw error;
+    return refuse(500, `${NOTES_FILE} could not be written${errorCode(error)}`);
   }
   const open = checked.notes.filter((note) => note.status === "open").length;
   return { status: 200, body: { kind: "prototype-notes", status: "ok", message: `Saved ${checked.notes.length} note${checked.notes.length === 1 ? "" : "s"} (${open} open) to ${NOTES_FILE}`, base: sha256(text), count: checked.notes.length } };
@@ -227,9 +286,9 @@ export function prototypesPayload(id: string | null): Reply {
 }
 
 /** GET /api/console/prototype, for a repo named by its scan id. */
-export function prototypePage(id: string | null, name: unknown, consoleOrigin: string): Page {
+export function prototypePage(id: string | null, name: unknown, consoleOrigin: string, dest?: string): Page {
   const path = repoPath(id);
-  return path ? prototypePageAt(path, name, consoleOrigin) : { status: NO_REPO.status, type: "text/plain; charset=utf-8", body: `${NO_REPO.message}\n`, headers: prototypeHeaders(consoleOrigin) };
+  return path ? prototypePageAt(path, name, consoleOrigin, dest) : plainPage(NO_REPO.status, NO_REPO.message, consoleOrigin);
 }
 
 /** POST /api/action/prototype-notes. */

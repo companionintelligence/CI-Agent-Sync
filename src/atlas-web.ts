@@ -16,7 +16,7 @@ import {
 } from "./core.ts";
 import { backupPlan, createBackup, renderArtifacts } from "./operations.ts";
 import { doctor } from "./doctor.ts";
-import { consoleCatalog, newSpec, runStageCheck, saveSpec, scaffold, signOff, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos } from "./console-api.ts";
+import { consoleCatalog, hidePaths, newSpec, runStageCheck, saveSpec, scaffold, signOff, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos } from "./console-api.ts";
 import { skillsPlan } from "./skills.ts";
 import { saveSpecRule, specRule } from "./spec-rule-edit.ts";
 import { reviewDiff } from "./spec-review-diff.ts";
@@ -39,6 +39,14 @@ const PAGES: Record<string, string> = {
 
 function json(value: unknown): string {
   return JSON.stringify(value);
+}
+
+/**
+ * Error text for the browser: credentials redacted, and no path of this machine. Routes answer
+ * with repository-relative messages; this is the backstop for an error none of them expected.
+ */
+export function publicDetail(error: unknown): string {
+  return hidePaths(safeDetail(error));
 }
 
 function overviewPayload(): any {
@@ -118,21 +126,23 @@ function page(token: string, file = "index.html"): string {
 
 function readBody(request: IncomingMessage, limit = MAX_ACTION_BODY_BYTES): Promise<string> {
   return new Promise((resolveBody, rejectBody) => {
-    let body = "";
+    // Bytes until the end: a UTF-8 character split across two chunks decodes whole.
+    const chunks: Buffer[] = [];
     let size = 0;
     let rejected = false;
-    request.on("data", (chunk) => {
+    request.on("data", (chunk: Buffer | string) => {
       if (rejected) return;
-      size += Buffer.byteLength(chunk);
+      const bytes = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      size += bytes.length;
       if (size > limit) {
         rejected = true;
         request.resume();
         rejectBody(new Error(`request body exceeds ${limit} bytes`));
         return;
       }
-      body += String(chunk);
+      chunks.push(bytes);
     });
-    request.on("end", () => resolveBody(body));
+    request.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
     request.on("error", rejectBody);
   });
 }
@@ -140,9 +150,15 @@ function readBody(request: IncomingMessage, limit = MAX_ACTION_BODY_BYTES): Prom
 /** A response: a route may replace default headers (only a sandboxed prototype does). */
 type Routed = { status: number; type: string; body: string; headers?: Record<string, string> };
 
+/**
+ * No other page may frame the wizard and collect clicks on its buttons, and a frame in one of
+ * its pages may only show this server's own pages: a prototype in the console's frame cannot
+ * navigate that frame to another site.
+ */
+export const PAGE_POLICY = "frame-ancestors 'none'; frame-src 'self'";
+
 function send(response: ServerResponse, status: number, type: string, body: string, method = "GET", headers: Record<string, string> = {}): void {
-  // No other page may frame the wizard and collect clicks on its buttons.
-  response.writeHead(status, { "Content-Type": type, "Content-Length": Buffer.byteLength(body), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'", "Connection": "close", ...headers });
+  response.writeHead(status, { "Content-Type": type, "Content-Length": Buffer.byteLength(body), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Content-Security-Policy": PAGE_POLICY, "Connection": "close", ...headers });
   if (method !== "HEAD") response.end(body);
   else response.end();
 }
@@ -217,7 +233,7 @@ async function consoleRoute(url: URL): Promise<{ status: number; type: string; b
       };
     }
   } catch (error) {
-    return { status: 500, type: JSON_TYPE, body: json({ status: "error", message: safeDetail(error) }) };
+    return { status: 500, type: JSON_TYPE, body: json({ status: "error", message: publicDetail(error) }) };
   }
   return { status: 404, type: JSON_TYPE, body: json({ status: "error", message: "Unknown console payload" }) };
 }
@@ -236,8 +252,8 @@ async function route(request: IncomingMessage, token: string): Promise<Routed> {
   if (method === "POST" && !url.pathname.startsWith("/api/action/")) return { status: 405, type: "application/json; charset=utf-8", body: json({ status: "error", message: "Only the named local actions accept POST" }) };
   if (Object.hasOwn(PAGES, url.pathname)) return { status: 200, type: "text/html; charset=utf-8", body: page(token, PAGES[url.pathname]) };
   if (url.pathname === "/api/overview") return { status: 200, type: "application/json; charset=utf-8", body: json(overviewPayload()) };
-  // A prototype is served sandboxed and without the token; its comment script posts to this origin only.
-  if (url.pathname === "/api/console/prototype") return prototypePage(url.searchParams.get("repo"), url.searchParams.get("name"), `http://${request.headers.host}`);
+  // A prototype is served sandboxed, without the token and to a frame only; its comment script posts to this origin only.
+  if (url.pathname === "/api/console/prototype") return prototypePage(url.searchParams.get("repo"), url.searchParams.get("name"), `http://${request.headers.host}`, request.headers["sec-fetch-dest"] as string | undefined);
   if (url.pathname.startsWith("/api/console/")) return consoleRoute(url);
   if (url.pathname === "/healthz") return { status: 200, type: "application/json; charset=utf-8", body: json({ ok: true, name: APP_NAME, version: APP_VERSION }) };
   if (url.pathname.startsWith("/api/check/")) {
@@ -289,7 +305,7 @@ async function handle(request: IncomingMessage, boundary: Boundary): Promise<Rou
         : url.pathname.endsWith("/spec-rule-save") ? await saveSpecRule(repo, payload.file, payload.rule, payload.base, payload.content)
         : url.pathname.endsWith("/prototype-notes") ? savePrototypeNotes(repo, payload.notes, payload.base)
         : url.pathname.endsWith("/spec-new") ? await newSpec(repo, payload.name)
-        : url.pathname.endsWith("/spec-save") ? await saveSpec(repo, payload.file, payload.content)
+        : url.pathname.endsWith("/spec-save") ? await saveSpec(repo, payload.file, payload.content, payload.base)
         : url.pathname.endsWith("/spec-accept") ? await signOff(repo, payload.allowUnproved === true)
         : url.pathname.endsWith("/skills-link") ? await skillLinks(repo, Array.isArray(payload.agents) ? payload.agents.map(String) : [], payload.guardrails === true, true)
         : url.pathname.endsWith("/scaffold") ? await scaffold(payload.blueprint, payload.name, true)
@@ -302,7 +318,7 @@ async function handle(request: IncomingMessage, boundary: Boundary): Promise<Rou
       const result = createBackup();
       return { status: 200, type: "application/json; charset=utf-8", body: json({ kind: "backup", status: "ok", message: `Created redacted agent backup: ${result.output}`, data: result }) };
     } catch (error) {
-      return { status: 500, type: "application/json; charset=utf-8", body: json({ status: "error", message: safeDetail(error) }) };
+      return { status: 500, type: "application/json; charset=utf-8", body: json({ status: "error", message: publicDetail(error) }) };
     }
   }
   return route(request, boundary.token);
@@ -340,7 +356,7 @@ export async function startAtlas(args: string[]): Promise<number> {
       const result = await handle(request, { port: typeof address === "object" && address ? address.port : port, bind, allowRemote, token });
       send(response, result.status, result.type, result.body, request.method, result.headers);
     } catch (error) {
-      send(response, 500, "text/plain; charset=utf-8", `CI Agent Sync error: ${safeDetail(error)}\n`, request.method);
+      send(response, 500, "text/plain; charset=utf-8", `CI Agent Sync error: ${publicDetail(error)}\n`, request.method);
     }
   });
   server.requestTimeout = 60_000;

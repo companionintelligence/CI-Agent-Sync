@@ -56,8 +56,9 @@ the catalog knows.
 Every write is one of the fixed actions below, asks for confirmation in the
 page first, and needs the page token. Sign-off reruns all ten stages and
 refuses while any of them fails. A spec save writes only an existing `.md` file
-inside the spec folder, up to 256 KB. A new project goes only into a new or
-empty folder under the workspace root.
+inside the spec folder, up to 256 KB, and only while the file is still the text
+the Source lens loaded. A new project goes only into a new or empty folder under
+the workspace root.
 
 ### Rule editors, review diffs and prototypes
 
@@ -72,22 +73,39 @@ adds or removes a `##` or `###` heading, changes the rule's heading level,
 leaves a code fence open, or would give the spec a parse issue it did not have.
 Make structural changes in the Source lens.
 
-**Review diffs.** The Review lens shows each finding as a line diff: `-` lines
-are the signed-off text, `+` lines the text now. The signed-off side is the
-file as it was in the last commit that changed `spec/lock.json`, cut to the
-same story, rule or `//@` contract lines. When git cannot supply it (no lock
-yet, not a git checkout, a lock never committed or with uncommitted changes, a
-file added since), the current text shows as added and the lens says why. git
-runs without a shell, with a 10-second timeout and a 4 MB output cap, on
-repository-relative paths only.
+**Review diffs.** The Review lens lists what changed since sign-off by
+section, with every kind of finding for it, and shows each section once as a
+line diff: `-` lines are the signed-off text, `+` lines the text now. The
+signed-off side is the file as it was in the last commit that changed
+`spec/lock.json`, cut to the same story, rule or `//@` contract lines. When git
+cannot supply it (no lock yet, not a git checkout, a lock never committed or
+with uncommitted changes, a file added since), the current text shows as added
+and the lens says why. A section whose own lines did not change says why it is
+listed: a rule whose model uses a symbol from another rule links to that rule's
+diff, and the document entry shows the file's links when a link elsewhere in it
+changed. Below the spec's own sections the lens links to the other specs with
+changes and lists what no spec holds: `//@` contracts in the source and spec
+files removed since sign-off, which a sign-off covers too. git runs without a
+shell, with a 10-second timeout and a 4 MB output cap, on repository-relative
+paths only.
+
+**Source.** The Source lens edits a spec's whole Markdown. It loads the file
+with a hash of its text and sends that hash with the save; the server refuses
+the save with 409 when the file changed since, for example because a rule was
+saved from the Stories lens or an agent edited the file. Unsaved text stays when
+you switch lenses. When the file changed under it, Save waits and the lens shows
+the file's changes, then lets you keep your text (the save dialog shows exactly
+what it would change in the file now), take the file's version, or copy your
+text.
 
 **Prototypes.** The Prototypes lens lists `prototype/<name>.html` in the picked
 checkout and shows one in a frame with `sandbox="allow-scripts"`. In comment
 mode a click in the frame does not reach the prototype: a small script the
 server adds to the page posts the element's short CSS selector, up to 120
 characters of its text and the click position (fractions of the frame) to the
-console. Write what should change, and the note joins the list with a numbered
-marker over the frame. Notes can be edited, marked done, reopened and deleted;
+console. A click from the keyboard (focus an element and press Enter) is
+placed on the middle of the element. Write what should change, and the note
+joins the list with a numbered marker over the frame. Notes can be edited, marked done, reopened and deleted;
 Save notes writes them to `prototype/notes.json` (at most 500 notes and
 128 KB). A save is refused with 409 when the file changed since the lens loaded
 it, for example because an agent marked notes done; the lens then merges your
@@ -141,7 +159,7 @@ arbitrary shell command.
 | `/api/console/catalog` | Stages, phases, skills, toolchains, workflows, blueprints, harnesses, bundles and MCP servers | No |
 | `/api/console/repos` | Workspace checkouts by name, without paths | No |
 | `/api/console/specs?repo=NAME` | One checkout's literate specs, review findings and registry | No |
-| `/api/console/spec-source?repo=NAME&file=FILE` | One spec's Markdown | No |
+| `/api/console/spec-source?repo=NAME&file=FILE` | One spec's Markdown and its hash | No |
 | `/api/console/spec-rule?repo=NAME&file=FILE&rule=KEY` | One rule's section of a spec and its hash | No |
 | `/api/console/review-diff?repo=NAME` | Each review finding as a line diff against the signed-off text in git | No |
 | `/api/console/prototypes?repo=NAME` | The checkout's `prototype/*.html` files and `prototype/notes.json` | No |
@@ -159,7 +177,7 @@ arbitrary shell command.
 | `/api/action/backup` | Create a redacted native-config snapshot | Yes, local only |
 | `/api/action/spec-check` | Run the 10-stage check in a checkout | Tool caches only |
 | `/api/action/spec-new` | Write a starter spec | Yes, in the checkout |
-| `/api/action/spec-save` | Save an existing spec's Markdown | Yes, in the checkout |
+| `/api/action/spec-save` | Save an existing spec's Markdown; 409 when the file changed since it was loaded | Yes, in the checkout |
 | `/api/action/spec-rule-save` | Save one rule's section of a spec | Yes, in the checkout |
 | `/api/action/prototype-notes` | Save `prototype/notes.json` | Yes, in the checkout |
 | `/api/action/spec-accept` | Rerun every stage, then record `spec/lock.json` | Yes, in the checkout |
@@ -193,19 +211,31 @@ server checks each request:
 - Every `/api/action/` route also needs a JSON content type, a same-origin
   `Origin` or `Sec-Fetch-Site` header, and the token the server puts in its own
   pages, sent as `X-Agent-Atlas-Token`. The token is new on every start.
-- No other page may frame the wizard. A prototype is the one page that can be
-  framed, and only by the console's own origin (`frame-ancestors`). Its
-  `Content-Security-Policy` starts with `sandbox allow-scripts` and allows
-  inline script and style and `data:` images only (`default-src 'none'`), so
-  it runs in an opaque origin, cannot read the console or its token, carries no
-  token itself and loads nothing from the network. A link inside a prototype
-  can still navigate its own frame.
+- No other page may frame the wizard (`frame-ancestors 'none'`), and a frame
+  in it may load only from this server (`frame-src 'self'`). A prototype is the
+  one page that can be framed, and only by the console's own origin
+  (`frame-ancestors`). Its `Content-Security-Policy` starts with
+  `sandbox allow-scripts` and allows inline script and style and `data:` images
+  only (`default-src 'none'`), so it runs in an opaque origin, cannot read the
+  console or its token, carries no token itself and cannot fetch or embed
+  anything from the network. Because of `frame-src 'self'`, a link or script in
+  a prototype cannot navigate its frame to another site either. The server
+  serves a prototype only to a frame: a request whose `Sec-Fetch-Dest` is not
+  `iframe` or `frame` (opening it in a tab, for one) is refused, since a page
+  of its own could navigate anywhere. DNS prefetching is off. Some browser
+  features stay out of reach of any header, WebRTC and connection hints such
+  as `preconnect` among them, so a prototype's script could still reach a host
+  it names that way. Open only prototypes you would run locally.
 - A prototype name is letters, digits, `-` and `_`. The file must resolve, with
   links followed, to an `.html` file inside the checkout's `prototype/` folder,
   and `prototype/notes.json` is never read or written through a link.
 - The console takes a comment-mode message only from the prototype frame on
   screen (`event.source` is that frame's window) and only in the expected
   shape; the frame's script posts to the console's origin only.
+- Errors name files by their path in the checkout (`prototype/notes.json cannot
+  be read (EACCES)`). An error no route expected has the workspace root, this
+  store and the home folder replaced by `<workspace>`, `<store>` and `~`, so
+  no error shows a path of this machine.
 
 The wizard is not a replacement for the approval ledger. Use the CLI for
 fleet, deployment, Hub, or repository changes:

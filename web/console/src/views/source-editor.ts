@@ -1,0 +1,148 @@
+// The Source lens: one spec's whole Markdown in an editor. Unsaved text stays when the view
+// redraws or the lens changes, together with the file text and hash it started from. When the
+// file changed since then (a rule saved from the Stories lens, an agent, another tab), the lens
+// says so and shows the file's changes before anything is saved, and a save carries the hash, so
+// the server refuses to overwrite a file that changed after the lens loaded it (409).
+
+import { confirmDialog, copy, h, mount, toast } from "../dom.ts";
+import { ApiError, api, type LiterateSpec } from "../api.ts";
+import { currentRepo, emit, store, track } from "../store.ts";
+import { diffView } from "../diff-view.ts";
+import { lineDiff } from "../../../../src/line-diff.ts";
+
+/** Unsaved text, with the file text it started from and that text's hash. */
+type Draft = { text: string; loaded: string; base: string };
+
+/** Drafts by repo and file, so a redraw or a lens switch never loses what someone typed. */
+const drafts = new Map<string, Draft>();
+
+function draftKey(repo: string, file: string): string {
+  return `${repo}\u0000${file}`;
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Whether a spec has unsaved text in the Source lens. */
+export function hasSourceDraft(repo: string, file: string): boolean {
+  return drafts.has(draftKey(repo, file));
+}
+
+export async function sourceLens(spec: LiterateSpec): Promise<HTMLElement> {
+  const repo = store.repo;
+  const source = await api.specSource(repo, spec.file);
+  const key = draftKey(repo, spec.file);
+  // A draft with no edits of its own is nothing to keep, even when the file moved on.
+  const held = drafts.get(key);
+  if (held && held.text === held.loaded) drafts.delete(key);
+
+  const stale = (): boolean => {
+    const draft = drafts.get(key);
+    return draft !== undefined && draft.base !== source.base;
+  };
+  const status = h("span", { class: "muted small" });
+  const notice = h("div", { class: "source-notice-slot" });
+  const area = h("textarea", {
+    class: "source-editor",
+    spellcheck: "false",
+    "aria-label": `Markdown of ${spec.file}`,
+    oninput: () => {
+      const draft = drafts.get(key);
+      if (draft) draft.text = area.value;
+      else if (area.value !== source.content) drafts.set(key, { text: area.value, loaded: source.content, base: source.base });
+      if (drafts.get(key)?.text === source.content && !stale()) drafts.delete(key);
+      describe();
+    },
+  }, drafts.get(key)?.text ?? source.content) as HTMLTextAreaElement;
+
+  const save = h("button", { class: "primary-button", type: "button", onclick: () => void saveDraft() }, "Save spec") as HTMLButtonElement;
+  const discard = h("button", {
+    class: "secondary-button",
+    type: "button",
+    onclick: async () => {
+      if (drafts.has(key) && !(await confirmDialog("Discard your changes?", h("p", null, "The editor goes back to ", h("code", null, spec.file), " as it is in the file now."), "Discard", "danger"))) return;
+      area.value = source.content;
+      drafts.delete(key);
+      describe();
+    },
+  }, "Discard");
+
+  function describe(): void {
+    status.textContent = `${spec.file} · ${area.value.split("\n").length} lines${drafts.has(key) ? " · unsaved changes" : ""}`;
+    save.disabled = stale();
+    drawNotice();
+  }
+
+  /** The file changed under the draft: show how, and let the person choose. */
+  function drawNotice(): void {
+    const draft = drafts.get(key);
+    if (!draft || !stale()) {
+      mount(notice);
+      return;
+    }
+    const changes = h("div", { class: "source-file-changes", hidden: true }, diffView(lineDiff(draft.loaded, source.content), { removed: "when you started", added: "in the file now" }, { empty: "Only line endings or the final line break changed in the file." }));
+    const toggle = h("button", { class: "secondary-button", type: "button", "aria-expanded": "false" }, "Show the file's changes") as HTMLButtonElement;
+    toggle.addEventListener("click", () => {
+      changes.hidden = !changes.hidden;
+      toggle.setAttribute("aria-expanded", changes.hidden ? "false" : "true");
+      toggle.textContent = changes.hidden ? "Show the file's changes" : "Hide the file's changes";
+    });
+    const copyButton = h("button", { class: "ghost-button", type: "button", onclick: () => copy(area.value, copyButton) }, "Copy my text");
+    mount(
+      notice,
+      h(
+        "div",
+        { class: "rule-notice tone-warn", role: "alert" },
+        h("p", null, h("code", null, spec.file), " changed since you started editing it, for example by a rule saved in the Stories lens or by an agent. Saving your text as it is would undo those changes, so Save waits until you choose."),
+        h("div", { class: "row wrap" },
+          toggle,
+          h("button", { class: "secondary-button", type: "button", onclick: () => { draft.loaded = source.content; draft.base = source.base; describe(); } }, "Keep my text"),
+          h("button", { class: "secondary-button", type: "button", onclick: async () => {
+            if (!(await confirmDialog("Take the file's version?", h("p", null, "Your text is replaced by ", h("code", null, spec.file), " as it is now."), "Take the file's version", "danger"))) return;
+            area.value = source.content;
+            drafts.delete(key);
+            describe();
+          } }, "Take the file's version"),
+          copyButton),
+        changes,
+      ),
+    );
+  }
+
+  async function saveDraft(): Promise<void> {
+    const draft = drafts.get(key);
+    if (!draft || area.value === source.content) {
+      toast("No changes to save", "muted");
+      return;
+    }
+    if (stale()) return;
+    const ok = await confirmDialog(
+      "Save this spec?",
+      h("div", null,
+        h("p", null, "Writes ", h("code", null, spec.file), " in ", h("strong", null, currentRepo()?.name ?? "the repository"), ". Changed rules show up in Review until someone signs off."),
+        diffView(lineDiff(source.content, area.value), { removed: "in the file", added: "your edit" })),
+      "Save spec",
+    );
+    if (!ok) return;
+    try {
+      await track("Save spec", () => api.specSave(repo, spec.file, area.value, draft.base));
+      drafts.delete(key);
+      store.specs.delete(repo);
+      toast(`Saved ${spec.file}`, "ok");
+      emit();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        // The file changed after the lens loaded it: draw again, and the draft shows the changes.
+        toast(message(error), "warn");
+        store.specs.delete(repo);
+        emit();
+      } else {
+        toast(message(error), "error");
+      }
+    }
+  }
+
+  describe();
+  return h("div", { class: "source" }, notice, h("div", { class: "source-bar" }, status, h("div", { class: "row" }, discard, save)), area);
+}

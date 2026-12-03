@@ -1675,7 +1675,7 @@ async function main(): Promise<void> {
     const page = await fetch(`http://127.0.0.1:${port}/`);
     const token = /<meta name="agent-atlas-token" content="([A-Za-z0-9_-]{43})" \/>/.exec(await page.text())?.[1] ?? "";
     assert(token !== "", "the wizard page carries no token");
-    assert(page.headers.get("x-frame-options") === "DENY" && page.headers.get("content-security-policy") === "frame-ancestors 'none'", "another page can frame the wizard");
+    assert(page.headers.get("x-frame-options") === "DENY" && page.headers.get("content-security-policy") === "frame-ancestors 'none'; frame-src 'self'", "another page can frame the wizard, or a frame in it can leave the console's origin");
     const origin = `http://127.0.0.1:${port}`;
     const fromPage = { "content-type": "application/json", origin, [TOKEN_HEADER]: token };
     const backup = (headers: Record<string, string>, body = "{}") => rawRequest(port, { method: "POST", path: "/api/action/backup", headers, body });

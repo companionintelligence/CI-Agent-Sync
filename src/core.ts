@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, cpSyn
 import { homedir, platform } from "node:os";
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { childWithin } from "./path-containment.ts";
@@ -218,8 +219,12 @@ export function runCommandAsync(command: string, args: string[] = [], options: C
       try { child.kill(signal); } catch { /* already exited */ }
     };
 
+    // One decoder per stream: a UTF-8 character split across two chunks is joined, not
+    // turned into replacement characters.
+    const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
     const append = (target: "stdout" | "stderr", chunk: Buffer | string): void => {
-      const text = String(chunk);
+      const text = typeof chunk === "string" ? chunk : decoders[target].write(chunk);
+      if (!text) return;
       const current = target === "stdout" ? stdout : stderr;
       const remaining = maxBuffer - current.length;
       if (remaining <= 0) {
@@ -243,6 +248,11 @@ export function runCommandAsync(command: string, args: string[] = [], options: C
       settled = true;
       clearTimeout(timeoutTimer);
       for (const timer of [forceTimer, graceTimer, deadlineTimer]) if (timer) clearTimeout(timer);
+      // The bytes of a character the output stopped in the middle of.
+      for (const target of ["stdout", "stderr"] as const) {
+        const rest = decoders[target].end();
+        if (rest && !outputTruncated) append(target, rest);
+      }
       resolveResult({
         stdout,
         stderr,

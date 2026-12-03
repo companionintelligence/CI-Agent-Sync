@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { COMMENT_MESSAGE, NOTE_LIMITS, isCommentPoint, mergeNotes, parseNotesFile, serializeNotes, validateNotes, type PrototypeNote } from "./prototype-notes.ts";
+import { basename, dirname, join } from "node:path";
+import { runInNewContext } from "node:vm";
+import { COMMENT_MESSAGE, COMMENT_MODE_MESSAGE, NOTE_LIMITS, isCommentPoint, mergeNotes, parseNotesFile, serializeNotes, validateNotes, type PrototypeNote } from "./prototype-notes.ts";
 import { PROTOTYPE_SANDBOX, commentScript, injectCommentScript, prototypeHeaders, prototypePageAt, prototypesAt, saveNotesAt } from "./prototypes.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -34,6 +35,80 @@ export const FLOW_HTML = `<!doctype html>
 function refused(value: unknown, fragment: string, label: string): void {
   const checked = validateNotes(value);
   assert(!checked.ok && checked.message.includes(fragment), `${label} was not refused with "${fragment}": ${JSON.stringify(checked)}`);
+}
+
+/**
+ * The comment script run against a stand-in window: a click from the mouse reports where it
+ * landed, a click from the keyboard (detail 0, no position) the middle of the element.
+ */
+function commentClickChecks(): void {
+  const origin = "http://127.0.0.1:8123";
+  const listeners = new Map<string, (event: Record<string, unknown>) => void>();
+  const posted: Array<{ message: Record<string, unknown>; target: string }> = [];
+  const parent = { postMessage: (message: Record<string, unknown>, target: string) => posted.push({ message, target }) };
+  const button = { nodeType: 1, tagName: "BUTTON", id: "", className: "primary", parentElement: null, innerText: "Save", getBoundingClientRect: () => ({ left: 100, top: 50, width: 40, height: 20 }) };
+  const window = { parent, innerWidth: 400, innerHeight: 200, addEventListener: (type: string, listener: (event: Record<string, unknown>) => void) => listeners.set(type, listener) };
+  runInNewContext(commentScript(origin), { window, document: { documentElement: { style: { cursor: "" } } } });
+  /** Clicks the button and says how many messages the script has posted so far. */
+  const click = (extra: Record<string, unknown>): number => {
+    listeners.get("click")?.({ target: button, preventDefault() {}, stopImmediatePropagation() {}, ...extra });
+    return posted.length;
+  };
+  assert(click({ detail: 1, clientX: 40, clientY: 20 }) === 0, "a click was posted while comment mode was off");
+  listeners.get("message")?.({ source: {}, data: { type: COMMENT_MODE_MESSAGE, on: true } });
+  assert(click({ detail: 1, clientX: 40, clientY: 20 }) === 0, "a page other than the console turned comment mode on");
+  listeners.get("message")?.({ source: parent, data: { type: COMMENT_MODE_MESSAGE, on: true } });
+  click({ detail: 1, clientX: 40, clientY: 20 });
+  const sent = click({ detail: 0, clientX: 0, clientY: 0 });
+  const [pointer, keyboard] = posted.map((item) => item.message);
+  assert(sent === 2 && posted.every((item) => item.target === origin && isCommentPoint(item.message)), `the comment script posted the wrong messages: ${JSON.stringify(posted)}`);
+  assert(pointer.x === 0.1 && pointer.y === 0.1 && pointer.selector === "button.primary" && pointer.text === "Save", `a mouse click was not reported where it landed: ${JSON.stringify(pointer)}`);
+  assert(keyboard.x === 0.3 && keyboard.y === 0.3, `a click from the keyboard was not placed on its element: ${JSON.stringify(keyboard)}`);
+}
+
+/** Files the server cannot read are refused by their path in the repository, never this machine's. */
+function unreadableChecks(root: string, csp: string): void {
+  if (process.getuid?.() === 0) {
+    console.log("skipped: unreadable prototype files (running as root, which reads any file)");
+    return;
+  }
+  const repo = join(root, "shut");
+  writeRel(repo, "prototype/flow.html", FLOW_HTML);
+  writeRel(repo, "prototype/locked.html", FLOW_HTML);
+  const notesText = serializeNotes([sampleNote()]);
+  writeRel(repo, "prototype/notes.json", notesText);
+  const folder = join(repo, "prototype");
+  const shut = [join(folder, "locked.html"), join(folder, "notes.json")];
+  for (const path of shut) chmodSync(path, 0o000);
+  try {
+    const listed = prototypesAt(repo, "shut");
+    const body = listed.body as { prototypes: Array<{ name: string }>; skipped: number; notes: unknown[]; base: string; issue?: string };
+    assert(listed.status === 200 && JSON.stringify(body.prototypes.map((item) => item.name)) === JSON.stringify(["flow"]) && body.skipped === 1, `an unreadable prototype was listed: ${JSON.stringify(body)}`);
+    assert(body.issue === "prototype/notes.json cannot be read (EACCES)" && body.notes.length === 0 && body.base === "", `unreadable notes were not reported: ${JSON.stringify(body)}`);
+    const page = prototypePageAt(repo, "locked", "http://127.0.0.1:8123", "iframe");
+    assert(page.status === 403 && page.body === "prototype/locked.html cannot be read (EACCES)\n" && page.headers["Content-Security-Policy"] === csp, `an unreadable prototype answered ${page.status}: ${page.body}`);
+    const save = saveNotesAt(repo, [sampleNote({ comment: "Over the top" })], "");
+    assert(save.status === 409 && String(save.body.message).startsWith("prototype/notes.json cannot be read (EACCES)"), `notes that could not be read were overwritten or refused wrongly: ${JSON.stringify(save.body)}`);
+  } finally {
+    for (const path of shut) chmodSync(path, 0o644);
+  }
+  assert(readFileSync(join(folder, "notes.json"), "utf8") === notesText, "unreadable notes were overwritten");
+
+  chmodSync(folder, 0o555);
+  try {
+    const save = saveNotesAt(repo, [sampleNote({ comment: "Cannot land" })], createHash("sha256").update(notesText).digest("hex"));
+    assert(save.status === 500 && save.body.message === "prototype/notes.json could not be written (EACCES)", `a failed write was not reported plainly: ${JSON.stringify(save.body)}`);
+  } finally {
+    chmodSync(folder, 0o755);
+  }
+  chmodSync(folder, 0o000);
+  try {
+    const listed = prototypesAt(repo, "shut");
+    assert(listed.status === 403 && listed.body.message === "prototype/ cannot be listed (EACCES)", `an unreadable folder was not reported plainly: ${JSON.stringify(listed.body)}`);
+  } finally {
+    chmodSync(folder, 0o755);
+  }
+  for (const reply of [prototypesAt(repo, "shut"), saveNotesAt(repo, [], "x")]) assert(!JSON.stringify(reply.body).includes(basename(root)), "a reply names a path of this machine");
 }
 
 export async function prototypeChecks(): Promise<void> {
@@ -92,6 +167,7 @@ export async function prototypeChecks(): Promise<void> {
   const script = commentScript("http://127.0.0.1:8123</script><script>alert(1)");
   assert(!script.includes("</script>") && script.includes('"http://127.0.0.1:8123\\u003c/script>'), "the console origin can end the comment script");
   assert(script.includes("event.source !== window.parent") && script.includes(", target)") && !script.includes('"*"'), "the comment script listens to or posts to more than the console");
+  commentClickChecks();
 
   const root = mkdtempSync(join(tmpdir(), "ci-prototypes-"));
   try {
@@ -118,6 +194,13 @@ export async function prototypeChecks(): Promise<void> {
     assert(prototypeHeaders("http://evil.test; script-src *")["Content-Security-Policy"] === `${PROTOTYPE_SANDBOX}; frame-ancestors 'self'`, "a host header could add CSP directives");
     assert(served.body.includes('<script data-agent-atlas="comment-mode">') && served.body.includes("<title>Save flow</title>") && served.body.includes('"http://127.0.0.1:8123"'), "the served prototype lost its content or the comment script");
     assert(prototypePageAt(repo, "alias", "http://127.0.0.1:8123").status === 200, "a link to another prototype was refused");
+    assert(served.headers["X-DNS-Prefetch-Control"] === "off" && served.headers["Referrer-Policy"] === "no-referrer", "a prototype may prefetch DNS or send a referrer");
+    // A prototype loads in a frame only: as a page of its own it could navigate anywhere.
+    for (const dest of ["iframe", "frame"]) assert(prototypePageAt(repo, "flow", "http://127.0.0.1:8123", dest).status === 200, `a prototype was refused to a ${dest}`);
+    for (const dest of ["document", "embed", "object", "empty", "script", ""]) {
+      const page = prototypePageAt(repo, "flow", "http://127.0.0.1:8123", dest);
+      assert(page.status === 403 && page.body === "A prototype opens only in the console's Prototypes lens\n" && page.headers["Content-Security-Policy"] === PROTOTYPE_CSP, `a prototype was served to ${JSON.stringify(dest)}`);
+    }
     for (const [name, status] of [["escape", 403], ["folder", 404], ["plain", 404], ["notes", 404], ["missing", 404], ["../secret", 400], ["flow.html", 400], ["", 400], [".hidden", 400], ["a/b", 400], [7, 400]] as const) {
       const page = prototypePageAt(repo, name, "http://127.0.0.1:8123");
       assert(page.status === status && !page.body.includes("outside the repo") && page.headers["Content-Security-Policy"] === PROTOTYPE_CSP, `prototype ${JSON.stringify(name)} answered ${page.status}, not ${status}`);
@@ -157,6 +240,8 @@ export async function prototypeChecks(): Promise<void> {
     symlinkSync(join(root, "outside-notes.json"), notesPath);
     const viaLink = prototypesAt(repo, "app").body as { issue?: string; base: string };
     assert(viaLink.issue?.includes("link") && saveNotesAt(repo, [sampleNote()], viaLink.base).status === 409 && readFileSync(join(root, "outside-notes.json"), "utf8") === serializeNotes([]), "notes were written through a link");
+
+    unreadableChecks(root, PROTOTYPE_CSP);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

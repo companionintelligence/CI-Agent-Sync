@@ -347,6 +347,16 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .finding-diff summary { color: var(--link); font-size: .8rem; font-weight: 600; cursor: pointer; }
 .finding-diff[open] summary { margin-bottom: .4rem; }
 .finding-diff p { margin: 0 0 .35rem; }
+.review-findings { display: grid; gap: .8rem; min-width: 0; }
+.finding-list li.finding { scroll-margin-top: calc(var(--topbar-h) + 1rem); }
+.finding-list li.finding.highlight { border-radius: var(--radius-control); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent); }
+.finding-details { flex-basis: 100%; overflow-wrap: anywhere; }
+.review-elsewhere { margin: 0; }
+.review-outside { display: grid; gap: .45rem; border-top: 1px solid var(--border); padding-top: .7rem; }
+.review-outside h3 { font-size: .92rem; }
+.review-outside > p { margin: 0; }
+.source-notice-slot:empty { display: none; }
+.source-file-changes { margin-top: .2rem; }
 .prototypes { display: grid; gap: .75rem; min-width: 0; }
 .proto-picker { display: flex; flex-wrap: wrap; gap: .35rem; }
 .prototypes button[aria-pressed="true"] { border-color: var(--primary); background: var(--accent); box-shadow: inset 0 0 0 1px var(--primary); }

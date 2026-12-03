@@ -7,6 +7,15 @@ import { diffHunks, diffStats, type DiffLine } from "../../../src/line-diff.ts";
 
 export type DiffLabels = { removed: string; added: string };
 
+export type DiffOptions = {
+  /** Unchanged lines kept around each change. */
+  context?: number;
+  /** What to say when no line differs. */
+  empty?: string;
+  /** What the lines are, for the counts: "line" unless given. */
+  unit?: string;
+};
+
 const DEFAULT_LABELS: DiffLabels = { removed: "before", added: "after" };
 
 function unchanged(count: number): HTMLElement {
@@ -26,17 +35,18 @@ function lineRow(line: DiffLine): HTMLElement {
 }
 
 /** A diff with its legend and change counts; unchanged stretches fold to a count. */
-export function diffView(lines: ReadonlyArray<DiffLine>, labels: DiffLabels = DEFAULT_LABELS, context = 3): HTMLElement {
+export function diffView(lines: ReadonlyArray<DiffLine>, labels: DiffLabels = DEFAULT_LABELS, options: DiffOptions = {}): HTMLElement {
   const { added, removed } = diffStats(lines);
+  const unit = options.unit ?? "line";
   const legend = h(
     "div",
     { class: "diff-legend" },
     h("span", { class: "diff-key del" }, h("span", { class: "diff-mark", "aria-hidden": "true" }, "-"), ` ${labels.removed}`),
     h("span", { class: "diff-key add" }, h("span", { class: "diff-mark", "aria-hidden": "true" }, "+"), ` ${labels.added}`),
-    h("span", { class: "diff-count" }, `${removed} line${removed === 1 ? "" : "s"} removed, ${added} added`),
+    h("span", { class: "diff-count" }, `${removed} ${unit}${removed === 1 ? "" : "s"} removed, ${added} added`),
   );
-  if (!added && !removed) return h("div", { class: "diff" }, legend, h("p", { class: "diff-same muted small" }, "No line differs: only line endings or the final line break changed."));
-  const hunks = diffHunks(lines, context);
+  if (!added && !removed) return h("div", { class: "diff" }, legend, h("p", { class: "diff-same muted small" }, options.empty ?? "No line differs: only line endings or the final line break changed."));
+  const hunks = diffHunks(lines, options.context ?? 3);
   const body = h("div", { class: "diff-body", role: "group", "aria-label": `Changes: ${removed} removed, ${added} added` });
   let shown = 0;
   for (const hunk of hunks) {
