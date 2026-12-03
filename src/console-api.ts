@@ -379,12 +379,14 @@ export function specTextHash(text: string): string {
 /**
  * Save one spec file's Markdown. The path must be a .md file inside the repo's spec folder.
  * `base` is the hash of the text the editor loaded (spec-source sends it): a file that changed
- * since (a rule saved on its own, an agent, another tab) is not overwritten (409).
+ * since (a rule saved on its own, an agent, another tab) is not overwritten (409). The file
+ * keeps its line endings: the Source editor's text comes from a textarea, which has only LF, so
+ * it is written with the line ending the file mostly uses, as a rule save writes its section.
  */
 export async function saveSpec(id: string | null, file: unknown, content: unknown, base: unknown): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return NO_REPO;
-  const [{ loadLiterateSpecs }, { resolveInsideRepo }, fs, nodePath] = await Promise.all([import("./spec-literate.ts"), import("./verification.ts"), import("node:fs"), import("node:path")]);
+  const [{ loadLiterateSpecs }, { resolveInsideRepo }, { lineEnding }, fs, nodePath] = await Promise.all([import("./spec-literate.ts"), import("./verification.ts"), import("./spec-sections.ts"), import("node:fs"), import("node:path")]);
   const { config } = loadLiterateSpecs(path);
   const rel = typeof file === "string" ? nodePath.posix.normalize(file.replace(/\\/gu, "/")) : "";
   if (!rel.startsWith(`${config.specDir}/`) || !rel.endsWith(".md") || rel.includes("..") || typeof content !== "string" || content.length > 200_000) {
@@ -394,16 +396,20 @@ export async function saveSpec(id: string | null, file: unknown, content: unknow
   if ("error" in resolved) return { status: 403, body: { status: "error", message: resolved.error } };
   if (!resolved.exists) return { status: 404, body: { status: "error", message: `${rel} does not exist; create it with New spec` } };
   if (typeof base !== "string") return { status: 400, body: { status: "error", message: "Send base, the hash the spec was loaded with, so a newer file is never overwritten" } };
+  let written: string;
   try {
-    if (specTextHash(fs.readFileSync(resolved.real, "utf8")) !== base) {
+    const current = fs.readFileSync(resolved.real, "utf8");
+    if (specTextHash(current) !== base) {
       return { status: 409, body: { kind: "spec-save", status: "error", message: `${rel} changed since the editor loaded it, for example by a rule saved on its own or an agent. Review the file's changes before you save.` } };
     }
-    fs.writeFileSync(resolved.real, content, "utf8");
+    written = content.replace(/\r\n?/gu, "\n").split("\n").join(lineEnding(current));
+    fs.writeFileSync(resolved.real, written, "utf8");
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     return { status: 500, body: { kind: "spec-save", status: "error", message: `${rel} could not be saved${typeof code === "string" && /^[A-Z0-9_]{1,20}$/u.test(code) ? ` (${code})` : ""}` } };
   }
-  return { status: 200, body: { kind: "spec-save", status: "ok", message: `Saved ${rel}`, file: rel, base: specTextHash(content) } };
+  // The hash of the bytes now in the file, which the next spec-source sends as well.
+  return { status: 200, body: { kind: "spec-save", status: "ok", message: `Saved ${rel}`, file: rel, base: specTextHash(written) } };
 }
 
 /** The raw Markdown of one spec, for the editor. */

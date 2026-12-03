@@ -1259,6 +1259,7 @@
   }
   async function sourceLens(repo, spec) {
     const source = await api.specSource(repo, spec.file);
+    const loaded = source.content.replace(/\r\n?/gu, "\n");
     const key = draftKey2(repo, spec.file);
     const held = drafts2.get(key);
     if (held && held.text === held.loaded) drafts2.delete(key);
@@ -1275,18 +1276,18 @@
       oninput: () => {
         const draft = drafts2.get(key);
         if (draft) draft.text = area.value;
-        else if (area.value !== source.content) drafts2.set(key, { text: area.value, loaded: source.content, base: source.base });
-        if (drafts2.get(key)?.text === source.content && !stale()) drafts2.delete(key);
+        else if (area.value !== loaded) drafts2.set(key, { text: area.value, loaded, base: source.base });
+        if (drafts2.get(key)?.text === loaded && !stale()) drafts2.delete(key);
         describe();
       }
-    }, drafts2.get(key)?.text ?? source.content);
+    }, drafts2.get(key)?.text ?? loaded);
     const save = h("button", { class: "primary-button", type: "button", onclick: () => void saveDraft() }, "Save spec");
     const discard = h("button", {
       class: "secondary-button",
       type: "button",
       onclick: async () => {
         if (drafts2.has(key) && !await confirmDialog("Discard your changes?", h("p", null, "The editor goes back to ", h("code", null, spec.file), " as it is in the file now."), "Discard", "danger")) return;
-        area.value = source.content;
+        area.value = loaded;
         drafts2.delete(key);
         describe();
       }
@@ -1302,7 +1303,7 @@
         mount(notice);
         return;
       }
-      const changes2 = h("div", { class: "source-file-changes", hidden: true }, diffView(lineDiff(draft.loaded, source.content), { removed: "when you started", added: "in the file now" }, { empty: "Only line endings or the final line break changed in the file." }));
+      const changes2 = h("div", { class: "source-file-changes", hidden: true }, diffView(lineDiff(draft.loaded, loaded), { removed: "when you started", added: "in the file now" }, { empty: "Only line endings or the final line break changed in the file." }));
       const toggle = h("button", { class: "secondary-button", type: "button", "aria-expanded": "false" }, "Show the file's changes");
       toggle.addEventListener("click", () => {
         changes2.hidden = !changes2.hidden;
@@ -1321,13 +1322,13 @@
             { class: "row wrap" },
             toggle,
             h("button", { class: "secondary-button", type: "button", onclick: () => {
-              draft.loaded = source.content;
+              draft.loaded = loaded;
               draft.base = source.base;
               describe();
             } }, "Keep my text"),
             h("button", { class: "secondary-button", type: "button", onclick: async () => {
               if (!await confirmDialog("Take the file's version?", h("p", null, "Your text is replaced by ", h("code", null, spec.file), " as it is now."), "Take the file's version", "danger")) return;
-              area.value = source.content;
+              area.value = loaded;
               drafts2.delete(key);
               describe();
             } }, "Take the file's version"),
@@ -1339,7 +1340,7 @@
     }
     async function saveDraft() {
       const draft = drafts2.get(key);
-      if (!draft || area.value === source.content) {
+      if (!draft || area.value === loaded) {
         toast("No changes to save", "muted");
         return;
       }
@@ -1350,7 +1351,7 @@
           "div",
           null,
           h("p", null, "Writes ", h("code", null, spec.file), " in ", h("strong", null, store.repos.find((item) => item.id === repo)?.name ?? "the repository"), ". Changed rules show up in Review until someone signs off."),
-          diffView(lineDiff(source.content, area.value), { removed: "in the file", added: "your edit" })
+          diffView(lineDiff(loaded, area.value), { removed: "in the file", added: "your edit" })
         ),
         "Save spec"
       );

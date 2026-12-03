@@ -2,16 +2,19 @@
 // as `npm run build` bundles them, and loaded into a small stand-in for the browser: a document
 // that builds, mounts and focuses elements, a window that carries frame messages, and a fetch
 // that answers from each check's own payloads. They cover what only shows in the page: a note
-// being edited keeps its text through redraws, and a Specs render that a repository switch
-// replaced acts on nothing.
+// being edited keeps its text through redraws, a Specs render that a repository switch replaced
+// acts on nothing, and the Source lens treats a CRLF spec as the text it is. The spec save that
+// keeps a file's line endings runs against a scratch workspace.
 
 import { buildSync } from "esbuild";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { saveSpec, specSource, specTextHash } from "./console-api.ts";
 import { ROOT } from "./core.ts";
 import { COMMENT_MESSAGE, type PrototypeNote } from "./prototype-notes.ts";
+import { NOTES_SPEC } from "./spec-rule-edit.test.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -454,12 +457,14 @@ function install(values: Record<string, unknown>): () => void {
 /** What the checks use of the bundled console. */
 type Views = {
   specsView(params: URLSearchParams): Promise<unknown>;
+  hasSourceDraft(repo: string, file: string): boolean;
   chooseRepo(id: string): void;
   store: { repo: string; repos: unknown[] };
 };
 
 const ENTRY = [
   'export { specsView } from "./web/console/src/views/specs.ts";',
+  'export { hasSourceDraft } from "./web/console/src/views/source-editor.ts";',
   'export { chooseRepo, store } from "./web/console/src/store.ts";',
 ].join("\n");
 
@@ -798,12 +803,87 @@ async function supersededRenderChecks(bundle: string): Promise<void> {
   }
 }
 
+/** The Source lens on a CRLF spec: undoing an edit leaves no draft, so no change to the file looks like a conflict. */
+async function crlfSourceLensChecks(bundle: string): Promise<void> {
+  const first = "# Notes\r\n\r\nKeeps notes.\r\n\r\n## Story: Writing notes\r\n\r\n> As a writer\r\n";
+  let file = { content: first, base: "hash-1" };
+  const page = await openPage(bundle, (url) => {
+    const repo = url.searchParams.get("repo") ?? "";
+    if (url.pathname === "/api/console/specs") return { body: specsPayload(repo, true) };
+    if (url.pathname === "/api/console/spec-source") return { body: { status: "ok", file: "spec/notes.md", ...file } };
+    return missing(url);
+  });
+  try {
+    const body = page.document.body;
+    page.views.store.repos = [repoRow("demo")];
+    page.views.chooseRepo("demo");
+    const params = new URLSearchParams({ spec: "spec/notes.md", lens: "source" });
+    const editor = (): FakeTextArea => body.querySelector("textarea.source-editor") as FakeTextArea;
+    const status = (): string => body.querySelector(".source-bar span")?.textContent ?? "";
+    const drafted = (): boolean => page.views.hasSourceDraft("demo", "spec/notes.md");
+    await show(page, params);
+
+    let area = editor();
+    type(area, `${area.value}x`);
+    assert(drafted() && status().includes("unsaved changes"), `an edit of a CRLF spec made no draft: ${status()}`);
+    type(area, area.value.slice(0, -1));
+    assert(!drafted() && !status().includes("unsaved changes"), `undoing the only edit of a CRLF spec still reads as unsaved: ${status()}`);
+
+    // A rule is saved from the Stories lens while an edit is open, and the edit is then undone:
+    // the draft has no edits of its own, so drawing the lens again shows the file as it is now.
+    type(area, `${area.value}x`);
+    file = { content: first.replace("Keeps notes.", "Keeps every note."), base: "hash-2" };
+    await show(page, params);
+    assert(body.querySelector('.source-notice-slot [role="alert"]') !== null, "an edit made before the file changed shows no warning");
+    area = editor();
+    type(area, area.value.slice(0, -1));
+    await show(page, params);
+    area = editor();
+    assert(body.querySelector('.source-notice-slot [role="alert"]') === null && !buttonIn(body, "Save spec").disabled, "an undone edit of a CRLF spec still blocks Save as if the file had changed under it");
+    assert(area.value === file.content.replace(/\r\n/gu, "\n") && !drafted(), "the Source lens kept the old text of a CRLF spec instead of showing the file");
+  } finally {
+    await page.close();
+  }
+}
+
+/** A Source save keeps the line endings the file has, whatever the editor's text uses. */
+async function specSaveLineEndingChecks(): Promise<void> {
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), "ci-spec-save-")));
+  const saved = process.env.CI_ROOT;
+  process.env.CI_ROOT = workspace;
+  try {
+    for (const [repo, eol, sent] of [["crlfdemo", "\r\n", "\n"], ["lfdemo", "\n", "\r\n"]] as const) {
+      mkdirSync(join(workspace, repo, ".git"), { recursive: true });
+      mkdirSync(join(workspace, repo, "spec"));
+      const path = join(workspace, repo, "spec", "notes.md");
+      writeFileSync(path, NOTES_SPEC.replace(/\n/gu, eol));
+      const source = await specSource(repo, "spec/notes.md");
+      assert(source.status === 200 && source.body.content === NOTES_SPEC.replace(/\n/gu, eol), `${repo}: the spec source is not the file`);
+      // The Source lens sends the textarea's text: one edit, and LF line endings (or, from
+      // another client, CRLF ones).
+      const edited = NOTES_SPEC.replace("grows the count by one", "grows the count by exactly one");
+      assert(edited !== NOTES_SPEC, "the sample spec lost the line the edit changes");
+      const answer = await saveSpec(repo, "spec/notes.md", edited.replace(/\n/gu, sent), source.body.base);
+      const after = readFileSync(path, "utf8");
+      assert(answer.status === 200 && after === edited.replace(/\n/gu, eol), `${repo}: a save changed the file's line endings or more than the edit: ${JSON.stringify(after.slice(0, 60))}`);
+      const reread = await specSource(repo, "spec/notes.md");
+      assert(answer.body.base === specTextHash(after) && reread.body.base === answer.body.base, `${repo}: the saved spec's hash is not the hash of the file`);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.CI_ROOT;
+    else process.env.CI_ROOT = saved;
+    rmSync(workspace, { recursive: true, force: true });
+  }
+}
+
 export async function specConsoleViewChecks(): Promise<void> {
+  await specSaveLineEndingChecks();
   const dir = mkdtempSync(join(tmpdir(), "ci-console-views-"));
   try {
     const bundle = bundleViews(dir);
     await noteEditChecks(bundle);
     await supersededRenderChecks(bundle);
+    await crlfSourceLensChecks(bundle);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
