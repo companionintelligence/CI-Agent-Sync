@@ -30,6 +30,8 @@
   --code-ring: var(--mark-light);
   /* CI-Common's --border and --input are hairlines; a field's edge needs 3:1 to show the field. */
   --field-edge: color-mix(in srgb, var(--muted-foreground) 70%, var(--border));
+  /* A prototype draws on a browser's default light canvas, as it would in a tab of its own. */
+  --frame-canvas: #ffffff;
 }
 
 :root.dark {
@@ -369,8 +371,7 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .proto-head h3 { font-size: 1rem; }
 .proto-head p { margin: .15rem 0 0; }
 .proto-head small { margin-top: .2rem; }
-/* A prototype draws on the browser's default light canvas, as it would in a tab of its own. */
-.proto-stage { position: relative; height: 38rem; min-height: 14rem; overflow: hidden; resize: vertical; border: 1px solid var(--border); border-radius: var(--radius-card); color-scheme: light; background: Canvas; }
+.proto-stage { position: relative; height: 38rem; min-height: 14rem; overflow: hidden; resize: vertical; border: 1px solid var(--border); border-radius: var(--radius-card); color-scheme: light; background: var(--frame-canvas); }
 .proto-stage.commenting { border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
 .proto-frame { display: block; width: 100%; height: 100%; border: 0; }
 .proto-markers { position: absolute; inset: 0; pointer-events: none; }
