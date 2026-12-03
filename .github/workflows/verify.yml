@@ -8,7 +8,11 @@ jobs:
   verify:
     runs-on: macos-latest
     steps:
+      # The whole history, not one commit: the tests check that the CI template's
+      # AGENT_SYNC_COMMIT pin is on main, and on CI they fail when they cannot.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22

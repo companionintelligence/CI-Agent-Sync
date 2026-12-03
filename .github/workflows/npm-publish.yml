@@ -116,6 +116,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ format('refs/tags/{0}', inputs.tag) }}
+          # The whole history, as in verify.yml: the tests check the CI template's
+          # AGENT_SYNC_COMMIT pin against main.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22

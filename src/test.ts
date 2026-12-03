@@ -1741,7 +1741,8 @@ async function main(): Promise<void> {
   skipped.push(...(await specSimulateChecks()));
   if (bareBinDir !== undefined) rmSync(bareBinDir, { recursive: true, force: true });
   rmSync(runState, { recursive: true, force: true });
-  for (const note of skipped) console.log(`skipped: ${note}`);
+  // On stderr, which verify.sh shows for a passing check (it drops a passing check's stdout).
+  for (const note of skipped) console.error(`skipped: ${note}`);
   console.log("CI Agent Sync TypeScript checks passed");
 }
 

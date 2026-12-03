@@ -1,9 +1,9 @@
 // The spec-check workflow template (integrations/ci/spec-check.yml) and `agentctl ci init`.
 // Returns notes for what it could not run on this machine.
 
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { CI_TEMPLATE_FILE, CI_WORKFLOW, ciTemplate, ciTemplateFrom } from "./ci-init.ts";
 import { ROOT, commandPath, runCommand } from "./core.ts";
@@ -68,22 +68,115 @@ function templateChecks(): void {
   assert(ciTemplate(CI_WORKFLOW, "pr").content.replace("  pull_request:\n  push:\n    branches: [main]\n", "") === text, "the pr variant changes more than the triggers");
 }
 
+const templatePin = (): string => String((parseYaml(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8")) as any).env.AGENT_SYNC_COMMIT);
+
 /**
  * The workflow fetches CI Agent Sync at AGENT_SYNC_COMMIT, so the pin has to stay fetchable: a
  * commit on main, never one on a branch that is later squashed, rewritten or deleted. What the
  * workflow runs there has to exist too: a lockfile for `npm ci` and a `spec check` with --frozen.
+ *
+ * On CI this has to run, so a skip there fails: the store's workflows check out the whole history
+ * for it. Elsewhere it is skipped with a note when the clone cannot tell: no git, no origin/main,
+ * the pin not fetched, or an origin/main with no commit in common with this checkout (a clone of
+ * another checkout whose main was rewritten since, or a shallow clone). That origin/main is not the
+ * main this branch comes from, so it says nothing about GitHub's.
  */
-function pinChecks(): string[] {
-  const pin = String((parseYaml(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8")) as any).env.AGENT_SYNC_COMMIT);
-  const skip = (why: string) => [`the AGENT_SYNC_COMMIT pin against main (${why})`];
+function pinChecks(root = ROOT, pin = templatePin(), onCi = Boolean(process.env.CI)): string[] {
+  const skip = (why: string): string[] => {
+    assert(!onCi, `the AGENT_SYNC_COMMIT pin was not checked against main on CI (${why}); the workflow's checkout needs the whole history (fetch-depth: 0)`);
+    return [`the AGENT_SYNC_COMMIT pin against main (${why})`];
+  };
   if (!commandPath("git")) return skip("git is not installed");
-  const git = (...args: string[]) => runCommand("git", ["-C", ROOT, ...args], { timeoutMs: 30_000 });
+  const git = (...args: string[]) => runCommand("git", ["-C", root, ...args], { timeoutMs: 30_000 });
   if (git("rev-parse", "--verify", "--quiet", "origin/main^{commit}").exitCode !== 0) return skip("this checkout has no origin/main");
   if (git("cat-file", "-e", `${pin}^{commit}`).exitCode !== 0) return skip(`${pin.slice(0, 12)} is not in this clone; git fetch origin main`);
+  if (git("merge-base", "HEAD", "origin/main").exitCode !== 0) return skip("origin/main has no commit in common with this checkout, so it is not the main this branch comes from");
   assert(git("merge-base", "--is-ancestor", pin, "origin/main").exitCode === 0, `AGENT_SYNC_COMMIT ${pin} is not on origin/main (fetch main first if it is stale): a commit only on a branch stops being fetchable once the branch is squashed or deleted, so pin a commit on main`);
   assert(git("cat-file", "-e", `${pin}:package-lock.json`).exitCode === 0, "the pinned commit has no package-lock.json, so the workflow's npm ci fails");
   assert(git("show", `${pin}:src/cli.ts`).stdout.includes("--frozen"), "the pinned commit's agentctl has no spec check --frozen");
   return [];
+}
+
+/** pinChecks against small repositories: a pin it accepts, one it refuses, and each skip, which fails on CI. */
+function pinFixtureChecks(): string[] {
+  if (!commandPath("git")) return ["the AGENT_SYNC_COMMIT pin check against fixture repositories (git is not installed)"];
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "ci-template-pin-")));
+  const git = (cwd: string, ...args: string[]): string => {
+    const result = runCommand("git", ["-C", cwd, "-c", "user.name=Agent Sync Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { timeoutMs: 30_000 });
+    assert(result.exitCode === 0, `git ${args.join(" ")} failed: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  const commit = (repo: string, file: string, text: string): string => {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
+    writeFileSync(join(repo, file), text);
+    git(repo, "add", "--all");
+    git(repo, "commit", "--quiet", "--message", `Add ${file}`);
+    return git(repo, "rev-parse", "HEAD");
+  };
+  const outcome = (root: string, pin: string, onCi: boolean): string => {
+    try {
+      const notes = pinChecks(root, pin, onCi);
+      return notes.length > 0 ? `skipped: ${notes.join("; ")}` : "passed";
+    } catch (error) {
+      return `failed: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  };
+  try {
+    // GitHub's repository: main with what the workflow needs, and a branch past it.
+    const github = join(dir, "github");
+    mkdirSync(github);
+    git(github, "init", "--quiet", "--initial-branch=main");
+    commit(github, "package-lock.json", "{}\n");
+    const onMain = commit(github, "src/cli.ts", "spec check --frozen\n");
+    git(github, "switch", "--quiet", "--create", "feature");
+    const onBranch = commit(github, "src/feature.ts", "export {};\n");
+    // A clone of it, on the branch, with origin/main where GitHub has main.
+    const clone = join(dir, "clone");
+    git(dir, "clone", "--quiet", github, clone);
+
+    for (const onCi of [false, true]) {
+      const where = onCi ? "on CI" : "off CI";
+      assert(outcome(clone, onMain, onCi) === "passed", `a pin on main was not accepted ${where}: ${outcome(clone, onMain, onCi)}`);
+      assert(outcome(clone, onBranch, onCi).includes("is not on origin/main"), `a pin only on a branch was accepted ${where}: ${outcome(clone, onBranch, onCi)}`);
+    }
+    // Each case that cannot tell: a note off CI, a failure on CI.
+    const cannotTell: Array<[string, string, string, () => void]> = [
+      ["a pin this clone does not have", clone, "0123456789abcdef0123456789abcdef01234567", () => {}],
+      ["a checkout without origin/main", github, onMain, () => {}],
+      // main rewritten since this clone was made from another checkout: origin/main shares no commit with HEAD.
+      ["an origin/main from rewritten history", clone, onMain, () => { git(clone, "update-ref", "refs/remotes/origin/main", git(clone, "commit-tree", "-m", "Rewritten main", "HEAD^{tree}")); }],
+    ];
+    for (const [name, root, pin, arrange] of cannotTell) {
+      arrange();
+      const local = outcome(root, pin, false);
+      assert(local.startsWith("skipped: the AGENT_SYNC_COMMIT pin against main ("), `${name} was not skipped with a note off CI: ${local}`);
+      const ci = outcome(root, pin, true);
+      assert(ci.startsWith("failed: the AGENT_SYNC_COMMIT pin was not checked against main on CI ("), `${name} was not a failure on CI: ${ci}`);
+    }
+    return [];
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Every job of the store's own workflows that runs verify.sh checks out the whole history, so the
+ * pin check above has origin/main and the pinned commit to look at, and does not fail there.
+ */
+function storeWorkflowChecks(): void {
+  const folder = join(ROOT, ".github", "workflows");
+  const verifying: string[] = [];
+  for (const file of readdirSync(folder).filter((name) => /\.ya?ml$/u.test(name))) {
+    const workflow = parseYaml(readFileSync(join(folder, file), "utf8")) as any;
+    for (const [name, job] of Object.entries(workflow.jobs ?? {}) as Array<[string, any]>) {
+      const steps = (job.steps ?? []) as any[];
+      if (!steps.some((step) => /(^|[\s/])scripts\/verify\.sh\b/u.test(String(step.run ?? "")))) continue;
+      verifying.push(`${file} ${name}`);
+      const checkout = steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
+      assert(checkout?.with?.["fetch-depth"] === 0, `${file} job ${name} runs verify.sh on a checkout without the whole history, so the AGENT_SYNC_COMMIT pin check fails there: give its actions/checkout fetch-depth: 0`);
+    }
+  }
+  assert(verifying.includes("verify.yml verify") && verifying.includes("npm-publish.yml verify"), `the jobs that run verify.sh were not found: ${verifying.join(", ") || "none"}`);
 }
 
 /** A checkout that converts line endings must give the same template, and Git keeps them LF. */
@@ -157,9 +250,10 @@ function ciInitChecks(repo: string): void {
 
 export function ciTemplateChecks(): string[] {
   templateChecks();
+  storeWorkflowChecks();
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ci-template-")));
   try {
-    const notes = [...pinChecks(), ...lineEndingChecks(), ...shellChecks(dir)];
+    const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir)];
     ciInitChecks(dir);
     return notes;
   } finally {
