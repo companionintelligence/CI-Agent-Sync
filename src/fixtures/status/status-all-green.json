@@ -1,0 +1,267 @@
+{
+  "status": "ok",
+  "v": 1,
+  "repo": {
+    "id": "demo-notes",
+    "name": "demo-notes",
+    "display": "~/devel/ci/demo-notes"
+  },
+  "generated_at": "2026-12-03T21:58:00.000Z",
+  "config": {
+    "spec_dir": "spec",
+    "mode": "typescript"
+  },
+  "state": "all-green",
+  "steps": [
+    {
+      "id": "write",
+      "label": "Write",
+      "state": "done",
+      "detail": "1 spec, 6 rules"
+    },
+    {
+      "id": "check",
+      "label": "Check",
+      "state": "done",
+      "detail": "6 of 6 rules hold"
+    },
+    {
+      "id": "signoff",
+      "label": "Sign off",
+      "state": "done",
+      "detail": "Signed off"
+    }
+  ],
+  "counts": {
+    "rules": {
+      "label": "6 of 6 hold",
+      "total": 6,
+      "hold": 6,
+      "broken": 0,
+      "unchecked": 0
+    },
+    "stories": {
+      "label": "2 of 2 tested",
+      "total": 2,
+      "tested": 2
+    },
+    "signoff": {
+      "label": "Signed off",
+      "waiting": 0,
+      "lock": true
+    },
+    "notes": {
+      "label": "None open",
+      "sub": "2 done",
+      "open": 0,
+      "done": 2,
+      "prototypes": 1
+    }
+  },
+  "next": {
+    "id": "done",
+    "label": "No failures",
+    "detail": "Nothing to do. 3 checks skipped: Proof, Traces, Explore.",
+    "route": "#/home?details=check"
+  },
+  "check": {
+    "state": "done",
+    "stale": false,
+    "last": {
+      "run": "Hc0n3bQpU7aL",
+      "at": "2026-12-03T22:05:12.000Z",
+      "source": "cli",
+      "frozen": false,
+      "status": "ok",
+      "duration_ms": 2310,
+      "stages": [
+        {
+          "stage": "model",
+          "title": "Model",
+          "status": "ok",
+          "reason": "1 spec module(s), 6 rule(s) parsed and typechecked"
+        },
+        {
+          "stage": "always",
+          "title": "Always",
+          "status": "ok",
+          "reason": "2 always invariant(s) verified (200 samples, 10 steps)"
+        },
+        {
+          "stage": "sometimes",
+          "title": "Sometimes",
+          "status": "ok",
+          "reason": "2 sometimes witness(es) reached"
+        },
+        {
+          "stage": "replay",
+          "title": "Replay",
+          "status": "ok",
+          "reason": "trace replay checks ready"
+        },
+        {
+          "stage": "types",
+          "title": "Types",
+          "status": "ok",
+          "reason": "mode=typescript; tsconfig.json present"
+        },
+        {
+          "stage": "proof",
+          "title": "Proof",
+          "status": "skipped",
+          "reason": "lsc not installed"
+        },
+        {
+          "stage": "tests",
+          "title": "Tests",
+          "status": "ok",
+          "reason": "1 test file(s) audited (1 citing specs)"
+        },
+        {
+          "stage": "traces",
+          "title": "Traces",
+          "status": "skipped",
+          "reason": "no test/traces/*.jsonl files"
+        },
+        {
+          "stage": "explore",
+          "title": "Explore",
+          "status": "skipped",
+          "reason": "no index.html, src/index.html, or bombadil config"
+        },
+        {
+          "stage": "review",
+          "title": "Review",
+          "status": "ok",
+          "reason": "spec/lock.json matches the specs"
+        }
+      ],
+      "summary": "7 passed · 3 skipped",
+      "skipped": [
+        "Proof",
+        "Traces",
+        "Explore"
+      ],
+      "agent_next": "No stage failed; 3 skipped (proof, traces, explore), and a skipped stage never counts as passed. Add what they need, or move on to the hardening loop: bug-review, make-it-secure, make-it-faster, make-it-better, make-it-complete."
+    },
+    "tests": {
+      "at": "2026-12-03T22:05:12.000Z",
+      "stale": false,
+      "lines": [
+        {
+          "id": "spec.notes",
+          "status": "ok",
+          "detail": "passed in 231 ms",
+          "command": "npm test"
+        }
+      ]
+    }
+  },
+  "problems": [],
+  "specs": [
+    {
+      "file": "spec/notes/index.md",
+      "title": "Notes",
+      "module": "notes",
+      "state": "ok",
+      "label": "6 of 6 hold · 2 of 2 tested",
+      "rules": {
+        "label": "6 of 6 hold",
+        "total": 6,
+        "hold": 6,
+        "broken": 0,
+        "unchecked": 0
+      },
+      "stories": {
+        "label": "2 of 2 tested",
+        "total": 2,
+        "tested": 2
+      },
+      "waiting": 0,
+      "problems": 0,
+      "route": "#/spec?spec=spec%2Fnotes%2Findex.md&tab=rules",
+      "rule_status": [
+        {
+          "key": "Story: Keep notes on this machine / A note can be added while the notebook has room",
+          "heading": "A note can be added while the notebook has room",
+          "story": "Keep notes on this machine",
+          "line": 10,
+          "outcome": "holds",
+          "why": "A definition: it typechecks.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Keep notes on this machine / The notebook never holds more than its limit",
+          "heading": "The notebook never holds more than its limit",
+          "story": "Keep notes on this machine",
+          "line": 25,
+          "outcome": "holds",
+          "why": "Held on 200 simulated runs of up to 10 steps.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Keep notes on this machine / Every note has an id below the next id",
+          "heading": "Every note has an id below the next id",
+          "story": "Keep notes on this machine",
+          "line": 31,
+          "outcome": "holds",
+          "why": "Held on 200 simulated runs of up to 10 steps.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Archive what is done / Only a live note can be archived",
+          "heading": "Only a live note can be archived",
+          "story": "Archive what is done",
+          "line": 41,
+          "outcome": "holds",
+          "why": "A definition: it typechecks.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Archive what is done / Some run fills the notebook",
+          "heading": "Some run fills the notebook",
+          "story": "Archive what is done",
+          "line": 48,
+          "outcome": "holds",
+          "why": "Reached on a simulated run.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Archive what is done / Some run archives a note",
+          "heading": "Some run archives a note",
+          "story": "Archive what is done",
+          "line": 54,
+          "outcome": "holds",
+          "why": "Reached on a simulated run.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        }
+      ],
+      "story_status": [
+        {
+          "title": "Keep notes on this machine",
+          "line": 6,
+          "rules": 3,
+          "tested": true
+        },
+        {
+          "title": "Archive what is done",
+          "line": 37,
+          "rules": 3,
+          "tested": true
+        }
+      ]
+    }
+  ]
+}

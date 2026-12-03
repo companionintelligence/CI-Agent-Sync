@@ -1,0 +1,268 @@
+{
+  "status": "ok",
+  "v": 1,
+  "repo": {
+    "id": "demo-notes",
+    "name": "demo-notes",
+    "display": "~/devel/ci/demo-notes"
+  },
+  "generated_at": "2026-12-03T21:58:00.000Z",
+  "config": {
+    "spec_dir": "spec",
+    "mode": "typescript"
+  },
+  "state": "untested",
+  "steps": [
+    {
+      "id": "write",
+      "label": "Write",
+      "state": "done",
+      "detail": "1 spec, 6 rules"
+    },
+    {
+      "id": "check",
+      "label": "Check",
+      "state": "current",
+      "detail": "1 of 2 stories tested"
+    },
+    {
+      "id": "signoff",
+      "label": "Sign off",
+      "state": "current",
+      "detail": "9 changes waiting"
+    }
+  ],
+  "counts": {
+    "rules": {
+      "label": "6 of 6 hold",
+      "total": 6,
+      "hold": 6,
+      "broken": 0,
+      "unchecked": 0
+    },
+    "stories": {
+      "label": "1 of 2 tested",
+      "sub": "1 story without a test",
+      "total": 2,
+      "tested": 1
+    },
+    "signoff": {
+      "label": "9 changes waiting",
+      "sub": "Never signed off",
+      "waiting": 9,
+      "lock": false
+    },
+    "notes": {
+      "label": "1 open on the prototype",
+      "sub": "1 done",
+      "open": 1,
+      "done": 1,
+      "prototypes": 1
+    }
+  },
+  "next": {
+    "id": "test",
+    "label": "Test 1 story",
+    "detail": "Cite each rule in a test that checks it.",
+    "route": "#/spec?spec=spec%2Fnotes%2Findex.md&tab=coverage"
+  },
+  "check": {
+    "state": "done",
+    "stale": false,
+    "last": {
+      "run": "nbnKfmimjXDX",
+      "at": "2026-12-03T21:44:59.049Z",
+      "source": "cli",
+      "frozen": false,
+      "status": "ok",
+      "duration_ms": 2195,
+      "stages": [
+        {
+          "stage": "model",
+          "title": "Model",
+          "status": "ok",
+          "reason": "1 spec module(s), 6 rule(s) parsed and typechecked"
+        },
+        {
+          "stage": "always",
+          "title": "Always",
+          "status": "ok",
+          "reason": "2 always invariant(s) verified (200 samples, 10 steps)"
+        },
+        {
+          "stage": "sometimes",
+          "title": "Sometimes",
+          "status": "ok",
+          "reason": "2 sometimes witness(es) reached"
+        },
+        {
+          "stage": "replay",
+          "title": "Replay",
+          "status": "ok",
+          "reason": "trace replay checks ready"
+        },
+        {
+          "stage": "types",
+          "title": "Types",
+          "status": "ok",
+          "reason": "mode=typescript; tsconfig.json present"
+        },
+        {
+          "stage": "proof",
+          "title": "Proof",
+          "status": "skipped",
+          "reason": "lsc not installed"
+        },
+        {
+          "stage": "tests",
+          "title": "Tests",
+          "status": "ok",
+          "reason": "1 test file(s) audited (1 citing specs)"
+        },
+        {
+          "stage": "traces",
+          "title": "Traces",
+          "status": "skipped",
+          "reason": "no test/traces/*.jsonl files"
+        },
+        {
+          "stage": "explore",
+          "title": "Explore",
+          "status": "skipped",
+          "reason": "no index.html, src/index.html, or bombadil config"
+        },
+        {
+          "stage": "review",
+          "title": "Review",
+          "status": "warn",
+          "reason": "9 unaccepted change(s) since spec/lock.json; run `agentctl spec accept --apply`"
+        }
+      ],
+      "summary": "6 passed · 1 warning · 3 skipped",
+      "skipped": [
+        "Proof",
+        "Traces",
+        "Explore"
+      ],
+      "agent_next": "Unaccepted spec changes. Run `agentctl spec review --repo .`, read each finding, then sign off with `agentctl spec accept --repo . --apply`."
+    },
+    "tests": {
+      "at": "2026-12-03T21:44:59.049Z",
+      "stale": false,
+      "lines": [
+        {
+          "id": "spec.notes",
+          "status": "ok",
+          "detail": "passed in 237 ms",
+          "command": "npm test"
+        }
+      ]
+    }
+  },
+  "problems": [],
+  "specs": [
+    {
+      "file": "spec/notes/index.md",
+      "title": "Notes",
+      "module": "notes",
+      "state": "attention",
+      "label": "6 of 6 hold · 1 of 2 tested · 9 changes waiting",
+      "rules": {
+        "label": "6 of 6 hold",
+        "total": 6,
+        "hold": 6,
+        "broken": 0,
+        "unchecked": 0
+      },
+      "stories": {
+        "label": "1 of 2 tested",
+        "sub": "1 story without a test",
+        "total": 2,
+        "tested": 1
+      },
+      "waiting": 9,
+      "problems": 0,
+      "route": "#/spec?spec=spec%2Fnotes%2Findex.md&tab=rules",
+      "rule_status": [
+        {
+          "key": "Story: Keep notes on this machine / A note can be added while the notebook has room",
+          "heading": "A note can be added while the notebook has room",
+          "story": "Keep notes on this machine",
+          "line": 10,
+          "outcome": "holds",
+          "why": "A definition: it typechecks.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Keep notes on this machine / The notebook never holds more than its limit",
+          "heading": "The notebook never holds more than its limit",
+          "story": "Keep notes on this machine",
+          "line": 25,
+          "outcome": "holds",
+          "why": "Held on 200 simulated runs of up to 10 steps.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Keep notes on this machine / Every note has an id below the next id",
+          "heading": "Every note has an id below the next id",
+          "story": "Keep notes on this machine",
+          "line": 31,
+          "outcome": "holds",
+          "why": "Held on 200 simulated runs of up to 10 steps.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Archive what is done / Only a live note can be archived",
+          "heading": "Only a live note can be archived",
+          "story": "Archive what is done",
+          "line": 41,
+          "outcome": "holds",
+          "why": "A definition: it typechecks.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Archive what is done / Some run fills the notebook",
+          "heading": "Some run fills the notebook",
+          "story": "Archive what is done",
+          "line": 48,
+          "outcome": "holds",
+          "why": "Reached on a simulated run.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Archive what is done / Some run archives a note",
+          "heading": "Some run archives a note",
+          "story": "Archive what is done",
+          "line": 54,
+          "outcome": "holds",
+          "why": "Reached on a simulated run.",
+          "cited_by": []
+        }
+      ],
+      "story_status": [
+        {
+          "title": "Keep notes on this machine",
+          "line": 6,
+          "rules": 3,
+          "tested": true
+        },
+        {
+          "title": "Archive what is done",
+          "line": 37,
+          "rules": 3,
+          "tested": false
+        }
+      ]
+    }
+  ]
+}

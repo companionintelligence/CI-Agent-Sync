@@ -1,0 +1,45 @@
+{
+  "status": "ok",
+  "root": "~/devel/ci",
+  "repos": [
+    {
+      "id": "self",
+      "name": "CI-Agent-Sync (this store)",
+      "display": "~/devel/ci/CI-Agent-Sync",
+      "self": true,
+      "specs": false,
+      "gen": false,
+      "registry": true,
+      "x": false,
+      "lock": false,
+      "dot": "none",
+      "dot_label": "Not checked"
+    },
+    {
+      "id": "demo-broken",
+      "name": "demo-broken",
+      "display": "~/devel/ci/demo-broken",
+      "self": false,
+      "specs": true,
+      "gen": false,
+      "registry": true,
+      "x": true,
+      "lock": false,
+      "dot": "failing",
+      "dot_label": "Failing"
+    },
+    {
+      "id": "demo-notes",
+      "name": "demo-notes",
+      "display": "~/devel/ci/demo-notes",
+      "self": false,
+      "specs": true,
+      "gen": false,
+      "registry": true,
+      "x": true,
+      "lock": false,
+      "dot": "attention",
+      "dot_label": "Needs you"
+    }
+  ]
+}
