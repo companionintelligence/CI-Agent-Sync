@@ -2931,19 +2931,22 @@ ${spec.file}`;
     const hours = Math.round(minutes / 60);
     return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} d`;
   }
-  function fix(row, repoFlag) {
+  function fix(row, repo, repoFlag) {
     if (row.state === "unregistered") {
       const path = row.where ?? `<path to ${row.name}>`;
       return `./bin/agentctl worktrees record ${shellWord(path)}${repoFlag} --agent <who> --why "<what it is for>"`;
     }
-    if (row.state === "missing") return row.agent ? `./bin/agentctl worktrees prune${repoFlag}` : "git worktree prune";
+    if (row.state === "missing") {
+      const git = repo && !repo.self ? `git -C ${shellPath(repo.display)} worktree prune` : "git worktree prune";
+      return `${git} && ./bin/agentctl worktrees prune${repoFlag}`;
+    }
     if (row.state === "orphaned") return `./bin/agentctl worktrees forget ${shellWord(row.where ?? `<path to ${row.name}>`)}${repoFlag}`;
     return void 0;
   }
   var COLUMNS = ["Worktree", "State", "Branch", "Agent", "Why", "Age"];
-  function rowView(row, repoFlag) {
+  function rowView(row, repo, repoFlag) {
     const state = STATES[row.state];
-    const command = fix(row, repoFlag);
+    const command = fix(row, repo, repoFlag);
     const classes = [row.current ? "current" : "", command ? "has-fix" : ""].filter(Boolean).join(" ");
     const base = row.base ? `from ${row.base}${row.base_commit && !row.base_commit.startsWith(row.base) ? ` \xB7 ${row.base_commit}` : ""}` : "";
     const main = h(
@@ -2999,7 +3002,7 @@ ${spec.file}`;
           "table",
           { class: "table worktrees" },
           h("thead", null, h("tr", null, COLUMNS.map((label) => h("th", null, label)))),
-          h("tbody", null, payload.worktrees.flatMap((row) => rowView(row, repoFlag)))
+          h("tbody", null, payload.worktrees.flatMap((row) => rowView(row, repo, repoFlag)))
         )
       ) : emptyState("No worktrees", "Git lists no worktree for this repository."),
       h(

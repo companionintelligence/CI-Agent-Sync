@@ -4,7 +4,7 @@
 // absolute path.
 
 import { commandBlock, commandLine, emptyState, h, pill, type Child, type Tone } from "../dom.ts";
-import { api, type WorktreeRow, type WorktreeState, type WorktreesPayload } from "../api.ts";
+import { api, type Repo, type WorktreeRow, type WorktreeState, type WorktreesPayload } from "../api.ts";
 import { currentRepo, store } from "../store.ts";
 
 const STATES: Record<WorktreeState, { label: string; tone: Tone; hint: string }> = {
@@ -37,13 +37,21 @@ function age(iso: string): string {
   return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} d`;
 }
 
-/** The command that puts a row right, or undefined when it needs none. */
-function fix(row: WorktreeRow, repoFlag: string): string | undefined {
+/**
+ * The command that puts a row right, or undefined when it needs none. Every command runs in
+ * the CI Agent Sync folder, so one that acts on another repository names it.
+ */
+function fix(row: WorktreeRow, repo: Repo | undefined, repoFlag: string): string | undefined {
   if (row.state === "unregistered") {
     const path = row.where ?? `<path to ${row.name}>`;
     return `./bin/agentctl worktrees record ${shellWord(path)}${repoFlag} --agent <who> --why "<what it is for>"`;
   }
-  if (row.state === "missing") return row.agent ? `./bin/agentctl worktrees prune${repoFlag}` : "git worktree prune";
+  if (row.state === "missing") {
+    // git may still list the folder, the registry may still hold it, or both; the row does not
+    // say which. Each half drops only what it still has, so one command clears the row.
+    const git = repo && !repo.self ? `git -C ${shellPath(repo.display)} worktree prune` : "git worktree prune";
+    return `${git} && ./bin/agentctl worktrees prune${repoFlag}`;
+  }
   if (row.state === "orphaned") return `./bin/agentctl worktrees forget ${shellWord(row.where ?? `<path to ${row.name}>`)}${repoFlag}`;
   return undefined;
 }
@@ -55,9 +63,9 @@ const COLUMNS = ["Worktree", "State", "Branch", "Agent", "Why", "Age"];
  * command has a row of its own so that it never widens a column: the table fits the desktop
  * window with every column in view.
  */
-function rowView(row: WorktreeRow, repoFlag: string): HTMLElement[] {
+function rowView(row: WorktreeRow, repo: Repo | undefined, repoFlag: string): HTMLElement[] {
   const state = STATES[row.state];
-  const command = fix(row, repoFlag);
+  const command = fix(row, repo, repoFlag);
   const classes = [row.current ? "current" : "", command ? "has-fix" : ""].filter(Boolean).join(" ");
   const base = row.base ? `from ${row.base}${row.base_commit && !row.base_commit.startsWith(row.base) ? ` · ${row.base_commit}` : ""}` : "";
   const main = h(
@@ -117,7 +125,7 @@ export async function worktreesView(): Promise<Child> {
           "table",
           { class: "table worktrees" },
           h("thead", null, h("tr", null, COLUMNS.map((label) => h("th", null, label)))),
-          h("tbody", null, payload.worktrees.flatMap((row) => rowView(row, repoFlag))),
+          h("tbody", null, payload.worktrees.flatMap((row) => rowView(row, repo, repoFlag))),
         ),
       )
       : emptyState("No worktrees", "Git lists no worktree for this repository."),

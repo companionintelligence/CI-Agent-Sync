@@ -1,7 +1,7 @@
 // The console shell as a browser runs it: web/console/console.js, the bundle the server sends,
 // in a node:vm context with a small fake DOM, fake fetch, timers that only run when asked, and
 // a fake EventSource the checks feed live check events through. The checks follow keyboard
-// focus and scrolling through those events.
+// focus and scrolling through those events, and read the commands the Worktrees view offers.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,7 +12,7 @@ function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-// ---- a fake DOM: just what the shell and the Overview and Pipeline views use ----
+// ---- a fake DOM: just what the shell and the Overview, Pipeline and Worktrees views use ----
 
 class FakeEvent {
   readonly type: string;
@@ -319,7 +319,10 @@ type Answers = Record<string, unknown>;
 
 const REPO_KEY = "ci-agent-sync.console.repo";
 const AT = "2026-12-03T10:00:00.000Z";
-const ROOT_DISPLAY = "~/devel/ci";
+// The workspace folder has a space in its name, so a command that names a checkout has to quote
+// it. (A repository's own folder cannot: the console names a repository by its folder, and
+// refuses an id with a space.)
+const ROOT_DISPLAY = "~/devel/my ci";
 const REPOS = [
   { id: "self", name: "CI-Agent-Sync", display: `${ROOT_DISPLAY}/CI-Agent-Sync`, self: true, specs: true, registry: true, x: false, lock: false, gen: false },
   { id: "demo", name: "demo", display: `${ROOT_DISPLAY}/demo`, self: false, specs: true, registry: false, x: false, lock: false, gen: false },
@@ -652,8 +655,32 @@ async function phaseScrollChecks(): Promise<void> {
   assert(opened === '["phase-verify"]', `opening #/pipeline?phase=verify did not land on the Verify step: ${opened}`);
 }
 
+/** A missing worktree's command names the picked repository and clears git's record and the registry's. */
+async function worktreeCommandChecks(): Promise<void> {
+  const row = (name: string, state: string, agent: string) => ({ name, where: name === "main" ? "." : `../${name}`, branch: `t/${name}`, head: "abc1234", base: "", base_commit: "", agent, why: agent ? "a test" : "", created_at: agent ? AT : "", state, current: name === "main" });
+  const payload = (id: string) => ({
+    status: "ok",
+    repo: { id, name: id },
+    registry: { present: true, entries: 1 },
+    summary: { main: 1, registered: 0, unregistered: 0, missing: 2, orphaned: 0 },
+    worktrees: [row("main", "main", ""), row("gone", "missing", ""), row("recorded", "missing", "tester")],
+  });
+  const commands = (page: ConsoleUnderTest) => page.document.querySelectorAll("tr").filter((item) => item.className.split(" ").includes("worktree-fix")).map((item) => item.querySelector("code")?.textContent ?? "");
+
+  const demo = await openConsole({ hash: "#/worktrees", repo: "demo", answers: { "/api/console/worktrees": payload("demo") } });
+  const other = "git -C ~/'devel/my ci/demo' worktree prune && ./bin/agentctl worktrees prune --repo ~/'devel/my ci/demo'";
+  const shown = commands(demo);
+  assert(shown.length === 2 && shown.every((command) => command === other), `the missing worktrees of another repository offer ${JSON.stringify(shown)}, not ${other} for both`);
+
+  const self = await openConsole({ hash: "#/worktrees", answers: { "/api/console/worktrees": payload("self") } });
+  const own = "git worktree prune && ./bin/agentctl worktrees prune";
+  const ownShown = commands(self);
+  assert(ownShown.length === 2 && ownShown.every((command) => command === own), `the missing worktrees of this store offer ${JSON.stringify(ownShown)}, not ${own} for both`);
+}
+
 export async function consoleShellChecks(): Promise<void> {
   await chromeFocusChecks();
   await viewFocusChecks();
   await phaseScrollChecks();
+  await worktreeCommandChecks();
 }
