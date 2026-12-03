@@ -109,6 +109,7 @@ the committed file in a strict validator (Ajv) against good and bad registries.
 ./bin/agentctl spec list --repo ../Some-Repo
 ./bin/agentctl spec check --repo ../Some-Repo      # run every non-planned entry's check
 ./bin/agentctl spec check --repo . --changed-from origin/HEAD   # only what this branch touches
+./bin/agentctl spec check --repo . --frozen         # CI: an unaccepted spec change fails
 ./bin/agentctl spec init --repo ../Some-Repo        # print the template
 ./bin/agentctl spec init --repo ../Some-Repo --apply
 ./bin/agentctl spec block --repo ../Some-Repo --check
@@ -135,6 +136,18 @@ The spec kit adds `stories`, `gen`, `traces`, `index`, `model`, `always`, `somet
 `proof`, `verify`, `review` and `accept`; [spec-format.md](spec-format.md) describes
 them. `check` also reports an acceptance (`.agent-configs/acceptance/<id>.json`) whose
 files changed since it was recorded: an error for a required entry, a warning otherwise.
+
+When the repository has literate specs (`spec/**/*.md`), `check` also runs the
+ten stages (model, always, sometimes, replay, types, proof, tests, traces,
+explore, review), lists each failing rule under its stage, and ends with a
+`next:` line that names the one thing to do first: a registry error, then the
+first failing stage's fix, then the first warning's, then a toolchain to
+install. A run with skipped stages says so; only a run where all ten pass points
+to the hardening loop (`bug-review`, `make-it-secure`, `make-it-faster`,
+`make-it-better`, `make-it-complete`). With `--frozen`, for CI, a spec change
+that has not been signed off is an error instead of a warning. The console's Run
+check button runs the same ten stages in any checkout, shows the `next:` step in
+the Activity drawer, and asks for a first spec when a checkout has none.
 
 Every command takes `--json` and prints the standard envelope,
 `{schema_version, summary, checks}`, where each check has an `id`, a `status`

@@ -1551,9 +1551,43 @@ function rawRequest(port: number, { method = "GET", path, headers = {}, body }: 
   });
 }
 
+/** The console at / and its JSON routes: reads are open to the page, writes keep every guard. */
+async function consoleRouteChecks(port: number, origin: string, token: string): Promise<void> {
+  const page = await fetch(`${origin}/`);
+  const html = await page.text();
+  assert(page.status === 200 && html.includes("/console/console.js") && html.includes("CI Agent Sync"), "/ does not serve the console");
+  const setup = await fetch(`${origin}/setup`);
+  assert(setup.status === 200 && /<meta name="agent-atlas-token" content="[A-Za-z0-9_-]{43}" \/>/.test(await setup.text()), "/setup does not serve the wizard with its token");
+  for (const asset of ["/console/console.js", "/console/console.css"]) assert((await fetch(`${origin}${asset}`)).status === 200, `${asset} is not served`);
+  const catalog = await fetch(`${origin}/api/console/catalog`);
+  const body = await catalog.json() as any;
+  assert(catalog.status === 200 && body.stages?.length === 10 && body.phases?.length === 8, "console catalog lost its stages or phases");
+  assert(body.skills?.first_party?.some((skill: any) => skill.id === "make-it-secure"), "console catalog lost the hardening skills");
+  assert(body.blueprints?.some((blueprint: any) => blueprint.id === "local-first-app"), "console catalog lost the local-first blueprint");
+  const repos = await fetch(`${origin}/api/console/repos`);
+  const repoBody = await repos.json() as any;
+  assert(repos.status === 200 && repoBody.repos?.[0]?.id === "self" && repoBody.repos.every((repo: any) => !("path" in repo)), "console repos leak paths or lost the store itself");
+  for (const traversal of ["../etc", "..", "a/b", "%2e%2e"]) {
+    const response = await fetch(`${origin}/api/console/specs?repo=${encodeURIComponent(traversal)}`);
+    assert(response.status === 404, `console specs answered ${response.status} for repo ${traversal}`);
+  }
+  assert((await fetch(`${origin}/api/console/nothing`)).status === 404, "an unknown console payload did not 404");
+  const fromPage = { "content-type": "application/json", origin, [TOKEN_HEADER]: token };
+  const action = (name: string, headers: Record<string, string>, body: unknown) => rawRequest(port, { method: "POST", path: `/api/action/${name}`, headers, body: JSON.stringify(body) });
+  for (const name of ["spec-check", "spec-new", "spec-save", "spec-accept", "skills-link", "scaffold"]) {
+    assert(await action(name, { "content-type": "application/json", origin }, { repo: "self", confirm: true }) === 403, `${name} ran without the page token`);
+    assert(await action(name, fromPage, { repo: "self" }) === 400, `${name} ran without confirmation`);
+    assert(await action(name, { ...fromPage, origin: "http://attacker.test" }, { repo: "self", confirm: true }) === 403, `${name} accepted a cross-origin request`);
+  }
+  assert(await action("spec-save", fromPage, { repo: "self", file: "../package.json", content: "{}", confirm: true }) === 400, "spec-save wrote outside the spec folder");
+  assert(await action("scaffold", fromPage, { blueprint: "local-first-app", name: "../escape", confirm: true }) === 400, "scaffold accepted a path for a name");
+}
+
 async function main(): Promise<void> {
-  for (const file of ["web/index.html", "web/styles.css", "web/app.js", "web/assets/ci-common/tokens.css", "web/assets/ci-common/logo-mark.svg"]) assert(fileExists(file), `missing asset: ${file}`);
+  for (const file of ["web/index.html", "web/styles.css", "web/app.js", "web/console/index.html", "web/console/console.css", "web/console/console.js", "web/assets/ci-common/tokens.css", "web/assets/ci-common/logo-mark.svg"]) assert(fileExists(file), `missing asset: ${file}`);
   assert(readText("web/index.html").includes("CI Agent Sync"), "wizard name is stale");
+  assert(readText("web/console/index.html").includes('<meta name="agent-atlas-token" content="" />'), "the console page lost its token placeholder");
+  assert(readText("web/console/console.css").includes("--primary"), "console does not use CI-Common semantic tokens");
   assert(readText("web/styles.css").includes("--primary"), "wizard does not use CI-Common semantic tokens");
   const validation = runCommand("node", ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "check"], { cwd: ROOT, timeoutMs: 60_000 });
   assert(validation.exitCode === 0, `store validation failed: ${validation.stderr || validation.stdout}`);
@@ -1647,6 +1681,7 @@ async function main(): Promise<void> {
     // fetch, because it reads an early 413 while the body is still being sent.
     const oversized = await fetch(`${origin}/api/action/backup`, { method: "POST", headers: fromPage, body: JSON.stringify({ confirm: true, padding: "x".repeat(70_000) }) });
     assert(oversized.status === 413, "action body limit did not fail closed");
+    await consoleRouteChecks(port, origin, token);
   } finally {
     child.kill("SIGTERM");
   }

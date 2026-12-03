@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>CI Agent Sync</title>
+    <link rel="stylesheet" href="bootstrap.css" />
+    <script src="bootstrap.js" defer></script>
+  </head>
+  <body>
+    <main aria-live="polite">
+      <p class="kicker">CI Agent Sync</p>
+      <h1 id="title">Starting the console…</h1>
+      <p id="detail" class="detail">Starting the loopback console from your CI Agent Sync checkout with the Node on this machine.</p>
+      <div class="progress" id="progress" aria-hidden="true"><span></span></div>
+      <pre id="error" hidden></pre>
+      <div class="actions" id="actions" hidden>
+        <button id="retry" type="button">Retry</button>
+      </div>
+      <ul class="hints" id="hints" hidden>
+        <li>The app needs Node 22.6 or later, on your PATH or in <code>NODE</code>.</li>
+        <li>It runs the console from a CI Agent Sync checkout: set <code>CI_AGENT_SYNC_ROOT</code>, or keep the checkout at <code>~/devel/ci/CI-Agent-Sync</code>.</li>
+        <li>The same console runs in a browser with <code>./bin/agent-atlas --open</code>.</li>
+      </ul>
+    </main>
+  </body>
+</html>

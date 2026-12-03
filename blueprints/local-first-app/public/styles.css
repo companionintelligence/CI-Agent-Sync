@@ -1,0 +1,13 @@
+:root { color-scheme: light dark; --accent: #0a6358; --line: color-mix(in srgb, currentColor 14%, transparent); font-family: system-ui, sans-serif; line-height: 1.5; }
+body { margin: 0; }
+main { max-width: 40rem; margin: 0 auto; padding: 2rem 1.25rem; }
+h1 { margin: 0 0 .25rem; font-size: 1.75rem; }
+header p, #status { margin: 0 0 1.5rem; opacity: .75; }
+form { display: grid; gap: .5rem; margin-bottom: 2rem; }
+textarea { font: inherit; padding: .6rem; border: 1px solid var(--line); border-radius: .4rem; }
+button { justify-self: start; font: inherit; padding: .45rem .9rem; border: 1px solid var(--accent); border-radius: .4rem; background: var(--accent); color: #fff; cursor: pointer; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { display: flex; gap: 1rem; align-items: start; justify-content: space-between; padding: .9rem 0; border-top: 1px solid var(--line); }
+li p { margin: 0; white-space: pre-wrap; }
+li button { background: transparent; color: inherit; border-color: var(--line); }
+@media (prefers-color-scheme: dark) { :root { --accent: #3ae7ba; } button { color: #041620; } }

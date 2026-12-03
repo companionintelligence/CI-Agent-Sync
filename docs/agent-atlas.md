@@ -1,9 +1,11 @@
-# CI Agent Sync setup wizard
+# CI Agent Sync console and setup wizard
 
-CI Agent Sync is the local setup surface for this portable store. It is a
-small TypeScript/Node 22 service that serves a static, mobile-first browser
-wizard and a JSON API. It intentionally has no frontend framework or
-long-running dependency beyond the local process and the pinned YAML parser.
+CI Agent Sync is the local surface for this portable store. It is a small
+TypeScript/Node 22 service that serves two pages and a JSON API: the console at
+`/` and the mobile-first setup wizard at `/setup`. Neither page uses a frontend
+framework, and the service has no long-running dependency beyond the local
+process and the pinned YAML parser. The same console also runs in a desktop
+window (see [Desktop app](#desktop-app)).
 
 ## Start it
 
@@ -22,6 +24,60 @@ The equivalent `agentctl` entry point is:
 
 ```sh
 ./bin/agentctl atlas --open
+```
+
+## The console
+
+The console opens on the repository picked in its sidebar: this store, or any
+git checkout under the workspace root (`CI_ROOT`, by default `~/devel/ci`).
+The browser only ever sends a checkout's name; the server resolves it from its
+own scan of the workspace and never accepts a path.
+
+| View | What it shows | What it can write |
+| --- | --- | --- |
+| Overview | The checkout's registry, specs and sign-off state, the eight delivery phases and the last 10-stage run | Nothing |
+| Pipeline | Each phase with its command, gate, output and skills; the ten check stages with the last outcome | Nothing |
+| Specs | Literate specs in five lenses: Stories (rules with role glyphs), States (the state graph), Split, Source and Review | A spec's Markdown, a starter spec, the sign-off |
+| Blueprints | Privacy-first app templates and a prompt to paste into an agent | A new project folder |
+| Toolchains | The pinned formal tools, and what this machine has after a probe | Nothing |
+| Skills | First-party skills, install steps per harness, the presence matrix, project links | Skill links in the picked checkout |
+| Harnesses & MCP | Harnesses, capability bundles, the MCP registry and provider routes | Nothing |
+| Workflows | Workflow packs and their approval gates | Nothing |
+| Operate | Read-only doctor, fleet, Marketplace and backup checks | Portable config and a redacted backup under `local/` |
+
+The top bar shows the last 10-stage run as one dot per stage with a headline,
+the number of changes waiting for sign-off, the Activity drawer and the Run
+check button. The Activity drawer lists the session's jobs, the check's `next:`
+step, a sync prompt to copy, and least-privilege Claude Code and Codex commands
+to run in a terminal. The console copies those commands; it never starts an
+agent. ⌘K (Ctrl K) opens a palette that jumps to a view or copies any command
+the catalog knows.
+
+Every write is one of the fixed actions below, asks for confirmation in the
+page first, and needs the page token. Sign-off reruns all ten stages and
+refuses while any of them fails. A spec save writes only an existing `.md` file
+inside the spec folder, up to 256 KB. A new project goes only into a new or
+empty folder under the workspace root.
+
+## Desktop app
+
+`desktop/` holds a Tauri v2 shell around the same console. It opens on a small
+start page, runs the console from a CI Agent Sync checkout with the Node on the
+machine, and navigates to it:
+
+- The checkout is `CI_AGENT_SYNC_ROOT`, the checkout the app was built from, or
+  `CI-Agent-Sync` under `CI_ROOT` (by default `~/devel/ci`).
+- Node 22.6 or later comes from `NODE`, the PATH of the user's login shell, or
+  the usual install folders.
+- The console binds to 127.0.0.1 on a free port. The page it serves gets no
+  Tauri IPC; only the start page can ask the app to retry.
+- Quitting the app stops the console. The console also stops when the app's
+  pipe to it closes, so a crash or a force quit leaves no server behind.
+
+```sh
+cargo install tauri-cli --version "^2" --locked   # once
+npm run desktop:dev      # run the shell against this checkout
+npm run desktop:build    # build the app bundle under desktop/src-tauri/target/
 ```
 
 ## Wizard flow
@@ -44,7 +100,16 @@ arbitrary shell command.
 
 | Route | Purpose | Writes |
 | --- | --- | --- |
-| `/` | Mobile-first setup wizard | No |
+| `/` | The console | No |
+| `/setup` | Mobile-first setup wizard | No |
+| `/api/console/catalog` | Stages, phases, skills, toolchains, workflows, blueprints, harnesses, bundles and MCP servers | No |
+| `/api/console/repos` | Workspace checkouts by name, without paths | No |
+| `/api/console/specs?repo=NAME` | One checkout's literate specs, review findings and registry | No |
+| `/api/console/spec-source?repo=NAME&file=FILE` | One spec's Markdown | No |
+| `/api/console/toolchains` | Probe of the pinned toolchains (version commands only) | No |
+| `/api/console/skills-plan` | Where each default skill is installed | No |
+| `/api/console/link-plan`, `/api/console/scaffold-plan` | What `skills-link` and `scaffold` would do | No |
+| `/api/console/runtime` | Version, Node, platform, and whether the desktop app started it | No |
 | `/api/overview` | Redacted provider, harness, bundle, profile, and Marketplace inventory | No |
 | `/api/check/backup-plan` | Preview available agent config files | No |
 | `/api/check/doctor` | Existing machine doctor JSON | No |
@@ -52,15 +117,21 @@ arbitrary shell command.
 | `/api/check/marketplace` | Existing Marketplace audit JSON | No |
 | `/api/action/render` | Generate ignored portable artifacts for all agents | Yes, local only |
 | `/api/action/backup` | Create a redacted native-config snapshot | Yes, local only |
+| `/api/action/spec-check` | Run the 10-stage check in a checkout | Tool caches only |
+| `/api/action/spec-new` | Write a starter spec | Yes, in the checkout |
+| `/api/action/spec-save` | Save an existing spec's Markdown | Yes, in the checkout |
+| `/api/action/spec-accept` | Rerun every stage, then record `spec/lock.json` | Yes, in the checkout |
+| `/api/action/skills-link` | Link skills, `CLAUDE.md` and a `.gitignore` block into a checkout | Yes, in the checkout |
+| `/api/action/scaffold` | Copy a blueprint into a new folder under the workspace root | Yes, a new folder |
 | `/docs/portable-setup.md` | Local setup guide | No |
 | `/healthz` | Server liveness | No |
 
 The API intentionally reads public YAML metadata and invokes the typed
-operations in `src/operations.ts`. The two write routes are fixed, allowlisted
-actions with an explicit JSON
-`confirm: true` body, and they pass the request checks under Safety boundary. They do not read credential values, create 1Password
-items, claim a Hub, mutate a fleet node, change an app, or deploy an
-application.
+operations in `src/operations.ts` and `src/console-api.ts`. The write routes
+are fixed, allowlisted actions with an explicit JSON `confirm: true` body, and
+they pass the request checks under Safety boundary. They do not read credential
+values, create 1Password items, claim a Hub, mutate a fleet node, change an
+app, or deploy an application.
 
 ## Safety boundary
 
@@ -77,9 +148,9 @@ server checks each request:
   forwards its own `Host`.
 - A `/api/` request must not come from another origin, as its `Origin` or
   `Sec-Fetch-Site` header shows.
-- `render` and `backup` also need a JSON content type, a same-origin `Origin`
-  or `Sec-Fetch-Site` header, and the token the server puts in its own page, sent
-  as `X-Agent-Atlas-Token`.
+- Every `/api/action/` route also needs a JSON content type, a same-origin
+  `Origin` or `Sec-Fetch-Site` header, and the token the server puts in its own
+  pages, sent as `X-Agent-Atlas-Token`. The token is new on every start.
 - No other page may frame the wizard.
 
 The wizard is not a replacement for the approval ledger. Use the CLI for
@@ -94,10 +165,14 @@ fleet, deployment, Hub, or repository changes:
 
 ```sh
 npm install
-npm run build
+npm run build            # the setup wizard's and the console's bundles
+npm run build:console    # only the console: typecheck web/console/src, then bundle
 ./bin/agent-atlas --check
 ./bin/agentctl check
 ```
+
+`web/app.js` and `web/console/console.js` are committed build output;
+`scripts/verify.sh` fails when either differs from a fresh build.
 
 The TypeScript check compiles the control plane and browser source, validates
 the store manifests, and checks the vendored CI-Common assets. Use the

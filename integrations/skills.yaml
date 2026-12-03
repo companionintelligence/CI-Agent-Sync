@@ -92,6 +92,55 @@ first_party_skills:
     - id: spec-studio
       path: skills/spec-studio/SKILL.md
       purpose: Launch and use the loopback Spec Studio workbench to inspect/edit Stories & Rules, live Layout previews, and interactive States graphs side by side.
+    - id: architect
+      path: skills/architect/SKILL.md
+      purpose: Plan a change before writing it. Stories first, then rules and the model, then the generated core, the shell and the UI, with the checks that prove each step.
+    - id: arena
+      path: skills/arena/SKILL.md
+      purpose: Try several candidate implementations in separate worktrees, score each by the same checks, and keep the best parts of each.
+    - id: why
+      path: skills/why/SKILL.md
+      purpose: Answer "why does it do that?" by tracing a behaviour to the rule, story, test and commit that require it, or saying none does.
+    - id: bug-review
+      path: skills/bug-review/SKILL.md
+      purpose: First pass of the hardening loop after a green check. Read the change for real defects, prove each with a failing test or a counterexample, then fix it.
+    - id: make-it-secure
+      path: skills/make-it-secure/SKILL.md
+      purpose: Second pass. Senders, secrets, input at the boundary, egress, local-only defaults and what a counterexample says about an attacker.
+    - id: make-it-faster
+      path: skills/make-it-faster/SKILL.md
+      purpose: Third pass. Measure first, change one thing, measure again, and keep the spec checks green while optimising.
+    - id: make-it-better
+      path: skills/make-it-better/SKILL.md
+      purpose: Fourth pass. Names, structure, error messages and the UI states a person sees, without changing what the spec says.
+    - id: make-it-complete
+      path: skills/make-it-complete/SKILL.md
+      purpose: Last pass. Every story has rules, every rule a test, every state a UI, every claim a citation, and the lock is signed off.
+    - id: design
+      path: skills/design/SKILL.md
+      purpose: Interfaces on the CI-Common tokens. One accent on quiet surfaces, status colours only for status, AA contrast, no literal colours.
+    - id: prototype
+      path: skills/prototype/SKILL.md
+      purpose: Throwaway single-file HTML prototypes under prototype/ with a notes file, to agree on a flow before it becomes a spec.
+    - id: worktrees
+      path: skills/worktrees/SKILL.md
+      purpose: Work beside other agents safely. One worktree per task, recorded owner and reason, and no destructive git without a person.
+    - id: privacy-review
+      path: skills/privacy-review/SKILL.md
+      purpose: Check a change against the privacy-first defaults. Data stays local, no telemetry, no secrets in URLs or logs, declassify only on purpose.
+
+# Project links: `agentctl skills link --repo DIR` symlinks the first-party skills above into
+# these folders of a project, so each harness there reads one reviewed copy from this store.
+# A folder marked verified: false is linked only on request and reported as needing a check
+# of that harness's docs. Links are machine-specific and kept out of Git by a managed block.
+project_links:
+  default_agents: [claude, codex]
+  agents:
+    claude: {dir: .claude/skills, verified: true}
+    codex: {dir: .agents/skills, verified: true}
+    gemini: {dir: .gemini/skills, verified: false}
+    opencode: {dir: .opencode/skills, verified: false}
+    cursor: {dir: .cursor/skills, verified: false}
 
 # Upstream skills worth reading beside the first-party ones, recorded at the commit that was read.
 # Reference only: none is a default skill and none is copied into this repository. Review the

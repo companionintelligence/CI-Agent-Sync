@@ -1,0 +1,15 @@
+#:schema https://raw.githubusercontent.com/companionintelligence/CI-Agent-Sync/main/integrations/verification/specs.schema.json
+version = 1
+repo = "{{name}}"
+
+[[spec]]
+id = "notes"
+title = "Notes: add and archive notes that stay on this machine"
+kind = "state-machine"
+tool = "quint"
+status = "draft"
+artefacts = ["spec/notes/index.md", "src/notes.ts", "test/notes.test.ts"]
+covers = ["src/notes.ts", "src/server.ts"]
+requires = ["node", "quint"]
+check = ["npm", "test"]
+notes = "Move to checked once `npm test` and `agentctl spec check --repo .` pass on the default branch."

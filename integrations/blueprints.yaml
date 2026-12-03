@@ -1,0 +1,37 @@
+version: 1
+
+# Blueprints: reviewed starting points for privacy-first, spec-first apps. `agentctl new`
+# copies one into an empty folder and replaces {{name}}. It installs nothing and runs
+# nothing; the next steps it prints are yours to run after reading the files.
+policy:
+  writes: new_empty_folder_only
+  installs: never
+  network: none_at_scaffold_time
+  telemetry: off
+
+blueprints:
+  local-first-app:
+    name: Local-first app
+    path: blueprints/local-first-app
+    summary: A private notebook. A literate spec with Quint rules, a pure TypeScript core, a loopback-only Node server and a page with no third-party code.
+    privacy: Binds to 127.0.0.1 and refuses other hosts and origins; data stays in a git-ignored local file; no analytics, CDNs or remote fonts.
+    stack:
+      runtime: Node 22 (type stripping, no build step)
+      spec: Literate spec/**/*.md with Quint 0.34.0
+      core: Pure TypeScript, decoded at the boundary
+      server: node:http on loopback
+      ui: Plain HTML, CSS and a module script
+      tests: node:test, one test per rule with a citation
+      storage: Local JSON file written atomically
+    specs: [notes]
+    skills: [spec-first, sync, shell, architect, privacy-review, make-it-secure]
+    bundles: [development]
+    pipeline: [idea, spec, verify, build, review, accept]
+    command: agentctl new local-first-app <dir> --apply
+    next_steps:
+      - cd <dir> && git init
+      - npm install
+      - npm test
+      - agentctl spec check --repo .
+      - agentctl skills link --repo . --apply
+      - npm run dev

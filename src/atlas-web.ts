@@ -16,10 +16,23 @@ import {
 } from "./core.ts";
 import { backupPlan, createBackup, renderArtifacts } from "./operations.ts";
 import { doctor } from "./doctor.ts";
+import { consoleCatalog, newSpec, runStageCheck, saveSpec, scaffold, signOff, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos } from "./console-api.ts";
+import { skillsPlan } from "./skills.ts";
 
 export const APP_NAME = "CI Agent Sync";
 export const APP_VERSION = "0.2.1";
 const WEB_ROOT = join(ROOT, "web");
+const STARTED_AT = new Date().toISOString();
+
+/** The pages that carry the token: the console at / and the setup wizard at /setup. */
+const PAGES: Record<string, string> = {
+  "/": "console/index.html",
+  "/index.html": "console/index.html",
+  "/console": "console/index.html",
+  "/console/": "console/index.html",
+  "/setup": "index.html",
+  "/setup/": "index.html",
+};
 
 function json(value: unknown): string {
   return JSON.stringify(value);
@@ -46,6 +59,8 @@ function overviewPayload(): any {
 }
 
 const MAX_ACTION_BODY_BYTES = 64 * 1024;
+// A spec save carries a whole Markdown file; every other action body is a few fields.
+const MAX_SPEC_SAVE_BYTES = 256 * 1024;
 
 /** The header that carries the page's token on a local action. */
 export const TOKEN_HEADER = "x-agent-atlas-token";
@@ -93,12 +108,12 @@ export function refusal(method: string, pathname: string, headers: IncomingHttpH
   return null;
 }
 
-/** The page, carrying this server's token for its local actions. */
-function page(token: string): string {
-  return readFileSync(join(WEB_ROOT, "index.html"), "utf8").replace(TOKEN_META, TOKEN_META.replace('content=""', `content="${token}"`));
+/** A page, carrying this server's token for its local actions. */
+function page(token: string, file = "index.html"): string {
+  return readFileSync(join(WEB_ROOT, file), "utf8").replace(TOKEN_META, TOKEN_META.replace('content=""', `content="${token}"`));
 }
 
-function readBody(request: IncomingMessage): Promise<string> {
+function readBody(request: IncomingMessage, limit = MAX_ACTION_BODY_BYTES): Promise<string> {
   return new Promise((resolveBody, rejectBody) => {
     let body = "";
     let size = 0;
@@ -106,10 +121,10 @@ function readBody(request: IncomingMessage): Promise<string> {
     request.on("data", (chunk) => {
       if (rejected) return;
       size += Buffer.byteLength(chunk);
-      if (size > MAX_ACTION_BODY_BYTES) {
+      if (size > limit) {
         rejected = true;
         request.resume();
-        rejectBody(new Error(`request body exceeds ${MAX_ACTION_BODY_BYTES} bytes`));
+        rejectBody(new Error(`request body exceeds ${limit} bytes`));
         return;
       }
       body += String(chunk);
@@ -151,6 +166,49 @@ async function routeCheck(kind: string): Promise<any> {
   };
 }
 
+const JSON_TYPE = "application/json; charset=utf-8";
+
+/** Read-only console payloads. Nothing here writes, and a repo is named by its scan id. */
+async function consoleRoute(url: URL): Promise<{ status: number; type: string; body: string }> {
+  const name = url.pathname.slice("/api/console/".length);
+  try {
+    if (name === "catalog") return { status: 200, type: JSON_TYPE, body: json(consoleCatalog(overviewPayload())) };
+    if (name === "repos") {
+      const { root, repos } = workspaceRepos();
+      return { status: 200, type: JSON_TYPE, body: json({ status: "ok", root, repos: repos.map(({ path: _path, ...repo }) => repo) }) };
+    }
+    if (name === "specs") {
+      const result = await specsPayload(url.searchParams.get("repo"));
+      return { status: result.status, type: JSON_TYPE, body: json(result.body) };
+    }
+    if (name === "spec-source") {
+      const result = await specSource(url.searchParams.get("repo"), url.searchParams.get("file"));
+      return { status: result.status, type: JSON_TYPE, body: json(result.body) };
+    }
+    if (name === "link-plan") {
+      const agents = (url.searchParams.get("agents") || "").split(",").filter(Boolean);
+      const result = await skillLinks(url.searchParams.get("repo"), agents, url.searchParams.get("guardrails") === "1", false);
+      return { status: result.status, type: JSON_TYPE, body: json(result.body) };
+    }
+    if (name === "scaffold-plan") {
+      const result = await scaffold(url.searchParams.get("blueprint"), url.searchParams.get("name"), false);
+      return { status: result.status, type: JSON_TYPE, body: json(result.body) };
+    }
+    if (name === "toolchains") return { status: 200, type: JSON_TYPE, body: json(await toolchainProbe()) };
+    if (name === "skills-plan") return { status: 200, type: JSON_TYPE, body: json({ status: "ok", rows: skillsPlan() }) };
+    if (name === "runtime") {
+      return {
+        status: 200,
+        type: JSON_TYPE,
+        body: json({ status: "ok", name: APP_NAME, version: APP_VERSION, node: process.version, platform: process.platform, started_at: STARTED_AT, desktop: process.env.CI_AGENT_SYNC_DESKTOP === "1" }),
+      };
+    }
+  } catch (error) {
+    return { status: 500, type: JSON_TYPE, body: json({ status: "error", message: safeDetail(error) }) };
+  }
+  return { status: 404, type: JSON_TYPE, body: json({ status: "error", message: "Unknown console payload" }) };
+}
+
 /**
  * The file a /docs/ request names, or null. It is checked against the docs folder,
  * not the whole checkout, so a link under docs/ cannot lead to another part of it.
@@ -163,8 +221,9 @@ async function route(request: IncomingMessage, token: string): Promise<{ status:
   const method = request.method || "GET";
   const url = new URL(request.url || "/", "http://127.0.0.1");
   if (method === "POST" && !url.pathname.startsWith("/api/action/")) return { status: 405, type: "application/json; charset=utf-8", body: json({ status: "error", message: "Only the named local actions accept POST" }) };
-  if (url.pathname === "/" || url.pathname === "/index.html") return { status: 200, type: "text/html; charset=utf-8", body: page(token) };
+  if (Object.hasOwn(PAGES, url.pathname)) return { status: 200, type: "text/html; charset=utf-8", body: page(token, PAGES[url.pathname]) };
   if (url.pathname === "/api/overview") return { status: 200, type: "application/json; charset=utf-8", body: json(overviewPayload()) };
+  if (url.pathname.startsWith("/api/console/")) return consoleRoute(url);
   if (url.pathname === "/healthz") return { status: 200, type: "application/json; charset=utf-8", body: json({ ok: true, name: APP_NAME, version: APP_VERSION }) };
   if (url.pathname.startsWith("/api/check/")) {
     const result = await routeCheck(url.pathname.slice("/api/check/".length));
@@ -182,8 +241,11 @@ async function route(request: IncomingMessage, token: string): Promise<{ status:
   return { status: 200, type: contentType(candidate), body: readFileSync(candidate) as unknown as string };
 }
 
+/** The allowlisted local actions; each needs the page token and `confirm: true`. */
+const LOCAL_ACTIONS = new Set(["/api/action/render", "/api/action/backup", "/api/action/spec-check", "/api/action/spec-new", "/api/action/spec-save", "/api/action/spec-accept", "/api/action/skills-link", "/api/action/scaffold"]);
+
 // The route function above is split into a small request wrapper so POST bodies
-// are only read for the two allowlisted local actions.
+// are only read for the allowlisted local actions.
 async function handle(request: IncomingMessage, boundary: Boundary): Promise<{ status: number; type: string; body: string }> {
   const method = request.method || "GET";
   const url = new URL(request.url || "/", "http://127.0.0.1");
@@ -192,11 +254,11 @@ async function handle(request: IncomingMessage, boundary: Boundary): Promise<{ s
     request.resume();
     return { status: refused.status, type: "application/json; charset=utf-8", body: json({ status: "error", message: refused.message }) };
   }
-  if (url.pathname === "/api/action/render" || url.pathname === "/api/action/backup") {
+  if (LOCAL_ACTIONS.has(url.pathname)) {
     if (method !== "POST") return { status: 405, type: "application/json; charset=utf-8", body: json({ status: "error", message: "Use POST for local actions" }) };
     let payload: any = {};
     try {
-      payload = JSON.parse(await readBody(request));
+      payload = JSON.parse(await readBody(request, url.pathname === "/api/action/spec-save" ? MAX_SPEC_SAVE_BYTES : MAX_ACTION_BODY_BYTES));
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("request body exceeds")) {
         return { status: 413, type: "application/json; charset=utf-8", body: json({ status: "error", message: error.message }) };
@@ -205,6 +267,15 @@ async function handle(request: IncomingMessage, boundary: Boundary): Promise<{ s
     }
     if (payload?.confirm !== true) return { status: 400, type: "application/json; charset=utf-8", body: json({ status: "error", message: "This local action requires explicit confirmation" }) };
     try {
+      const repo = typeof payload.repo === "string" ? payload.repo : null;
+      const consoleAction = url.pathname.endsWith("/spec-check") ? await runStageCheck(repo)
+        : url.pathname.endsWith("/spec-new") ? await newSpec(repo, payload.name)
+        : url.pathname.endsWith("/spec-save") ? await saveSpec(repo, payload.file, payload.content)
+        : url.pathname.endsWith("/spec-accept") ? await signOff(repo, payload.allowUnproved === true)
+        : url.pathname.endsWith("/skills-link") ? await skillLinks(repo, Array.isArray(payload.agents) ? payload.agents.map(String) : [], payload.guardrails === true, true)
+        : url.pathname.endsWith("/scaffold") ? await scaffold(payload.blueprint, payload.name, true)
+        : undefined;
+      if (consoleAction) return { status: consoleAction.status, type: "application/json; charset=utf-8", body: json(consoleAction.body) };
       if (url.pathname.endsWith("/render")) {
         const result = renderArtifacts({ agent: "all" });
         return { status: 200, type: "application/json; charset=utf-8", body: json({ kind: "render", status: "ok", message: `Generated ${result.outputs.length} portable artifacts under ${result.output}`, data: result }) };
@@ -219,10 +290,12 @@ async function handle(request: IncomingMessage, boundary: Boundary): Promise<{ s
 }
 
 function checkAssets(): number {
-  const required = ["index.html", "styles.css", "app.js", "assets/ci-common/tokens.css", "assets/ci-common/logo-mark.svg"];
+  const required = ["index.html", "styles.css", "app.js", "console/index.html", "console/console.css", "console/console.js", "assets/ci-common/tokens.css", "assets/ci-common/logo-mark.svg"];
   const missing = required.filter((file) => !existsSync(join(WEB_ROOT, file)));
   if (missing.length) { console.error(`Missing web assets: ${missing.join(", ")}`); return 1; }
-  if (!readFileSync(join(WEB_ROOT, "index.html"), "utf8").includes(TOKEN_META)) { console.error("web/index.html lacks the agent-atlas-token placeholder"); return 1; }
+  for (const file of new Set(Object.values(PAGES))) {
+    if (!readFileSync(join(WEB_ROOT, file), "utf8").includes(TOKEN_META)) { console.error(`web/${file} lacks the agent-atlas-token placeholder`); return 1; }
+  }
   console.log("CI Agent Sync TypeScript web assets passed");
   return 0;
 }
@@ -273,11 +346,22 @@ export async function startAtlas(args: string[]): Promise<number> {
     spawn(openCommand, openArgs, { stdio: "ignore", detached: true }).unref();
   }
   await new Promise<void>((resolveStop) => {
+    let stopping = false;
     const stop = (): void => {
+      if (stopping) return;
+      stopping = true;
       server.close(() => resolveStop());
+      server.closeAllConnections();
     };
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
+    // The desktop shell holds this pipe open for as long as it runs. When the shell exits,
+    // even by a crash or a force quit, the pipe closes and the console stops with it.
+    if (process.env.CI_AGENT_SYNC_DESKTOP === "1") {
+      process.stdin.once("end", stop);
+      process.stdin.once("close", stop);
+      process.stdin.resume();
+    }
   });
   return 0;
 }

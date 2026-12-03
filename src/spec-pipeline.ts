@@ -874,3 +874,45 @@ export async function runSpecPipeline(
 
   return { stages, checks };
 }
+
+// ── what to do next ─────────────────────────────────────────────────────────────────
+
+/** The fix for each stage outcome, in the words an agent can act on (see skills/sync). */
+export const STAGE_FIXES: Readonly<Record<StageName, { readonly error: string; readonly warn?: string }>> = {
+  model: { error: "Fix the first spec issue: run `agentctl spec stories --repo .` and correct the heading, frontmatter or Quint it names." },
+  always: { error: "An invariant broke on a simulated run. Read the counterexample: fix the transition, or, if the run is legal, add the behaviour as a rule (\"Discovered by simulation: ...\")." },
+  sometimes: { error: "A goal was never reached, so its witness is vacuous. Loosen the guard that blocks it or correct the goal; never delete the witness." },
+  replay: { error: "A seeded trace no longer replays against the core. Run `agentctl spec gen --repo .`; if it still fails, the core drifted from the model." },
+  types: { error: "Fix the first type error (`npx tsc --noEmit`). Change the spec or the shell, never gen/ by hand." },
+  proof: { error: "A `//@` contract did not prove. Add the missing precondition or split the function; record it with `agentctl spec accept --unproved` only after review." },
+  tests: { error: "Cite the rule each test checks (`// spec/<area>/index.md, \"<rule>\"`) and import gen/ as types only.", warn: "No test cites a spec rule yet. Add the citation comment to the tests that check spec behaviour." },
+  traces: { error: "A recorded JSONL trace does not conform. Rerun its driver and compare the first step that differs from the model." },
+  explore: { error: "Bombadil found a property violation. Reproduce it with the saved seed, then fix the UI path." },
+  review: { error: "Unaccepted spec changes in a frozen check. Run `agentctl spec review --repo .`, then sign off with `agentctl spec accept --repo . --apply` and commit spec/lock.json.", warn: "Unaccepted spec changes. Run `agentctl spec review --repo .`, read each finding, then sign off with `agentctl spec accept --repo . --apply`." },
+};
+
+/** In a frozen (CI) check, an unaccepted change fails the run instead of waiting for sign-off. */
+export function freezeStages(stages: ReadonlyArray<StageOutcome>): StageOutcome[] {
+  return stages.map((stage) => (stage.stage === "review" && stage.status === "warn" ? { ...stage, status: "error", reason: `frozen: ${stage.reason}` } : stage));
+}
+
+const HARDENING_LOOP = "bug-review, make-it-secure, make-it-faster, make-it-better, make-it-complete";
+
+/**
+ * The one thing to do next: the first failing stage's fix, then the first warning's, then
+ * the first stage skipped for a missing tool, then a first spec when there is none. A run
+ * with skipped stages says so; only a run where all ten pass is called passing.
+ */
+export function nextStep(stages: ReadonlyArray<StageOutcome>): { stage?: StageName; action: string } {
+  const failed = stages.find((stage) => stage.status === "error");
+  if (failed) return { stage: failed.stage, action: STAGE_FIXES[failed.stage].error };
+  const warned = stages.find((stage) => stage.status === "warn");
+  if (warned) return { stage: warned.stage, action: STAGE_FIXES[warned.stage].warn ?? STAGE_FIXES[warned.stage].error };
+  const missing = stages.find((stage) => stage.status === "skipped" && /not installed|not found/u.test(stage.reason));
+  if (missing) return { stage: missing.stage, action: `Install the pinned tool to stop skipping ${missing.stage} (${missing.reason}); \`agentctl spec toolchains\` lists the pins. A skipped stage never counts as passed.` };
+  const unspecified = stages.find((stage) => stage.status === "skipped" && /no literate specs/u.test(stage.reason));
+  if (unspecified) return { stage: unspecified.stage, action: "Write the first literate spec with `agentctl spec new --repo . --name <area>`, then run the check again. Until a spec exists the model, invariant, witness, replay and proof stages are skipped, and a skipped stage never counts as passed." };
+  const skipped = stages.filter((stage) => stage.status === "skipped");
+  if (skipped.length) return { action: `No stage failed; ${skipped.length} skipped (${skipped.map((stage) => stage.stage).join(", ")}), and a skipped stage never counts as passed. Add what they need, or move on to the hardening loop: ${HARDENING_LOOP}.` };
+  return { action: `All ten stages pass. Run the hardening loop: ${HARDENING_LOOP}.` };
+}

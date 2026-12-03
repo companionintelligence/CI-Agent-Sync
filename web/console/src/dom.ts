@@ -1,0 +1,170 @@
+// A small DOM toolkit: elements from plain calls, no framework and no innerHTML for data.
+
+export type Child = Node | string | number | false | null | undefined | Child[];
+export type Props = Record<string, unknown> & { class?: string; style?: string };
+
+/** Build an element. `on*` props become listeners; text children are always text nodes. */
+export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props | null = null, ...children: Child[]): HTMLElementTagNameMap[K] {
+  const element = document.createElement(tag);
+  if (props) {
+    for (const [key, value] of Object.entries(props)) {
+      if (value === undefined || value === null || value === false) continue;
+      if (key.startsWith("on") && typeof value === "function") {
+        element.addEventListener(key.slice(2).toLowerCase(), value as EventListener);
+      } else if (key === "class") {
+        element.className = String(value);
+      } else if (key === "dataset" && typeof value === "object") {
+        for (const [name, data] of Object.entries(value as Record<string, string>)) element.dataset[name] = data;
+      } else if (value === true) {
+        element.setAttribute(key, "");
+      } else {
+        element.setAttribute(key, String(value));
+      }
+    }
+  }
+  append(element, children);
+  return element;
+}
+
+export function append(parent: Node, children: Child[]): void {
+  for (const child of children) {
+    if (child === null || child === undefined || child === false) continue;
+    if (Array.isArray(child)) append(parent, child);
+    else parent.appendChild(typeof child === "string" || typeof child === "number" ? document.createTextNode(String(child)) : child);
+  }
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** Build an SVG element with attributes. */
+export function s(tag: string, attrs: Record<string, string | number | undefined> = {}, ...children: (SVGElement | string)[]): SVGElement {
+  const element = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) if (value !== undefined) element.setAttribute(key, String(value));
+  for (const child of children) element.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+  return element;
+}
+
+/** Replace a container's children. */
+export function mount(container: Element, ...children: Child[]): void {
+  container.replaceChildren();
+  append(container, children);
+}
+
+/** Inline `code` spans inside otherwise plain text, safely. */
+export function prose(text: string): Child[] {
+  return text.split(/(`[^`]+`)/u).filter(Boolean).map((part) => (part.startsWith("`") && part.endsWith("`") ? h("code", null, part.slice(1, -1)) : part));
+}
+
+/** Copy text and flash the button's label. */
+export async function copy(text: string, button?: HTMLElement): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    if (button) flash(button, "Copied");
+  } catch {
+    if (button) flash(button, "Select and copy");
+  }
+}
+
+function flash(button: HTMLElement, label: string): void {
+  const before = button.textContent;
+  button.textContent = label;
+  button.setAttribute("data-flash", "");
+  window.setTimeout(() => {
+    button.textContent = before;
+    button.removeAttribute("data-flash");
+  }, 1400);
+}
+
+/** A command block with a copy button. */
+export function commandBlock(command: string, label = "Run in Terminal"): HTMLElement {
+  const button = h("button", { class: "copy", type: "button", onclick: () => copy(command, button) }, "Copy");
+  return h("div", { class: "command" }, h("div", { class: "command-head" }, h("span", null, label), button), h("pre", null, h("code", null, command)));
+}
+
+/** A one-line command with an inline copy affordance. */
+export function commandLine(command: string): HTMLElement {
+  const button = h("button", { class: "copy inline", type: "button", "aria-label": `Copy ${command}`, onclick: () => copy(command, button) }, "Copy");
+  return h("div", { class: "command-line" }, h("code", null, command), button);
+}
+
+export type Tone = "ok" | "warn" | "error" | "info" | "muted" | "accent";
+
+export function pill(label: string, tone: Tone = "muted", title?: string): HTMLElement {
+  return h("span", { class: `pill tone-${tone}`, title }, label);
+}
+
+export function statusTone(status: string | undefined): Tone {
+  switch (status) {
+    case "ok":
+    case "present":
+    case "checked":
+    case "conformance":
+    case "adopt":
+      return "ok";
+    case "warn":
+    case "warning":
+    case "missing":
+    case "draft":
+    case "trial":
+      return "warn";
+    case "error":
+    case "violation":
+    case "hold":
+      return "error";
+    case "info":
+    case "assess":
+    case "planned":
+      return "info";
+    default:
+      return "muted";
+  }
+}
+
+export function emptyState(title: string, body: Child, action?: Child): HTMLElement {
+  return h("div", { class: "empty" }, h("strong", null, title), h("p", null, body), action);
+}
+
+export function section(title: string, kicker: string | null, ...children: Child[]): HTMLElement {
+  return h("section", { class: "panel" }, h("header", { class: "panel-head" }, kicker ? h("span", { class: "kicker" }, kicker) : null, h("h2", null, title)), ...children);
+}
+
+/** An in-page confirmation (no native dialog), resolved true only by the confirm button. */
+export function confirmDialog(title: string, body: Child, confirmLabel = "Confirm", tone: "primary" | "danger" = "primary"): Promise<boolean> {
+  return new Promise((resolveChoice) => {
+    const finish = (value: boolean) => {
+      backdrop.remove();
+      window.removeEventListener("keydown", onKey);
+      resolveChoice(value);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") finish(false);
+    };
+    const confirmButton = h("button", { class: tone === "danger" ? "danger-button" : "primary-button", type: "button", onclick: () => finish(true) }, confirmLabel);
+    const backdrop = h(
+      "div",
+      { class: "dialog-backdrop", onclick: (event: Event) => { if (event.target === backdrop) finish(false); } },
+      h(
+        "div",
+        { class: "dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "dialog-title" },
+        h("h2", { id: "dialog-title" }, title),
+        h("div", { class: "dialog-body" }, body),
+        h("footer", null, h("button", { class: "secondary-button", type: "button", onclick: () => finish(false) }, "Cancel"), confirmButton),
+      ),
+    );
+    window.addEventListener("keydown", onKey);
+    document.body.appendChild(backdrop);
+    confirmButton.focus();
+  });
+}
+
+/** A transient message in the corner. */
+export function toast(message: string, tone: Tone = "info"): void {
+  let host = document.getElementById("toasts");
+  if (!host) {
+    host = h("div", { id: "toasts", class: "toasts", "aria-live": "polite" });
+    document.body.appendChild(host);
+  }
+  const item = h("div", { class: `toast tone-${tone}` }, message);
+  host.appendChild(item);
+  window.setTimeout(() => item.remove(), 5200);
+}
