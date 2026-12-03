@@ -4,17 +4,21 @@
 //
 //   link     a relative Markdown link or image (or an HTML href/src) names a file that exists,
 //            and its #anchor matches a heading there under GitHub's slug rules
-//   path     a backticked path that starts with a top-level entry of the repository exists
+//   path     a path that starts with a top-level entry of the repository exists, in a code
+//            span or on a line of a shell code block
 //   script   `npm run <script>` names a script in package.json
 //   bin      ./bin/<name> exists
 //   command  `agentctl <command>` names a command the CLI dispatches
 //
-// External links are not fetched. A blueprint's README describes the project the blueprint
-// creates, so its paths, scripts and bin/ resolve inside blueprints/<name>/.
+// External links are not fetched, and nothing outside the repository is read: a target that
+// leads out of it, through a symbolic link too, is reported instead. A blueprint's README
+// describes the project the blueprint creates, so its paths, scripts and bin/ resolve inside
+// blueprints/<name>/.
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { ROOT, parseArgs, runCommand } from "./core.ts";
+import { ROOT, parseArgs, realPathWithin, runCommand } from "./core.ts";
+import { childWithin } from "./path-containment.ts";
 
 export type DocsRule = "link" | "anchor" | "path" | "script" | "bin" | "command";
 export type DocsProblem = { file: string; line: number; rule: DocsRule; target: string; message: string };
@@ -25,6 +29,10 @@ const GENERATED = new Set(["gen", "local", "node_modules", "dist"]);
 
 /** Placeholders and globs in a backticked path: <id>, *, {a,b}, $VAR, ~, [x], ... */
 const PLACEHOLDER = /[<>*?{}[\]$~|…]|\.\.\./u;
+
+/** Code blocks whose lines are commands, so their paths are checked as well; untagged ones too. */
+const SHELL_FENCES = new Set(["", "sh", "bash", "zsh", "shell", "console", "shell-session", "powershell", "pwsh", "ps1"]);
+const POWERSHELL_FENCES = new Set(["powershell", "pwsh", "ps1"]);
 
 // ---- which files ----------------------------------------------------------------------------
 
@@ -58,22 +66,105 @@ export function cliCommands(cliSource: string): Set<string> {
   return commands;
 }
 
+type IgnoreRule = { pattern: RegExp; negate: boolean; folderOnly: boolean };
+
+/** One glob segment of a .gitignore pattern as a regular expression. */
+function globSegment(segment: string): string {
+  let out = "";
+  for (let index = 0; index < segment.length; index += 1) {
+    const char = segment[index];
+    if (char === "\\" && index + 1 < segment.length) {
+      index += 1;
+      out += segment[index].replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&");
+    } else if (char === "*") out += "[^/]*";
+    else if (char === "?") out += "[^/]";
+    else if (char === "[" && segment.indexOf("]", index + 2) > 0) {
+      const close = segment.indexOf("]", index + 2);
+      const body = segment.slice(index + 1, close).replace(/\\/gu, "\\\\");
+      out += `[${body.startsWith("!") ? `^${body.slice(1)}` : body}]`;
+      index = close;
+    } else out += char.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&");
+  }
+  return out;
+}
+
+/** A .gitignore file's patterns in order: `!` negates, a trailing `/` means folders only. */
+function gitignoreRules(text: string): IgnoreRule[] {
+  const rules: IgnoreRule[] = [];
+  for (const raw of text.split(/\r?\n/u)) {
+    let line = raw.replace(/(?<!\\)\s+$/u, "");
+    if (!line || line.startsWith("#")) continue;
+    const negate = line.startsWith("!");
+    if (negate) line = line.slice(1);
+    line = line.replace(/^\\(?=[#!])/u, "");
+    const folderOnly = line.endsWith("/");
+    line = line.replace(/\/+$/u, "");
+    if (!line) continue;
+    // A slash before the end anchors the pattern to the folder of its .gitignore.
+    const anchored = line.includes("/");
+    const segments = line.replace(/^\//u, "").split("/");
+    const source = segments.map((segment, index) => {
+      const last = index === segments.length - 1;
+      if (segment === "**") return last ? ".*" : "(?:[^/]+/)*";
+      return globSegment(segment) + (last ? "" : "/");
+    }).join("");
+    try {
+      rules.push({ pattern: new RegExp(`^${anchored ? "" : "(?:[^/]+/)*"}${source}$`, "u"), negate, folderOnly });
+    } catch {
+      // A pattern this reader cannot express ignores nothing.
+    }
+  }
+  return rules;
+}
+
+/**
+ * Whether the .gitignore files at the root and in the folders above `path` ignore it, the way
+ * git reads them: the last matching pattern wins, a deeper file after a shallower one, and
+ * nothing inside an ignored folder comes back.
+ */
+function ignoredByGitignore(root: string, path: string, cache: Map<string, IgnoreRule[]>): boolean {
+  const rulesIn = (folder: string): IgnoreRule[] => {
+    if (!cache.has(folder)) {
+      let text = "";
+      try { text = readFileSync(join(root, folder, ".gitignore"), "utf8"); } catch { /* no .gitignore here */ }
+      cache.set(folder, gitignoreRules(text));
+    }
+    return cache.get(folder)!;
+  };
+  const parts = path.replace(/\/+$/u, "").split("/");
+  for (let depth = 1; depth <= parts.length; depth += 1) {
+    const folder = depth < parts.length || path.endsWith("/");
+    let ignored = false;
+    for (let level = 0; level < depth; level += 1) {
+      const rest = parts.slice(level, depth).join("/");
+      for (const rule of rulesIn(parts.slice(0, level).join("/"))) if ((folder || !rule.folderOnly) && rule.pattern.test(rest)) ignored = !rule.negate;
+    }
+    if (ignored) return true;
+  }
+  return false;
+}
+
 /**
  * The paths among `paths` (repo-relative) that .gitignore covers: per-machine or generated
- * files such as profiles/machines/local.yaml, which a checkout need not have. None when git
- * is unavailable.
+ * files such as profiles/machines/local.yaml, which a checkout need not have. Git answers when
+ * it can; a copy without git, such as a ZIP or `git archive` export, reads the .gitignore files.
  */
-function gitIgnored(root: string, paths: string[]): Set<string> {
+function gitIgnored(root: string, paths: string[], useGit: boolean): Set<string> {
   if (!paths.length) return new Set();
-  const result = runCommand("git", ["check-ignore", "--", ...paths], { cwd: root, timeoutMs: 15_000 });
-  return new Set(result.exitCode === 0 ? result.stdout.split("\n").filter(Boolean) : []);
+  if (useGit) {
+    const result = runCommand("git", ["check-ignore", "--", ...paths], { cwd: root, timeoutMs: 15_000 });
+    // 0: some paths are ignored, 1: none is; anything else means git could not answer.
+    if (result.exitCode === 0 || result.exitCode === 1) return new Set(result.stdout.split("\n").filter(Boolean));
+  }
+  const cache = new Map<string, IgnoreRule[]>();
+  return new Set(paths.filter((path) => ignoredByGitignore(root, path, cache)));
 }
 
 /** The first segment of every tracked file under `base`; the directory listing when git is unavailable. */
-function topLevelNames(root: string, base: string): Set<string> {
+function topLevelNames(root: string, base: string, useGit: boolean): Set<string> {
   const prefix = relative(root, base).split(sep).filter(Boolean).join("/");
-  const listed = runCommand("git", ["ls-files", "-z", "--", prefix || "."], { cwd: root, timeoutMs: 15_000 });
-  if (listed.exitCode === 0 && listed.stdout) {
+  const listed = useGit ? runCommand("git", ["ls-files", "-z", "--", prefix || "."], { cwd: root, timeoutMs: 15_000 }) : undefined;
+  if (listed && listed.exitCode === 0 && listed.stdout) {
     const names = new Set<string>();
     for (const file of listed.stdout.split("\0").filter(Boolean)) {
       const rest = prefix ? file.slice(prefix.length + 1) : file;
@@ -145,15 +236,27 @@ function codeSpans(block: string): { spans: Array<{ start: number; end: number; 
 
 /** Rendered heading text, the way GitHub reads it before it makes the slug. */
 function headingText(raw: string): string {
-  return raw
+  // A code span renders its content verbatim (`_meta` keeps its underscore, `<id>` its
+  // brackets), so the spans leave before links, tags, emphasis and escapes are read, and
+  // their content comes back afterwards. Private-use characters mark where each span was.
+  const kept: string[] = [];
+  let text = "";
+  let index = 0;
+  for (const span of codeSpans(raw).spans) {
+    text += `${raw.slice(index, span.start)}\uE000${kept.length}\uE001`;
+    kept.push(span.content);
+    index = span.end;
+  }
+  text += raw.slice(index);
+  return text
     .replace(/!\[[^\]]*\]\([^)]*\)/gu, "")
     .replace(/\[([^\]]*)\]\([^)]*\)/gu, "$1")
     .replace(/\[([^\]]*)\]\[[^\]]*\]/gu, "$1")
     .replace(/<[^>]+>/gu, "")
-    .replace(/`+([^`]*)`+/gu, "$1")
     .replace(/(^|[^\p{L}\p{N}])_+|_+(?=[^\p{L}\p{N}]|$)/gu, "$1")
     .replace(/\\([!-/:-@[-`{-~])/gu, "$1")
     .replace(/&amp;/gu, "&").replace(/&lt;/gu, "<").replace(/&gt;/gu, ">").replace(/&quot;/gu, "\"").replace(/&#39;/gu, "'")
+    .replace(/\uE000(\d+)\uE001/gu, (_, number: string) => kept[Number(number)])
     .trim();
 }
 
@@ -264,12 +367,38 @@ export type DocsCheckOptions = {
   files?: string[];
   /** Top-level agentctl commands; the default is read from src/cli.ts under root. */
   commands?: ReadonlySet<string>;
+  /**
+   * Ask git which files are tracked and ignored, the default. Without git, or when git cannot
+   * answer, the folder listing and the .gitignore files stand in.
+   */
+  git?: boolean;
 };
+
+/** The CLI's source, from which the agentctl commands are read; only a source checkout has it. */
+function cliSource(root: string): string {
+  try {
+    return readFileSync(join(root, "src", "cli.ts"), "utf8");
+  } catch {
+    throw new Error("src/cli.ts is missing: the docs check runs in a source checkout of CI Agent Sync, not in an installed package");
+  }
+}
+
+/** Whether `path` stays inside `root` once symbolic links are resolved, judged on its nearest existing ancestor. */
+function realInside(root: string, path: string): boolean {
+  let probe = path;
+  while (!existsSync(probe)) {
+    const parent = dirname(probe);
+    if (parent === probe) return false;
+    probe = parent;
+  }
+  return realPathWithin(root, probe);
+}
 
 export function checkDocs(options: DocsCheckOptions = {}): DocsReport {
   const root = resolve(options.root ?? ROOT);
+  const useGit = options.git ?? true;
   const files = options.files ?? docFiles(root);
-  const commands = options.commands ?? cliCommands(readFileSync(join(root, "src", "cli.ts"), "utf8"));
+  const commands = options.commands ?? cliCommands(cliSource(root));
   const problems: DocsProblem[] = [];
   const missingPaths: Array<{ problem: DocsProblem; path: string }> = [];
   const bases = new Map<string, Base>();
@@ -286,13 +415,17 @@ export function checkDocs(options: DocsCheckOptions = {}): DocsReport {
   const baseFor = (file: string): Base => {
     const blueprint = /^blueprints\/([^/]+)\//u.exec(file);
     const dir = blueprint ? join(root, "blueprints", blueprint[1]) : root;
-    if (!bases.has(dir)) bases.set(dir, { dir, topLevel: topLevelNames(root, dir), scripts: packageScripts(dir), packageFile: relative(root, join(dir, "package.json")) });
+    if (!bases.has(dir)) bases.set(dir, { dir, topLevel: topLevelNames(root, dir, useGit), scripts: packageScripts(dir), packageFile: relative(root, join(dir, "package.json")) });
     return bases.get(dir)!;
   };
-  const inside = (path: string) => path === root || path.startsWith(root + sep);
+  // Inside the repository as written and, because reading follows symbolic links, once they
+  // are resolved: GitHub does not follow a link that leaves the repository either.
+  const inside = (path: string) => childWithin(root, path, sep) && realInside(root, path);
 
   for (const file of files) {
-    const doc = parse(join(root, file));
+    const absoluteFile = join(root, file);
+    if (!inside(absoluteFile)) { problems.push({ file, line: 1, rule: "link", target: file, message: "leads outside the repository through a symbolic link" }); continue; }
+    const doc = parse(absoluteFile);
     if (!doc) { problems.push({ file, line: 1, rule: "link", target: file, message: "cannot be read" }); continue; }
     const base = baseFor(file);
     const report = (line: number, rule: DocsRule, target: string, message: string) => problems.push({ file, line, rule, target, message });
@@ -322,16 +455,25 @@ export function checkDocs(options: DocsCheckOptions = {}): DocsReport {
           if (!/^L\d+(-L\d+)?$/u.test(anchor)) report(line, "anchor", target, `#${anchor} is not a line anchor, and ${relative(root, page)} has no headings`);
           continue;
         }
+        if (!inside(page)) { report(line, "link", target, "points outside the repository"); continue; }
         const targetDoc = existsSync(page) ? parse(page) : undefined;
         if (!targetDoc) report(line, "anchor", target, `#${anchor}: ${relative(root, page)} cannot be read`);
         else if (!targetDoc.ids.has(anchor)) report(line, "anchor", target, `no heading in ${relative(root, page)} has the anchor #${anchor}`);
       }
     }
 
-    // (b) backticked paths, and (c, d) the commands in code spans and fenced blocks
-    const code = [...doc.spans.map((span) => ({ text: span.content, line: span.line, inline: true })), ...doc.fences.flatMap((fence) => fence.text.split("\n").map((text, index) => ({ text, line: fence.line + 1 + index, inline: false })))];
-    for (const { text, line, inline } of code) {
-      if (inline) {
+    // (b) paths in code spans and on the lines of shell code blocks, and (c, d) the commands
+    // in every code span and code block. PowerShell writes paths with backslashes.
+    const code = [
+      ...doc.spans.map((span) => ({ text: span.content, line: span.line, paths: true })),
+      ...doc.fences.flatMap((fence) => fence.text.split("\n").map((text, index) => ({
+        text: POWERSHELL_FENCES.has(fence.info) ? text.replace(/\\/gu, "/") : text,
+        line: fence.line + 1 + index,
+        paths: SHELL_FENCES.has(fence.info),
+      }))),
+    ];
+    for (const { text, line, paths } of code) {
+      if (paths) {
         for (const raw of text.split(/[\s=]+/u)) {
           const token = raw.replace(/^[("'`]+|[)"'`.,;:]+$/gu, "").replace(/^\.\//u, "").replace(/:\d+(?::\d+)?$/u, "").replace(/#.*$/u, "");
           if (!token || token.startsWith("/") || PLACEHOLDER.test(token)) continue;
@@ -339,7 +481,8 @@ export function checkDocs(options: DocsCheckOptions = {}): DocsReport {
           if (!base.topLevel.has(segments[0]) || segments[0] === "bin" || segments.some((segment) => GENERATED.has(segment))) continue;
           references += 1;
           const absolute = join(base.dir, token.replace(/\/+$/u, ""));
-          if (!inside(absolute)) continue;
+          if (!childWithin(root, absolute, sep)) continue;
+          if (!realInside(root, absolute)) { report(line, "path", token, "leads outside the repository through a symbolic link"); continue; }
           const path = relative(root, absolute) + (token.endsWith("/") ? "/" : "");
           if (!existsSync(absolute)) missingPaths.push({ problem: { file, line, rule: "path", target: token, message: `no such file or folder: ${path}` }, path });
           else if (token.endsWith("/") && !statSync(absolute).isDirectory()) report(line, "path", token, `${relative(root, absolute)} is a file, not a folder`);
@@ -356,7 +499,8 @@ export function checkDocs(options: DocsCheckOptions = {}): DocsReport {
         if (PLACEHOLDER.test(match[1])) continue;
         references += 1;
         const target = join(base.dir, "bin", match[1]);
-        if (!existsSync(target)) report(line, "bin", `./bin/${match[1]}`, `no such file: ${relative(root, target)}`);
+        if (!realInside(root, target)) report(line, "bin", `./bin/${match[1]}`, "leads outside the repository through a symbolic link");
+        else if (!existsSync(target)) report(line, "bin", `./bin/${match[1]}`, `no such file: ${relative(root, target)}`);
       }
       for (const match of text.matchAll(/(?:^|[\s;&|(`'"/])agentctl[ \t]+([^\s;&|)'"`]+)/gu)) {
         const command = match[1];
@@ -366,20 +510,26 @@ export function checkDocs(options: DocsCheckOptions = {}): DocsReport {
       }
     }
   }
-  const ignored = gitIgnored(root, [...new Set(missingPaths.map((item) => item.path))]);
+  const ignored = gitIgnored(root, [...new Set(missingPaths.map((item) => item.path))], useGit);
   problems.push(...missingPaths.filter((item) => !ignored.has(item.path)).map((item) => item.problem));
   problems.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line));
   return { files, references, problems };
 }
 
-/** `agentctl docs check [--json]` */
-export function docsCommand(args: string[]): number {
+/** `agentctl docs check [--json]`; `root` is for tests. */
+export function docsCommand(args: string[], root = ROOT): number {
   const parsed = parseArgs(args);
   if (parsed.positional[0] !== "check" || parsed.positional.length > 1 || [...parsed.flags].some((flag) => flag !== "--json") || parsed.values.size > 0) {
     console.error("usage: agentctl docs check [--json]");
     return 2;
   }
-  const report = checkDocs();
+  let report: DocsReport;
+  try {
+    report = checkDocs({ root });
+  } catch (error) {
+    console.error(`docs: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
   if (parsed.flags.has("--json")) {
     process.stdout.write(`${JSON.stringify({ schema_version: 1, summary: { files: report.files.length, references: report.references, problems: report.problems.length }, files: report.files, problems: report.problems }, null, 2)}\n`);
   } else {

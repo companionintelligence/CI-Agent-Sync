@@ -212,19 +212,24 @@ when:
 
 - a relative link or image names a missing file, or an anchor that matches no
   heading in the target under GitHub's slug rules;
-- a backticked path that starts with a top-level entry of this repository does
-  not exist;
+- a path that starts with a top-level entry of this repository does not exist,
+  in a code span or on a line of a shell, PowerShell or untagged code block;
 - `npm run <script>` names no script in `package.json`;
 - `./bin/<name>` does not exist, or `agentctl <command>` names a command the CLI
-  does not dispatch.
+  does not dispatch;
+- a link, path or doc leads outside the repository, through a symbolic link
+  too. GitHub does not follow those either, and the check reads nothing there.
 
 It fetches nothing, and it skips placeholders and globs (`<id>`, `*`, `{a,b}`,
 `$VAR`, `~`), generated or per-machine folders (`gen/`, `local/`,
-`node_modules/`, `dist/`) and paths that `.gitignore` covers. A blueprint's
-README resolves inside its blueprint folder. Qualify a file that lives in
-another repository, as in `../Some-Repo/.agent-configs/sync.yml`, so it does not
-read as a path here. `npm test` and `scripts/verify.sh` run both gates; `--json`
-gives tools the same report.
+`node_modules/`, `dist/`) and paths that `.gitignore` covers. Git decides what
+`.gitignore` covers; a copy without git, such as a `git archive` export, reads
+the `.gitignore` files instead. A blueprint's README resolves inside its
+blueprint folder. Qualify a file that lives in another repository, as in
+`../Some-Repo/.agent-configs/sync.yml`, so it does not read as a path here. The
+check runs in a source checkout, because it reads the commands from
+`src/cli.ts`; an installed package says so and exits 1. `npm test` and
+`scripts/verify.sh` run both gates; `--json` gives tools the same report.
 
 The TypeScript check compiles the control plane and browser source, validates
 the store manifests, and checks the vendored CI-Common assets. Use the
