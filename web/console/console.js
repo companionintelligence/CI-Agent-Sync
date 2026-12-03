@@ -44,6 +44,29 @@
     container.replaceChildren();
     append(container, children2);
   }
+  function focusKey(element) {
+    const key = element.getAttribute("data-focus");
+    if (key) return `key:${key}`;
+    if (element.id) return `id:${element.id}`;
+    const label = element.getAttribute("aria-label");
+    return [element.tagName, element.getAttribute("href") ?? "", label ?? (element.textContent ?? "").trim()].join("\n");
+  }
+  function keepFocus(container, redraw) {
+    const active = document.activeElement;
+    if (!active || active === container || !container.contains(active)) {
+      redraw();
+      return;
+    }
+    const key = focusKey(active);
+    const peers = () => Array.from(container.querySelectorAll(active.tagName)).filter((item) => focusKey(item) === key);
+    const index = peers().indexOf(active);
+    redraw();
+    if (active.isConnected) return;
+    const found = peers();
+    const target = found[Math.min(index, found.length - 1)];
+    target?.focus({ preventScroll: true });
+    if (!target || document.activeElement !== target) container.focus({ preventScroll: true });
+  }
   function prose(text2) {
     return text2.split(/(`[^`]+`)/u).filter(Boolean).map((part) => part.startsWith("`") && part.endsWith("`") ? h("code", null, part.slice(1, -1)) : part);
   }
@@ -65,7 +88,7 @@
     }, 1400);
   }
   function commandBlock(command, label = "Run in Terminal") {
-    const button = h("button", { class: "copy", type: "button", onclick: () => copy(command, button) }, "Copy");
+    const button = h("button", { class: "copy", type: "button", "data-focus": `copy:${label}`, onclick: () => copy(command, button) }, "Copy");
     return h("div", { class: "command" }, h("div", { class: "command-head" }, h("span", null, label), button), h("pre", null, h("code", null, command)));
   }
   function commandLine(command) {
@@ -476,6 +499,7 @@
       {
         class: "primary-button",
         type: "button",
+        "data-focus": "run",
         disabled: running,
         onclick: async () => {
           const confirmed = await confirmDialog(
@@ -537,7 +561,8 @@
       catalog.phases.map(
         (phase, index) => h(
           "li",
-          { class: `timeline-step state-${states[phase.id]}${focus === phase.id ? " focused" : ""}`, id: `phase-${phase.id}` },
+          // main.ts scrolls the focused step into view when the link is followed, not on a redraw.
+          { class: `timeline-step state-${states[phase.id]}${focus === phase.id ? " focused" : ""}`, id: `phase-${phase.id}`, "data-scroll-target": focus === phase.id },
           h("div", { class: "timeline-mark" }, String(index + 1).padStart(2, "0")),
           h(
             "div",
@@ -566,7 +591,6 @@
         );
       })
     );
-    if (focus) queueMicrotask(() => document.getElementById(`phase-${focus}`)?.scrollIntoView({ block: "center" }));
     return h(
       "div",
       { class: "view" },
@@ -2128,7 +2152,7 @@
       error.retry ? actionButton({ class: "secondary-button", "data-focus": "retry", onclick: retry }, "Try again") : null
     );
   }
-  function focusKey(host) {
+  function focusKey2(host) {
     const active = document.activeElement;
     if (!(active instanceof HTMLElement) || !host.contains(active)) return void 0;
     return active.closest("[data-focus]")?.dataset.focus ?? "status";
@@ -2181,7 +2205,7 @@ ${spec.file}`;
     }
     const sim = found;
     sim.module = spec.moduleName;
-    const carried = sim.views.map((view) => focusKey(view.host)).find((item) => item !== void 0);
+    const carried = sim.views.map((view) => focusKey2(view.host)).find((item) => item !== void 0);
     const run = (history) => {
       if (!sim.inflight) void load(sim, repo, history);
     };
@@ -2216,7 +2240,7 @@ ${spec.file}`;
       if (line2.textContent !== status.textContent || !status.firstChild) mount(status, [...line2.childNodes]);
     };
     const draw = () => {
-      const keep = focusKey(host);
+      const keep = focusKey2(host);
       const result = sim.result;
       title.textContent = headline(sim);
       back.disabled = sim.history.length === 0;
@@ -3201,10 +3225,11 @@ ${spec.file}`;
   var EVENTS_URL = "/api/console/events";
   var SHARE_NAME = "ci-agent-sync.console.live";
   var remote = /* @__PURE__ */ new Map();
+  var repaintChip;
   function setState(state) {
     if (live.state === state) return;
     live.state = state;
-    emit("chrome");
+    repaintChip?.();
   }
   function repoName(id) {
     return store.repos.find((repo) => repo.id === id)?.name ?? id;
@@ -3331,14 +3356,18 @@ ${spec.file}`;
     });
   }
   function liveChip(place) {
-    const word = live.state === "live" ? "Live" : live.state === "connecting" ? "Connecting" : "Offline";
-    const detail = live.state === "live" ? "Checks started in a terminal or another tab show up here as they run." : live.state === "connecting" ? "Connecting to the live check events." : "Live updates stopped; retrying with a growing delay.";
-    return h(
-      "span",
-      { class: `local-chip live-${live.state}`, title: `This console answers on 127.0.0.1 only. ${detail}` },
-      h("span", { class: "status-dot", "aria-hidden": "true" }),
-      `${place} \xB7 ${word}`
-    );
+    const label = h("span");
+    const chip = h("span", null, h("span", { class: "status-dot", "aria-hidden": "true" }), label);
+    const paint = () => {
+      const word = live.state === "live" ? "Live" : live.state === "connecting" ? "Connecting" : "Offline";
+      const detail = live.state === "live" ? "Checks started in a terminal or another tab show up here as they run." : live.state === "connecting" ? "Connecting to the live check events." : "Live updates stopped; retrying with a growing delay.";
+      chip.className = `local-chip live-${live.state}`;
+      chip.title = `This console answers on 127.0.0.1 only. ${detail}`;
+      label.textContent = `${place} \xB7 ${word}`;
+    };
+    paint();
+    repaintChip = paint;
+    return chip;
   }
 
   // web/console/src/main.ts
@@ -3452,7 +3481,7 @@ ${spec.file}`;
     const tone = running ? "info" : !run ? "muted" : errors ? "error" : warns ? "warn" : skipped ? "muted" : "ok";
     return h(
       "a",
-      { class: `pipeline-pill tone-${tone}${running ? " running" : ""}`, href: "#/pipeline", "aria-label": `10-stage check: ${headline3}`, title: run ? `Last run ${new Date(run.at).toLocaleString()}` : "The 10-stage check has not run in this console" },
+      { class: `pipeline-pill tone-${tone}${running ? " running" : ""}`, href: "#/pipeline", "data-focus": "pipeline", "aria-label": `10-stage check: ${headline3}`, title: run ? `Last run ${new Date(run.at).toLocaleString()}` : "The 10-stage check has not run in this console" },
       h("span", { class: "dots", "aria-hidden": "true" }, outcomes.map(({ stage, outcome }) => h("span", { class: `dot tone-${outcome ? statusTone(outcome.status) : "muted"}`, title: `${stage.title}: ${outcome?.status ?? "not run"}` }))),
       h("span", { class: "headline" }, headline3)
     );
@@ -3468,10 +3497,10 @@ ${spec.file}`;
         "div",
         { class: "topbar-actions" },
         store.catalog ? pipelinePill(store.runs[store.repo]) : null,
-        specs?.specs.length ? h("a", { class: `chip-button${review ? " attention" : ""}`, href: "#/specs?lens=review", "aria-label": review ? `Review: ${review} change(s) await sign-off` : "Review: everything is signed off" }, "Review", h("span", { class: "count", "aria-hidden": "true" }, String(review))) : null,
+        specs?.specs.length ? h("a", { class: `chip-button${review ? " attention" : ""}`, href: "#/specs?lens=review", "data-focus": "review", "aria-label": review ? `Review: ${review} change(s) await sign-off` : "Review: everything is signed off" }, "Review", h("span", { class: "count", "aria-hidden": "true" }, String(review))) : null,
         h(
           "button",
-          { class: `chip-button${store.drawer ? " active" : ""}`, type: "button", "aria-expanded": store.drawer ? "true" : "false", "aria-controls": "activity-drawer", onclick: () => toggleDrawer() },
+          { class: `chip-button${store.drawer ? " active" : ""}`, type: "button", "data-focus": "activity", "aria-expanded": store.drawer ? "true" : "false", "aria-controls": "activity-drawer", onclick: () => toggleDrawer() },
           "Activity",
           running ? h("span", { class: "count live" }, String(running)) : store.jobs.length ? h("span", { class: "count" }, String(store.jobs.length)) : null
         ),
@@ -3525,13 +3554,13 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
     const repo = currentRepo();
     const run = store.runs[store.repo];
     const prompt = syncPrompt(run);
-    const promptButton = h("button", { class: "secondary-button", type: "button", onclick: () => copy(prompt, promptButton) }, "Copy sync prompt");
+    const promptButton = h("button", { class: "secondary-button", type: "button", "data-focus": "copy-prompt", onclick: () => copy(prompt, promptButton) }, "Copy sync prompt");
     return [
       h(
         "header",
         { class: "drawer-head" },
         h("div", null, h("span", { class: "kicker" }, "Activity"), h("h2", null, repo?.name ?? "This repository")),
-        h("button", { class: "ghost-button", type: "button", "aria-label": "Close activity", onclick: () => toggleDrawer(false) }, "Close")
+        h("button", { class: "ghost-button", type: "button", "data-focus": "drawer-close", "aria-label": "Close activity", onclick: () => toggleDrawer(false) }, "Close")
       ),
       h(
         "section",
@@ -3546,31 +3575,42 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
       h(
         "section",
         { class: "drawer-section" },
-        h("div", { class: "drawer-row" }, h("h3", null, "This session"), store.jobs.some((job) => job.status !== "running") ? h("button", { class: "link-button", type: "button", onclick: () => clearJobs() }, "Clear") : null),
+        h("div", { class: "drawer-row" }, h("h3", null, "This session"), store.jobs.some((job) => job.status !== "running") ? h("button", { class: "link-button", type: "button", "data-focus": "clear", onclick: () => clearJobs() }, "Clear") : null),
         store.jobs.length ? h("ol", { class: "job-list" }, store.jobs.map(jobItem)) : h("p", { class: "muted small" }, "Checks, saves, links and new projects you start here are listed with their outcome.")
       )
     ];
   }
   var shell = {
-    sidebar: h("aside", { class: "sidebar" }),
-    topbar: h("header", { class: "topbar" }),
+    sidebar: h("aside", { class: "sidebar", tabindex: "-1" }),
+    topbar: h("header", { class: "topbar", tabindex: "-1" }),
     content: h("main", { class: "content", id: "content", tabindex: "-1" }),
-    drawer: h("aside", { class: "drawer", id: "activity-drawer", "aria-label": "Activity" })
+    drawer: h("aside", { class: "drawer", id: "activity-drawer", "aria-label": "Activity", tabindex: "-1" })
   };
+  var sidebarShows = [];
   function renderChrome() {
     const { route } = parseHash();
     document.title = `${route.title} \xB7 CI Agent Sync`;
-    mount(shell.sidebar, ...sidebarContent(route));
-    mount(shell.topbar, ...topbarContent(route));
+    const shows = [route.id, store.repo, store.repos, store.workspaceRoot, store.runtime];
+    if (shows.some((value, index) => value !== sidebarShows[index])) {
+      sidebarShows = shows;
+      keepFocus(shell.sidebar, () => mount(shell.sidebar, ...sidebarContent(route)));
+    }
+    keepFocus(shell.topbar, () => mount(shell.topbar, ...topbarContent(route)));
+    const drawerHadFocus = shell.drawer.contains(document.activeElement);
     shell.drawer.hidden = !store.drawer;
     document.body.classList.toggle("drawer-open", store.drawer);
-    if (store.drawer) mount(shell.drawer, ...drawerContent());
-    else shell.drawer.replaceChildren();
+    if (store.drawer) keepFocus(shell.drawer, () => mount(shell.drawer, ...drawerContent()));
+    else {
+      shell.drawer.replaceChildren();
+      if (drawerHadFocus) shell.topbar.querySelector('[data-focus="activity"]')?.focus({ preventScroll: true });
+    }
   }
   var renderToken = 0;
   var shownRoute = "";
+  var shownHash;
   async function renderView() {
     const { route, params } = parseHash();
+    const hash = window.location.hash;
     const content = shell.content;
     if (store.error) {
       mount(content, h("div", { class: "empty error" }, h("strong", null, "The control plane did not answer"), h("p", null, store.error), h("p", null, "Start it with ", h("code", null, "./bin/agent-atlas --open"), " and reload.")));
@@ -3581,20 +3621,24 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
       return;
     }
     const token = ++renderToken;
+    let view;
     try {
-      const view = await route.render(params);
-      if (token !== renderToken) return;
-      mount(content, view);
+      view = await route.render(params);
     } catch (error) {
-      if (token !== renderToken) return;
-      mount(content, h("div", { class: "empty error" }, h("strong", null, `${route.title} could not load`), h("p", null, error instanceof Error ? error.message : String(error))));
+      view = h("div", { class: "empty error" }, h("strong", null, `${route.title} could not load`), h("p", null, error instanceof Error ? error.message : String(error)));
     }
+    if (token !== renderToken) return;
     if (shownRoute !== route.id) {
+      mount(content, view);
       const first = shownRoute === "";
       shownRoute = route.id;
       window.scrollTo({ top: 0 });
       if (!first) content.focus({ preventScroll: true });
+    } else {
+      keepFocus(content, () => mount(content, view));
     }
+    if (hash !== shownHash) content.querySelector("[data-scroll-target]")?.scrollIntoView({ block: "center" });
+    shownHash = hash;
   }
   var pending2 = null;
   function schedule(scope2) {

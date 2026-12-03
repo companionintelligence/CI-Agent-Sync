@@ -20,10 +20,15 @@ const SHARE_NAME = "ci-agent-sync.console.live";
 /** Runs started elsewhere that have not ended yet, by run id. */
 const remote = new Map<string, { repo: string; job: Job }>();
 
+/** Repaints the sidebar chip that is on the page, if one is. */
+let repaintChip: (() => void) | undefined;
+
 function setState(state: LiveState): void {
   if (live.state === state) return;
   live.state = state;
-  emit("chrome");
+  // Only the chip shows the state. Repaint it in place: a stream that drops and retries, again
+  // and again while the server is down, must not redraw the sidebar under the keyboard.
+  repaintChip?.();
 }
 
 function repoName(id: string): string {
@@ -175,16 +180,20 @@ export function startLive(): void {
 
 /** The sidebar chip: where this console answers, and whether live updates arrive. */
 export function liveChip(place: string): HTMLElement {
-  const word = live.state === "live" ? "Live" : live.state === "connecting" ? "Connecting" : "Offline";
-  const detail = live.state === "live"
-    ? "Checks started in a terminal or another tab show up here as they run."
-    : live.state === "connecting"
-      ? "Connecting to the live check events."
-      : "Live updates stopped; retrying with a growing delay.";
-  return h(
-    "span",
-    { class: `local-chip live-${live.state}`, title: `This console answers on 127.0.0.1 only. ${detail}` },
-    h("span", { class: "status-dot", "aria-hidden": "true" }),
-    `${place} · ${word}`,
-  );
+  const label = h("span");
+  const chip = h("span", null, h("span", { class: "status-dot", "aria-hidden": "true" }), label);
+  const paint = () => {
+    const word = live.state === "live" ? "Live" : live.state === "connecting" ? "Connecting" : "Offline";
+    const detail = live.state === "live"
+      ? "Checks started in a terminal or another tab show up here as they run."
+      : live.state === "connecting"
+        ? "Connecting to the live check events."
+        : "Live updates stopped; retrying with a growing delay.";
+    chip.className = `local-chip live-${live.state}`;
+    chip.title = `This console answers on 127.0.0.1 only. ${detail}`;
+    label.textContent = `${place} · ${word}`;
+  };
+  paint();
+  repaintChip = paint;
+  return chip;
 }

@@ -38,6 +38,7 @@ export function runButton(): HTMLElement {
     {
       class: "primary-button",
       type: "button",
+      "data-focus": "run",
       disabled: running,
       onclick: async () => {
         const confirmed = await confirmDialog(
@@ -101,7 +102,8 @@ export async function pipelineView(params: URLSearchParams): Promise<Child> {
     catalog.phases.map((phase, index) =>
       h(
         "li",
-        { class: `timeline-step state-${states[phase.id]}${focus === phase.id ? " focused" : ""}`, id: `phase-${phase.id}` },
+        // main.ts scrolls the focused step into view when the link is followed, not on a redraw.
+        { class: `timeline-step state-${states[phase.id]}${focus === phase.id ? " focused" : ""}`, id: `phase-${phase.id}`, "data-scroll-target": focus === phase.id },
         h("div", { class: "timeline-mark" }, String(index + 1).padStart(2, "0")),
         h(
           "div",
@@ -131,8 +133,6 @@ export async function pipelineView(params: URLSearchParams): Promise<Child> {
       );
     }),
   );
-
-  if (focus) queueMicrotask(() => document.getElementById(`phase-${focus}`)?.scrollIntoView({ block: "center" }));
 
   return h(
     "div",

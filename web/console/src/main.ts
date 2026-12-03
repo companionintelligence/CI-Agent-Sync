@@ -3,9 +3,12 @@
 //
 // The shell has two layers. The chrome (sidebar, top bar, Activity drawer) redraws on every
 // change; the open view redraws only when its route or its data changes, so a redraw of the
-// chrome never resets a form, an editor or a scroll position inside the view.
+// chrome never resets a form, an editor or a scroll position inside the view. A redraw keeps
+// keyboard focus on the control that had it (keepFocus), and the sidebar redraws only when
+// what it shows changes, so a check that starts or ends elsewhere never replaces the
+// repository picker or the link under the keyboard.
 
-import { commandBlock, copy, h, mount, pill, prose, statusTone, type Child } from "./dom.ts";
+import { commandBlock, copy, h, keepFocus, mount, pill, prose, statusTone, type Child } from "./dom.ts";
 import { boot, chooseRepo, clearJobs, currentRepo, store, subscribe, toggleDrawer, type Job, type SavedRun, type Scope } from "./store.ts";
 import type { Repo } from "./api.ts";
 import { openPalette, paletteKeys } from "./palette.ts";
@@ -143,7 +146,7 @@ function pipelinePill(run: SavedRun | undefined): HTMLElement {
   const tone = running ? "info" : !run ? "muted" : errors ? "error" : warns ? "warn" : skipped ? "muted" : "ok";
   return h(
     "a",
-    { class: `pipeline-pill tone-${tone}${running ? " running" : ""}`, href: "#/pipeline", "aria-label": `10-stage check: ${headline}`, title: run ? `Last run ${new Date(run.at).toLocaleString()}` : "The 10-stage check has not run in this console" },
+    { class: `pipeline-pill tone-${tone}${running ? " running" : ""}`, href: "#/pipeline", "data-focus": "pipeline", "aria-label": `10-stage check: ${headline}`, title: run ? `Last run ${new Date(run.at).toLocaleString()}` : "The 10-stage check has not run in this console" },
     h("span", { class: "dots", "aria-hidden": "true" }, outcomes.map(({ stage, outcome }) => h("span", { class: `dot tone-${outcome ? statusTone(outcome.status) : "muted"}`, title: `${stage.title}: ${outcome?.status ?? "not run"}` }))),
     h("span", { class: "headline" }, headline),
   );
@@ -160,10 +163,10 @@ function topbarContent(route: Route): Child[] {
       "div",
       { class: "topbar-actions" },
       store.catalog ? pipelinePill(store.runs[store.repo]) : null,
-      specs?.specs.length ? h("a", { class: `chip-button${review ? " attention" : ""}`, href: "#/specs?lens=review", "aria-label": review ? `Review: ${review} change(s) await sign-off` : "Review: everything is signed off" }, "Review", h("span", { class: "count", "aria-hidden": "true" }, String(review))) : null,
+      specs?.specs.length ? h("a", { class: `chip-button${review ? " attention" : ""}`, href: "#/specs?lens=review", "data-focus": "review", "aria-label": review ? `Review: ${review} change(s) await sign-off` : "Review: everything is signed off" }, "Review", h("span", { class: "count", "aria-hidden": "true" }, String(review))) : null,
       h(
         "button",
-        { class: `chip-button${store.drawer ? " active" : ""}`, type: "button", "aria-expanded": store.drawer ? "true" : "false", "aria-controls": "activity-drawer", onclick: () => toggleDrawer() },
+        { class: `chip-button${store.drawer ? " active" : ""}`, type: "button", "data-focus": "activity", "aria-expanded": store.drawer ? "true" : "false", "aria-controls": "activity-drawer", onclick: () => toggleDrawer() },
         "Activity",
         running ? h("span", { class: "count live" }, String(running)) : store.jobs.length ? h("span", { class: "count" }, String(store.jobs.length)) : null,
       ),
@@ -233,13 +236,13 @@ function drawerContent(): Child[] {
   const repo = currentRepo();
   const run = store.runs[store.repo];
   const prompt = syncPrompt(run);
-  const promptButton = h("button", { class: "secondary-button", type: "button", onclick: () => copy(prompt, promptButton) }, "Copy sync prompt");
+  const promptButton = h("button", { class: "secondary-button", type: "button", "data-focus": "copy-prompt", onclick: () => copy(prompt, promptButton) }, "Copy sync prompt");
   return [
     h(
       "header",
       { class: "drawer-head" },
       h("div", null, h("span", { class: "kicker" }, "Activity"), h("h2", null, repo?.name ?? "This repository")),
-      h("button", { class: "ghost-button", type: "button", "aria-label": "Close activity", onclick: () => toggleDrawer(false) }, "Close"),
+      h("button", { class: "ghost-button", type: "button", "data-focus": "drawer-close", "aria-label": "Close activity", onclick: () => toggleDrawer(false) }, "Close"),
     ),
     h(
       "section",
@@ -254,7 +257,7 @@ function drawerContent(): Child[] {
     h(
       "section",
       { class: "drawer-section" },
-      h("div", { class: "drawer-row" }, h("h3", null, "This session"), store.jobs.some((job) => job.status !== "running") ? h("button", { class: "link-button", type: "button", onclick: () => clearJobs() }, "Clear") : null),
+      h("div", { class: "drawer-row" }, h("h3", null, "This session"), store.jobs.some((job) => job.status !== "running") ? h("button", { class: "link-button", type: "button", "data-focus": "clear", onclick: () => clearJobs() }, "Clear") : null),
       store.jobs.length ? h("ol", { class: "job-list" }, store.jobs.map(jobItem)) : h("p", { class: "muted small" }, "Checks, saves, links and new projects you start here are listed with their outcome."),
     ),
   ];
@@ -262,29 +265,45 @@ function drawerContent(): Child[] {
 
 // ---- rendering ----
 
+// Each part can take focus (tabindex -1) for when the control that had it is gone.
 const shell = {
-  sidebar: h("aside", { class: "sidebar" }),
-  topbar: h("header", { class: "topbar" }),
+  sidebar: h("aside", { class: "sidebar", tabindex: "-1" }),
+  topbar: h("header", { class: "topbar", tabindex: "-1" }),
   content: h("main", { class: "content", id: "content", tabindex: "-1" }),
-  drawer: h("aside", { class: "drawer", id: "activity-drawer", "aria-label": "Activity" }),
+  drawer: h("aside", { class: "drawer", id: "activity-drawer", "aria-label": "Activity", tabindex: "-1" }),
 };
+
+/** What the sidebar was last drawn from. The live chip repaints itself (live.ts). */
+let sidebarShows: readonly unknown[] = [];
 
 function renderChrome(): void {
   const { route } = parseHash();
   document.title = `${route.title} · CI Agent Sync`;
-  mount(shell.sidebar, ...sidebarContent(route));
-  mount(shell.topbar, ...topbarContent(route));
+  const shows = [route.id, store.repo, store.repos, store.workspaceRoot, store.runtime];
+  if (shows.some((value, index) => value !== sidebarShows[index])) {
+    sidebarShows = shows;
+    keepFocus(shell.sidebar, () => mount(shell.sidebar, ...sidebarContent(route)));
+  }
+  keepFocus(shell.topbar, () => mount(shell.topbar, ...topbarContent(route)));
+  const drawerHadFocus = shell.drawer.contains(document.activeElement);
   shell.drawer.hidden = !store.drawer;
   document.body.classList.toggle("drawer-open", store.drawer);
-  if (store.drawer) mount(shell.drawer, ...drawerContent());
-  else shell.drawer.replaceChildren();
+  if (store.drawer) keepFocus(shell.drawer, () => mount(shell.drawer, ...drawerContent()));
+  else {
+    shell.drawer.replaceChildren();
+    // Closing the drawer from inside it hands focus back to the button that opens it.
+    if (drawerHadFocus) shell.topbar.querySelector<HTMLElement>('[data-focus="activity"]')?.focus({ preventScroll: true });
+  }
 }
 
 let renderToken = 0;
 let shownRoute = "";
+/** The address the open view was last drawn for. */
+let shownHash: string | undefined;
 
 async function renderView(): Promise<void> {
   const { route, params } = parseHash();
+  const hash = window.location.hash;
   const content = shell.content;
   if (store.error) {
     mount(content, h("div", { class: "empty error" }, h("strong", null, "The control plane did not answer"), h("p", null, store.error), h("p", null, "Start it with ", h("code", null, "./bin/agent-atlas --open"), " and reload.")));
@@ -295,21 +314,29 @@ async function renderView(): Promise<void> {
     return;
   }
   const token = ++renderToken;
+  let view: Child;
   try {
-    const view = await route.render(params);
-    if (token !== renderToken) return;
-    mount(content, view);
+    view = await route.render(params);
   } catch (error) {
-    if (token !== renderToken) return;
-    mount(content, h("div", { class: "empty error" }, h("strong", null, `${route.title} could not load`), h("p", null, error instanceof Error ? error.message : String(error))));
+    view = h("div", { class: "empty error" }, h("strong", null, `${route.title} could not load`), h("p", null, error instanceof Error ? error.message : String(error)));
   }
+  if (token !== renderToken) return;
   if (shownRoute !== route.id) {
     // A new view starts at the top, and keyboard focus moves into it.
+    mount(content, view);
     const first = shownRoute === "";
     shownRoute = route.id;
     window.scrollTo({ top: 0 });
     if (!first) content.focus({ preventScroll: true });
+  } else {
+    // The same view with new data, such as a run that ended in a terminal: the control that
+    // had focus keeps it, and the page stays where the reader left it.
+    keepFocus(content, () => mount(content, view));
   }
+  // A link to a place in a view (the Pipeline's ?phase=) lands there once, when it is followed,
+  // never again on a redraw. The view marks the place with data-scroll-target.
+  if (hash !== shownHash) content.querySelector<HTMLElement>("[data-scroll-target]")?.scrollIntoView({ block: "center" });
+  shownHash = hash;
 }
 
 let pending: Scope | null = null;

@@ -50,6 +50,40 @@ export function mount(container: Element, ...children: Child[]): void {
   append(container, children);
 }
 
+/**
+ * What a redraw finds a focused control by: its `data-focus` key, its id, or else its tag,
+ * link and label (or text). A control whose text changes, such as a count, carries a key.
+ */
+function focusKey(element: Element): string {
+  const key = element.getAttribute("data-focus");
+  if (key) return `key:${key}`;
+  if (element.id) return `id:${element.id}`;
+  const label = element.getAttribute("aria-label");
+  return [element.tagName, element.getAttribute("href") ?? "", label ?? (element.textContent ?? "").trim()].join("\n");
+}
+
+/**
+ * Redraw a container without dropping keyboard focus to the page: the control that had focus
+ * gets it back once the redraw has replaced it. When that control is gone, or cannot take
+ * focus because it is now disabled, the container takes it (it needs tabindex="-1").
+ */
+export function keepFocus(container: HTMLElement, redraw: () => void): void {
+  const active = document.activeElement;
+  if (!active || active === container || !container.contains(active)) {
+    redraw();
+    return;
+  }
+  const key = focusKey(active);
+  const peers = () => Array.from(container.querySelectorAll<HTMLElement>(active.tagName)).filter((item) => focusKey(item) === key);
+  const index = peers().indexOf(active as HTMLElement);
+  redraw();
+  if (active.isConnected) return;
+  const found = peers();
+  const target = found[Math.min(index, found.length - 1)];
+  target?.focus({ preventScroll: true });
+  if (!target || document.activeElement !== target) container.focus({ preventScroll: true });
+}
+
 /** Inline `code` spans inside otherwise plain text, safely. */
 export function prose(text: string): Child[] {
   return text.split(/(`[^`]+`)/u).filter(Boolean).map((part) => (part.startsWith("`") && part.endsWith("`") ? h("code", null, part.slice(1, -1)) : part));
@@ -77,7 +111,8 @@ function flash(button: HTMLElement, label: string): void {
 
 /** A command block with a copy button. */
 export function commandBlock(command: string, label = "Run in Terminal"): HTMLElement {
-  const button = h("button", { class: "copy", type: "button", onclick: () => copy(command, button) }, "Copy");
+  // The key finds this button again after a redraw, even while its label flashes "Copied".
+  const button = h("button", { class: "copy", type: "button", "data-focus": `copy:${label}`, onclick: () => copy(command, button) }, "Copy");
   return h("div", { class: "command" }, h("div", { class: "command-head" }, h("span", null, label), button), h("pre", null, h("code", null, command)));
 }
 

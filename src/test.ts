@@ -40,6 +40,7 @@ import { specSimulateChecks } from "./spec-simulate.test.ts";
 import { managedFileChecks } from "./managed-files.test.ts";
 import { ciTemplateChecks } from "./ci-template.test.ts";
 import { blueprintChecks } from "./blueprints.test.ts";
+import { consoleShellChecks } from "./console-shell.test.ts";
 import { parseQuintJson, resolveQuint, sha256, type ModelIr } from "./quint-ir.ts";
 import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
 import { ITF_TEMPLATE, SPEC_GEN_VERSION, generate, itfTemplate } from "./spec-gen.ts";
@@ -1627,6 +1628,7 @@ async function main(): Promise<void> {
   assert(readText("web/console/index.html").includes('<meta name="agent-atlas-token" content="" />'), "the console page lost its token placeholder");
   assert(readText("web/console/console.css").includes("--primary"), "console does not use CI-Common semantic tokens");
   assert(readText("web/styles.css").includes("--primary"), "wizard does not use CI-Common semantic tokens");
+  await consoleShellChecks();
   const validation = runCommand("node", ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "check"], { cwd: ROOT, timeoutMs: 60_000 });
   assert(validation.exitCode === 0, `store validation failed: ${validation.stderr || validation.stdout}`);
 
