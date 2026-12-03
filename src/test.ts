@@ -1616,6 +1616,64 @@ async function consoleRouteChecks(port: number, origin: string, token: string): 
   assert(await action("scaffold", fromPage, { blueprint: "local-first-app", name: "../escape", confirm: true }) === 400, "scaffold accepted a path for a name");
 }
 
+/** The rules of a stylesheet (at-rule blocks skipped, the rules inside them kept): selectors and declarations. */
+function styleRules(css: string): { selectors: string[]; declarations: Map<string, string> }[] {
+  const text = css.replace(/\/\*[\s\S]*?\*\//gu, " ");
+  const rules: { selectors: string[]; declarations: Map<string, string> }[] = [];
+  const open: string[] = [];
+  let start = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === "{") {
+      open.push(text.slice(start, index).trim());
+      start = index + 1;
+    } else if (text[index] === "}") {
+      const prelude = open.pop() ?? "";
+      if (!prelude.startsWith("@")) {
+        const declarations = new Map<string, string>();
+        for (const item of text.slice(start, index).split(/;(?![^(]*\))/u)) {
+          const colon = item.indexOf(":");
+          if (colon > 0) declarations.set(item.slice(0, colon).trim(), item.slice(colon + 1).trim());
+        }
+        rules.push({ selectors: prelude.split(",").map((selector) => selector.trim().replace(/\s+/gu, " ")), declarations });
+      }
+      start = index + 1;
+    }
+  }
+  return rules;
+}
+
+/** Console CSS that the contrast gate and the bundle checks cannot see: layout, wrapping, and which rule uses which token. */
+function consoleStyleChecks(): void {
+  const rules = styleRules(readText("web/console/console.css"));
+  const declared = (selector: string, property: string) => rules.filter((rule) => rule.selectors.includes(selector)).map((rule) => rule.declarations.get(property)).filter((value) => value !== undefined);
+  // The view's one column may shrink: a wide table or command scrolls in its own box, never the page.
+  assert(declared(".view", "grid-template-columns").includes("minmax(0, 1fr)"), `.view does not give its items one column that may shrink: ${JSON.stringify(declared(".view", "grid-template-columns"))}`);
+  // A diff line wraps, indentation kept, so a change at the end of a long line is in view.
+  assert(declared(".diff-line", "grid-template-columns").includes("2.6rem 2.6rem 1.2rem minmax(0, 1fr)"), `a diff line's text column grows past the box: ${JSON.stringify(declared(".diff-line", "grid-template-columns"))}`);
+  assert(declared(".diff-text", "white-space").includes("pre-wrap") && declared(".diff-text", "overflow-wrap").includes("anywhere"), "diff lines do not wrap");
+
+  // Every text field draws its edge in --field-edge: CI-Common's --border is a hairline, and the
+  // token pairs cannot see which rule uses which token. The textareas are found by their class
+  // in the console sources; selects and inputs by their tag. Focus and hover states may differ.
+  const sourceDir = join(ROOT, "web", "console", "src");
+  const sources = readdirSync(sourceDir, { recursive: true }).map(String).filter((file) => file.endsWith(".ts")).map((file) => readFileSync(join(sourceDir, file), "utf8")).join("\n");
+  const textareas = [...new Set([...sources.matchAll(/h\("textarea",\s*\{\s*class:\s*"([^"]+)"/gu)].flatMap((match) => match[1].split(/\s+/u)))];
+  for (const expected of ["source-editor", "rule-source", "proto-comment"]) assert(textareas.includes(expected), `the console sources no longer make a textarea with class ${expected}; found ${textareas.join(", ")}`);
+  const subject = (selector: string) => selector.split(" ").pop() ?? "";
+  const fieldRules = (field: (compound: string) => boolean) => rules.filter((rule) => rule.selectors.some((selector) => !selector.includes(":") && field(subject(selector))));
+  const fields: [string, (compound: string) => boolean][] = [
+    ...textareas.map((name): [string, (compound: string) => boolean] => [`textarea .${name}`, (compound) => compound.split(/(?=[.#[])/u).includes(`.${name}`)]),
+    ["select", (compound) => /^select(?![\w-])/u.test(compound)],
+    ["text input", (compound) => /^input(?![\w-])/u.test(compound) && !/type="(checkbox|radio)"/u.test(compound)],
+  ];
+  for (const [name, field] of fields) {
+    const edges = fieldRules(field).flatMap((rule) => [...rule.declarations].filter(([property]) => /^border(-(top|right|bottom|left|block|inline))?(-color)?$/u.test(property)));
+    assert(edges.some(([, value]) => value.includes("var(--field-edge)")), `no rule draws the edge of the ${name} fields in --field-edge`);
+    const other = edges.filter(([, value]) => !value.includes("var(--field-edge)") && !/^(0|none)$/u.test(value));
+    assert(other.length === 0, `the ${name} fields draw an edge in something other than --field-edge: ${other.map(([property, value]) => `${property}: ${value}`).join("; ")}`);
+  }
+}
+
 async function main(): Promise<void> {
   // The checks the tests run log to a throwaway state folder, never the user's run log.
   const runState = mkdtempSync(join(tmpdir(), "agent-sync-run-state-"));
@@ -1628,6 +1686,7 @@ async function main(): Promise<void> {
   assert(readText("web/console/index.html").includes('<meta name="agent-atlas-token" content="" />'), "the console page lost its token placeholder");
   assert(readText("web/console/console.css").includes("--primary"), "console does not use CI-Common semantic tokens");
   assert(readText("web/styles.css").includes("--primary"), "wizard does not use CI-Common semantic tokens");
+  consoleStyleChecks();
   await consoleShellChecks();
   const validation = runCommand("node", ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "check"], { cwd: ROOT, timeoutMs: 60_000 });
   assert(validation.exitCode === 0, `store validation failed: ${validation.stderr || validation.stdout}`);

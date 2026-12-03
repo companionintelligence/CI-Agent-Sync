@@ -170,7 +170,9 @@ kbd { border: 1px solid var(--border); border-radius: 3px; padding: 0 .3rem; bac
 .command [data-flash] { color: var(--mark-light) !important; }
 
 /* ---- views ---- */
-.view { display: grid; gap: 1.25rem; }
+/* One column that may shrink below its content: a wide table or command scrolls in its own box
+   instead of widening the view, and the page, past the window. */
+.view { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
 .view-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 1rem 2rem; padding-bottom: .4rem; }
 .view-head h1 { font-size: clamp(1.55rem, 1.2vw + 1.1rem, 2.05rem); font-weight: 750; letter-spacing: -.035em; line-height: 1.12; }
 .lede { max-width: 44rem; margin: .45rem 0 0; color: var(--muted-foreground); font-size: .95rem; }
@@ -329,7 +331,7 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .draft-marker:empty { display: none; }
 .rule.editing { border-color: var(--primary); }
 .rule-editor { display: grid; gap: .5rem; }
-.rule-source { width: 100%; resize: vertical; border: 1px solid var(--border); border-radius: var(--radius-control); padding: .65rem .75rem; background: var(--card); font-family: var(--mono); font-size: .78rem; line-height: 1.6; tab-size: 2; }
+.rule-source { width: 100%; resize: vertical; border: 1px solid var(--field-edge); border-radius: var(--radius-control); padding: .65rem .75rem; background: var(--card); font-family: var(--mono); font-size: .78rem; line-height: 1.6; tab-size: 2; }
 .rule-editor-bar, .proto-save-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; }
 .rule-notice { display: grid; gap: .45rem; margin: 0; border: 1px solid color-mix(in srgb, var(--tone) 40%, var(--border)); border-left: 3px solid var(--tone); border-radius: var(--radius-control); padding: .55rem .7rem; background: color-mix(in srgb, var(--tone) 7%, var(--card)); font-size: .82rem; }
 .rule-notice p { margin: 0; }
@@ -338,7 +340,8 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .diff-key { display: inline-flex; align-items: center; gap: .2rem; }
 .diff-count { margin-left: auto; font-family: var(--mono); font-size: .68rem; }
 .diff-body { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--background); font-family: var(--mono); font-size: .74rem; line-height: 1.55; }
-.diff-line { display: grid; grid-template-columns: 2.6rem 2.6rem 1.2rem minmax(max-content, 1fr); }
+/* A long line wraps, indentation kept, so a change at its end is in view without scrolling. */
+.diff-line { display: grid; grid-template-columns: 2.6rem 2.6rem 1.2rem minmax(0, 1fr); }
 .diff-line.add { background: color-mix(in srgb, var(--success) 12%, transparent); }
 .diff-line.del { background: color-mix(in srgb, var(--destructive) 10%, transparent); }
 .diff-num { padding: 0 .4rem; color: var(--muted-foreground); text-align: right; user-select: none; }
@@ -346,7 +349,7 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .diff-line .diff-mark { user-select: none; }
 .diff-line.add .diff-mark, .diff-key.add .diff-mark { color: var(--success); }
 .diff-line.del .diff-mark, .diff-key.del .diff-mark { color: var(--destructive); }
-.diff-text { padding-right: .6rem; white-space: pre; }
+.diff-text { padding-right: .6rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-skip { border-block: 1px dashed var(--border); padding: .1rem .6rem; color: var(--muted-foreground); font-size: .7rem; }
 .diff-same { margin: 0; }
 .review-source { margin: 0; }
@@ -386,7 +389,7 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .proto-marker.new { background: var(--warning); color: var(--background); pointer-events: none; }
 .proto-composer { display: grid; gap: .45rem; border: 1px solid var(--primary); border-radius: var(--radius-card); padding: .7rem .8rem; background: var(--background); }
 .proto-composer p { margin: 0; }
-.proto-comment { width: 100%; resize: vertical; border: 1px solid var(--border); border-radius: var(--radius-control); padding: .5rem .6rem; background: var(--card); font-size: .84rem; }
+.proto-comment { width: 100%; resize: vertical; border: 1px solid var(--field-edge); border-radius: var(--radius-control); padding: .5rem .6rem; background: var(--card); font-size: .84rem; }
 .proto-notes { display: grid; gap: .5rem; }
 .proto-notes header h3 { font-size: .92rem; }
 .proto-note-list { display: grid; gap: .4rem; margin: 0; padding: 0; list-style: none; }

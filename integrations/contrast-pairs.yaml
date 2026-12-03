@@ -444,12 +444,12 @@ pairs:
   # Text fields and selects draw their edge in the console's --field-edge, which is opaque, so
   # each pair is the edge against a colour beside it: the field's own fill or the surface around it.
   - id: field-edge-on-page
-    role: Edges of fields filled with --background (the source editor, dialog and palette inputs) and of the harness picker on the page
+    role: Edges of fields filled with --background (the source editor, dialog and palette inputs), of the harness picker on the page, and of the rule editor and prototype note textareas against the rule or note around them
     kind: ui
     fg: --field-edge
     bg: --background
   - id: field-edge-on-card
-    role: Edges of selects filled with --card (the repository, harness and lens pickers) and of the source editor in the spec panel
+    role: Edges of fields filled with --card (the repository, harness and lens pickers, the rule editor and prototype note textareas) and of the source editor in the spec panel
     kind: ui
     fg: --field-edge
     bg: --card
