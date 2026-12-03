@@ -33,7 +33,7 @@ Usage:
   agentctl redact < TEXT | redact-config INPUT OUTPUT
   agentctl render [--agent NAME] [--machine NAME] [--output PATH] [--force]
   agentctl new <blueprint> <dir> [--name NAME] [--apply]   (agentctl new list)
-  agentctl skills plan | link --repo DIR [--agents A,B] [--guardrails] [--apply]
+  agentctl skills plan | apply [--confirm] [--harness NAME] | link --repo DIR [--agents A,B] [--guardrails] [--apply]
   agentctl spec toolchains|validate|list|check [--frozen]|init|block|schema [options]
   agentctl spec stories|gen|traces|index|model|always|sometimes|proof|verify|review|accept [options]
   agentctl <compatibility command> [...]

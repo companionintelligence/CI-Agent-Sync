@@ -64,7 +64,7 @@ covers part of it; **gap** means it is missing and listed under follow-ups;
 | Link skills into each agent's folder | `skills link`: Claude Code, Codex, Gemini, OpenCode, Cursor; `CLAUDE.md` imports `AGENTS.md`; a managed `.gitignore` block | parity, with fewer agent folders |
 | Claude Code guardrails | `skills link --guardrails`: deny edits to `gen/**`, `spec/lock.json` and `.spec-cache/**`, ask before `spec accept`; written only when `.claude/settings.json` is absent | parity |
 | Toolchain doctor | `doctor`, `spec toolchains` | parity |
-| Upgrade managed files by hash | none | gap |
+| Upgrade managed files by hash | `skills apply --confirm` installs a pinned default skill only when its sha256 matches and never overwrites a file; nothing upgrades one yet | partial |
 | Watch mode | none | gap |
 | Content cache with an explanation of each recompute | the tools' own caches | gap |
 | Property tests generated from contracts | none | gap |

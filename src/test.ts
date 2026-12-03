@@ -24,6 +24,7 @@ import { redactConfigChecks } from "./redact-config.test.ts";
 import { specLiterateChecks } from "./spec-literate.test.ts";
 import { storeCommandChecks } from "./store-commands.test.ts";
 import { phoneToolChecks } from "./phone-tools.test.ts";
+import { skillsApplyChecks } from "./skills-apply.test.ts";
 import { parseQuintJson, resolveQuint, sha256, type ModelIr } from "./quint-ir.ts";
 import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
 import { ITF_TEMPLATE, SPEC_GEN_VERSION, generate, itfTemplate } from "./spec-gen.ts";
@@ -1606,6 +1607,7 @@ async function main(): Promise<void> {
   const outputProbe = await runCommandAsync(process.execPath, ["-e", "process.stdout.write('x'.repeat(70000))"], { cwd: ROOT, timeoutMs: 2_000, maxBuffer: 1_024 });
   assert(outputProbe.outputTruncated && outputProbe.exitCode === null && outputProbe.errorCode === "MAX_BUFFER", "async command output cap did not fail closed");
   if (process.platform !== "win32") await heldOutputChecks();
+  await skillsApplyChecks();
   kvmChecks();
   itfChecks();
   specRegistryChecks();

@@ -119,6 +119,7 @@ export async function validateStore(options: { json?: boolean } = {}): Promise<{
         const covered = skipped.includes(harness) || String((skill.installs || {})[harness] || "").length > 0;
         add(checks, `reference.default-skill.${skill.id}.${harness}`, covered ? "ok" : "error", covered ? "install path declared" : "harness has no install path or exemption");
       }
+      add(checks, `default-skill.${skill.id}.sha256`, !skill.copy_targets || /^[0-9a-f]{64}$/.test(String(skill.skill_sha256 || "")) ? "ok" : "error", "copy targets carry a reviewed sha256");
       add(checks, `default-skill.${skill.id}.pin`, /^[0-9a-f]{40}$/.test(String(skill.pinned_commit || "")) ? "ok" : "error", "pinned to a full commit SHA");
     }
     // Upstream skill packs: installed by scripts/install-skill-pack.mjs, so their pins, paths and targets must hold.
