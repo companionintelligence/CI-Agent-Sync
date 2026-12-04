@@ -1,5 +1,6 @@
-// The Prototypes lens: the repository's prototype/<name>.html mocks in a sandboxed frame, with
-// click-to-comment notes saved to prototype/notes.json for an agent to apply.
+// Prototype notes, on the Spec screen's Coverage tab: the repository's prototype/<name>.html
+// mocks in a sandboxed frame, with click-to-comment notes saved to prototype/notes.json for an
+// agent to apply.
 //
 // The frame runs someone else's HTML and script, so its sandbox allows scripts and nothing
 // else: it has an opaque origin and cannot read this page or the console's token. The
@@ -12,8 +13,10 @@
 
 import { confirmDialog, copy, emptyState, h, mount, pill, toast, type Child } from "../dom.ts";
 import { ApiError, act, get } from "../api.ts";
-import { store, track } from "../store.ts";
+import { emit, store, track } from "../store.ts";
+import { forgetStatus } from "../status.ts";
 import { COMMENT_MODE_MESSAGE, NOTE_LIMITS, NOTES_FILE, isCommentPoint, mergeNotes, validateNotes, type CommentPoint, type PrototypeNote } from "../../../../src/prototype-notes.ts";
+import { specHref } from "./spec-common.ts";
 
 type PrototypeEntry = { name: string; file: string; bytes: number; modified: string; title?: string; question?: string };
 type PrototypesPayload = { status: string; repo: string; folder: boolean; prototypes: PrototypeEntry[]; skipped: number; notes: PrototypeNote[]; base: string; issue?: string };
@@ -29,8 +32,8 @@ let pending: { repo: string; prototype: string; point: CommentPoint; draft: stri
 
 /**
  * The notes being edited, by repository and note id, with what has been typed for each. They
- * live here rather than in a lens, so a redraw or a rebuilt view reopens each editor with its
- * text. `focus` asks the next editor built for the note to take focus: it was just opened.
+ * live here rather than in the tab, so a redraw or a rebuilt screen reopens each editor with
+ * its text. `focus` asks the next editor built for the note to take focus: it was just opened.
  */
 type NoteEdit = { repo: string; id: string; draft: string; focus: boolean };
 const edits = new Map<string, NoteEdit>();
@@ -41,12 +44,12 @@ function editKey(repo: string, id: string): string {
   return `${repo}\u0000${id}`;
 }
 
-/** A frame a lens built and what to do with a point from it. */
+/** A frame the tab built and what to do with a point from it. */
 type FrameTarget = { frame: HTMLIFrameElement; onPoint: (point: CommentPoint) => void };
 /**
- * The frames of the lenses built so far. A render that a newer one replaced before it was
- * mounted (another repository picked, or the same one drawn again) leaves a frame that never
- * reaches the page, so no lens can take the messages of the frame on screen from another.
+ * The frames built so far. A render that a newer one replaced before it was mounted (another
+ * repository picked, or the same one drawn again) leaves a frame that never reaches the page,
+ * so no other drawing can take the messages of the frame on screen.
  */
 const frames = new Set<FrameTarget>();
 let listening = false;
@@ -64,10 +67,11 @@ function onMessage(event: MessageEvent): void {
 }
 
 /**
- * Keep a new lens's frame and drop every frame that is not on the page. A lens is mounted in
- * the same run of microtasks that built it (the lens, then the Specs view, then the view's
- * mount), so no other lens can be built in between: a frame off the page here has left it for
- * good, and the registry holds at most the frame on screen and the one about to be mounted.
+ * Keep a new frame and drop every frame that is not on the page. The notes are mounted in the
+ * same run of microtasks that built them (the notes, then the Coverage tab, then the Spec
+ * screen, then the view's mount), so no others can be built in between: a frame off the page
+ * here has left it for good, and the registry holds at most the frame on screen and the one
+ * about to be mounted.
  */
 function register(target: FrameTarget): void {
   for (const item of frames) if (!item.frame.isConnected) frames.delete(item);
@@ -76,7 +80,7 @@ function register(target: FrameTarget): void {
 
 /**
  * Focus a textarea once it is on the page, with the caret where it was. A redraw inside the
- * lens mounts it at once; a rebuilt view is mounted just after its lens is built.
+ * notes mounts it at once; a rebuilt screen is mounted just after the notes are built.
  */
 function focusWhenShown(area: HTMLTextAreaElement, caret?: readonly [number, number]): void {
   const focus = (): boolean => {
@@ -149,7 +153,7 @@ function frameUrl(repo: string, name: string): string {
   return `/api/console/prototype?repo=${encodeURIComponent(repo)}&name=${encodeURIComponent(name)}`;
 }
 
-/** The Prototypes lens for `repo`, the repository the Specs view shows; `params` is the view's hash query. */
+/** The prototype notes of `repo`, the repository the Spec screen shows; `params` is the screen's hash query. */
 export async function prototypesLens(repo: string, params: URLSearchParams): Promise<HTMLElement> {
   const payload = await get<PrototypesPayload>(`/api/console/prototypes?repo=${encodeURIComponent(repo)}`);
   if (!listening) {
@@ -162,7 +166,7 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
       { class: "prototypes" },
       emptyState(
         payload.folder ? "No prototypes yet" : "No prototype/ folder",
-        h("span", null, "The prototype skill writes one self-contained ", h("code", null, "prototype/<flow>.html"), " per question; this lens shows them and collects notes on them."),
+        h("span", null, "The prototype skill writes one self-contained ", h("code", null, "prototype/<flow>.html"), " per question; Prototype notes shows them and collects notes on them."),
       ),
       payload.skipped ? h("p", { class: "muted small" }, `${payload.skipped} file${payload.skipped === 1 ? " is" : "s are"} not shown: names use letters, digits, - and _, links must stay in prototype/ and files over 5 MB are skipped.`) : null,
     );
@@ -171,12 +175,7 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
   const state = workingFor(repo, payload);
   const selected = payload.prototypes.find((item) => item.name === params.get("proto")) ?? payload.prototypes[0];
   const name = selected.name;
-  const link = (target: string) => {
-    const next = new URLSearchParams(params);
-    next.set("lens", "prototypes");
-    next.set("proto", target);
-    return `#/specs?${next.toString()}`;
-  };
+  const link = (target: string) => specHref({ spec: params.get("spec") ?? undefined, tab: "coverage", proto: target });
 
   const frame = h("iframe", { sandbox: "allow-scripts", referrerpolicy: "no-referrer", class: "proto-frame", title: `Prototype ${selected.title ?? name}` }) as HTMLIFrameElement;
   const stage = h("div", { class: "proto-stage" }, frame);
@@ -339,10 +338,12 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
       "Save notes",
     );
     if (!ok) return;
+    let saved = false;
     try {
       const result = await track("Save prototype notes", () => act<NotesSaved>("prototype-notes", { repo, notes: state.notes, base: state.base }));
       state.loaded = clone(state.notes);
       state.base = result.base;
+      saved = true;
       toast(result.message ?? "Saved the notes", "ok");
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
@@ -366,6 +367,11 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
       }
     }
     draw();
+    if (saved) {
+      // The counts of open and done notes are part of the repository's status.
+      forgetStatus(repo);
+      emit();
+    }
   };
 
   const drawFooter = () => {

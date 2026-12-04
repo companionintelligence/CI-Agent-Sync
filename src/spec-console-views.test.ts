@@ -1,9 +1,9 @@
-// The Specs view's lenses as the page runs them. The console's sources are bundled with esbuild,
-// as `npm run build` bundles them, and loaded into a small stand-in for the browser: a document
+// The Spec screen as the page runs it. The console's sources are bundled with esbuild, as
+// `npm run build` bundles them, and loaded into a small stand-in for the browser: a document
 // that builds, mounts and focuses elements, a window that carries frame messages, and a fetch
 // that answers from each check's own payloads. They cover what only shows in the page: a note
-// being edited keeps its text through redraws, a Specs render that a repository switch replaced
-// acts on nothing, and the Source lens treats a CRLF spec as the text it is. The spec save that
+// being edited keeps its text through redraws, a drawing that a repository switch replaced acts
+// on nothing, and the source editor treats a CRLF spec as the text it is. The spec save that
 // keeps a file's line endings runs against a scratch workspace.
 
 import { build, buildSync } from "esbuild";
@@ -20,7 +20,7 @@ function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-// ── a stand-in DOM: enough of it for the Specs view ────────────────────────────────────────
+// ── a stand-in DOM: enough of it for the Spec screen ───────────────────────────────────────
 
 type Listener = (event: FakeEvent) => void;
 
@@ -456,21 +456,21 @@ function install(values: Record<string, unknown>): () => void {
 
 /** What the checks use of the bundled console. */
 type Views = {
-  specsView(params: URLSearchParams): Promise<unknown>;
+  specView(params: URLSearchParams): Promise<unknown>;
   hasSourceDraft(repo: string, file: string): boolean;
   chooseRepo(id: string): void;
   store: { repo: string; repos: unknown[] };
 };
 
 const ENTRY = [
-  'export { specsView } from "./web/console/src/views/specs.ts";',
+  'export { specView } from "./web/console/src/views/spec-screen.ts";',
   'export { hasSourceDraft } from "./web/console/src/views/source-editor.ts";',
   'export { chooseRepo, store } from "./web/console/src/store.ts";',
 ].join("\n");
 
 /**
- * The same bundle with the Prototypes lens's frame registry exported, so a check can count the
- * frames it keeps. The console's own sources are not changed.
+ * The same bundle with the frame registry of the prototype notes exported, so a check can count
+ * the frames it keeps. The console's own sources are not changed.
  */
 async function bundleViewsWithFrames(dir: string): Promise<string> {
   const result = await build({
@@ -485,7 +485,7 @@ async function bundleViewsWithFrames(dir: string): Promise<string> {
   return file;
 }
 
-/** The Specs view and the store, bundled for the browser as the console build bundles them. */
+/** The Spec screen and the store, bundled for the browser as the console build bundles them. */
 function bundleViews(dir: string): string {
   const result = buildSync({ stdin: { contents: ENTRY, resolveDir: ROOT, sourcefile: "spec-console-views-entry.ts", loader: "ts" }, bundle: true, format: "esm", platform: "browser", target: "es2022", write: false, logLevel: "silent" });
   const file = join(dir, "spec-console-views.mjs");
@@ -572,7 +572,7 @@ function type(area: FakeTextArea, text: string): void {
 }
 
 async function show(page: Page, params: URLSearchParams): Promise<FakeElement> {
-  const view = (await page.views.specsView(params)) as FakeElement;
+  const view = (await page.views.specView(params)) as FakeElement;
   page.document.body.replaceChildren(view);
   await settle();
   return view;
@@ -622,10 +622,10 @@ function missing(url: URL): Answer {
   return { status: 404, body: { status: "error", message: `the stand-in server has no ${url.pathname}` } };
 }
 
-/** The Prototypes lens's Comment mode toggle, focused and clicked. */
+/** The Comment mode toggle of the prototype notes, focused and clicked. */
 function toggleCommentMode(body: FakeElement): void {
   const mode = body.querySelector("button[aria-pressed]");
-  assert(mode !== null, "the Prototypes lens has no Comment mode toggle");
+  assert(mode !== null, "the prototype notes have no Comment mode toggle");
   mode.focus();
   mode.click();
 }
@@ -638,14 +638,14 @@ function pointOpensComposer(page: Page, selector: string): boolean {
   const body = page.document.body;
   if (body.querySelector("button[aria-pressed]")?.getAttribute("aria-pressed") !== "true") toggleCommentMode(body);
   const frame = body.querySelector("iframe");
-  assert(frame instanceof FakeIFrame && frame.contentWindow !== null, "the Prototypes lens on the page has no frame");
+  assert(frame instanceof FakeIFrame && frame.contentWindow !== null, "the prototype notes on the page have no frame");
   page.window.dispatch("message", { source: frame.contentWindow, origin: "null", data: { type: COMMENT_MESSAGE, selector, text: "Landing", x: 0.25, y: 0.4 } });
   return body.querySelector(".proto-composer")?.textContent.includes(`New note on ${selector}`) ?? false;
 }
 
 // ── the checks ─────────────────────────────────────────────────────────────────────────────
 
-/** A note being edited keeps its text when the lens redraws or the view is drawn again. */
+/** A note being edited keeps its text when the notes redraw or the screen is drawn again. */
 async function noteEditChecks(bundle: string): Promise<void> {
   const notes = [note("n1", "Make the button bigger"), note("n2", "Use the product name in the heading")];
   let fileNotes = notes;
@@ -659,7 +659,7 @@ async function noteEditChecks(bundle: string): Promise<void> {
     const body = page.document.body;
     page.views.store.repos = [repoRow("demo")];
     page.views.chooseRepo("demo");
-    const params = new URLSearchParams("lens=prototypes");
+    const params = new URLSearchParams("tab=coverage");
     const item = (id: string): FakeElement | null => body.querySelector(`li[data-note="${id}"]`);
     const editor = (id: string): FakeTextArea | null => body.querySelector(`li[data-note="${id}"] textarea`) as FakeTextArea | null;
     const open = (id: string): FakeTextArea => {
@@ -676,7 +676,7 @@ async function noteEditChecks(bundle: string): Promise<void> {
     const typed = "Make the button bigger and green, with a 44px target";
     type(area, typed);
 
-    // The lens redraws: another note is marked done, then comment mode goes on.
+    // The notes redraw: another note is marked done, then comment mode goes on.
     press(item("n2"), "Mark done");
     await settle();
     assert(editor("n1")?.value === typed, `marking another note done put back the saved text of the note being edited: "${editor("n1")?.value}"`);
@@ -686,22 +686,22 @@ async function noteEditChecks(bundle: string): Promise<void> {
 
     // A point from the frame opens the composer, which keeps focus; the editor keeps its text.
     const frame = body.querySelector("iframe");
-    assert(frame instanceof FakeIFrame, "the lens has no frame");
+    assert(frame instanceof FakeIFrame, "the notes have no frame");
     frame.focus();
     assert(pointOpensComposer(page, "h1#hdr"), "a point from the frame did not open the composer");
     await settle();
     assert(editor("n1")?.value === typed, "a point from the frame put back the saved text of the note being edited");
     assert(page.document.activeElement === body.querySelector(".proto-composer textarea"), "the note's editor took focus from the new note's composer");
 
-    // The view is drawn again (a check that starts or ends does that): the editor opens with the
-    // text and, as it had focus, gets it back with the caret where it was.
+    // The screen is drawn again (a write from this tab does that): the editor opens with the text
+    // and, as it had focus, gets it back with the caret where it was.
     area = open("n1");
     area.focus();
     type(area, `${typed}!`);
     area.setSelectionRange(4, 9);
     await show(page, params);
     area = editor("n1");
-    assert(area !== null && area.value === `${typed}!`, `drawing the view again closed the note's editor or lost its text: ${JSON.stringify(area?.value)}`);
+    assert(area !== null && area.value === `${typed}!`, `drawing the screen again closed the note's editor or lost its text: ${JSON.stringify(area?.value)}`);
     assert(page.document.activeElement === area && area.selectionStart === 4 && area.selectionEnd === 9, "the reopened editor did not get focus back with the caret where it was");
 
     // Done writes the text into the note; Cancel drops a draft; Discard drops the open editor.
@@ -739,9 +739,9 @@ async function noteEditChecks(bundle: string): Promise<void> {
   }
 }
 
-/** A Specs render that a newer one replaced acts on no repository, and comment mode stays with the frame on screen. */
+/** A drawing of the Spec screen that a newer one replaced acts on no repository, and comment mode stays with the frame on screen. */
 async function supersededRenderChecks(bundle: string): Promise<void> {
-  // The Review lens: alpha's specs arrive after beta was picked and drawn.
+  // Review: alpha's specs arrive after beta was picked and drawn.
   {
     const alphaSpecs = gate();
     const page = await openPage(bundle, async (url) => {
@@ -754,10 +754,10 @@ async function supersededRenderChecks(bundle: string): Promise<void> {
       return missing(url);
     });
     try {
-      const params = new URLSearchParams("lens=review");
+      const params = new URLSearchParams("view=review");
       page.views.store.repos = [repoRow("alpha"), repoRow("beta")];
       page.views.chooseRepo("alpha");
-      const late = page.views.specsView(params);
+      const late = page.views.specView(params);
       page.views.chooseRepo("beta");
       await show(page, params);
       alphaSpecs.release();
@@ -768,16 +768,15 @@ async function supersededRenderChecks(bundle: string): Promise<void> {
       page.views.chooseRepo("alpha");
       await show(page, params);
       const line = page.document.body.querySelector(".review-source")?.textContent ?? "";
-      assert(line.includes("alpha-lock") && line.includes("sign-off of alpha") && !line.includes("beta"), `alpha's Review lens shows another repository's sign-off: ${line}`);
-      assert(page.document.body.querySelector(".diff-line.add")?.textContent.includes("alpha now"), "alpha's Review lens shows another repository's diff");
+      assert(line.includes("alpha-lock") && line.includes("sign-off of alpha") && !line.includes("beta"), `alpha's Review shows another repository's sign-off: ${line}`);
+      assert(page.document.body.querySelector(".diff-line.add")?.textContent.includes("alpha now"), "alpha's Review shows another repository's diff");
     } finally {
       await page.close();
     }
   }
 
-  // The Prototypes lens, held back first by the specs, then by the prototypes, then a render of
-  // the same repository that finishes after a newer one: in each, the frame on screen keeps
-  // comment mode.
+  // Coverage, held back first by the specs, then by the prototypes, then a drawing of the same
+  // repository that finishes after a newer one: in each, the frame on screen keeps comment mode.
   for (const hold of ["specs", "prototypes", "same repository"] as const) {
     const held = gate();
     let first = true;
@@ -796,17 +795,17 @@ async function supersededRenderChecks(bundle: string): Promise<void> {
       return missing(url);
     });
     try {
-      const params = new URLSearchParams("lens=prototypes");
+      const params = new URLSearchParams("tab=coverage");
       page.views.store.repos = [repoRow("alpha"), repoRow("beta")];
       page.views.chooseRepo(hold === "same repository" ? "beta" : "alpha");
-      const late = page.views.specsView(params);
+      const late = page.views.specView(params);
       if (hold !== "specs") await until(() => page.requests.some((line) => line.startsWith("GET /api/console/prototypes")), "the first render's prototype request");
       page.views.chooseRepo("beta");
       await show(page, params);
       held.release();
       await late;
       await settle();
-      assert(pointOpensComposer(page, "h1#hdr"), `held back by ${hold}: comment mode in the frame on screen was taken by a lens that is not on the page`);
+      assert(pointOpensComposer(page, "h1#hdr"), `held back by ${hold}: comment mode in the frame on screen was taken by a drawing that is not on the page`);
       if (hold === "specs") {
         const listed = page.requests.filter((line) => line.startsWith("GET /api/console/prototypes"));
         assert(JSON.stringify(listed) === JSON.stringify(["GET /api/console/prototypes?repo=beta"]), `a render replaced by another repository's fetched prototypes: ${JSON.stringify(listed)}`);
@@ -820,10 +819,9 @@ async function supersededRenderChecks(bundle: string): Promise<void> {
   }
 }
 
-/** The Source lens on a CRLF spec: undoing an edit leaves no draft, so no change to the file looks like a conflict. */
 /**
- * Moving between the Prototypes lens and another lens keeps only the frame on screen: a lens
- * left behind does not stay registered, with its frame and payload, until a message comes.
+ * Moving between Coverage and Review keeps only the frame on screen: notes left behind do not
+ * stay registered, with their frame and payload, until a message comes.
  */
 async function frameRetentionChecks(bundle: string): Promise<void> {
   const page = await openPage(bundle, (url) => {
@@ -838,19 +836,20 @@ async function frameRetentionChecks(bundle: string): Promise<void> {
     page.views.store.repos = [repoRow("alpha")];
     page.views.chooseRepo("alpha");
     for (let round = 0; round < 10; round += 1) {
-      await show(page, new URLSearchParams("lens=prototypes"));
-      await show(page, new URLSearchParams("lens=review"));
+      await show(page, new URLSearchParams("tab=coverage"));
+      await show(page, new URLSearchParams("view=review"));
     }
-    await show(page, new URLSearchParams("lens=prototypes"));
+    await show(page, new URLSearchParams("tab=coverage"));
     const onPage = [...frames].filter((item) => item.frame.isConnected).length;
-    assert(onPage === 1, `the Prototypes lens on screen has ${onPage} registered frames on the page`);
-    assert(frames.size === 1, `eleven visits to the Prototypes lens left ${frames.size} frames registered, ${frames.size - onPage} of them off the page`);
-    assert(pointOpensComposer(page, "button.primary"), "the frame on screen lost comment mode after the lens was rebuilt");
+    assert(onPage === 1, `the prototype notes on screen have ${onPage} registered frames on the page`);
+    assert(frames.size === 1, `eleven visits to Coverage left ${frames.size} frames registered, ${frames.size - onPage} of them off the page`);
+    assert(pointOpensComposer(page, "button.primary"), "the frame on screen lost comment mode after the notes were rebuilt");
   } finally {
     await page.close();
   }
 }
 
+/** The source editor on a CRLF spec: undoing an edit leaves no draft, so no change to the file looks like a conflict. */
 async function crlfSourceLensChecks(bundle: string): Promise<void> {
   const first = "# Notes\r\n\r\nKeeps notes.\r\n\r\n## Story: Writing notes\r\n\r\n> As a writer\r\n";
   let file = { content: first, base: "hash-1" };
@@ -864,7 +863,7 @@ async function crlfSourceLensChecks(bundle: string): Promise<void> {
     const body = page.document.body;
     page.views.store.repos = [repoRow("demo")];
     page.views.chooseRepo("demo");
-    const params = new URLSearchParams({ spec: "spec/notes.md", lens: "source" });
+    const params = new URLSearchParams({ spec: "spec/notes.md", view: "source" });
     const editor = (): FakeTextArea => body.querySelector("textarea.source-editor") as FakeTextArea;
     const status = (): string => body.querySelector(".source-bar span")?.textContent ?? "";
     const drafted = (): boolean => page.views.hasSourceDraft("demo", "spec/notes.md");
@@ -876,8 +875,8 @@ async function crlfSourceLensChecks(bundle: string): Promise<void> {
     type(area, area.value.slice(0, -1));
     assert(!drafted() && !status().includes("unsaved changes"), `undoing the only edit of a CRLF spec still reads as unsaved: ${status()}`);
 
-    // A rule is saved from the Stories lens while an edit is open, and the edit is then undone:
-    // the draft has no edits of its own, so drawing the lens again shows the file as it is now.
+    // A rule is saved on the Rules tab while an edit is open, and the edit is then undone: the
+    // draft has no edits of its own, so drawing the editor again shows the file as it is now.
     type(area, `${area.value}x`);
     file = { content: first.replace("Keeps notes.", "Keeps every note."), base: "hash-2" };
     await show(page, params);
@@ -887,13 +886,13 @@ async function crlfSourceLensChecks(bundle: string): Promise<void> {
     await show(page, params);
     area = editor();
     assert(body.querySelector('.source-notice-slot [role="alert"]') === null && !buttonIn(body, "Save spec").disabled, "an undone edit of a CRLF spec still blocks Save as if the file had changed under it");
-    assert(area.value === file.content.replace(/\r\n/gu, "\n") && !drafted(), "the Source lens kept the old text of a CRLF spec instead of showing the file");
+    assert(area.value === file.content.replace(/\r\n/gu, "\n") && !drafted(), "the source editor kept the old text of a CRLF spec instead of showing the file");
   } finally {
     await page.close();
   }
 }
 
-/** A Source save keeps the line endings the file has, whatever the editor's text uses. */
+/** A save from the source editor keeps the line endings the file has, whatever the editor's text uses. */
 async function specSaveLineEndingChecks(): Promise<void> {
   const workspace = realpathSync(mkdtempSync(join(tmpdir(), "ci-spec-save-")));
   const saved = process.env.CI_ROOT;
@@ -906,7 +905,7 @@ async function specSaveLineEndingChecks(): Promise<void> {
       writeFileSync(path, NOTES_SPEC.replace(/\n/gu, eol));
       const source = await specSource(repo, "spec/notes.md");
       assert(source.status === 200 && source.body.content === NOTES_SPEC.replace(/\n/gu, eol), `${repo}: the spec source is not the file`);
-      // The Source lens sends the textarea's text: one edit, and LF line endings (or, from
+      // The source editor sends the textarea's text: one edit, and LF line endings (or, from
       // another client, CRLF ones).
       const edited = NOTES_SPEC.replace("grows the count by one", "grows the count by exactly one");
       assert(edited !== NOTES_SPEC, "the sample spec lost the line the edit changes");
