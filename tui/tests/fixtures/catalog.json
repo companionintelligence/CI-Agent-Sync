@@ -65,7 +65,7 @@
     {
       "id": "traces",
       "title": "Traces",
-      "tool": "JSONL conformance",
+      "tool": "JSONL form",
       "detail": "Recorded `test/traces/*.jsonl` runs are well formed, and one with no step after its initial state is a warning. They are not compared with the model."
     },
     {

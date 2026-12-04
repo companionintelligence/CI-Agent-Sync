@@ -20,7 +20,7 @@ export const CHECK_STAGES = [
   { id: "types", title: "Types", tool: "TypeScript", detail: "Skipped: this check does not run the TypeScript compiler." },
   { id: "proof", title: "Proof", tool: "LemmaScript + Dafny", detail: "Skipped: this check runs no proof." },
   { id: "tests", title: "Tests", tool: "Citation audit", detail: "Tests cite the spec rule they check; drivers import `gen/` as types only." },
-  { id: "traces", title: "Traces", tool: "JSONL conformance", detail: "Recorded `test/traces/*.jsonl` runs are well formed, and one with no step after its initial state is a warning. They are not compared with the model." },
+  { id: "traces", title: "Traces", tool: "JSONL form", detail: "Recorded `test/traces/*.jsonl` runs are well formed, and one with no step after its initial state is a warning. They are not compared with the model." },
   { id: "explore", title: "Explore", tool: "Bombadil", detail: "Skipped: this check runs no exploration. The reason names the web pages and Bombadil specs it found." },
   { id: "review", title: "Review", tool: "spec/lock.json", detail: "Every changed story, rule and contract has human sign-off." },
 ] as const;

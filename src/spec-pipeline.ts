@@ -1,6 +1,6 @@
 // 10-stage pipeline orchestrator (`model`, `always`, `sometimes`, `replay`, `types`,
 // `proof`, `tests`, `traces`, `explore`, `review`), story/rule test citation audit,
-// driver type-only `gen/` import audit, JSONL conformance trace verification, and
+// driver type-only `gen/` import audit, the form of recorded JSONL traces, and
 // `.spec-cache/` fingerprinting.
 
 import { createHash } from "node:crypto";
@@ -1441,7 +1441,7 @@ export const STAGE_FIXES: Readonly<Record<StageName, { readonly error: string; r
   types: { error: "Fix the first type error (`npx tsc --noEmit`). Change the spec or the shell, never gen/ by hand." },
   proof: { error: "A `//@` contract did not prove. Add the missing precondition or split the function; record it with `agentctl spec accept --unproved` only after review." },
   tests: { error: "Cite the rule each test checks, by its heading as the spec writes it (`// spec/<area>/index.md, \"<rule>\"`), and import gen/ as types only.", warn: "No test cites a spec rule yet. Add the citation comment to the tests that check spec behaviour." },
-  traces: { error: "A recorded JSONL trace does not conform. Rerun its driver and compare the first step that differs from the model.", warn: "A trace of the initial state alone shows no behaviour. Record the steps that follow it, or delete the file." },
+  traces: { error: "A recorded JSONL trace is not well formed. Rerun its driver: the first line holds the initial `state`, and each line after it an `event`.", warn: "A trace of the initial state alone shows no behaviour. Record the steps that follow it, or delete the file." },
   explore: { error: "Bombadil found a property violation. Reproduce it with the saved seed, then fix the UI path." },
   review: { error: "Unaccepted spec changes in a frozen check. Run `agentctl spec review --repo .`, then sign off with `agentctl spec accept --repo . --apply` and commit spec/lock.json.", warn: "Unaccepted spec changes. Run `agentctl spec review --repo .`, read each finding, then sign off with `agentctl spec accept --repo . --apply`." },
 };

@@ -613,6 +613,10 @@ function nextStepChecks(): void {
   const said = nextStep(skipped).action;
   assert(said.startsWith("No stage failed; 1 skipped (explore)") && !said.includes("All ten"), `a run with a skipped stage was called passing: ${said}`);
 
+  // A broken trace is a matter of its form: no check compares a trace with the model.
+  const junk = nextStep(set(green, "traces", "error", "test/traces/a.jsonl:2: step line must contain \"event\"")).action;
+  assert(junk.startsWith("A recorded JSONL trace is not well formed") && !junk.includes("model"), `a broken trace asks: ${junk}`);
+
   // A sign-off's answer names what its run did not pass; review is what it settles.
   const review = set(green, "review", "warn", "2 unaccepted change(s)");
   assert(notPassed(green) === undefined && notPassed(review) === undefined, "a sign-off with every other stage passed names one");
