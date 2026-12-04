@@ -35,6 +35,7 @@
   "counts": {
     "rules": {
       "label": "6 of 6 hold",
+      "sub": "2 by definition",
       "total": 6,
       "hold": 6,
       "broken": 0,
@@ -61,7 +62,7 @@
   "next": {
     "id": "done",
     "label": "No failures",
-    "detail": "Nothing to do. 3 checks skipped: Proof, Traces, Explore.",
+    "detail": "Nothing to do. 3 checks skipped.",
     "route": "#/home?details=check"
   },
   "check": {
@@ -133,7 +134,7 @@
           "stage": "review",
           "title": "Review",
           "status": "ok",
-          "reason": "spec/lock.json matches the specs"
+          "reason": "all stories, rules, and contracts accepted in spec/lock.json"
         }
       ],
       "summary": "7 passed · 3 skipped",
@@ -167,6 +168,7 @@
       "label": "6 of 6 hold · 2 of 2 tested",
       "rules": {
         "label": "6 of 6 hold",
+        "sub": "2 by definition",
         "total": 6,
         "hold": 6,
         "broken": 0,
