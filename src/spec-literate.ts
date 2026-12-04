@@ -481,6 +481,8 @@ type DefinitionHead = {
   /** What stands between its parentheses, when it has any. */
   readonly params?: string;
   readonly returnType?: string;
+  /** What follows the `=` in the text read. */
+  readonly body: string;
 };
 
 const HEAD_RE = /^(?:pure\s+)?(val|def|temporal|run)\s+([A-Za-z_][A-Za-z0-9_]*)/u;
@@ -508,11 +510,11 @@ function definitionHead(text: string): DefinitionHead | undefined {
     skipSpace();
   }
   const head = { keyword, name, ...(params === undefined ? {} : { params }) };
-  if (text[at] !== ":") return opensBody(text, at) ? head : undefined;
+  if (text[at] !== ":") return opensBody(text, at) ? { ...head, body: text.slice(at + 1).trim() } : undefined;
   const equals = scanTo(text, at + 1, (index, depth) => depth === 0 && opensBody(text, index));
   if (equals < 0) return undefined;
   const returnType = text.slice(at + 1, equals).trim();
-  return { ...head, ...(returnType ? { returnType } : {}) };
+  return { ...head, ...(returnType ? { returnType } : {}), body: text.slice(equals + 1).trim() };
 }
 
 type NamedRole = { readonly role: QuintRole; readonly target?: string };
@@ -545,9 +547,29 @@ function valueRole(name: string): NamedRole {
   return { role: "helper" };
 }
 
-/** The role of a definition: a `val` by its name as a value, any other by its prefix first. */
-function definitionRole(head: DefinitionHead): NamedRole {
-  if (head.keyword === "val" && head.params === undefined) return valueRole(head.name);
+/** A body that is plainly no truth value: a number or a string, or a set, list, map or record written out. */
+const NOT_A_CLAIM = /^(?:-?\d[\d_]*|"[^"]*"|(?:Set|List|Map)\s*\([^()]*\)|\{\s*[A-Za-z_][A-Za-z0-9_]*\s*:.*)$/u;
+
+/**
+ * The rule a value named by a rule's prefix states: a truth value, declared so or not plainly
+ * anything else. Such a value is run or listed as that rule, and never holds by definition.
+ */
+function claimRole(head: DefinitionHead, truthTypes: ReadonlySet<string>): NamedRole | undefined {
+  const named = prefixRole(head.name, undefined);
+  if (!named || named.role === "declassify") return undefined;
+  if (head.returnType !== undefined) return truthTypes.has(head.returnType) ? named : undefined;
+  return valueRole(head.name).role === "helper" && !NOT_A_CLAIM.test(head.body) ? named : undefined;
+}
+
+/** `bool`, and the names a spec's blocks give it. */
+function truthTypes(blocks: ReadonlyArray<string>): ReadonlySet<string> {
+  const aliases = blocks.flatMap((code) => [...blankComments(code).matchAll(/^[ \t]*type[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*bool[ \t\r]*$/gmu)].map((match) => match[1]));
+  return new Set(["bool", ...aliases]);
+}
+
+/** The role of a definition: a `val` as the rule it states, if it states one, and else by its name as a value; any other by its prefix first. */
+function definitionRole(head: DefinitionHead, truths: ReadonlySet<string>): NamedRole {
+  if (head.keyword === "val" && head.params === undefined) return claimRole(head, truths) ?? valueRole(head.name);
   if (head.params === undefined && head.name === "initial") return { role: "initial" };
   return prefixRole(head.name, head.returnType) ?? (head.params === undefined ? valueRole(head.name) : { role: "helper" });
 }
@@ -600,6 +622,7 @@ function extractQuintDeclarations(
   startLine: number,
   file: string,
   issues: LiterateIssue[],
+  truths: ReadonlySet<string>,
 ): {
   declarations: QuintDecl[];
   imports: Array<{ module: string; from: string; alias?: string; line: number }>;
@@ -694,7 +717,7 @@ function extractQuintDeclarations(
       checkReservedName(name, file, lineNo, col, issues);
       const params = head.params === undefined ? [] : splitParams(head.params);
       const returnType = head.returnType;
-      const { role, target } = definitionRole(head);
+      const { role, target } = definitionRole(head, truths);
       const typed = returnType ? `: ${returnType}` : "";
       declarations.push({
         name,
@@ -865,6 +888,7 @@ export function parseLiterateSpec(
   }
 
   const seenRuleKeys = new Set<string>();
+  const truths = truthTypes(stories.flatMap((story) => story.rules.flatMap((rule) => rule.quintBlocks.map((block) => block.code))));
   const allRules: LiterateRule[] = [];
   const allDecls: QuintDecl[] = [];
   const allImports: Array<{ module: string; from: string; alias?: string; line: number }> = [];
@@ -884,7 +908,7 @@ export function parseLiterateSpec(
       const ruleDecls: QuintDecl[] = [];
       const mentionSet = new Set<string>();
       for (const block of rule.quintBlocks) {
-        const extracted = extractQuintDeclarations(block.code, block.startLine, file, issues);
+        const extracted = extractQuintDeclarations(block.code, block.startLine, file, issues, truths);
         ruleDecls.push(...extracted.declarations);
         allImports.push(...extracted.imports);
         for (const m of extracted.mentions) mentionSet.add(m);
@@ -965,13 +989,14 @@ export type UnreadDefinition = { readonly name: string; readonly role: QuintRole
 export function unreadDefinitions(spec: LiterateSpec, defined: ReadonlyArray<string>): UnreadDefinition[] {
   const read = new Set(spec.declarations.map((decl) => decl.name));
   const blocks = spec.rules.flatMap((rule) => rule.quintBlocks).map((block) => ({ startLine: block.startLine, code: blankComments(block.code) }));
+  const truths = truthTypes(blocks.map((block) => block.code));
   return defined.filter((name) => !read.has(name) && /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)).flatMap((name) => {
     const written = new RegExp(`(?<![A-Za-z0-9_.])(?:pure\\s+)?(?:val|def|temporal|run)\\s+${name}(?![A-Za-z0-9_])`, "u");
     for (const block of blocks) {
       const found = written.exec(block.code);
       if (!found) continue;
       const head = definitionHead(block.code.slice(found.index).split(/\r?\n/u).slice(0, HEAD_LINES).map((line) => line.trim()).join(" "));
-      let role = head ? definitionRole(head).role : (prefixRole(name, undefined) ?? valueRole(name)).role;
+      let role = head ? definitionRole(head, truths).role : (prefixRole(name, undefined) ?? valueRole(name)).role;
       if (head && role === "helper" && isTransition(splitParams(head.params ?? ""), head.returnType, spec.stateType)) role = "transition";
       return role === "helper" ? [] : [{ name, role, line: block.startLine + block.code.slice(0, found.index).split("\n").length - 1 }];
     }

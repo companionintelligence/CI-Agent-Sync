@@ -417,6 +417,29 @@ function definitionShapeChecks(): void {
   const expected = { State: "type", initial: "initial", sink: "transition", alwaysAfter: "always", alwaysNext: "always", pick: "transition", bag: "transition", record: "transition", mapN: "transition", noted: "transition", indented: "transition", sometimesTen: "sometimes", alwaysFlag: "always", outer: "transition" };
   assert(JSON.stringify(roles) === JSON.stringify(expected), `the definitions read ${JSON.stringify(roles)}`);
   const params = (name: string) => spec.declarations.find((decl) => decl.name === name)!.params.map((param) => param.type);
+
+  // A truth value named like a rule states that rule; any other constant stays a definition.
+  const constants = [
+    "type Flag = bool",
+    "pure val alwaysDeclared: bool = false",
+    "pure val sometimesInferred = 1 > 2",
+    "pure val alwaysBelow: bool =",
+    "  false",
+    "pure val stepAliased: Flag = false",
+    "pure val leadsToNowhere: bool = false",
+    "pure val lawNever: bool = false",
+    "pure val refinesNothing: bool = false",
+    "pure val alwaysHasValues: bool = false",
+    "pure val stepSize: int = 2",
+    "pure val stepCount = 2",
+    "pure val lawName = \"commutes\"",
+    "pure val alwaysNames = Set(\"a\", \"b\")",
+    "pure val stepDefaults = { size: 2 }",
+    "pure val amountValues = Set(1, 2)",
+  ].join("\n");
+  const read = parseLiterateSpec(`# Constants\n\n## Story: Count\n\n### Constants\n\n\`\`\`quint\n${constants}\n\`\`\`\n`, "spec/constants.md").spec!;
+  const stated = read.declarations.map((decl) => `${decl.name}:${decl.role}`).join(" ");
+  assert(stated === "Flag:type alwaysDeclared:always sometimesInferred:sometimes alwaysBelow:always stepAliased:step leadsToNowhere:leadsTo lawNever:law refinesNothing:refines alwaysHasValues:always stepSize:helper stepCount:helper lawName:helper alwaysNames:helper stepDefaults:helper amountValues:values", `the constants read ${stated}`);
   assert(JSON.stringify([params("pick"), params("mapN"), params("noted")]) === JSON.stringify([["State", "(int, int)"], ["State", "(int) => int"], ["State"]]), `the parameter types read ${JSON.stringify([params("pick"), params("mapN"), params("noted")])}`);
 }
 
@@ -500,6 +523,10 @@ async function modelRunChecks(): Promise<void> {
   assert(stage(unread, "always").status === "skipped" && nextStep(unread.stages).action.startsWith("Declare each definition the model stage names"), `after unread definitions the stages read ${JSON.stringify([stage(unread, "always"), nextStep(unread.stages)])}`);
   const helpers = await pipelineOf("type Op = Add(int) | Clear\ndef twice(x: int): int = x * 2\npure def bump(s: State): State = {\n  val after = s.count + 1\n  { count: after }\n}\npure def alwaysNotNegative(s: State): bool = s.count >= 0");
   assert(stage(helpers, "model").status === "ok" && !stage(helpers, "model").reason.includes("not compared"), `helpers and constructors read ${JSON.stringify(stage(helpers, "model"))}`);
+
+  // A constant that states a rule is run, or listed, and never held by definition.
+  const claims = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\npure val alwaysBroken: bool = false\npure val sometimesNever: bool = false\npure val lawNever: bool = false");
+  assert(property(claims, "alwaysBroken") === "broken" && property(claims, "alwaysNotNegative") === "holds" && property(claims, "sometimesNever") === "unreached" && claims.checks.some((check) => check.id === "unrun.probe.lawNever"), `false constants read ${JSON.stringify([claims.stages, claims.properties])}`);
 
   // Nothing to run passes nothing, and the rules no run checks are named.
   const idle = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }");
