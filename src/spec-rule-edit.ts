@@ -5,6 +5,7 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { readOnlyReason, repoPath } from "./console-api.ts";
+import { SPEC_CONFIG_FILES, unreadable } from "./repo-paths.ts";
 import { lineEnding, replaceRuleSection, sectionHash, specSections } from "./spec-sections.ts";
 
 type Reply = { status: number; body: Record<string, unknown> };
@@ -32,6 +33,8 @@ function errorCode(error: unknown): string {
 
 /** `file` when it is one of the repo's loaded literate specs, read from disk now. */
 async function specFile(repo: string, file: unknown): Promise<SpecFile | Reply> {
+  const settings = unreadable(repo, SPEC_CONFIG_FILES);
+  if (settings) return refuse(403, `${settings.reason}, so no spec here is read`);
   const [{ loadLiterateSpecs }, { resolveInsideRepo }] = await Promise.all([import("./spec-literate.ts"), import("./verification.ts")]);
   const loaded = loadLiterateSpecs(repo);
   const spec = typeof file === "string" ? loaded.specs.find((item) => item.file === file) : undefined;

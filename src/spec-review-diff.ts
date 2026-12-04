@@ -12,6 +12,7 @@ import { join, posix } from "node:path";
 import { commandPath, runCommandAsync } from "./core.ts";
 import { repoPath } from "./console-api.ts";
 import { diffStats, lineDiff, splitLines, type DiffLine } from "./line-diff.ts";
+import { SPEC_CONFIG_FILES, unreadable } from "./repo-paths.ts";
 import { contractLines, sectionText } from "./spec-sections.ts";
 
 const GIT_TIMEOUT_MS = 10_000;
@@ -142,6 +143,8 @@ function capped(text: string): { text: string; truncated: boolean } {
 }
 
 async function readInside(repo: string, rel: string): Promise<string | null> {
+  // A key of the ledger names the file.
+  if (unreadable(repo, [rel])) return null;
   const { resolveInsideRepo } = await import("./verification.ts");
   const resolved = resolveInsideRepo(repo, rel);
   if ("error" in resolved || !resolved.exists) return null;
@@ -288,9 +291,17 @@ export async function reviewDiffAt(repo: string, id = "self"): Promise<{ status:
   };
 }
 
+/** The review diffs of one checkout, unless the settings or the ledger are not in it. */
+export async function checkedReviewDiff(repo: string, id = "self"): Promise<{ status: number; body: Record<string, unknown> }> {
+  const [{ loadXConfig }, { lockFilePath }] = await Promise.all([import("./spec-literate.ts"), import("./spec-lock.ts")]);
+  const refused = unreadable(repo, SPEC_CONFIG_FILES) ?? unreadable(repo, [lockFilePath(repo, loadXConfig(repo).config)]);
+  if (refused) return { status: 403, body: { status: "error", message: `${refused.reason}, so the review is not read` } };
+  return reviewDiffAt(repo, id);
+}
+
 /** GET /api/console/review-diff, for a repo named by its scan id. */
 export async function reviewDiff(id: string | null): Promise<{ status: number; body: Record<string, unknown> }> {
   const path = repoPath(id);
   if (!path) return { status: 404, body: { status: "error", message: "Pick a repository from the workspace list" } };
-  return reviewDiffAt(path, id || "self");
+  return checkedReviewDiff(path, id || "self");
 }

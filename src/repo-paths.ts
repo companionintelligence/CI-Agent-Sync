@@ -2,8 +2,8 @@
 // configuration, and CI Agent Sync reads and writes files at fixed places in it; any of them may
 // pass through a symbolic link. These checks follow the links before anything is read or written.
 
-import { lstatSync, realpathSync } from "node:fs";
-import { join, posix, relative, sep } from "node:path";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { dirname, join, posix, relative, sep } from "node:path";
 import { childWithin } from "./path-containment.ts";
 
 /** .git, and the spellings that reach it on case-insensitive and Windows file systems. */
@@ -62,4 +62,38 @@ export function misplaced(repo: string, rel: string): Misplaced | undefined {
     if (insideGit(relative(root, at))) return "git";
   }
   return undefined;
+}
+
+/** The files loadXConfig reads a repository's spec settings from. */
+export const SPEC_CONFIG_FILES: ReadonlyArray<string> = ["x.json", "package.json"];
+
+/** A file that is not opened, and why: `x.json leads outside the repository`. */
+export type Unreadable = { readonly file: string; readonly reason: string };
+
+/**
+ * The first of `files` that, followed through its links, is outside the repository or in .git,
+ * or undefined when all may be read. Behind a link that leads nowhere there is nothing to read.
+ */
+export function unreadable(repo: string, files: ReadonlyArray<string>): Unreadable | undefined {
+  for (const file of files) {
+    const why = misplaced(repo, file);
+    if (why === "outside" || why === "git") return { file, reason: `${file} ${MISPLACED_WHY[why]}` };
+  }
+  return undefined;
+}
+
+/**
+ * Whether `rel`, followed through its links as far as it exists, is in `folder`; both are paths
+ * from the repository root. True when the folder is not there yet, so writing makes it.
+ */
+export function staysIn(repo: string, folder: string, rel: string): boolean {
+  const base = join(repo, folder);
+  if (!existsSync(base)) return true;
+  let probe = join(repo, rel);
+  while (!existsSync(probe) && probe !== dirname(probe)) probe = dirname(probe);
+  try {
+    return childWithin(realpathSync(base), realpathSync(probe), sep);
+  } catch {
+    return false;
+  }
 }

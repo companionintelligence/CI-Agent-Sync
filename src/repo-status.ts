@@ -12,18 +12,19 @@ import { CHECK_STAGES, isRepoId, linkRefusal, readOnlyReason, repoPath, repoRef,
 import { ROOT, labelFor, parseArgs } from "./core.ts";
 import { prototypesAt } from "./prototypes.ts";
 import { SEED } from "./quint-ir.ts";
+import { SPEC_CONFIG_FILES, unreadable } from "./repo-paths.ts";
 import { parseRecord, scrubber } from "./run-events.ts";
 import { MAX_RECORD_BYTES, canonicalRepo, processAlive, runLogPath, stateDir, type RunRecord, type RunRule } from "./run-log.ts";
 import { planLinks } from "./skill-links.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
-import { findLiterateSpecFiles, loadLiterateSpecs, loadXConfig, type LiterateIssue, type LiterateRule, type LiterateSpec, type QuintRole } from "./spec-literate.ts";
-import { diffAgainstLock, type ReviewFinding } from "./spec-lock.ts";
+import { findLiterateSpecFiles, loadLiterateSpecs, loadXConfig, type LiterateIssue, type LiterateRule, type LiterateSpec, type LoadedLiterateSpecs, type QuintRole, type XConfig } from "./spec-literate.ts";
+import { diffAgainstLock, lockFilePath, type ReviewFinding } from "./spec-lock.ts";
 import { CHECK_SAMPLES, CHECK_STEPS, STAGES, STAGE_FIXES, analyzeAndSynthesizeQuintModule, checksState, judgedDigests, nextStep, ruleCitations, stageFix, type StageName, type StageOutcome } from "./spec-pipeline.ts";
 import { REGISTRY_FILE } from "./spec-registry.ts";
 import { DOT_LABELS, STATUS_VERSION, dotOf } from "./status-contract.ts";
 import type { CheckInfo, Counts, NextStep, Problem, RepoDot, RepoDotFields, RepoRef, RepoState, RepoStatus, RuleOutcome, RuleStatus, SetupStatus, SetupStep, SpecStatus, StageLine, StageStatus, StatusError, Step, StepState, StoryStatus, TestLine } from "./status-contract.ts";
 import { hideHome } from "./toolchains.ts";
-import { SETUP_SCRIPT_TOOLCHAINS, loadRegistry, type Check } from "./verification.ts";
+import { SETUP_SCRIPT_TOOLCHAINS, loadRegistry, type Check, type LoadedRegistry } from "./verification.ts";
 
 export type StatusOptions = {
   /** The clock; the tests fix it. */
@@ -446,6 +447,39 @@ function noteCounts(path: string, id: string): { readonly counts: Counts["notes"
   return { counts: { label, ...(done ? { sub: `${done} done` } : {}), open: open.length, done, prototypes: names.length }, ...(first ? { first } : {}) };
 }
 
+// ── what is read ────────────────────────────────────────────────────────────────────
+
+/** The settings of a repository whose own settings file is not read. */
+const UNREAD_SETTINGS: XConfig = { specDir: "spec", exclude: [], owners: {}, mode: "typescript", cacheDir: ".spec-cache", stages: {}, source: "default" };
+
+type Sources = {
+  readonly loaded: LoadedLiterateSpecs;
+  readonly ledger: ReturnType<typeof diffAgainstLock>;
+  readonly ledgerRead: boolean;
+  readonly registry: LoadedRegistry;
+};
+
+/**
+ * The literate specs, the sign-off ledger and the check registry of a repository. A file of
+ * theirs that is outside the repository or in .git is not opened, and is listed as a problem.
+ */
+function readSources(path: string): Sources {
+  const settings = unreadable(path, SPEC_CONFIG_FILES);
+  const found: LoadedLiterateSpecs = settings ? { config: UNREAD_SETTINGS, specs: [], issues: [], files: [] } : loadLiterateSpecs(path);
+  const lock = settings ?? unreadable(path, [lockFilePath(path, found.config)]);
+  const checks = unreadable(path, [REGISTRY_FILE]);
+  const unread = [
+    ...(settings ? [{ ...settings, so: "no spec here is read" }] : lock ? [{ ...lock, so: "the sign-off is not read" }] : []),
+    ...(checks ? [{ ...checks, so: "its checks are not read" }] : []),
+  ].map((item): LiterateIssue => ({ file: item.file, path: "", message: `${item.reason}, so ${item.so}` }));
+  return {
+    loaded: { ...found, issues: [...found.issues, ...unread] },
+    ledger: lock ? { lockPresent: false, findings: [] } : diffAgainstLock(path),
+    ledgerRead: !lock,
+    registry: checks ? { file: join(path, REGISTRY_FILE), missing: true } : loadRegistry(path),
+  };
+}
+
 // ── problems ────────────────────────────────────────────────────────────────────────
 
 const TEST_FIX = "Fix it, then run `agentctl spec check` in a terminal: the console's check does not run the registry's checks.";
@@ -666,10 +700,8 @@ export function repoStatus(path: string, ref: RepoRef, options: StatusOptions = 
 
 function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, ReadonlyArray<RunRecord>>, testFileLimit?: number): RepoStatus {
   const clean = scrubber(path);
-  const loaded = loadLiterateSpecs(path);
-  const ledger = diffAgainstLock(path);
+  const { loaded, ledger, ledgerRead, registry } = readSources(path);
   const findings: ReadonlyArray<ReviewFinding> = ledger.findings;
-  const registry = loadRegistry(path);
   const history = runHistory(log.get(canonicalRepo(path)) ?? [], now);
   let fingerprint: string | undefined;
   const changedSince = (record: RunRecord | undefined): boolean => typeof record?.fingerprint === "string" && record.fingerprint !== (fingerprint ??= specFingerprint(path));
@@ -702,7 +734,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
   const counts: Counts = {
     rules: ruleCounts(rules.map((item) => item.rule), checked),
     stories: storyCounts(judged.flatMap((item) => item.stories), cut),
-    signoff: signoffCounts(findings.length, ledger.lockPresent),
+    signoff: ledgerRead ? signoffCounts(findings.length, ledger.lockPresent) : { label: "Not read", waiting: 0, lock: false },
     notes: notes.counts,
   };
 
@@ -815,7 +847,7 @@ function checkInfo(history: History, stale: boolean, lines: ReadonlyArray<StageL
 
 /**
  * Each repository with its dot: dotOf its status for one with literate specs or a registry,
- * else none without deriving anything.
+ * else none without deriving anything. One whose settings are not read keeps none.
  */
 export function repoDots<T extends { readonly id: string; readonly path: string }>(rows: ReadonlyArray<T>, options: StatusOptions = {}): Array<T & RepoDotFields> {
   const now = options.now ?? new Date();
@@ -823,7 +855,7 @@ export function repoDots<T extends { readonly id: string; readonly path: string 
   return rows.map((row) => {
     let dot: RepoDot = "none";
     try {
-      if (existsSync(join(row.path, REGISTRY_FILE)) || findLiterateSpecFiles(row.path).length > 0) dot = dotOf(derive(row.path, repoRef(row.id, row.path), now, log).state);
+      if (!unreadable(row.path, SPEC_CONFIG_FILES) && (existsSync(join(row.path, REGISTRY_FILE)) || findLiterateSpecFiles(row.path).length > 0)) dot = dotOf(derive(row.path, repoRef(row.id, row.path), now, log).state);
     } catch {
       // A repository that cannot be read keeps an empty dot; opening it says why.
     }
@@ -887,7 +919,7 @@ function agentsResult(path: string): StepResult {
     if (pending.length) {
       const skills = new Set(pending.filter((op) => op.kind === "link").map((op) => basename(op.path))).size;
       const words = skills ? `${plural(skills, "skill")} to link for ${names}` : `${plural(pending.length, "link file")} to update for ${names}`;
-      const refused = linkRefusal(path, loadXConfig(path).config.specDir);
+      const refused = linkRefusal(path, unreadable(path, SPEC_CONFIG_FILES) ? UNREAD_SETTINGS.specDir : loadXConfig(path).config.specDir);
       return { state: "todo", detail: refused ? `${words}, but ${refused.step}` : words };
     }
     // Your own file or link at a path stays: that is never an error.

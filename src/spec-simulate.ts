@@ -25,6 +25,7 @@ import { dirname, join, posix } from "node:path";
 import { ROOT, makeWorkFolder, readYaml, removeWorkFolder, runCommandAsync, safeDetail } from "./core.ts";
 import { parseItfTrace, type ItfValue } from "./itf.ts";
 import { QUINT_PINNED, quintEnv } from "./quint-ir.ts";
+import { SPEC_CONFIG_FILES, unreadable } from "./repo-paths.ts";
 import { loadLiterateSpecs, type LiterateSpec, type LoadedLiterateSpecs, type QuintDecl } from "./spec-literate.ts";
 import { analyzeAndSynthesizeQuintModule, paramDomainSet, toolBin, type SynthesizedModule } from "./spec-pipeline.ts";
 import { hideHome } from "./toolchains.ts";
@@ -1080,6 +1081,8 @@ async function simulateOrThrow(repo: string, repoId: string, specId: unknown, hi
   if (typeof specId !== "string" || !/^[A-Za-z0-9_.-]{1,120}$/u.test(specId)) return failure(404, "No such spec in this repository");
   if (history !== null && history !== undefined && typeof history !== "string") return failure(400, "The history must be base64url text.");
   if (typeof history === "string" && history.length > SIMULATION_LIMITS.historyChars) return failure(400, `The history is longer than ${SIMULATION_LIMITS.historyChars} characters; go back or reset.`);
+  const settings = unreadable(repo, SPEC_CONFIG_FILES);
+  if (settings) return failure(403, `${settings.reason}, so no spec here is read`);
   const loaded = loadLiterateSpecs(repo);
   const matches = loaded.specs.filter((item) => item.moduleName === specId);
   if (matches.length === 0) return failure(404, "No such spec in this repository");
