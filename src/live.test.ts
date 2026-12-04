@@ -787,7 +787,7 @@ async function endpointChecks(): Promise<void> {
  * the order asked; a BroadcastChannel that reaches every other tab; and event streams the
  * test opens, feeds and fails.
  */
-function browser() {
+export function browser() {
   const queue: Array<() => void> = [];
   let held = false;
   const grantNext = () => {
@@ -845,7 +845,7 @@ function browser() {
     });
     return { name, link, seen, states };
   };
-  return { tab, streams, open };
+  return { tab, streams, open, lock, channel };
 }
 
 /** One stream per browser: the tab holding the lock streams for every tab and passes events on. */

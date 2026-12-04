@@ -24,6 +24,7 @@ import {
   hostRules, hubRequested, keyVerifier, parseAuthority, sessionCookie, startHubAtlas, startupProblem, takeKey, trustedProxies, withoutGatewayStatus,
   type ConsoleServer, type HubServer,
 } from "./hub-mode.ts";
+import { browser as fakeBrowser } from "./live.test.ts";
 import { PROTOTYPE_SANDBOX } from "./prototypes.ts";
 import { FLOW_HTML } from "./prototypes.test.ts";
 import { createEventHub } from "./run-events.ts";
@@ -1498,9 +1499,101 @@ async function clientChecks(dir: string): Promise<void> {
     await settle();
     assert(reported === 0, "a closed stream reported an error");
     assert(await late.sessionEnded(Object.assign(fakePage().page, { fetch: async () => ({ status: 401 }) })) === true, "a 401 probe does not mean the session ended");
+    shown.body.childNodes = [];
+    await followerTabChecks(load, () => elements(shown.body, (found) => found.className.split(" ").includes("session-ended")).length);
   } finally {
     if (saved) Object.defineProperty(globalThis, "document", saved);
     else delete (globalThis as { document?: unknown }).document;
+  }
+}
+
+/**
+ * Tabs of one console share one live stream (live-link.ts). A tab that stays for its unsaved text
+ * keeps that stream, so the others never see it fail: it tells them, and each checks for itself.
+ */
+async function followerTabChecks(load: () => Promise<any>, notes: () => number): Promise<void> {
+  const link = fakeBrowser(); // the Web Lock and the live link's channel
+  const session = fakeBrowser(); // the channel on which tabs speak of the session
+  const streams: Array<{ tab: string; error(): void }> = [];
+  const links: Array<{ stop(): void }> = [];
+  const openTab = async (name: string, hash: string, options: { unsaved?: boolean; hub?: boolean } = {}) => {
+    const tab = await load();
+    if (options.hub !== false) tab.noteRuntime({ hub: true });
+    if (options.unsaved) tab.holdsUnsaved(() => true);
+    const fake = fakePage(hash);
+    Object.assign(fake.page, { tabs: session.channel() });
+    tab.restoreAfterSignIn(fake.page);
+    const live = new tab.LiveLink({
+      connect: tab.guardStream((handlers: { error(): void }) => { streams.push({ tab: name, error: () => handlers.error() }); return { close() {} }; }, fake.page),
+      channel: link.channel(), lock: link.lock, onState: () => {}, onEvent: () => {}, minDelayMs: 5, maxDelayMs: 5, random: () => 0,
+    });
+    live.start();
+    links.push(live);
+    return fake;
+  };
+  try {
+    const holder = await openTab("holder", "#/specs?repo=demo", { unsaved: true });
+    const clean = await openTab("clean", "#/overview");
+    const typing = await openTab("typing", "#/prototypes", { unsaved: true });
+    const loopback = await openTab("loopback", "#/overview", { hub: false });
+    await sleep(20);
+    assert(streams.length === 1 && streams[0].tab === "holder", `the tabs opened ${streams.map((stream) => stream.tab).join()}`);
+    // The session ends: the tab with the stream stays and says so; each other tab asks for itself.
+    for (const tab of [holder, clean, typing]) tab.state.probe = 401;
+    streams[0].error();
+    await sleep(60);
+    assert(holder.assigned.length === 0 && streams.at(-1)?.tab === "holder", `the tab with the stream went to ${holder.assigned.join()}`);
+    assert(clean.assigned.join() === "/signin" && [...clean.items.values()].join() === "#/overview", `a follower without unsaved text went to "${clean.assigned.join()}"`);
+    assert(typing.assigned.length === 0 && typing.requests.join() === "/api/console/runtime" && notes() === 2, `a follower with unsaved text went to "${typing.assigned.join()}" after asking ${typing.requests.join()}, with ${notes()} notes`);
+    assert(loopback.requests.length === 0 && loopback.assigned.length === 0, `a loopback page asked ${loopback.requests.join()}`);
+    // The word is only a hint: a tab whose session works stays, and nothing else is heard.
+    const signedIn = await openTab("signed in", "#/skills");
+    const other = session.channel();
+    other.post("session-ended");
+    await sleep(40);
+    assert(signedIn.requests.join() === "/api/console/runtime" && signedIn.assigned.length === 0, `a tab with a working session went to "${signedIn.assigned.join()}"`);
+    other.post("ready");
+    await sleep(40);
+    assert(signedIn.requests.length === 1, "another message was read as the session ending");
+  } finally {
+    for (const live of links) live.stop();
+  }
+
+  // In a browser the tabs speak over a BroadcastChannel of the console's own name.
+  const said: string[] = [];
+  const listeners: Array<(event: { data: unknown }) => void> = [];
+  class Channel {
+    name: string;
+    constructor(name: string) { this.name = name; }
+    postMessage(message: unknown): void { said.push(`${this.name} ${String(message)}`); }
+    addEventListener(_type: string, listener: (event: { data: unknown }) => void): void { listeners.push(listener); }
+  }
+  const saved = (["window", "BroadcastChannel"] as const).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  const fake = fakePage("#/overview");
+  fake.state.probe = 401;
+  Object.defineProperty(globalThis, "window", { value: fake.page, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "BroadcastChannel", { value: Channel, configurable: true, writable: true });
+  try {
+    const staying = await load();
+    staying.noteRuntime({ hub: true });
+    staying.holdsUnsaved(() => true);
+    let given: { error(): void } | undefined;
+    staying.guardStream((handlers: { error(): void }) => { given = handlers; return { close() {} }; })({ open() {}, event() {}, error() {} });
+    given?.error();
+    await sleep(40);
+    assert(said.join() === "ci-agent-sync.console.session session-ended", `the tab that stayed said "${said.join()}"`);
+    const hearing = await load();
+    hearing.noteRuntime({ hub: true });
+    hearing.restoreAfterSignIn();
+    assert(listeners.length === 1, `the console listens ${listeners.length} times`);
+    listeners[0]({ data: "session-ended" });
+    await sleep(40);
+    assert(fake.assigned.join() === "/signin", `a tab told over the browser's channel went to "${fake.assigned.join()}"`);
+  } finally {
+    for (const [name, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete (globalThis as Record<string, unknown>)[name];
+    }
   }
 }
 

@@ -17,6 +17,9 @@ export const PROBE_HEADER = "x-agent-sync-probe";
 export const HUB_STAMP = 'meta[name="agent-atlas-hub"]';
 /** The sessionStorage key of the console address to return to after signing in. */
 export const PLACE_KEY = "ci-agent-sync.console.place";
+/** The BroadcastChannel of this console's tabs, and what a tab that stays says on it. */
+const SESSION_CHANNEL = "ci-agent-sync.console.session";
+const SESSION_ENDED = "session-ended";
 // A console address is a short route; anything longer is not kept.
 const MAX_PLACE = 2_000;
 const PROBE_TIMEOUT_MS = 10_000;
@@ -27,6 +30,9 @@ export const HUB_OFFLINE_HELP = "Check in the CI Hub that CI Agent Sync is runni
 /** Leads into New app's next steps, which the console cannot run itself. */
 export const HUB_NEXT_STEPS_LEAD = "Next, in a shell in the app's container (the console has none):";
 
+/** What one tab of this console posts, its other tabs receive. */
+export type Tabs = { post(message: unknown): void; listen(receive: (message: unknown) => void): void };
+
 /** The parts of the browser this file uses. */
 export type HubPage = {
   location: { readonly hash: string; readonly origin: string; assign(url: string): void };
@@ -35,7 +41,23 @@ export type HubPage = {
   readonly sessionStorage: { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void };
   fetch(path: string, init: RequestInit): Promise<{ status: number }>;
   addEventListener(type: "pageshow" | "focus" | "beforeunload", listener: (event: { persisted?: boolean; preventDefault?(): void }) => void): void;
+  /** The console's other tabs; undefined where the browser has no way to reach them. */
+  readonly tabs?: Tabs;
 };
+
+let sessionTabs: Tabs | undefined;
+
+/** The console's other tabs, on a channel opened when first asked for. */
+function otherTabs(): Tabs | undefined {
+  if (!sessionTabs && typeof BroadcastChannel !== "undefined") {
+    const channel = new BroadcastChannel(SESSION_CHANNEL);
+    sessionTabs = {
+      post: (message) => channel.postMessage(message),
+      listen: (receive) => channel.addEventListener("message", (event) => receive(event.data)),
+    };
+  }
+  return sessionTabs;
+}
 
 function browser(): HubPage {
   return {
@@ -46,6 +68,9 @@ function browser(): HubPage {
     },
     fetch: (path, init) => window.fetch(path, init),
     addEventListener: (type, listener) => window.addEventListener(type, listener as EventListener),
+    get tabs() {
+      return otherTabs();
+    },
   };
 }
 
@@ -163,11 +188,20 @@ export function signedOut(response: { status: number }, page?: HubPage): boolean
 /**
  * Call once at start, before the console reads location.hash: back from signing in, it restores
  * the address the session ended on. A page brought back from the back-forward cache may leave
- * again. In Hub mode, leaving a page with unsaved text asks first.
+ * again. In Hub mode, leaving a page with unsaved text asks first, and a tab told that another
+ * stayed after its session ended checks its own.
  */
 export function restoreAfterSignIn(page: HubPage = browser()): void {
   page.addEventListener("pageshow", (event) => {
     if (event.persisted) leaving = false;
+  });
+  // A tab that stays for its unsaved text says so (guardStream). The probe decides: an ended
+  // session leaves, or keeps this page's own unsaved text.
+  page.tabs?.listen((message) => {
+    if (message !== SESSION_ENDED || !inHub()) return;
+    void sessionEnded(page).then((ended) => {
+      if (ended) leaveForSignIn(page);
+    });
   });
   // Back from signing in in another tab: the note goes once the session works again.
   page.addEventListener("focus", () => {
@@ -201,8 +235,10 @@ export async function sessionEnded(page: HubPage = browser()): Promise<boolean> 
 /**
  * For the live link's `connect`. In Hub mode a failed event stream is closed, so the browser stops
  * retrying it, and the session is probed: an ended one leaves for sign-in; anything else, or a page
- * that stays for its unsaved text, reaches the link, which retries after its own delay. A stream
- * that opens again takes the ended session's note away. On loopback an error passes straight through.
+ * that stays for its unsaved text, reaches the link, which retries after its own delay. A page that
+ * stays keeps the stream the console's other tabs share, so it tells them to check for themselves.
+ * A stream that opens again takes the ended session's note away. On loopback an error passes
+ * straight through.
  */
 export function guardStream<T extends { open(): void; error(): void }>(connect: (handlers: T) => { close(): void }, page?: HubPage): (handlers: T) => { close(): void } {
   return (handlers) => {
@@ -226,7 +262,11 @@ export function guardStream<T extends { open(): void; error(): void }>(connect: 
         const at = page ?? browser();
         void sessionEnded(at).then((ended) => {
           probing = false;
-          if (ended && leaveForSignIn(at)) return;
+          if (ended) {
+            if (leaveForSignIn(at)) return;
+            // It stays and keeps the stream, so no other tab sees one fail: tell them.
+            at.tabs?.post(SESSION_ENDED);
+          }
           if (!closed) handlers.error();
         });
       },
