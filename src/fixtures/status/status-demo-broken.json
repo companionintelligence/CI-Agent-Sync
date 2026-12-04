@@ -35,7 +35,7 @@
   "counts": {
     "rules": {
       "label": "4 of 6 hold",
-      "sub": "2 broken",
+      "sub": "2 broken · 2 by definition",
       "total": 6,
       "hold": 4,
       "broken": 2,
@@ -193,10 +193,10 @@
       "title": "Notes",
       "module": "notes",
       "state": "failing",
-      "label": "4 of 6 hold · 2 of 2 tested · 9 changes waiting",
+      "label": "2 problems · 4 of 6 hold · 2 of 2 tested · 9 changes waiting",
       "rules": {
         "label": "4 of 6 hold",
-        "sub": "2 broken",
+        "sub": "2 broken · 2 by definition",
         "total": 6,
         "hold": 4,
         "broken": 2,

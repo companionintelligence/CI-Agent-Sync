@@ -1,12 +1,10 @@
 // The repository status behind Home, the left column and the Spec screen (GET
 // /api/console/status; src/repo-status.ts derives it), and the Setup checklist's (GET
 // /api/console/setup). One payload per repository is kept while it is current: a check that
-// starts or ends, a write from this tab, another repository or the tab coming back into view
-// forgets it, and the next draw asks again. Replay (GET /api/console/replay) runs Quint, so it
-// carries the page token, as the simulator does.
-//
-// Shared by two branches, the shell and the Spec screen: copy it byte for byte, and change it
-// in one place only.
+// starts or ends, a write from this tab or the tab coming back into view forgets it, and the
+// next load asks again. The last payload received stays readable (peek) meanwhile, and each
+// new one is announced (onStatus), so what is on screen can repaint in place. Replay (GET
+// /api/console/replay) runs Quint, so it carries the page token, as the simulator does.
 
 import { ApiError, get, TOKEN } from "./api.ts";
 import type { RepoStatus, ReplayPayload, SetupStatus } from "../../../src/status-contract.ts";
@@ -14,9 +12,13 @@ import type { RepoStatus, ReplayPayload, SetupStatus } from "../../../src/status
 export type { RepoStatus, ReplayPayload, SetupStatus } from "../../../src/status-contract.ts";
 
 type Entry<T> = { value?: T; pending?: Promise<T> };
+type Listener = (repo: string, status: RepoStatus) => void;
 
 const statuses = new Map<string, Entry<RepoStatus>>();
+const lastStatuses = new Map<string, RepoStatus>();
+const listeners = new Set<Listener>();
 let setup: (Entry<SetupStatus> & { repo: string }) | undefined;
+const lastSetups = new Map<string, SetupStatus>();
 
 /** The repository's status: the kept one, the request already on its way, or a new request. */
 export function loadStatus(repo: string): Promise<RepoStatus> {
@@ -27,9 +29,18 @@ export function loadStatus(repo: string): Promise<RepoStatus> {
   statuses.set(repo, entry);
   entry.pending = get<RepoStatus>(`/api/console/status?repo=${encodeURIComponent(repo)}`).then(
     (value) => {
-      // Forgotten while it was on its way: the answer is older than what forgot it.
-      if (statuses.get(repo) === entry) entry.value = value;
       entry.pending = undefined;
+      // Forgotten while it was on its way: the answer is older than what forgot it.
+      if (statuses.get(repo) !== entry) return value;
+      entry.value = value;
+      lastStatuses.set(repo, value);
+      for (const listener of listeners) {
+        try {
+          listener(repo, value);
+        } catch (error) {
+          console.error(error);
+        }
+      }
       return value;
     },
     (error: unknown) => {
@@ -40,15 +51,26 @@ export function loadStatus(repo: string): Promise<RepoStatus> {
   return entry.pending;
 }
 
-/** The kept status, without asking: the chrome draws from it while a request is on its way. */
+/**
+ * The last status received for the repository, without asking, even when it has been forgotten
+ * since: the chrome draws from it while a request is on its way.
+ */
 export function peekStatus(repo: string): RepoStatus | undefined {
-  return statuses.get(repo)?.value;
+  return lastStatuses.get(repo);
 }
 
-/** Forget one repository's status, or every one. */
+/** Forget one repository's status, or every one: the next load asks again. */
 export function forgetStatus(repo?: string): void {
   if (repo === undefined) statuses.clear();
   else statuses.delete(repo);
+}
+
+/** Hear each new status as it arrives; the returned function stops listening. */
+export function onStatus(listener: Listener): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 /** The Setup checklist for a repository. `fresh` probes this machine's tools again. */
@@ -63,8 +85,10 @@ export function loadSetup(repo: string, fresh = false): Promise<SetupStatus> {
   if (fresh) query.set("fresh", "1");
   entry.pending = get<SetupStatus>(`/api/console/setup?${query.toString()}`).then(
     (value) => {
-      if (setup === entry) entry.value = value;
       entry.pending = undefined;
+      if (setup !== entry) return value;
+      entry.value = value;
+      lastSetups.set(repo, value);
       return value;
     },
     (error: unknown) => {
@@ -75,8 +99,9 @@ export function loadSetup(repo: string, fresh = false): Promise<SetupStatus> {
   return entry.pending;
 }
 
+/** The last checklist received for the repository, without asking, as peekStatus. */
 export function peekSetup(repo: string): SetupStatus | undefined {
-  return setup?.repo === repo ? setup.value : undefined;
+  return lastSetups.get(repo);
 }
 
 export function forgetSetup(): void {
