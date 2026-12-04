@@ -3,7 +3,7 @@
 // that came from a repository is stored. Each repository's status is status.ts's to keep.
 
 import { api, type Catalog, type Repo, type Runtime, type SpecsPayload, type StageRun } from "./api.ts";
-import { forgetStatus } from "./status.ts";
+import { forgetStatus, peekStatus } from "./status.ts";
 import { DOT_LABELS, type RepoDotFields } from "../../../src/status-contract.ts";
 
 /** "chrome" redraws the sidebar, top bar and drawer only; "view" also redraws the open view. */
@@ -114,6 +114,22 @@ export function refreshDots(): void {
 
 export function currentRepo(): Repo | undefined {
   return store.repos.find((repo) => repo.id === store.repo);
+}
+
+/**
+ * The spec the Spec screen shows for an address, of the chosen repository's `specs` in order:
+ * the one spec= names, else the first. Review without spec= opens at the first spec with changes
+ * waiting, and at none when only changes outside the specs wait (views/spec-screen.ts), so the
+ * left column, the crumbs and the palette name the spec that is on screen.
+ */
+export function shownSpec<T extends { readonly file: string }>(specs: readonly T[], params: URLSearchParams): T | undefined {
+  const named = specs.find((spec) => spec.file === params.get("spec"));
+  if (named || params.has("spec") || params.get("view") !== "review") return named ?? specs[0];
+  const findings = store.specs.get(store.repo)?.review.findings;
+  const listed = peekStatus(store.repo)?.specs ?? [];
+  return specs.find((spec) => (findings
+    ? findings.some((finding) => finding.specFile === spec.file)
+    : listed.some((item) => item.file === spec.file && item.waiting > 0)));
 }
 
 export function chooseRepo(id: string): void {

@@ -5,7 +5,7 @@
 import { copy, h } from "./dom.ts";
 import { href, resolveHash } from "./routes.ts";
 import { inRepo, peekStatus } from "./status.ts";
-import { clearJobs, currentRepo, store, toggleDrawer } from "./store.ts";
+import { clearJobs, currentRepo, shownSpec, store, toggleDrawer } from "./store.ts";
 import { askRunCheck } from "./views/home.ts";
 import { askNewSpec } from "./views/new-spec.ts";
 import { runOperation, type Operation } from "./views/operate.ts";
@@ -82,8 +82,7 @@ function goItems(): Item[] {
   const repo = currentRepo();
   const specs = specList();
   const address = resolveHash(window.location.hash);
-  const onScreen = address.id === "spec" ? specs.find((spec) => spec.file === address.params.get("spec")) : undefined;
-  const current = onScreen ?? specs[0];
+  const current = (address.id === "spec" ? shownSpec(specs, address.params) : undefined) ?? specs[0];
   const scoped = (values: Record<string, string>) => href("spec", { spec: current?.file, ...values });
   const about = current ? current.title : repo?.name ?? "This repository";
   const list = [
@@ -134,7 +133,7 @@ function doItems(): Item[] {
   const specs = specList();
   const address = resolveHash(window.location.hash);
   const onSpec = address.id === "spec";
-  const current = specs.find((spec) => onSpec && spec.file === address.params.get("spec")) ?? specs[0];
+  const current = (onSpec ? shownSpec(specs, address.params) : undefined) ?? specs[0];
   const rule = onSpec ? address.params.get("rule") : null;
   const list: Item[] = [];
   if (!store.running.has(repo) && status?.check.state !== "running") list.push(act("Run check", "Asks first", () => askRunCheck(repo)));

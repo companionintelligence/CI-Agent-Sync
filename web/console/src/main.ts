@@ -13,7 +13,7 @@ import { commandBlock, copy, h, keepFocus, mount, pill, prose, type Child, type 
 import type { Repo } from "./api.ts";
 import { href, resolveHash, type Resolved, type ScreenId } from "./routes.ts";
 import { loadSetup, loadStatus, onStatus, peekSetup, peekStatus, shellPath, type RepoStatus } from "./status.ts";
-import { boot, chooseRepo, clearJobs, currentRepo, emit, store, subscribe, toggleDrawer, type Job, type Scope } from "./store.ts";
+import { boot, chooseRepo, clearJobs, currentRepo, emit, shownSpec, store, subscribe, toggleDrawer, type Job, type Scope } from "./store.ts";
 import { configurePalette, openPalette, paletteKeys } from "./palette.ts";
 import { liveChip, startLive } from "./live.ts";
 import { askRunCheck, homePending, homeView, SPEC_MARKS } from "./views/home.ts";
@@ -33,7 +33,7 @@ type Screen = {
 
 const SCREENS: Readonly<Record<ScreenId, Screen>> = {
   home: { title: "Home", render: homeView, pending: homePending },
-  spec: { title: "Spec", render: specView },
+  spec: { title: "Spec", render: specView, pending: () => h("div", { class: "view spec-screen" }, h("div", { class: "loading" }, "Loading…")) },
   setup: { title: "Setup", render: setupView, pending: setupPending },
   new: { title: "New app", render: () => newAppView() },
 };
@@ -96,10 +96,9 @@ function pickedSpecs(): readonly SidebarSpec[] {
   return (store.specs.get(store.repo)?.specs ?? []).map((spec) => ({ file: spec.file, title: spec.title || spec.moduleName, state: "unchecked" }));
 }
 
-/** The spec the Spec screen shows: the address's, else the first. */
+/** The spec the Spec screen shows for the address. */
 function specOnScreen(params: URLSearchParams): SidebarSpec | undefined {
-  const specs = pickedSpecs();
-  return specs.find((spec) => spec.file === params.get("spec")) ?? specs[0];
+  return shownSpec(pickedSpecs(), params);
 }
 
 function dotElements(look: Look, label: string, attributes: Record<string, string> = {}): Child[] {

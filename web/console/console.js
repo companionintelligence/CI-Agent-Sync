@@ -497,6 +497,13 @@
   function currentRepo() {
     return store.repos.find((repo) => repo.id === store.repo);
   }
+  function shownSpec(specs, params) {
+    const named = specs.find((spec) => spec.file === params.get("spec"));
+    if (named || params.has("spec") || params.get("view") !== "review") return named ?? specs[0];
+    const findings = store.specs.get(store.repo)?.review.findings;
+    const listed = peekStatus(store.repo)?.specs ?? [];
+    return specs.find((spec) => findings ? findings.some((finding) => finding.specFile === spec.file) : listed.some((item) => item.file === spec.file && item.waiting > 0));
+  }
   function chooseRepo(id) {
     store.repo = id;
     localStorage.setItem(REPO_KEY, id);
@@ -1080,8 +1087,7 @@
     const repo = currentRepo();
     const specs = specList2();
     const address = resolveHash(window.location.hash);
-    const onScreen = address.id === "spec" ? specs.find((spec) => spec.file === address.params.get("spec")) : void 0;
-    const current = onScreen ?? specs[0];
+    const current = (address.id === "spec" ? shownSpec(specs, address.params) : void 0) ?? specs[0];
     const scoped = (values) => href("spec", { spec: current?.file, ...values });
     const about = current ? current.title : repo?.name ?? "This repository";
     const list = [
@@ -1131,7 +1137,7 @@
     const specs = specList2();
     const address = resolveHash(window.location.hash);
     const onSpec = address.id === "spec";
-    const current = specs.find((spec) => onSpec && spec.file === address.params.get("spec")) ?? specs[0];
+    const current = (onSpec ? shownSpec(specs, address.params) : void 0) ?? specs[0];
     const rule = onSpec ? address.params.get("rule") : null;
     const list = [];
     if (!store.running.has(repo) && status?.check.state !== "running") list.push(act2("Run check", "Asks first", () => askRunCheck(repo)));
@@ -4731,7 +4737,7 @@ ${spec.file}`, spec.intro) : null)
   // web/console/src/main.ts
   var SCREENS = {
     home: { title: "Home", render: homeView, pending: homePending },
-    spec: { title: "Spec", render: specView },
+    spec: { title: "Spec", render: specView, pending: () => h("div", { class: "view spec-screen" }, h("div", { class: "loading" }, "Loading\u2026")) },
     setup: { title: "Setup", render: setupView, pending: setupPending },
     new: { title: "New app", render: () => newAppView() }
   };
@@ -4776,8 +4782,7 @@ ${spec.file}`, spec.intro) : null)
     return (store.specs.get(store.repo)?.specs ?? []).map((spec) => ({ file: spec.file, title: spec.title || spec.moduleName, state: "unchecked" }));
   }
   function specOnScreen(params) {
-    const specs = pickedSpecs();
-    return specs.find((spec) => spec.file === params.get("spec")) ?? specs[0];
+    return shownSpec(pickedSpecs(), params);
   }
   function dotElements(look, label, attributes = {}) {
     return [

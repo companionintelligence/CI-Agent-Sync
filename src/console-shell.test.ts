@@ -917,8 +917,8 @@ async function redirectChecks(): Promise<void> {
       assert(address(page.location.hash) === address(shown), `${JSON.stringify(row.from)} went to ${page.location.hash}, not ${shown}`);
       if (screen === "spec") assert(Boolean(content.querySelector('[role="tablist"]')) === tabbed && content.querySelector(".view")?.className.includes("spec-screen"), `${JSON.stringify(row.from)} did not draw the Spec screen${tabbed ? "'s tabs" : ""}`);
       const crumb = page.element(".crumb-screen")?.textContent;
-      // The Spec screen's crumb is its spec.
-      const title = screen === "spec" && spec ? "Notes" : titles[screen];
+      // The Spec screen's crumb is its spec; Review of a repository with nothing waiting in a spec has none.
+      const title = screen === "spec" && spec && !(view === "review" && !named.has("spec")) ? "Notes" : titles[screen];
       assert(crumb === title, `${JSON.stringify(row.from)} shows ${crumb}, not ${title}`);
       if (screen === "home") assert(content.querySelector(".view")?.className.includes("home"), `${JSON.stringify(row.from)} did not draw Home`);
       if (screen === "new") assert(content.querySelector("h1")?.textContent === "Start a privacy-first app", `${JSON.stringify(row.from)} did not draw New app`);
@@ -1258,6 +1258,51 @@ async function liveScopeChecks(): Promise<void> {
   assert(page.asked("GET /api/console/status?repo=demo-notes") === asked + 1 && !view?.isConnected, "coming back into view did not ask again and redraw Home");
 }
 
+/**
+ * Review without spec= opens at the first spec with changes waiting, so the crumbs, the left
+ * column and the palette name that spec, not the first one in the list.
+ */
+async function reviewSpecChecks(): Promise<void> {
+  const second = "spec/tags/index.md";
+  const status = fixture("status-demo-notes");
+  const [first] = status.specs;
+  status.specs = [{ ...first, waiting: 0 }, { ...first, file: second, module: "tags", title: "Tags", waiting: 1 }];
+  const payload: any = oneSpec("demo-notes");
+  payload.specs.push({ ...payload.specs[0], file: second, moduleName: "tags", title: "Tags" });
+  payload.review = { lockPresent: false, findings: [{ kind: "new", specFile: second, key: "Story: Tag a note", detail: "a story with no sign-off" }] };
+  const page = await openConsole({ repo: "demo-notes", answers: { "/api/console/status": () => status, "/api/console/specs": payload } });
+  await page.go("#/spec?view=review");
+  assert(page.element(".crumb-screen")?.textContent === "Tags", `Review without spec= crumbs ${page.element(".crumb-screen")?.textContent}, not the spec with changes waiting`);
+  const marked = page.document.querySelectorAll("a[data-spec]").filter((link) => link.getAttribute("aria-current") === "page").map((link) => link.getAttribute("data-spec"));
+  assert(JSON.stringify(marked) === JSON.stringify([second]), `the left column marks ${JSON.stringify(marked)}, not the spec Review opened`);
+  await page.press("k", { metaKey: true });
+  assert(paletteItem(page, "Do", "Edit source")?.querySelector("small")?.textContent === "Tags", `the palette's Edit source names ${paletteItem(page, "Do", "Edit source")?.querySelector("small")?.textContent}, not the spec on screen`);
+  await page.press("k", { metaKey: true });
+  // With only changes outside the specs, Review covers the repository and names no spec.
+  payload.review = { lockPresent: false, findings: [{ kind: "new", key: "src/tags.ts", detail: "a contract with no sign-off" }] };
+  status.specs = [{ ...first, waiting: 0 }, { ...status.specs[1], waiting: 0 }];
+  page.stream().send("check.finished", finished("demo-notes", "run-1"));
+  await settle();
+  await page.go("#/home");
+  await page.go("#/spec?view=review");
+  assert(page.element(".crumb-screen")?.textContent === "Spec" && !page.document.querySelectorAll("a[data-spec]").some((link) => link.getAttribute("aria-current") === "page"), `Review of the repository's own changes names ${page.element(".crumb-screen")?.textContent} and marks a spec`);
+}
+
+/** Before a repository's specs arrive, the Spec screen says it is loading, not the last screen. */
+async function specLoadingChecks(): Promise<void> {
+  let release: (value: unknown) => void = () => undefined;
+  const held = new Promise((resolveAnswer) => {
+    release = resolveAnswer;
+  });
+  const page = await openConsole({ answers: { "/api/console/specs": (query: URLSearchParams) => (query.get("repo") === "demo-notes" ? held : specsPayload(query.get("repo") ?? "")) } });
+  await page.go("#/spec?repo=demo-notes");
+  const screen = () => page.content().querySelector(".spec-screen");
+  assert(screen()?.querySelector(".loading")?.textContent === "Loading…", `the Spec screen does not say it is loading: ${page.content().textContent.slice(0, 200)}`);
+  release(oneSpec("demo-notes"));
+  await settle();
+  assert(screen()?.querySelector("h1")?.textContent === "Notes" && !page.content().querySelector(".loading"), `the Spec screen did not draw once the specs arrived: ${page.content().textContent.slice(0, 200)}`);
+}
+
 export async function consoleShellChecks(): Promise<void> {
   await chromeFocusChecks();
   await runningFocusChecks();
@@ -1274,4 +1319,6 @@ export async function consoleShellChecks(): Promise<void> {
   await setupChecks();
   await paletteChecks();
   await liveScopeChecks();
+  await reviewSpecChecks();
+  await specLoadingChecks();
 }
