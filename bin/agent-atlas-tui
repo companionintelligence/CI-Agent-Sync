@@ -16,4 +16,11 @@ if ! command -v cargo >/dev/null 2>&1; then
   print -u2 -- "agent-atlas-tui: cargo is not installed. Install Rust 1.88 or newer, or open the console in a browser: $STORE_ROOT/bin/agent-atlas --open"
   exit 1
 fi
-exec cargo run --quiet --locked --release --manifest-path "$STORE_ROOT/tui/Cargo.toml" -- --root "$STORE_ROOT" "$@"
+# --url attaches to a console that already runs and takes no checkout; --root names another.
+checkout=(--root "$STORE_ROOT")
+for arg in "$@"; do
+  case "$arg" in
+    --url | --url=* | --root | --root=*) checkout=() ;;
+  esac
+done
+exec cargo run --quiet --locked --release --manifest-path "$STORE_ROOT/tui/Cargo.toml" -- "${checkout[@]}" "$@"
