@@ -77,58 +77,112 @@ inside the spec folder, up to 256 KB, and only while the file is still the text
 the Source lens loaded. A new project goes only into a new or empty folder under
 the workspace root.
 
-### Rule editors, review diffs and prototypes
+### The Spec screen
 
-**Rule editors.** In the Stories lens each rule has an Edit control that opens
-that rule alone: its `###` heading up to the next heading. Unsaved text stays
-when you switch lenses, and the card shows *unsaved draft* until you save or
-cancel. Save shows the change as a diff, then writes only that section; the
-rest of the file keeps its bytes and its line endings. The server refuses the
-save with 409 when the section changed since the editor loaded it (the editor
-then offers to keep your text or take the file's), and with 400 when the text
-adds or removes a `##` or `###` heading, changes the rule's heading level,
-leaves a code fence open, or would give the spec a parse issue it did not have.
-Make structural changes in the Source lens.
+The Spec screen shows one literate spec of the picked checkout. Its header has
+the title, the file with its line count and owner, one line for the spec's
+state, such as "2 problems · 4 of 6 hold · 2 of 2 tested · 9 changes waiting",
+and the first sentence of the introduction, with More for the rest. Edit source
+sits beside the title, with Review N changes while anything awaits sign-off.
+Below are three tabs, Problems, Rules and Coverage; Left and Right move among
+them. Without a tab in its address the screen opens Problems when the spec has
+any and Rules when it has none, and writes the tab it chose into the address. A
+newer status of the checkout repaints the counts, outcomes, tested marks and
+test results where they are: rule editors, the simulator, unsaved text and the
+prototype frame stay as they are. An address with `do=edit` opens the editor of
+the rule it names, and one with `do=signoff` opens the sign-off confirm with
+Cancel focused.
 
-**Review diffs.** The Review lens lists what changed since sign-off by
-section, with every kind of finding for it, and shows each section once as a
-line diff: `-` lines are the signed-off text, `+` lines the text now. The
-signed-off side is the file as it was in the last commit that changed
-`spec/lock.json`, cut to the same story, rule or `//@` contract lines. When git
-cannot supply it (no lock yet, not a git checkout, a lock never committed or
-with uncommitted changes, a file added since), the current text shows as added
-and the lens says why. A section whose own lines did not change says why it is
-listed: a rule whose model uses a symbol from another rule links to that rule's
-diff, and the document entry shows the file's links when a link elsewhere in it
-changed. Below the spec's own sections the lens links to the other specs with
-changes and lists what no spec holds: `//@` contracts in the source and spec
-files removed since sign-off, which a sign-off covers too. git runs without a
-shell, with a 10-second timeout and a 4 MB output cap, on repository-relative
-paths only.
+**Problems.** A card for each of the spec's problems, such as a rule that broke
+on a simulated run, with its seed, a goal that no run reached or a part of the
+spec that does not load. Under "For the whole repository" come the problems no
+spec holds, such as a failing check stage or a failed test. A broken rule offers
+Replay and Open rule, a goal Try it and Open rule, a spec that does not load
+Edit source, and a stage or a test Check details. How to fix explains, and where
+a command helps, the card shows it to copy. Without problems the tab says what
+the last check found, or offers to run one. Waiting for sign-off lists the
+sections that changed since sign-off, each linking to its diff in Review; they
+are not problems, and the tab's count leaves them out.
 
-**Source.** The Source lens edits a spec's whole Markdown. It loads the file
-with a hash of its text and sends that hash with the save; the server refuses
-the save with 409 when the file changed since, for example because a rule was
-saved from the Stories lens or an agent edited the file. Unsaved text stays when
-you switch lenses. When the file changed under it, Save waits and the lens shows
-the file's changes, then lets you keep your text (the save dialog shows exactly
-what it would change in the file now), take the file's version, or copy your
-text.
+**Rules.** The stories in file order, each Tested or Not tested yet. A rule's
+card shows the outcome of the last check (holds, broken, not reached or not
+checked), the rule's role glyphs, why it has that outcome, with Replay when the
+check recorded a seed, the test files that cite it and the start of its prose on
+one line. Details shows the whole prose and the rule's declarations, and Show
+Quint opens every Details and adds the Quint. Edit opens the rule's editor, and
+Try it opens the simulator on the rule.
 
-**Prototypes.** The Prototypes lens lists `prototype/<name>.html` in the picked
+**Rule editors.** On the Rules tab each rule has an Edit control that opens that
+rule alone: its `###` heading up to the next heading. Unsaved text stays when
+you switch tabs; the card shows *unsaved draft*, and the tab counts it, until
+you save or cancel. Save shows the change as a diff, then writes only that
+section; the rest of the file keeps its bytes and its line endings. The server
+refuses the save with 409 when the section changed since the editor loaded it
+(the editor then offers to keep your text or take the file's), and with 400 when
+the text adds or removes a `##` or `###` heading, changes the rule's heading
+level, leaves a code fence open, or would give the spec a parse issue it did not
+have. Make structural changes in Edit source.
+
+**Try it and Replay.** Try it opens a panel above the rules with the state graph,
+its invariants and goals, and the simulator, beside each other in a window 1280
+pixels wide or wider while the Activity drawer is closed. Picking a property or
+an edge of the graph marks its rule among the cards. Replay on a broken rule asks
+the console to run the recorded seed again, once per visit, and starts the
+simulator from that run, with the seed in its status line. A console that cannot
+replay opens the simulator at `initial` and says to restart it from an
+up-to-date checkout. A rule that holds now opens there too, saying there is
+nothing to replay, and any other failure shows its message with Try again.
+
+**Coverage.** Stories and tests lists each story with its number of rules and the
+test files that cite them, and, while a rule has none, the comment that would
+cite it, to copy. Checks in the registry lists the entries of
+`.agent-configs/specs.toml`, each with its last result from a check run in a
+terminal, and names the spec folder, the mode and where they were read from;
+without a registry it gives the command that writes one. Prototype notes, below,
+is the third part of the tab.
+
+**Prototype notes.** Prototype notes lists `prototype/<name>.html` in the picked
 checkout and shows one in a frame with `sandbox="allow-scripts"`. In comment
 mode a click in the frame does not reach the prototype: a small script the
 server adds to the page posts the element's short CSS selector, up to 120
 characters of its text and the click position (fractions of the frame) to the
 console. A click from the keyboard (focus an element and press Enter) is
 placed on the middle of the element. Write what should change, and the note
-joins the list with a numbered marker over the frame. Notes can be edited, marked done, reopened and deleted;
-Save notes writes them to `prototype/notes.json` (at most 500 notes and
-128 KB). A save is refused with 409 when the file changed since the lens loaded
-it, for example because an agent marked notes done; the lens then merges your
-edits into the file's notes by id and asks you to save again. Copy prompt
-copies a prompt that tells an agent to apply the prototype's open notes and set
-each one's `status` to `"done"`. The `prototype` skill describes the file.
+joins the list with a numbered marker over the frame. Notes can be edited,
+marked done, reopened and deleted; Save notes writes them to
+`prototype/notes.json` (at most 500 notes and 128 KB). A save is refused with
+409 when the file changed since the page loaded it, for example because an agent
+marked notes done; the page then merges your edits into the file's notes by id
+and asks you to save again. Copy prompt copies a prompt that tells an agent to
+apply the prototype's open notes and set each one's `status` to `"done"`. The
+`prototype` skill describes the file.
+
+**Edit source.** Edit source edits a spec's whole Markdown, as its text (Source)
+or as its rules beside the state graph (Side by side), where picking in the graph
+marks the rule. Source loads the file with a hash of its text and sends that hash
+with the save; the server refuses the save with 409 when the file changed since,
+for example because a rule was saved on the Rules tab or an agent edited the
+file. Unsaved text stays when you leave, and the header then reads "Edit
+source · unsaved". When the file changed under it, Save waits and the editor
+shows the file's changes, then lets you keep your text (the save dialog shows
+exactly what it would change in the file now), take the file's version, or copy
+your text.
+
+**Review diffs.** Review lists what changed since sign-off by section, with every
+kind of finding for it, and shows each section once as a line diff: `-` lines
+are the signed-off text, `+` lines the text now. The signed-off side is the file
+as it was in the last commit that changed `spec/lock.json`, cut to the same
+story, rule or `//@` contract lines. When git cannot supply it (no lock yet, not
+a git checkout, a lock never committed or with uncommitted changes, a file added
+since), the current text shows as added and Review says why. A section whose own
+lines did not change says why it is listed: a rule whose model uses a symbol
+from another rule links to that rule's diff, and the document entry shows the
+file's links when a link elsewhere in it changed. Below the spec's own sections
+Review links to the other specs with changes and lists what no spec holds: `//@`
+contracts in the source and spec files removed since sign-off, which a sign-off
+covers too. Sign off, beside the heading, asks first. git runs without a shell,
+with a 10-second timeout and a 4 MB output cap, on repository-relative paths
+only.
 
 ### Live updates
 
