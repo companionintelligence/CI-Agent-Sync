@@ -10,8 +10,11 @@ use agent_atlas_tui::app::{Failure, Focus, Msg, Route, ShellMsg, ViewId};
 use agent_atlas_tui::live::{CheckEvent, LiveEvent};
 use agent_atlas_tui::store::JobStatus;
 use common::*;
+use ratatui::backend::{Backend, TestBackend};
+use ratatui::buffer::Cell;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::Color;
+use ratatui::Terminal;
 use serde_json::json;
 
 #[test]
@@ -121,6 +124,25 @@ fn the_check_asks_first_and_says_what_it_writes() {
     click(&mut app, column + 2, row);
     assert_eq!(app.overlay_name(), None);
     assert!(app.store.jobs.is_empty());
+}
+
+/// The backstop when something else wrote on the screen: the console only writes the cells it
+/// changed, so a stray one stays until every cell is drawn again.
+#[test]
+fn ctrl_l_draws_every_cell_again() {
+    let (mut app, _rx) = ready_app();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    press(&mut app, 'c');
+    app.paint(&mut terminal).expect("drawn");
+    let clean = terminal.backend().buffer().clone();
+    let stray = Cell::new("#");
+    terminal.backend_mut().draw([(1u16, 1u16, &stray)].into_iter()).expect("written");
+    app.paint(&mut terminal).expect("drawn");
+    assert_ne!(terminal.backend().buffer(), &clean, "an unchanged cell is not written again on its own");
+    ctrl(&mut app, 'l');
+    assert_eq!(app.overlay_name(), Some("confirm"), "the question stays");
+    app.paint(&mut terminal).expect("drawn");
+    assert_eq!(terminal.backend().buffer(), &clean);
 }
 
 #[test]

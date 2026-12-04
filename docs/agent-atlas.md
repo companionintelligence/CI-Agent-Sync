@@ -304,9 +304,11 @@ npm run desktop:build    # build the app bundle under desktop/src-tauri/target/
 The console in a terminal, written in Rust (`tui/`). It needs Rust 1.88 or newer and builds on
 the first run. Without `--url` it starts this checkout's console on a free port on `127.0.0.1`
 and stops it when you quit; `--root PATH` starts another CI Agent Sync checkout's console
-instead. `--url` attaches to a console that already runs on this machine (loopback addresses
-only) and leaves it running. It reads the page's token into memory, sends it only with writes and
-the reads that need it, and never prints or stores it.
+instead. That console runs in a session of its own, so nothing it runs (1Password's command line,
+say) can ask a question on this screen or read your keys; `Ctrl-L` draws the screen again if
+something else writes on it. `--url` attaches to a console that already runs on this machine
+(loopback addresses only) and leaves it running. It reads the page's token into memory, sends it
+only with writes and the reads that need it, and never prints or stores it.
 
 It has the browser console's screens, Home, Spec (Problems, Rules, Coverage), Setup and New app,
 with the repositories on the left, and shows the same status as the web console and

@@ -79,7 +79,7 @@ fn run(options: Options) -> Result<(), String> {
     app.start();
     let result = (|| -> Result<(), String> {
         loop {
-            guard.terminal.draw(|frame| app.draw(frame)).map_err(|error| format!("Could not draw: {error}"))?;
+            app.paint(&mut guard.terminal).map_err(|error| format!("Could not draw: {error}"))?;
             let Ok(message) = rx.recv() else {
                 return Ok(());
             };

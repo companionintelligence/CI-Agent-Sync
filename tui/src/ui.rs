@@ -351,6 +351,7 @@ pub fn help_lines(theme: &Theme, store: &Store, screen: &str, keys: &[Hint], wid
         ("a", "activity: this session's jobs, the next step and agent commands"),
         ("w", "pick a repository"),
         ("r", "refresh this screen"),
+        ("Ctrl-L", "draw the whole screen again"),
         ("y", "copy the selected command"),
         ("Tab, Shift-Tab", "move between the left column and the screen"),
         ("↑ ↓  j k", "move or scroll"),

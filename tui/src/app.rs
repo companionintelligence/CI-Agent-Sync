@@ -17,10 +17,11 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ratatui::backend::Backend;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use ratatui::text::Line;
-use ratatui::Frame;
+use ratatui::{Frame, Terminal};
 
 use crate::api::{ActionResult, ApiResult, Catalog, Client, Repos, Runtime, SpecsPayload, StageRun};
 use crate::codec::percent_encode;
@@ -646,6 +647,8 @@ pub struct App {
     /// The live stream has been ready once: when it is again, events may have been missed.
     live_seen: bool,
     clipboard: Vec<String>,
+    /// Ctrl-L asked for every cell of the next frame.
+    repaint: bool,
     quit: bool,
     last_health: Instant,
 }
@@ -684,6 +687,7 @@ impl App {
             dots_in_flight: false,
             live_seen: false,
             clipboard: Vec::new(),
+            repaint: false,
             quit: false,
             last_health: Instant::now(),
         }
@@ -1492,6 +1496,11 @@ impl App {
 
     fn on_key(&mut self, key: KeyEvent) {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        // A way back when something else wrote over the screen.
+        if control && key.code == KeyCode::Char('l') {
+            self.repaint = true;
+            return;
+        }
         match &self.phase {
             Phase::Starting(_) => {
                 if matches!(key.code, KeyCode::Char('q')) || (control && key.code == KeyCode::Char('c')) {
@@ -1771,6 +1780,18 @@ impl App {
     /// Draw everything.
     pub fn draw(&mut self, frame: &mut Frame<'_>) {
         crate::ui::draw(self, frame);
+    }
+
+    /// Draw onto `terminal`; after Ctrl-L onto a cleared screen, every cell again. (Not with
+    /// `Terminal::clear`, which asks the terminal where the cursor is and so races the thread
+    /// that reads the keys.)
+    pub fn paint<B: Backend>(&mut self, terminal: &mut Terminal<B>) -> Result<(), B::Error> {
+        if std::mem::take(&mut self.repaint) {
+            let size = terminal.size()?;
+            terminal.resize(Rect::new(0, 0, size.width, size.height))?;
+        }
+        terminal.draw(|frame| self.draw(frame))?;
+        Ok(())
     }
 }
 
