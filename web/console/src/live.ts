@@ -10,7 +10,7 @@ import { h, toast } from "./dom.ts";
 import { TAB_ID, type CheckEvent } from "./api.ts";
 import { LiveLink, STREAM_EVENTS, type Channel, type LiveState, type StreamEvent } from "./live-link.ts";
 import { resolveHash } from "./routes.ts";
-import { forgetStatus, loadStatus } from "./status.ts";
+import { forgetSetup, forgetStatus, loadStatus } from "./status.ts";
 import { addJob, emit, refreshDots, store, type Job } from "./store.ts";
 
 export type { LiveState } from "./live-link.ts";
@@ -188,10 +188,14 @@ function begin(): void {
 /** Back in view: anything may have happened meanwhile, so ask again. Drafts live elsewhere. */
 function cameBack(): void {
   forgetStatus();
+  forgetSetup();
   store.specs.clear();
   refreshDots();
   emit("chrome");
   refreshPicked();
+  // Setup draws the checklist and reads its open section from disk, and a terminal may have
+  // changed both.
+  if (resolveHash(window.location.hash).id === "setup") emit("view");
 }
 
 /** Subscribe to the live check events, and come back when the network or the tab does. */

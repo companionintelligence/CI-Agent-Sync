@@ -1714,10 +1714,12 @@ ${href2}`;
   }
   function cameBack() {
     forgetStatus();
+    forgetSetup();
     store.specs.clear();
     refreshDots();
     emit("chrome");
     refreshPicked();
+    if (resolveHash(window.location.hash).id === "setup") emit("view");
   }
   function startLive() {
     document.addEventListener("visibilitychange", () => {
@@ -5156,7 +5158,10 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
     mount(app, shell.sidebar, h("div", { class: "workspace" }, shell.topbar, shell.content), shell.drawer);
     applyTheme(localStorage.getItem(THEME_KEY) || "system");
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(localStorage.getItem(THEME_KEY) || "system"));
-    window.addEventListener("hashchange", () => schedule("view"));
+    window.addEventListener("hashchange", () => {
+      if (resolveHash(window.location.hash).id === "setup") forgetSetup();
+      schedule("view");
+    });
     window.addEventListener("keydown", (event) => {
       if (paletteKeys(event)) return;
       if (event.key === "Escape" && store.drawer && !document.querySelector(".dialog-backdrop, .palette-backdrop")) toggleDrawer(false);

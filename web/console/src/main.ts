@@ -12,7 +12,7 @@
 import { commandBlock, copy, h, keepFocus, mount, pill, prose, takeLanding, type Child, type Tone } from "./dom.ts";
 import type { Repo } from "./api.ts";
 import { href, resolveHash, type Resolved, type ScreenId } from "./routes.ts";
-import { loadSetup, loadStatus, onStatus, peekSetup, peekStatus, shellPath, type RepoStatus } from "./status.ts";
+import { forgetSetup, loadSetup, loadStatus, onStatus, peekSetup, peekStatus, shellPath, type RepoStatus } from "./status.ts";
 import { boot, chooseRepo, clearJobs, currentRepo, emit, shownSpec, store, subscribe, toggleDrawer, type Job, type Scope } from "./store.ts";
 import { configurePalette, openPalette, paletteKeys } from "./palette.ts";
 import { liveChip, startLive } from "./live.ts";
@@ -504,7 +504,12 @@ if (app) {
   mount(app, shell.sidebar, h("div", { class: "workspace" }, shell.topbar, shell.content), shell.drawer);
   applyTheme(localStorage.getItem(THEME_KEY) || "system");
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(localStorage.getItem(THEME_KEY) || "system"));
-  window.addEventListener("hashchange", () => schedule("view"));
+  window.addEventListener("hashchange", () => {
+    // An address on Setup asks for the checklist again: its commands are run in a terminal,
+    // and a section reads the repository afresh, which an older checklist would contradict.
+    if (resolveHash(window.location.hash).id === "setup") forgetSetup();
+    schedule("view");
+  });
   window.addEventListener("keydown", (event) => {
     if (paletteKeys(event)) return;
     if (event.key === "Escape" && store.drawer && !document.querySelector(".dialog-backdrop, .palette-backdrop")) toggleDrawer(false);

@@ -1186,6 +1186,57 @@ async function setupChecks(): Promise<void> {
   }
 }
 
+/**
+ * The checklist's commands are run in a terminal: Setup asks for it again when the tab comes
+ * back into view and when an address on Setup is followed.
+ */
+async function setupFreshnessChecks(): Promise<void> {
+  const setup = fixture("setup-demo-notes");
+  const page = await openConsole({ hash: "#/setup", repo: "demo-notes", answers: { "/api/console/setup": () => setup } });
+  const linked = (done: boolean) => {
+    setup.steps.find((step: any) => step.id === "agents").state = done ? "done" : "todo";
+    setup.done = done ? 3 : 2;
+    setup.label = `${setup.done} of 3`;
+  };
+  const reads = () => {
+    const row = page.focusKey("setup:agents")?.closest(".setup-row");
+    return [page.element(".setup-progress")?.textContent, page.element(".side-count")?.textContent, row?.className.split(" ").at(-1), row?.querySelector("code") ? "command" : "no command"].join(" | ");
+  };
+  const asked = () => page.asked("GET /api/console/setup?repo=demo-notes");
+  const before = "2 of 3 done | 2 of 3 | state-todo | command";
+  const after = "3 of 3 done | 3 of 3 | state-done | no command";
+  assert(reads() === before, `Setup opened reading ${reads()}`);
+
+  // The command is run in a terminal while the tab is out of view.
+  const link = page.focusKey("setup:agents");
+  link!.focus();
+  await page.visibility(true);
+  linked(true);
+  let count = asked();
+  await page.visibility(false);
+  assert(asked() === count + 1, `coming back into view asked for the checklist ${asked() - count} times`);
+  assert(reads() === after, `back in view, Setup reads ${reads()}`);
+  assert(page.document.activeElement === page.focusKey("setup:agents"), `the redraw left focus on ${describe(page.document.activeElement)}`);
+
+  // Entered again from Home, and from one of its sections to another.
+  await page.go("#/home");
+  linked(false);
+  count = asked();
+  await page.go("#/setup");
+  assert(asked() === count + 1 && reads() === before, `entering Setup asked ${asked() - count} times and reads ${reads()}`);
+  linked(true);
+  count = asked();
+  await page.go("#/setup?section=agents");
+  assert(asked() === count + 1 && reads() === after, `opening a section asked ${asked() - count} times and reads ${reads()}`);
+
+  // Away from Setup, coming back into view draws no Setup, and the left column is current.
+  await page.go("#/home");
+  linked(false);
+  await page.visibility(true);
+  await page.visibility(false);
+  assert(!page.element(".setup-progress") && page.element(".side-count")?.textContent === "2 of 3", `on Home, the left column reads ${page.element(".side-count")?.textContent}`);
+}
+
 const PALETTE_FOOTER = "Enter to go, do or copy · Esc to close · actions ask before they write";
 
 function paletteLabels(page: ConsoleUnderTest, kind?: string): string[] {
@@ -1538,6 +1589,7 @@ export async function consoleShellChecks(): Promise<void> {
   await sidebarChecks();
   await dotRepaintChecks();
   await setupChecks();
+  await setupFreshnessChecks();
   await paletteChecks();
   await paletteReplayChecks();
   await operateCheckChecks();
