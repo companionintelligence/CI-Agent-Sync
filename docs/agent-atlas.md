@@ -245,6 +245,13 @@ prototype page: Coverage gives its address to open in a browser. Narrower than 6
 left column hides and `w` picks the repository; the console needs at least 40 columns.
 `NO_COLOR` keeps every mark, so no meaning rests on colour.
 
+On a spec's Rules tab, `e` edits the selected rule, `t` opens Try it to step through the state
+machine, and Enter on a broken rule replays it. `s` edits the whole file, `v` reads the changes
+waiting for sign-off and `S` signs them off. Prototype notes on Coverage can be reworded, marked
+done or deleted, then saved to `prototype/notes.json`; new notes are added in the web console.
+On Setup, `l` links the store's skills into the repository; on New app, Enter creates a folder
+from a blueprint. Unsaved text is kept while you move around, and quitting asks first.
+
 ## Wizard flow
 
 | Step | What happens |
