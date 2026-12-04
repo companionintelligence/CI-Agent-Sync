@@ -53,8 +53,9 @@ and least-privilege Claude Code and Codex commands to run in a terminal. The
 console copies those commands; it never starts an agent.
 
 ⌘K (Ctrl K), or Search, opens a palette that goes to every screen, spec and
-repository, runs every action, asking just as its button does, and copies any
-command the catalog knows. Addresses of the earlier views, such as
+repository, runs the main actions, asking just as their buttons do, and copies
+any command the catalog knows; the controls of the editors, of a prototype and
+of signing out stay on their screens. Addresses of the earlier views, such as
 `#/overview` or `#/pipeline`, redirect to their new places without adding a
 history entry. A link that asks for an action (`do=run-check`, `do=link`) opens
 its confirmation with Cancel focused, so following a link never writes.
