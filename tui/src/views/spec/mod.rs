@@ -7,8 +7,9 @@
 //! address), `rule=KEY`, `try=1`, `replay=SEED`, `proto=NAME` and `view=source|split|review`.
 //!
 //! This module draws the header and the tabs and hands the rest to a [`Pane`]: a tab
-//! ([`problems`], [`rules`] with its Try it [`sim`]ulator, [`coverage`]) or a view of its own
-//! ([`source`], [`split`], [`review`]). A pane's background results come back through
+//! ([`problems`], [`rules`] with its Try it [`sim`]ulator and [`rule_edit`]ors, [`coverage`])
+//! or a view of its own ([`source`], [`split`], [`review`]). Side by side holds the Rules tab,
+//! so both show the same open editors. A pane's background results come back through
 //! [`Pane::handle_message`], which returns a message it does not own so the next pane can look
 //! at it.
 
@@ -16,6 +17,7 @@ pub mod coverage;
 pub mod graph;
 pub mod problems;
 pub mod review;
+pub mod rule_edit;
 pub mod rules;
 pub mod sim;
 pub mod source;
@@ -340,6 +342,9 @@ pub trait Pane {
         Handled::No
     }
 
+    /// The address changed: give up the keys (an open editor closes), keeping unsaved text.
+    fn leave(&mut self) {}
+
     /// A background result: handle it and return None, or return it when it is not this
     /// pane's.
     fn handle_message(&mut self, message: Box<dyn Any + Send>, ctx: &mut Ctx<'_>) -> Option<Box<dyn Any + Send>> {
@@ -408,8 +413,15 @@ impl Head {
     }
 }
 
+/// Unsaved text the header marks.
+#[derive(Clone, Copy, Debug, Default)]
+struct Drafts {
+    rules: usize,
+    source: bool,
+}
+
 /// The Spec screen's title, state and tabs, or the back link of a view of its own.
-fn header(cx: &RenderCtx<'_>, screen: &Screen<'_>, width: usize) -> Head {
+fn header(cx: &RenderCtx<'_>, screen: &Screen<'_>, drafts: Drafts, width: usize) -> Head {
     let theme = cx.theme;
     let mut head = Head::default();
     if let Remote::Failed(error) = cx.store.current_status() {
@@ -453,7 +465,7 @@ fn header(cx: &RenderCtx<'_>, screen: &Screen<'_>, width: usize) -> Head {
                 None => head.push(vec![Line::styled("No literate specs yet", theme.muted())]),
             }
             head.push(vec![Line::default()]);
-            tab_row(cx, screen, selected, &mut head, width);
+            tab_row(cx, screen, drafts, selected, &mut head, width);
         }
         Part::Source | Part::Split => {
             let chosen = if cx.focused { theme.focused() } else { theme.selected() };
@@ -478,7 +490,7 @@ fn header(cx: &RenderCtx<'_>, screen: &Screen<'_>, width: usize) -> Head {
 }
 
 /// `Problems 2   Rules   Coverage`, and the keys to the source and the review.
-fn tab_row(cx: &RenderCtx<'_>, screen: &Screen<'_>, selected: Tab, head: &mut Head, width: usize) {
+fn tab_row(cx: &RenderCtx<'_>, screen: &Screen<'_>, drafts: Drafts, selected: Tab, head: &mut Head, width: usize) {
     let theme = cx.theme;
     let (mine, shared) = screen.problems();
     let count = mine.len() + shared.len();
@@ -489,6 +501,7 @@ fn tab_row(cx: &RenderCtx<'_>, screen: &Screen<'_>, selected: Tab, head: &mut He
         let label = match tab {
             Tab::Problems if count > 0 => format!(" Problems {count} "),
             Tab::Problems => " Problems ".into(),
+            Tab::Rules if drafts.rules > 0 => format!(" Rules · {} unsaved ", drafts.rules),
             Tab::Rules => " Rules ".into(),
             Tab::Coverage => " Coverage ".into(),
         };
@@ -505,7 +518,8 @@ fn tab_row(cx: &RenderCtx<'_>, screen: &Screen<'_>, selected: Tab, head: &mut He
     }
     let mut right = Vec::new();
     if screen.entry.is_some() {
-        right.push((vec![Span::styled("s", theme.key()), Span::styled(" source", theme.muted())], Some(Hit::Source)));
+        let label = if drafts.source { " source · unsaved" } else { " source" };
+        right.push((vec![Span::styled("s", theme.key()), Span::styled(label, theme.muted())], Some(Hit::Source)));
     }
     let waiting = screen.waiting();
     if waiting > 0 {
@@ -531,9 +545,9 @@ pub struct SpecView {
     /// What a link or the palette asked for, done once the screen has its data.
     asked: Option<Action>,
     problems: problems::ProblemsTab,
-    rules: rules::RulesTab,
     coverage: coverage::CoverageTab,
     source: source::SourcePane,
+    /// Side by side, which holds the Rules tab.
     split: split::SplitPane,
     review: review::ReviewPane,
     /// For the messages before the data loads.
@@ -546,7 +560,7 @@ impl SpecView {
     fn pane_mut(&mut self, part: Part) -> &mut dyn Pane {
         match part {
             Part::Tab(Tab::Problems) => &mut self.problems,
-            Part::Tab(Tab::Rules) => &mut self.rules,
+            Part::Tab(Tab::Rules) => &mut self.split.rules,
             Part::Tab(Tab::Coverage) => &mut self.coverage,
             Part::Source => &mut self.source,
             Part::Split => &mut self.split,
@@ -557,7 +571,7 @@ impl SpecView {
     fn pane(&self, part: Part) -> &dyn Pane {
         match part {
             Part::Tab(Tab::Problems) => &self.problems,
-            Part::Tab(Tab::Rules) => &self.rules,
+            Part::Tab(Tab::Rules) => &self.split.rules,
             Part::Tab(Tab::Coverage) => &self.coverage,
             Part::Source => &self.source,
             Part::Split => &self.split,
@@ -565,8 +579,13 @@ impl SpecView {
         }
     }
 
-    fn panes(&self) -> [&dyn Pane; 6] {
-        [&self.problems, &self.rules, &self.coverage, &self.source, &self.split, &self.review]
+    /// Each pane once; side by side speaks for the Rules tab it holds.
+    fn panes(&self) -> [&dyn Pane; 5] {
+        [&self.problems, &self.coverage, &self.source, &self.split, &self.review]
+    }
+
+    fn panes_mut(&mut self) -> [&mut dyn Pane; 5] {
+        [&mut self.problems, &mut self.coverage, &mut self.source, &mut self.split, &mut self.review]
     }
 
     /// Open the pane on the loaded data, writing a tab it chose into the address.
@@ -602,7 +621,27 @@ impl SpecView {
             Some(Action::Signoff) if loaded.part() != Part::Review => ctx.navigate(full_route(loaded.file(), Full::Review, None).with("do", "signoff")),
             // With nothing to sign off, the review only opens.
             Some(Action::Signoff) if review::can_sign_off(&loaded) => self.review.sign_off(&loaded, ctx),
+            Some(Action::Edit) => {
+                if let (Part::Tab(Tab::Rules) | Part::Split, Some(rule)) = (loaded.part(), &params.rule) {
+                    self.split.rules.edit(&loaded, rule, ctx);
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// A save changed a rule's heading, so its key: select it under the new one, and keep an
+    /// address that named it pointing at it, without a replay of the old one.
+    fn follow_rename(&mut self, ctx: &mut Ctx<'_>) {
+        let Some((place, rule)) = self.split.rules.edits.take_renamed() else { return };
+        if self.repo != place.0 || self.params.spec.as_deref().is_some_and(|spec| spec != place.1) {
+            return;
+        }
+        self.split.rules.renamed(rule.clone());
+        if self.params.rule.as_deref() == Some(place.2.as_str()) {
+            self.params.rule = Some(rule);
+            self.params.replay = None;
+            ctx.replace(self.params.route());
         }
     }
 
@@ -690,6 +729,9 @@ impl View for SpecView {
         self.repo = ctx.store.repo.clone();
         self.arrived = false;
         self.asked = None;
+        for pane in self.panes_mut() {
+            pane.leave();
+        }
         ctx.load_specs(false);
         ctx.load_status(false);
         self.open(ctx);
@@ -713,7 +755,8 @@ impl View for SpecView {
             return;
         };
         let width = PageBuilder::<()>::new(area.width).width();
-        let head = header(cx, &loaded, width);
+        let drafts = Drafts { rules: loaded.file().map_or(0, |file| self.split.rules.edits.count(loaded.repo, file)), source: false };
+        let head = header(cx, &loaded, drafts, width);
         let rows = (head.lines.len() as u16).min(area.height);
         let [top, body] = Layout::vertical([Constraint::Length(rows), Constraint::Min(0)]).areas(area);
         frame.render_widget(Paragraph::new(head.lines), top);
@@ -761,11 +804,11 @@ impl View for SpecView {
 
     fn handle_message(&mut self, message: Box<dyn Any + Send>, ctx: &mut Ctx<'_>) {
         let mut message = Some(message);
-        let panes: [&mut dyn Pane; 6] = [&mut self.problems, &mut self.rules, &mut self.coverage, &mut self.source, &mut self.split, &mut self.review];
-        for pane in panes {
-            let Some(pending) = message.take() else { return };
+        for pane in self.panes_mut() {
+            let Some(pending) = message.take() else { break };
             message = pane.handle_message(pending, ctx);
         }
+        self.follow_rename(ctx);
     }
 
     fn act(&mut self, action: Action, ctx: &mut Ctx<'_>) {
@@ -831,6 +874,7 @@ impl View for SpecView {
             ("↑ ↓  j k", "move"),
             ("[ ]", "previous and next tab"),
             (", .", "previous and next spec"),
+            ("e", "edit the selected rule (Ctrl-S saves)"),
             ("t", "try it"),
             ("s", "edit source (Tab: side by side)"),
             ("v", "review"),

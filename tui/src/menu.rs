@@ -6,7 +6,7 @@
 use crate::api::CheckName;
 use crate::app::{App, Command, Route, ViewId};
 use crate::handoff::{claude_command, codex_command, copy_commands, in_repo, sync_prompt};
-use crate::status::{CheckState, NextId};
+use crate::status::{CheckState, NextId, ProblemKind};
 use crate::store::{JobStatus, Store};
 use crate::ui;
 use crate::views::setup::operate::Card;
@@ -157,9 +157,20 @@ fn actions(store: &Store, route: &Route) -> Vec<PaletteItem> {
     if waiting(store) > 0 {
         items.push(do_item("Sign off", "Asks first", PaletteAction::Navigate(review_route(store).with("do", "signoff"))));
     }
+    let on_spec = route.view == ViewId::Spec;
+    let rule = if on_spec { route.param("rule") } else { None };
+    if let (Some(_), Some(rule)) = (spec, rule) {
+        items.push(do_item("Edit rule", rule.to_string(), PaletteAction::Navigate(scoped(spec, &[("tab", "rules"), ("rule", rule), ("do", "edit")]))));
+    }
     if let Some(entry) = spec {
         items.push(do_item("Edit source", entry.title.clone(), PaletteAction::Navigate(scoped(spec, &[("view", "source"), ("do", "edit")]))));
-        items.push(do_item("Try it", entry.title.clone(), PaletteAction::Navigate(scoped(spec, &[("tab", "rules"), ("try", "1")]))));
+        let mut values = vec![("tab", "rules"), ("try", "1")];
+        values.extend(rule.map(|rule| ("rule", rule)));
+        items.push(do_item("Try it", entry.title.clone(), PaletteAction::Navigate(scoped(spec, &values))));
+    }
+    if let (true, Some(entry), Some(status)) = (on_spec, spec, store.status()) {
+        let broken = status.problems.iter().filter(|problem| problem.kind == ProblemKind::Rule && problem.seed.is_some() && problem.spec.as_deref() == Some(entry.file.as_str()));
+        items.extend(broken.map(|problem| do_item("Replay", problem.title.clone(), PaletteAction::Navigate(Route::parse(&problem.route)))));
     }
     items.push(do_item("Link skills", "Asks first", PaletteAction::Navigate(setup("agents").with("do", "link"))));
     if !store.probing {
@@ -175,7 +186,7 @@ fn actions(store: &Store, route: &Route) -> Vec<PaletteItem> {
         operation("Run fleet smoke", "Read-only", Card::Check(CheckName::Fleet)),
         operation("Run marketplace audit", "Read-only", Card::Check(CheckName::Marketplace)),
     ]);
-    if route.view == ViewId::Spec {
+    if on_spec {
         let words = if store.quint { "Hide Quint" } else { "Show Quint" };
         items.push(do_item(words, "Every rule's description, with its Quint", PaletteAction::Command(Command::Quint)));
     }

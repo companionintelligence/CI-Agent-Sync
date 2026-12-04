@@ -110,10 +110,10 @@ fn the_rules_tab_shows_each_rule_and_its_details() {
     // Enter opens a rule's description; Q shows the Quint under every rule.
     key(&mut app, KeyCode::Enter);
     shows(&mut app, 120, 36, &["Declares MAX_NOTES, initial, canAdd, add (transition, guard, helper)"]);
-    assert!(footer(&mut app, 120, 36).starts_with("Enter close · Q Quint"));
+    assert!(footer(&mut app, 120, 36).starts_with("Enter close · e edit · Q Quint"));
     press(&mut app, 'Q');
     shows(&mut app, 120, 36, &["pure val MAX_NOTES: int = 3"]);
-    assert!(footer(&mut app, 120, 36).starts_with("Enter close · Q hide Quint"));
+    assert!(footer(&mut app, 120, 36).starts_with("Enter close · e edit · Q hide Quint"));
     press(&mut app, 'Q');
     assert!(!text(&mut app, 120, 36).contains("pure val MAX_NOTES"));
     // Enter on a broken rule replays it.

@@ -1,8 +1,9 @@
 //! The Rules tab: the spec's stories and rules in file order, each rule with its outcome on the
 //! last check, the glyphs of its Quint roles, why, the tests that cite it and the first line of
 //! its description. Enter replays a broken rule, else opens or closes the whole description;
-//! `Q` shows the Quint and opens them all. `t` opens Try it above the rules: the state graph
-//! and the [`sim`]ulator, which `replay=SEED` starts from the run that broke a rule.
+//! `e` edits it in its [`rule_edit`]or; `Q` shows the Quint and opens them all. `t` opens Try
+//! it above the rules: the state graph and the [`sim`]ulator, which `replay=SEED` starts from
+//! the run that broke a rule.
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -17,6 +18,7 @@ use crate::api::{Rule, Story};
 use crate::status::{RuleOutcome, RuleStatus};
 use crate::text;
 use crate::theme::Tone;
+use crate::views::spec::rule_edit::{self, Place};
 use crate::views::spec::{graph, rule_params, sim, tab_route, Pane, Params, Screen, Tab};
 use crate::views::{Command, Ctx, Handled, Hint, RenderCtx};
 use crate::widgets::page::{hanging, with_right, Page, PageBuilder, Selector};
@@ -81,10 +83,9 @@ pub enum Item {
     OpenProblems,
     /// A control of the simulator in Try it.
     Sim(sim::Control),
+    /// Unsaved text of a rule the spec no longer has under that key.
+    Stray(Place),
 }
-
-/// One rule's description, by repository, file and key.
-type Place = (String, String, String);
 
 #[derive(Default)]
 pub struct RulesTab {
@@ -104,6 +105,8 @@ pub struct RulesTab {
     replay: Option<(sim::Place, String, String)>,
     /// The rule picked in the simulator: arriving there keeps its card in view.
     picked: Option<String>,
+    /// The open rule editors and their unsaved text.
+    pub(crate) edits: rule_edit::Edits,
 }
 
 /// Try it is open: asked for, or a replay of a rule.
@@ -126,7 +129,7 @@ impl RulesTab {
             None => vec![Item::NewSpec],
             Some(entry) if entry.spec.is_none() => vec![Item::OpenProblems],
             Some(_) => {
-                let mut list = Vec::new();
+                let mut list: Vec<Item> = self.edits.strays(screen).into_iter().map(|(place, _)| Item::Stray(place)).collect();
                 if let (true, Some(spec), Some(run)) = (trying(screen), screen.spec(), self.sims.get(&run_place(screen))) {
                     list.extend(run.controls(spec).into_iter().map(Item::Sim));
                 }
@@ -261,6 +264,25 @@ impl RulesTab {
             link(&mut page, Item::OpenProblems, "Open problems");
             return page.finish();
         };
+        let strays = self.edits.strays(screen);
+        if !strays.is_empty() {
+            page.indented(1, Line::styled("! These rules are no longer in the file under the same heading, so their editors closed. Copy your text and paste it into the rule where it belongs.", theme.tone(Tone::Warn)));
+            for (place, heading) in strays {
+                let item = Item::Stray(place);
+                let chosen = selected.as_ref() == Some(&item);
+                let style = match chosen {
+                    true if cx.focused => theme.focused(),
+                    true => theme.selected(),
+                    false => theme.heading(),
+                };
+                let start = page.rows();
+                let width = page.width();
+                let line = Line::from(vec![Span::styled(text::owned(&heading), style), Span::raw("  "), widgets::tone_pill(theme, Tone::Warn, "unsaved draft")]);
+                page.laid(hanging(vec![Span::styled(if chosen { "▶ " } else { "  " }, theme.tone(Tone::Accent))], line, width));
+                page.item(item, start);
+            }
+            page.blank();
+        }
         if !spec.intro.trim().is_empty() {
             page.indented(2, Line::styled(text::owned(&first_paragraph(&spec.intro)), theme.muted()));
             page.blank();
@@ -310,7 +332,12 @@ impl RulesTab {
         if !marks.is_empty() {
             head.push(Span::styled(format!("{marks}  "), theme.muted()));
         }
-        page.laid(hanging(head, Line::styled(text::owned(&rule.heading), style), width));
+        let mut heading = vec![Span::styled(text::owned(&rule.heading), style)];
+        if self.edits.dirty(&Self::place(screen, &rule.key)) {
+            heading.push(Span::raw("  "));
+            heading.push(widgets::tone_pill(theme, Tone::Warn, "unsaved draft"));
+        }
+        page.laid(hanging(head, Line::from(heading), width));
         if let Some(status) = status {
             if !status.why.is_empty() {
                 let words = if status.outcome == RuleOutcome::Broken { theme.tone(Tone::Error) } else { theme.text() };
@@ -370,13 +397,50 @@ impl RulesTab {
                 }
             }
             Item::Sim(control) => self.run(screen).act(&control, ctx),
+            Item::Stray(place) => self.edits.copy(&place, ctx),
         }
+    }
+
+    /// Open the editor of the rule `key`, chosen, from `e` or a `do=edit` address.
+    pub fn edit(&mut self, screen: &Screen<'_>, key: &str, ctx: &mut Ctx<'_>) {
+        match rules(screen).find(|rule| rule.key == key) {
+            Some(rule) => {
+                self.page.select(Item::Rule(rule.key.clone()));
+                self.edits.open(Self::place(screen, key), &rule.heading, ctx);
+            }
+            None => ctx.toast(Tone::Info, "This spec has no such rule."),
+        }
+    }
+
+    /// The rule under the selection (or the control, or the address) for `e`.
+    fn editable(&self, screen: &Screen<'_>) -> Option<String> {
+        match self.selected(screen) {
+            Some(Item::Rule(key)) => Some(key),
+            Some(Item::Sim(control)) => self.sim_rule(&control, screen),
+            _ => screen.params.rule.clone(),
+        }
+    }
+
+    /// After new specs: an editor whose rule is gone closes, and its kept text shows at the
+    /// top, chosen.
+    pub fn check_editor(&mut self, screen: &Screen<'_>, ctx: &mut Ctx<'_>) {
+        if let Some(place) = self.edits.check(screen, ctx) {
+            self.page.hold(Item::Stray(place));
+            self.page.scroll.scroll_to_top();
+        }
+    }
+
+    /// A saved rule has a new key: keep it chosen.
+    pub fn renamed(&mut self, key: String) {
+        self.page.select(Item::Rule(key.clone()));
+        self.page.reveal(Item::Rule(key));
     }
 
     /// `y`: the install command, or the comment that cites the chosen rule (or the rule
     /// behind the chosen control).
     fn copy(&mut self, screen: &Screen<'_>, ctx: &mut Ctx<'_>) {
         let key = match self.selected(screen) {
+            Some(Item::Stray(place)) => return self.edits.copy(&place, ctx),
             Some(Item::Sim(sim::Control::Install)) => return self.run(screen).act(&sim::Control::Install, ctx),
             Some(Item::Sim(control)) => self.sim_rule(&control, screen),
             Some(Item::Rule(key)) => Some(key),
@@ -412,8 +476,9 @@ impl RulesTab {
 impl Pane for RulesTab {
     fn enter(&mut self, screen: &Screen<'_>, arriving: bool, ctx: &mut Ctx<'_>) {
         self.arrive(screen, arriving);
-        // A live update leaves the simulator as it is.
+        // A live update leaves the simulator and an open editor as they are.
         if !arriving {
+            self.check_editor(screen, ctx);
             return;
         }
         self.replay = None;
@@ -444,6 +509,10 @@ impl Pane for RulesTab {
     }
 
     fn render(&mut self, frame: &mut Frame<'_>, area: Rect, cx: &RenderCtx<'_>, screen: &Screen<'_>) {
+        if self.edits.editing() {
+            self.edits.render(frame, area, cx);
+            return;
+        }
         if screen.quint && !self.quint {
             self.closed.clear();
         }
@@ -456,9 +525,20 @@ impl Pane for RulesTab {
     }
 
     fn handle_key(&mut self, key: KeyEvent, screen: &Screen<'_>, ctx: &mut Ctx<'_>) -> Handled {
+        if self.edits.editing() {
+            return self.edits.handle_key(key, ctx);
+        }
         let list = self.items(screen);
         let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match key.code {
+            KeyCode::Char('e') if plain && screen.spec().is_some() => match self.editable(screen) {
+                Some(key) => self.edit(screen, &key, ctx),
+                None => ctx.toast(Tone::Info, "Choose a rule to edit."),
+            },
+            KeyCode::Char('x') if plain => match self.page.current(&list) {
+                Some(Item::Stray(place)) => self.edits.ask_discard(place, ctx),
+                _ => return Handled::No,
+            },
             KeyCode::Enter => match self.page.current(&list) {
                 Some(item) => self.activate(item, screen, ctx),
                 None => return Handled::No,
@@ -500,11 +580,30 @@ impl Pane for RulesTab {
                 }
                 None
             }
-            Err(other) => Some(other),
+            Err(other) => self.edits.handle_message(other, ctx),
         }
     }
 
+    fn handle_paste(&mut self, text: &str, _ctx: &mut Ctx<'_>) -> Handled {
+        self.edits.paste(text)
+    }
+
+    fn leave(&mut self) {
+        self.edits.leave();
+    }
+
+    fn editing(&self) -> bool {
+        self.edits.editing()
+    }
+
+    fn unsaved(&self) -> Option<String> {
+        self.edits.unsaved()
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent, screen: &Screen<'_>, ctx: &mut Ctx<'_>) -> Handled {
+        if self.edits.editing() {
+            return self.edits.handle_mouse(mouse, ctx);
+        }
         if self.page.wheel(mouse) {
             return Handled::Yes;
         }
@@ -519,6 +618,9 @@ impl Pane for RulesTab {
     }
 
     fn hints(&self, screen: &Screen<'_>) -> Vec<Hint> {
+        if self.edits.editing() {
+            return self.edits.hints();
+        }
         let selected = self.selected(screen);
         let verb = match &selected {
             Some(Item::NewSpec) => Some("new spec"),
@@ -537,9 +639,15 @@ impl Pane for RulesTab {
                 sim::Control::Retry => "try again",
                 sim::Control::Install => "copy",
             }),
+            Some(Item::Stray(_)) => Some("copy text"),
             None => None,
         };
         let mut hints: Vec<Hint> = verb.map(|verb| ("Enter", verb)).into_iter().collect();
+        match &selected {
+            Some(Item::Rule(_)) => hints.push(("e", "edit")),
+            Some(Item::Stray(_)) => hints.push(("x", "discard")),
+            _ => {}
+        }
         if let Some(Item::Sim(control @ (sim::Control::Fire { .. } | sim::Control::Step(_)))) = &selected {
             if self.sim_rule(control, screen).is_some() {
                 hints.push(("o", "open rule"));

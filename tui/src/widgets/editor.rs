@@ -104,6 +104,12 @@ impl Editor {
         &self.original
     }
 
+    /// Keep the text as typed, now as an edit of `original` (the file moved on, or part of it
+    /// was saved).
+    pub fn rebase(&mut self, original: &str) {
+        self.original = original.replace("\r\n", "\n");
+    }
+
     /// Cursor line and column, 1-based, for a status line.
     pub fn cursor(&self) -> (usize, usize) {
         (self.row + 1, self.col + 1)

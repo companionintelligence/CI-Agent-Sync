@@ -364,8 +364,8 @@ pub(crate) enum Effect {
     CreateSpec(Confirmed, String, String),
     Copy(String),
     ChooseRepo(String),
-    /// Switch without asking (the user already chose to drop unsaved edits).
-    SwitchRepo(String, Option<Route>),
+    /// A message for a view, delivered at once (a dialog's yes, say).
+    Send(ViewId, Box<dyn Any + Send>),
     Job(Job),
     Command(Command),
     Quit,
@@ -507,6 +507,12 @@ impl<'a> Ctx<'a> {
         self.effects.push(Effect::ChooseRepo(id.into()));
     }
 
+    /// Hand `message` to the view's `handle_message`: how a dialog's answer reaches the view
+    /// that asked.
+    pub fn send<T: Send + 'static>(&mut self, view: ViewId, message: T) {
+        self.effects.push(Effect::Send(view, Box::new(message)));
+    }
+
     pub fn command(&mut self, command: Command) {
         self.effects.push(Effect::Command(command));
     }
@@ -521,10 +527,6 @@ impl<'a> Ctx<'a> {
 
     pub(crate) fn quit_now(&mut self) {
         self.effects.push(Effect::Quit);
-    }
-
-    pub(crate) fn switch_repo_now(&mut self, id: String, then: Option<Route>) {
-        self.effects.push(Effect::SwitchRepo(id, then));
     }
 
     fn into_effects(self) -> Vec<Effect> {
@@ -1282,8 +1284,8 @@ impl App {
         self.views.iter().filter_map(|view| view.unsaved().map(|what| format!("{}: {what}", view.id().title()))).collect()
     }
 
-    /// Choose a repository, then open `then` (or stay on the screen). Asks first when edits
-    /// would be lost.
+    /// Choose a repository, then open `then` (or stay on the screen). Unsaved edits are kept
+    /// by repository, so nothing is lost.
     fn choose_repo(&mut self, id: String, then: Option<Route>) {
         if !self.store.repos.iter().any(|repo| repo.id == id) {
             return;
@@ -1294,21 +1296,6 @@ impl App {
             }
             return;
         }
-        let unsaved = self.unsaved();
-        if unsaved.is_empty() {
-            self.switch_repo(id, then);
-            return;
-        }
-        let name = self.store.repo_name(&id).to_string();
-        let dialog = ConfirmDialog::ask(format!("Switch to {name}?"), move |ctx| ctx.switch_repo_now(id, then))
-            .text("Edits that are not saved yet will be lost:")
-            .lines(unsaved.iter().map(|what| Line::from(format!("  - {what}"))).collect())
-            .confirm_label("Switch and discard")
-            .tone(Tone::Error);
-        self.overlays.push(Overlay::Confirm(Box::new(dialog)));
-    }
-
-    fn switch_repo(&mut self, id: String, then: Option<Route>) {
         self.store.repo = id.clone();
         self.store.setup = Remote::NotAsked;
         self.store.probing = false;
@@ -1442,7 +1429,7 @@ impl App {
                 Effect::CreateSpec(confirmed, repo, area) => self.create_spec(confirmed, repo, area),
                 Effect::Copy(text) => self.copy(text),
                 Effect::ChooseRepo(id) => self.choose_repo(id, None),
-                Effect::SwitchRepo(id, then) => self.switch_repo(id, then),
+                Effect::Send(view, message) => self.ctx_effects(view, |view, ctx| view.handle_message(message, ctx)),
                 Effect::Job(job) => self.push_job(job),
                 Effect::Command(command) => self.command(command),
                 Effect::Quit => self.quit = true,

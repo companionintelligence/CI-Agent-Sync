@@ -1,5 +1,8 @@
 //! Side by side: the rules beside the state graph (stacked in a narrow terminal). Left and
-//! Right move between the two; the chosen rule is marked on the graph.
+//! Right move between the two; the chosen rule is marked on the graph. It holds the Rules tab
+//! too, so a rule editor opened on either shows on both, and takes the whole width.
+
+use std::any::Any;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseEvent};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -14,15 +17,18 @@ use crate::widgets::ScrollView;
 
 #[derive(Default)]
 pub struct SplitPane {
-    rules: RulesTab,
+    pub(crate) rules: RulesTab,
     graph: ScrollView,
     /// The graph side has the keys.
     right: bool,
 }
 
 impl Pane for SplitPane {
-    fn enter(&mut self, screen: &Screen<'_>, arriving: bool, _ctx: &mut Ctx<'_>) {
+    fn enter(&mut self, screen: &Screen<'_>, arriving: bool, ctx: &mut Ctx<'_>) {
         self.rules.arrive(screen, arriving);
+        if !arriving {
+            self.rules.check_editor(screen, ctx);
+        }
         if arriving {
             self.graph.scroll_to_top();
             self.right = false;
@@ -30,6 +36,10 @@ impl Pane for SplitPane {
     }
 
     fn render(&mut self, frame: &mut Frame<'_>, area: Rect, cx: &RenderCtx<'_>, screen: &Screen<'_>) {
+        if self.rules.editing() {
+            self.rules.render(frame, area, cx, screen);
+            return;
+        }
         let Some(spec) = screen.spec() else {
             self.rules.render(frame, area, cx, screen);
             return;
@@ -58,6 +68,9 @@ impl Pane for SplitPane {
     }
 
     fn handle_key(&mut self, key: KeyEvent, screen: &Screen<'_>, ctx: &mut Ctx<'_>) -> Handled {
+        if self.rules.editing() {
+            return self.rules.handle_key(key, screen, ctx);
+        }
         match key.code {
             KeyCode::Right if !self.right => {
                 self.right = true;
@@ -72,7 +85,30 @@ impl Pane for SplitPane {
         }
     }
 
+    fn handle_paste(&mut self, text: &str, ctx: &mut Ctx<'_>) -> Handled {
+        self.rules.handle_paste(text, ctx)
+    }
+
+    fn leave(&mut self) {
+        self.rules.leave();
+    }
+
+    fn editing(&self) -> bool {
+        self.rules.editing()
+    }
+
+    fn unsaved(&self) -> Option<String> {
+        self.rules.unsaved()
+    }
+
+    fn handle_message(&mut self, message: Box<dyn Any + Send>, ctx: &mut Ctx<'_>) -> Option<Box<dyn Any + Send>> {
+        self.rules.handle_message(message, ctx)
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent, screen: &Screen<'_>, ctx: &mut Ctx<'_>) -> Handled {
+        if self.rules.editing() {
+            return self.rules.handle_mouse(mouse, screen, ctx);
+        }
         if self.graph.handle_mouse(mouse) {
             return Handled::Yes;
         }
@@ -81,6 +117,9 @@ impl Pane for SplitPane {
 
     fn hints(&self, screen: &Screen<'_>) -> Vec<Hint> {
         let mut hints = self.rules.hints(screen);
+        if self.rules.editing() {
+            return hints;
+        }
         hints.push(("←→", "side"));
         hints
     }

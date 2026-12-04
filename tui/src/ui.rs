@@ -182,10 +182,11 @@ fn ready_screen(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     }
     main_view(app, frame, main);
     footer(app, frame, foot);
-    overlays(app, frame, area, body);
+    // A dialog covers the toasts, never the other way: its buttons stay readable.
     let toast_area = Rect { x: main.x, y: main.y, width: main.width.saturating_sub(1), height: main.height.saturating_sub(1) };
     let theme = app.theme;
     app.toasts.render(frame, toast_area, &theme);
+    overlays(app, frame, area, body);
 }
 
 /// The open screen, one column right of the left column's rule.
