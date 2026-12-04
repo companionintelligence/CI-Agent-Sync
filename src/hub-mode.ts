@@ -8,7 +8,7 @@
 // Serve skips it. docs/hub.md says what this protects and what it does not.
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, readFileSync } from "node:fs";
+import { closeSync, lstatSync, readFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { BlockList, isIP } from "node:net";
 import type { Boundary } from "./atlas-web.ts";
@@ -563,6 +563,8 @@ export type HubOptions = {
 
 /** Why no git repository was started in `target`, or undefined once there is one. */
 async function startRepository(target: string): Promise<string | undefined> {
+  // Git is started only in a folder of its own, never where a link in its place leads.
+  if (!lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) return "the new folder is not a folder of its own";
   // The Hub may make every file in its data folder executable, which git must not report.
   for (const args of [["init", "--quiet", "--initial-branch=main"], ["config", "core.filemode", "false"]]) {
     // Always the new folder's own repository, never one an inherited GIT_DIR names.

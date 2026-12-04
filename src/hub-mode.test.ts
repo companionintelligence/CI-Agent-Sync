@@ -19,7 +19,7 @@ import { buildSync } from "esbuild";
 import { HUB_CONSOLE, PAGE_POLICY, TOKEN_HEADER } from "./atlas-web.ts";
 import { ROOT, childEnv, readYaml } from "./core.ts";
 import {
-  CLIENT_FAILURES, FAILURE_WINDOW_MS, GLOBAL_FAILURES, HUB_META, KEY_ADVICE, MAX_BLOCK_MS, MAX_SESSIONS, PLAIN_COOKIE, PROBE_HEADER, RELOAD_POLICY, SECURE_COOKIE,
+  CLIENT_FAILURES, FAILURE_WINDOW_MS, GLOBAL_FAILURES, HUB_ACTIONS, HUB_META, KEY_ADVICE, MAX_BLOCK_MS, MAX_SESSIONS, PLAIN_COOKIE, PROBE_HEADER, RELOAD_POLICY, SECURE_COOKIE,
   SESSION_IDLE_MS, SESSION_LIFETIME_MS, SIGN_IN_POLICY, SessionStore, SignInLimiter, baseOrigins, clientAddress, createHubServer, hostAllowed,
   hostRules, hubRequested, keyVerifier, parseAuthority, sessionCookie, startHubAtlas, startupProblem, takeKey, trustedProxies, withoutGatewayStatus,
   type ConsoleServer, type HubServer,
@@ -693,6 +693,12 @@ async function newProjectChecks(dir: string): Promise<string[]> {
       process.env.PATH = `${bin}${delimiter}${saved.PATH ?? ""}`;
       const broken = await scaffolded("unlisted").finally(() => restore("PATH"));
       assert(broken.status === "warn" && /does not list it: fatal: a stand-in/u.test(broken.message) && broken.next_steps[0] === `cd ${join(workspace, "unlisted")} && git init` && existsSync(join(workspace, "unlisted", "package.json")) && !existsSync(join(workspace, "unlisted", ".git")), `New app without git answered ${broken.status}, ${broken.message}: ${broken.next_steps.join(" | ")}`);
+
+      const other = join(dir, "other-folder");
+      mkdirSync(other);
+      symlinkSync(other, join(workspace, "stand-in"));
+      const stayed = await HUB_ACTIONS.afterScaffold(join(workspace, "stand-in"), { message: "Created stand-in", next_steps: [] });
+      assert(stayed.status === "warn" && String(stayed.message).includes("the new folder is not a folder of its own") && !existsSync(join(other, ".git")), `a repository was started outside the new folder: ${JSON.stringify(stayed)}`);
     }
   } finally {
     await server.close();
