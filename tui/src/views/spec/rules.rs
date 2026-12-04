@@ -1,9 +1,11 @@
 //! The Rules tab: the spec's stories and rules in file order, each rule with its outcome on the
 //! last check, the glyphs of its Quint roles, why, the tests that cite it and the first line of
 //! its description. Enter replays a broken rule, else opens or closes the whole description;
-//! `Q` shows the Quint and opens them all.
+//! `Q` shows the Quint and opens them all. `t` opens Try it above the rules: the state graph
+//! and the [`sim`]ulator, which `replay=SEED` starts from the run that broke a rule.
 
-use std::collections::HashSet;
+use std::any::Any;
+use std::collections::{HashMap, HashSet};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use ratatui::layout::Rect;
@@ -15,7 +17,7 @@ use crate::api::{Rule, Story};
 use crate::status::{RuleOutcome, RuleStatus};
 use crate::text;
 use crate::theme::Tone;
-use crate::views::spec::{graph, rule_params, tab_route, Pane, Params, Screen, Tab};
+use crate::views::spec::{graph, rule_params, sim, tab_route, Pane, Params, Screen, Tab};
 use crate::views::{Command, Ctx, Handled, Hint, RenderCtx};
 use crate::widgets::page::{hanging, with_right, Page, PageBuilder, Selector};
 use crate::widgets;
@@ -77,6 +79,8 @@ pub enum Item {
     Rule(String),
     NewSpec,
     OpenProblems,
+    /// A control of the simulator in Try it.
+    Sim(sim::Control),
 }
 
 /// One rule's description, by repository, file and key.
@@ -93,23 +97,47 @@ pub struct RulesTab {
     closed: HashSet<Place>,
     /// Whether Quint showed at the last render.
     quint: bool,
+    /// Each spec's run in the simulator.
+    sims: HashMap<sim::Place, sim::Sim>,
+    /// The replay the address asks for (the rule and the seed), until the status can say
+    /// whether the rule broke.
+    replay: Option<(sim::Place, String, String)>,
+    /// The rule picked in the simulator: arriving there keeps its card in view.
+    picked: Option<String>,
+}
+
+/// Try it is open: asked for, or a replay of a rule.
+pub fn trying(screen: &Screen<'_>) -> bool {
+    screen.spec().is_some() && (screen.params.try_it || (screen.params.replay.is_some() && screen.params.rule.is_some()))
+}
+
+fn run_place(screen: &Screen<'_>) -> sim::Place {
+    (screen.repo.to_string(), screen.file().unwrap_or_default().to_string())
 }
 
 fn rules<'a>(screen: &Screen<'a>) -> impl Iterator<Item = &'a Rule> {
     screen.spec().into_iter().flat_map(|spec| spec.stories.iter().flat_map(|story| story.rules.iter()))
 }
 
-pub fn items(screen: &Screen<'_>) -> Vec<Item> {
-    match screen.entry {
-        None => vec![Item::NewSpec],
-        Some(entry) if entry.spec.is_none() => vec![Item::OpenProblems],
-        Some(_) => rules(screen).map(|rule| Item::Rule(rule.key.clone())).collect(),
-    }
-}
-
 impl RulesTab {
+    /// What the arrows move among: Try it's controls, then the rules.
+    pub fn items(&self, screen: &Screen<'_>) -> Vec<Item> {
+        match screen.entry {
+            None => vec![Item::NewSpec],
+            Some(entry) if entry.spec.is_none() => vec![Item::OpenProblems],
+            Some(_) => {
+                let mut list = Vec::new();
+                if let (true, Some(spec), Some(run)) = (trying(screen), screen.spec(), self.sims.get(&run_place(screen))) {
+                    list.extend(run.controls(spec).into_iter().map(Item::Sim));
+                }
+                list.extend(rules(screen).map(|rule| Item::Rule(rule.key.clone())));
+                list
+            }
+        }
+    }
+
     pub fn selected(&self, screen: &Screen<'_>) -> Option<Item> {
-        self.page.current(&items(screen))
+        self.page.current(&self.items(screen))
     }
 
     /// The selected rule, when the selection is one.
@@ -118,6 +146,11 @@ impl RulesTab {
             Item::Rule(key) => rules(screen).find(|rule| rule.key == key),
             _ => None,
         }
+    }
+
+    fn run(&mut self, screen: &Screen<'_>) -> &mut sim::Sim {
+        let place = run_place(screen);
+        self.sims.entry(place.clone()).or_insert_with(|| sim::Sim::new(&place))
     }
 
     fn place(screen: &Screen<'_>, key: &str) -> Place {
@@ -145,8 +178,8 @@ impl RulesTab {
         }
     }
 
-    /// Take in the screen: another spec resets the selection; a rule in the address is chosen
-    /// once, and brought to the top unless Try it is open there.
+    /// Take in the screen: another spec resets the selection. Arriving at Try it shows it from
+    /// the top, and arriving at a rule (or one picked in the simulator) brings its card up.
     pub fn arrive(&mut self, screen: &Screen<'_>, arriving: bool) {
         let shown = (screen.repo.to_string(), screen.file().map(str::to_string));
         if self.shown.as_ref() != Some(&shown) {
@@ -156,17 +189,49 @@ impl RulesTab {
         if !arriving {
             return;
         }
-        if let Some(key) = &screen.params.rule {
-            if screen.params.try_it {
-                self.page.hold(Item::Rule(key.clone()));
-            } else {
+        let picked = self.picked.take();
+        let trying = trying(screen);
+        match &screen.params.rule {
+            Some(key) if !trying || picked.as_ref() == Some(key) => {
                 self.page.select(Item::Rule(key.clone()));
                 self.page.reveal(Item::Rule(key.clone()));
             }
+            _ if trying => self.page.reset(),
+            _ => {}
         }
-        if screen.params.try_it {
-            self.page.scroll.scroll_to_top();
+    }
+
+    /// Run the replay the address asks for, once the status is in: only a broken rule has a
+    /// run to replay.
+    fn run_replay(&mut self, screen: &Screen<'_>, ctx: &mut Ctx<'_>) {
+        let Some((place, rule, seed)) = self.replay.clone() else { return };
+        let (true, Some(spec), Some(_)) = (place == run_place(screen), screen.spec(), screen.status) else { return };
+        self.replay = None;
+        let module = spec.module_name.clone();
+        match screen.rule_status(&rule).filter(|status| status.outcome == RuleOutcome::Broken) {
+            Some(status) => {
+                let declared = || rules(screen).find(|item| item.key == rule).and_then(|item| item.declarations.iter().find(|declaration| declaration.role == "always")).map(|declaration| declaration.name.clone());
+                let property = status.property.clone().or_else(declared).unwrap_or_default();
+                self.run(screen).replay(&module, sim::Ask { property, seed }, ctx);
+            }
+            None => self.run(screen).nothing_to_replay(&module, ctx),
         }
+    }
+
+    /// Choose a rule from the simulator: its card comes into view and the address names it.
+    fn pick(&mut self, key: String, screen: &Screen<'_>, ctx: &mut Ctx<'_>) {
+        self.page.select(Item::Rule(key.clone()));
+        self.page.reveal(Item::Rule(key.clone()));
+        let params = Params { spec: screen.file().map(str::to_string), tab: Some(Tab::Rules), rule: Some(key.clone()), try_it: true, ..Params::default() };
+        if params != *screen.params {
+            self.picked = Some(key);
+            ctx.navigate(params.route());
+        }
+    }
+
+    /// The rule behind the selected control of the simulator.
+    fn sim_rule(&self, control: &sim::Control, screen: &Screen<'_>) -> Option<String> {
+        self.sims.get(&run_place(screen))?.rule_of(control, screen.spec()?)
     }
 
     pub fn build(&self, cx: &RenderCtx<'_>, screen: &Screen<'_>, area_width: u16) -> Page<Item> {
@@ -299,28 +364,83 @@ impl RulesTab {
                     _ => self.toggle(screen, &key),
                 }
             }
+            Item::Sim(control @ sim::Control::Property { .. }) => {
+                if let Some(key) = self.sim_rule(&control, screen) {
+                    self.pick(key, screen, ctx);
+                }
+            }
+            Item::Sim(control) => self.run(screen).act(&control, ctx),
         }
     }
 
-    fn copy(&self, screen: &Screen<'_>, ctx: &mut Ctx<'_>) {
-        match (self.selected_rule(screen), screen.file()) {
+    /// `y`: the install command, or the comment that cites the chosen rule (or the rule
+    /// behind the chosen control).
+    fn copy(&mut self, screen: &Screen<'_>, ctx: &mut Ctx<'_>) {
+        let key = match self.selected(screen) {
+            Some(Item::Sim(sim::Control::Install)) => return self.run(screen).act(&sim::Control::Install, ctx),
+            Some(Item::Sim(control)) => self.sim_rule(&control, screen),
+            Some(Item::Rule(key)) => Some(key),
+            _ => None,
+        };
+        let rule = key.and_then(|key| rules(screen).find(|rule| rule.key == key));
+        match (rule, screen.file()) {
             (Some(rule), Some(file)) => ctx.copy(format!("// {file}, \"{}\"", rule.heading)),
             _ => ctx.toast(Tone::Info, "Choose a rule to copy the comment that cites it."),
         }
     }
 
-    /// The state graph above the rules, while Try it is open.
-    fn try_lines(&self, cx: &RenderCtx<'_>, screen: &Screen<'_>) -> Vec<Line<'static>> {
-        let Some(spec) = screen.spec() else { return Vec::new() };
-        let mut lines = vec![Line::styled("Try it", cx.theme.heading())];
-        lines.extend(graph::state_lines(cx.theme, spec, screen.params.rule.as_deref()));
-        lines
+    /// Try it: the state graph's transitions, then the simulator.
+    fn try_panel(&mut self, cx: &RenderCtx<'_>, screen: &Screen<'_>, area_width: u16) -> Page<Item> {
+        let mut page = PageBuilder::new(area_width);
+        let selected = match self.selected(screen) {
+            Some(Item::Sim(control)) => Some(control),
+            _ => None,
+        };
+        let Some(spec) = screen.spec() else { return page.finish() };
+        let width = page.width();
+        let run = self.run(screen);
+        page.indented(1, Line::styled("Try it", cx.theme.heading()));
+        page.laid(graph::transitions(cx.theme, spec, screen.params.rule.as_deref(), run.last_event(), width));
+        run.draw(&mut page, cx, spec, selected.as_ref(), Item::Sim);
+        page.blank();
+        page.line(Line::styled("─".repeat(width), cx.theme.border()));
+        page.blank();
+        page.finish()
     }
 }
 
 impl Pane for RulesTab {
-    fn enter(&mut self, screen: &Screen<'_>, arriving: bool, _ctx: &mut Ctx<'_>) {
+    fn enter(&mut self, screen: &Screen<'_>, arriving: bool, ctx: &mut Ctx<'_>) {
         self.arrive(screen, arriving);
+        // A live update leaves the simulator as it is.
+        if !arriving {
+            return;
+        }
+        self.replay = None;
+        let (true, Some(spec)) = (trying(screen), screen.spec()) else { return };
+        let module = spec.module_name.clone();
+        match (&screen.params.rule, &screen.params.replay) {
+            (Some(rule), Some(seed)) => {
+                self.replay = Some((run_place(screen), rule.clone(), seed.clone()));
+                // Without a status the replay waits; the run shows meanwhile.
+                if screen.status.is_none() {
+                    self.run(screen).visit(&module, ctx);
+                }
+                self.run_replay(screen, ctx);
+            }
+            _ => self.run(screen).visit(&module, ctx),
+        }
+    }
+
+    fn status(&mut self, screen: &Screen<'_>, ctx: &mut Ctx<'_>) {
+        self.run_replay(screen, ctx);
+    }
+
+    fn refresh(&mut self, screen: &Screen<'_>, ctx: &mut Ctx<'_>) {
+        if let (true, Some(spec)) = (trying(screen), screen.spec()) {
+            let module = spec.module_name.clone();
+            self.run(screen).reload(&module, ctx);
+        }
     }
 
     fn render(&mut self, frame: &mut Frame<'_>, area: Rect, cx: &RenderCtx<'_>, screen: &Screen<'_>) {
@@ -329,17 +449,14 @@ impl Pane for RulesTab {
         }
         self.quint = screen.quint;
         let mut page = self.build(cx, screen, area.width);
-        if screen.params.try_it {
-            let mut above = PageBuilder::<Item>::new(area.width);
-            above.text(self.try_lines(cx, screen));
-            above.blank();
-            page = prepend(above.finish(), page);
+        if trying(screen) {
+            page = prepend(self.try_panel(cx, screen, area.width), page);
         }
         self.page.render(frame, area, &page, cx.theme);
     }
 
     fn handle_key(&mut self, key: KeyEvent, screen: &Screen<'_>, ctx: &mut Ctx<'_>) -> Handled {
-        let list = items(screen);
+        let list = self.items(screen);
         let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match key.code {
             KeyCode::Enter => match self.page.current(&list) {
@@ -347,16 +464,44 @@ impl Pane for RulesTab {
                 None => return Handled::No,
             },
             KeyCode::Char('y') if plain => self.copy(screen, ctx),
+            KeyCode::Char('o') if plain => match self.page.current(&list) {
+                Some(Item::Sim(control)) => match self.sim_rule(&control, screen) {
+                    Some(rule) => self.pick(rule, screen, ctx),
+                    None => return Handled::No,
+                },
+                _ => return Handled::No,
+            },
             KeyCode::Char('t') if plain && screen.spec().is_some() => {
-                let rule = self.selected_rule(screen).map(|rule| rule.key.clone());
-                let trying = !screen.params.try_it;
-                let params = Params { spec: screen.file().map(str::to_string), tab: Some(Tab::Rules), try_it: trying, rule: rule.filter(|_| trying), ..Params::default() };
+                let open = !trying(screen);
+                let rule = self.selected_rule(screen).map(|rule| rule.key.clone()).or_else(|| screen.params.rule.clone());
+                let params = Params { spec: screen.file().map(str::to_string), tab: Some(Tab::Rules), try_it: open, rule, ..Params::default() };
                 ctx.navigate(params.route());
             }
             KeyCode::Char('Q') if plain => ctx.command(Command::Quint),
             _ => return Handled::from_bool(self.page.handle_key(key, &list)),
         }
         Handled::Yes
+    }
+
+    fn handle_message(&mut self, message: Box<dyn Any + Send>, ctx: &mut Ctx<'_>) -> Option<Box<dyn Any + Send>> {
+        let message = match message.downcast::<sim::Loaded>() {
+            Ok(loaded) => {
+                if let Some(run) = self.sims.get_mut(&loaded.place) {
+                    run.loaded(*loaded, ctx);
+                }
+                return None;
+            }
+            Err(other) => other,
+        };
+        match message.downcast::<sim::Replayed>() {
+            Ok(replayed) => {
+                if let Some(run) = self.sims.get_mut(&replayed.place) {
+                    run.replayed(*replayed, ctx);
+                }
+                None
+            }
+            Err(other) => Some(other),
+        }
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent, screen: &Screen<'_>, ctx: &mut Ctx<'_>) -> Handled {
@@ -374,15 +519,32 @@ impl Pane for RulesTab {
     }
 
     fn hints(&self, screen: &Screen<'_>) -> Vec<Hint> {
-        let verb = match self.selected(screen) {
+        let selected = self.selected(screen);
+        let verb = match &selected {
             Some(Item::NewSpec) => Some("new spec"),
             Some(Item::OpenProblems) => Some("open problems"),
-            Some(Item::Rule(key)) if screen.rule_status(&key).is_some_and(|status| status.outcome == RuleOutcome::Broken && status.seed.is_some()) => Some("replay"),
-            Some(Item::Rule(key)) if self.is_open(screen, &key) => Some("close"),
+            Some(Item::Rule(key)) if screen.rule_status(key).is_some_and(|status| status.outcome == RuleOutcome::Broken && status.seed.is_some()) => Some("replay"),
+            Some(Item::Rule(key)) if self.is_open(screen, key) => Some("close"),
             Some(Item::Rule(_)) => Some("details"),
+            Some(Item::Sim(control)) => Some(match control {
+                sim::Control::Fire { .. } => "fire",
+                sim::Control::Back => "back",
+                sim::Control::Reset => "reset",
+                sim::Control::Step(_) => "go back",
+                sim::Control::Property { .. } => "open rule",
+                sim::Control::Branch(_) => "open or close",
+                sim::Control::Output => "Quint's output",
+                sim::Control::Retry => "try again",
+                sim::Control::Install => "copy",
+            }),
             None => None,
         };
         let mut hints: Vec<Hint> = verb.map(|verb| ("Enter", verb)).into_iter().collect();
+        if let Some(Item::Sim(control @ (sim::Control::Fire { .. } | sim::Control::Step(_)))) = &selected {
+            if self.sim_rule(control, screen).is_some() {
+                hints.push(("o", "open rule"));
+            }
+        }
         // Quint belongs to a loaded spec.
         if screen.spec().is_some() {
             hints.push(("Q", if screen.quint { "hide Quint" } else { "Quint" }));

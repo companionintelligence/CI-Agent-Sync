@@ -7,15 +7,17 @@
 //! address), `rule=KEY`, `try=1`, `replay=SEED`, `proto=NAME` and `view=source|split|review`.
 //!
 //! This module draws the header and the tabs and hands the rest to a [`Pane`]: a tab
-//! ([`problems`], [`rules`], [`coverage`]) or a view of its own ([`source`], [`split`],
-//! [`review`]). A pane's background results come back through [`Pane::handle_message`], which
-//! returns a message it does not own so the next pane can look at it.
+//! ([`problems`], [`rules`] with its Try it [`sim`]ulator, [`coverage`]) or a view of its own
+//! ([`source`], [`split`], [`review`]). A pane's background results come back through
+//! [`Pane::handle_message`], which returns a message it does not own so the next pane can look
+//! at it.
 
 pub mod coverage;
 pub mod graph;
 pub mod problems;
 pub mod review;
 pub mod rules;
+pub mod sim;
 pub mod source;
 pub mod split;
 

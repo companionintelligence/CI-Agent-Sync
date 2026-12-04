@@ -311,7 +311,7 @@ fn the_spec_screen_moves_between_its_tabs_and_views() {
     press(&mut app, 't');
     assert_eq!((app.route().param("tab"), app.route().param("try")), (Some("rules"), Some("1")));
     for (width, height) in SIZES {
-        shows(&mut app, width, height, &["Try it", "TRANSITIONS"]);
+        shows(&mut app, width, height, &["Try it", "state → state  add · when canAdd", "Step through the spec", "∀ alwaysBounded"]);
     }
     // s opens the source; Tab shows the rules beside the state graph.
     press(&mut app, 's');

@@ -3,14 +3,52 @@
 
 mod common;
 
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
 use agent_atlas_tui::api::{ApiError, SpecsPayload};
-use agent_atlas_tui::app::{ShellMsg, ViewId};
+use agent_atlas_tui::app::{App, Msg, Route, ShellMsg, ViewId};
+use agent_atlas_tui::live::{CheckEvent, LiveEvent};
 use agent_atlas_tui::status::{RepoStatus, SetupStatus};
 use common::*;
 use ratatui::crossterm::event::KeyCode;
+use serde_json::{json, Value};
 
 const BROKEN_RULE: &str = "Story: Keep notes on this machine / The notebook never holds more than its limit";
 const GOAL: &str = "Story: Archive what is done / Some run archives a note";
+const ADD_RULE: &str = "Story: Keep notes on this machine / A note can be added while the notebook has room";
+const SEED: &str = "0xfc1365de0dbd668d";
+/// `[["add"],["add"],["add"]]`, as the history of the replayed run goes with a request.
+const THREE_ADDS: &str = "W1siYWRkIl0sWyJhZGQiXSxbImFkZCJdXQ";
+
+/// The simulator's answer after the first `steps` steps of the step fixture.
+fn stepped(steps: usize) -> String {
+    let mut reply: Value = fixture("simulate-step.json");
+    reply["steps"].as_array_mut().expect("steps").truncate(steps);
+    reply.to_string()
+}
+
+/// Press Down until the footer starts with `hint`.
+fn down_to(app: &mut App, hint: &str) {
+    for _ in 0..40 {
+        if footer(app, 120, 36).starts_with(hint) {
+            return;
+        }
+        key(app, KeyCode::Down);
+        screen(app, 120, 36);
+    }
+    panic!("no row offers {hint:?}\n{}", text(app, 120, 36));
+}
+
+/// Hand the app what arrives for a moment.
+fn drain(app: &mut App, rx: &Receiver<Msg>) {
+    let until = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < until {
+        if let Ok(message) = rx.recv_timeout(Duration::from_millis(20)) {
+            app.update(message);
+        }
+    }
+}
 
 #[test]
 fn a_broken_spec_opens_on_its_problems() {
@@ -172,5 +210,176 @@ fn the_panes_load_what_they_show_from_the_console() {
     wait_for(&mut app, &rx, "1 │ # Notes");
     assert!(!console.asked("/api/console/spec-source").is_empty());
     // Nothing was written, and no request carried a write.
+    assert!(console.writes().is_empty(), "{:?}", console.writes());
+}
+
+#[test]
+fn try_it_steps_through_the_spec() {
+    let console = FakeConsole::start();
+    let (mut app, rx) = connected(&console);
+    press(&mut app, '2');
+    wait_for(&mut app, &rx, "Keep notes on this machine");
+    press(&mut app, 't');
+    wait_for(&mut app, &rx, "Quint evaluated the initial state in 0.3 s.");
+    for (width, height) in SIZES {
+        shows(&mut app, width, height, &["Try it", "state → state  add · when canAdd", "Initial state", "Quint evaluated the initial state in 0.3 s.", "Enabled events", "▶ add", "archive(id: int)"]);
+    }
+    shows(&mut app, 120, 36, &["Not enabled: canArchive is false for every candidate (4 tried).", "State : State", "nextId  1", "✓ alwaysBounded", "⚑ sometimesFull", "not yet", "› initial"]);
+    assert!(footer(&mut app, 120, 36).starts_with("Enter fire · o open rule"), "{}", footer(&mut app, 120, 36));
+    let first = console.asked("/api/console/simulate");
+    assert!(first.iter().all(|request| request.token));
+    assert_eq!((first[0].query("repo"), first[0].query("spec"), first[0].query("history")), (Some("demo-notes"), Some("notes"), None));
+
+    // Enter fires the event, and the whole history goes with the request.
+    console.answer("/api/console/simulate", 200, stepped(1));
+    key(&mut app, KeyCode::Enter);
+    wait_for(&mut app, &rx, "Step 1 · add");
+    assert_eq!(console.asked("/api/console/simulate").last().and_then(|request| request.query("history")), Some("W1siYWRkIl1d"));
+    shows(&mut app, 120, 36, &["Quint replayed 1 step", "● state → state  add", "Back", "Reset", "changed"]);
+
+    // A live update from another tab leaves the run as it is.
+    let asked = (console.asked("/api/console/simulate").len(), console.asked("/api/console/specs").len());
+    let finished: CheckEvent = serde_json::from_value(json!({"type": "check.finished", "run": "r1", "repo": "demo-notes", "at": "2026-12-03T10:00:00Z", "source": "cli", "status": "ok"})).expect("an event");
+    app.update(Msg::Live(Box::new(LiveEvent::Finished(finished))));
+    settle(&mut app, &rx, |_| console.asked("/api/console/specs").len() > asked.1);
+    drain(&mut app, &rx);
+    shows(&mut app, 120, 36, &["Step 1 · add", "Quint replayed 1 step"]);
+    assert_eq!(console.asked("/api/console/simulate").len(), asked.0);
+
+    // Back sends the history without its last step.
+    console.forget("/api/console/simulate");
+    down_to(&mut app, "Enter back");
+    key(&mut app, KeyCode::Enter);
+    wait_for(&mut app, &rx, "Initial state");
+    assert_eq!(console.asked("/api/console/simulate").last().and_then(|request| request.query("history")), None);
+
+    // A property opens its rule; Try it stays open, with the rule's card in view.
+    down_to(&mut app, "Enter open rule");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!((app.route().param("try"), app.route().param("rule")), (Some("1"), Some("Story: Keep notes on this machine / The notebook never holds more than its limit")));
+    wait_for(&mut app, &rx, "▶ ✓ ∀  The notebook never holds more than its limit");
+    press(&mut app, 'y');
+    assert_eq!(app.take_clipboard(), vec!["// spec/notes/index.md, \"The notebook never holds more than its limit\"".to_string()]);
+    // t closes Try it.
+    press(&mut app, 't');
+    assert_eq!(app.route().param("try"), None);
+    assert!(!text(&mut app, 120, 36).contains("Enabled events"));
+    assert!(console.writes().is_empty(), "{:?}", console.writes());
+}
+
+#[test]
+fn an_event_opens_its_rule() {
+    let console = FakeConsole::start();
+    let (mut app, rx) = connected(&console);
+    press(&mut app, '2');
+    wait_for(&mut app, &rx, "Keep notes on this machine");
+    press(&mut app, 't');
+    wait_for(&mut app, &rx, "▶ add");
+    press(&mut app, 'o');
+    assert_eq!(app.route().param("rule"), Some(ADD_RULE));
+    // Its card comes into view; the graph above marks its transitions.
+    wait_for(&mut app, &rx, "▶ ✓ → ? ◇  A note can be added while the notebook has room");
+    press(&mut app, 'g');
+    shows(&mut app, 120, 36, &["› state → state  add", "Enabled events"]);
+}
+
+#[test]
+fn the_simulator_says_why_it_could_not_answer() {
+    let console = FakeConsole::start();
+    let (mut app, rx) = connected(&console);
+    console.answer("/api/console/simulate", 429, r#"{"status":"error","message":"The simulator is busy.","detail":"quint: another run holds the lock"}"#);
+    press(&mut app, '2');
+    wait_for(&mut app, &rx, "Keep notes on this machine");
+    press(&mut app, 't');
+    wait_for(&mut app, &rx, "The simulator is busy.");
+    shows(&mut app, 80, 24, &["▸ Quint's output", "Try again"]);
+    assert!(footer(&mut app, 120, 36).starts_with("Enter Quint's output"), "{}", footer(&mut app, 120, 36));
+    key(&mut app, KeyCode::Enter);
+    shows(&mut app, 120, 36, &["▾ Quint's output", "quint: another run holds the lock"]);
+    down_to(&mut app, "Enter try again");
+    console.forget("/api/console/simulate");
+    key(&mut app, KeyCode::Enter);
+    wait_for(&mut app, &rx, "Quint evaluated the initial state");
+
+    // A refused step keeps the state it was tried on, with nothing to try again.
+    let refused: Value = fixture("simulate-refused.json");
+    console.answer("/api/console/simulate", 400, refused.to_string());
+    down_to(&mut app, "Enter fire");
+    key(&mut app, KeyCode::Enter);
+    wait_for(&mut app, &rx, "is not one of the events offered");
+    shows(&mut app, 120, 36, &["The state below is the", "Initial state", "Enabled events"]);
+    assert!(!text(&mut app, 120, 36).contains("Try again"));
+
+    // Without Quint it shows the install command to copy.
+    console.answer("/api/console/simulate", 200, r#"{"status":"unavailable","message":"Quint is not installed.","quint":{"available":false,"install":"npm ci"}}"#);
+    press(&mut app, 'r');
+    wait_for(&mut app, &rx, "Quint is not installed.");
+    shows(&mut app, 80, 24, &["Install Quint in the CI Agent Sync folder", "▶ npm ci", "∀ alwaysBounded"]);
+    down_to(&mut app, "Enter copy");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.take_clipboard(), vec!["npm ci".to_string()]);
+    assert!(console.writes().is_empty(), "{:?}", console.writes());
+}
+
+#[test]
+fn replay_runs_the_broken_rule_from_its_seed() {
+    let console = FakeConsole::start();
+    let (mut app, rx) = connected(&console);
+    console.status("demo-notes", "status-demo-broken.json");
+    press(&mut app, 'r');
+    wait_for(&mut app, &rx, "Fix 2 problems");
+    press(&mut app, '2');
+    wait_for(&mut app, &rx, "Broke on a simulated run.");
+    console.answer("/api/console/simulate", 200, stepped(3));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.route().param("replay"), Some(SEED));
+    wait_for(&mut app, &rx, "Quint replayed 3");
+    shows(&mut app, 120, 36, &["Try it", "● state → state  archive", "3 steps from the initial state break the rule. Seed 0xfc1365de0dbd668d."]);
+    let replays = console.asked("/api/console/replay");
+    assert_eq!(replays.len(), 1);
+    assert!(replays[0].token);
+    assert_eq!((replays[0].query("spec"), replays[0].query("property"), replays[0].query("seed")), (Some("notes"), Some("alwaysBounded"), Some(SEED)));
+    assert_eq!(console.asked("/api/console/simulate").last().and_then(|request| request.query("history")), Some(THREE_ADDS));
+
+    // Reloading asks for the same history again, not for the replay.
+    let simulated = console.asked("/api/console/simulate").len();
+    press(&mut app, 'r');
+    settle(&mut app, &rx, |_| console.asked("/api/console/simulate").len() > simulated);
+    drain(&mut app, &rx);
+    assert_eq!(console.asked("/api/console/replay").len(), 1);
+    assert_eq!(console.asked("/api/console/simulate").last().and_then(|request| request.query("history")), Some(THREE_ADDS));
+
+    // A console without the replay route starts from the initial state.
+    console.forget("/api/console/simulate");
+    console.answer("/api/console/replay", 404, r#"{"status":"error","message":"no such route"}"#);
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.route().param("replay"), None);
+    wait_for(&mut app, &rx, "Broke on a simulated run.");
+    key(&mut app, KeyCode::Enter);
+    wait_for(&mut app, &rx, "Replay needs a newer console");
+    wait_for(&mut app, &rx, "Initial state");
+    shows(&mut app, 120, 36, &["restart it from an up-to-date checkout.", "0xfc1365de0dbd668d."]);
+
+    // Any other failure offers to try again.
+    console.answer("/api/console/replay", 500, r#"{"status":"error","message":"Quint ran out of time."}"#);
+    key(&mut app, KeyCode::Esc);
+    wait_for(&mut app, &rx, "Broke on a simulated run.");
+    key(&mut app, KeyCode::Enter);
+    wait_for(&mut app, &rx, "Quint ran out of time.");
+    drain(&mut app, &rx);
+    down_to(&mut app, "Enter try again");
+    let before = console.asked("/api/console/replay").len();
+    console.forget("/api/console/replay");
+    console.answer("/api/console/simulate", 200, stepped(3));
+    key(&mut app, KeyCode::Enter);
+    wait_for(&mut app, &rx, "Quint replayed 3");
+    assert_eq!(console.asked("/api/console/replay").len(), before + 1);
+
+    // An old address of a rule that holds now has nothing to replay.
+    console.forget("/api/console/simulate");
+    app.navigate(Route::new(ViewId::Spec).with("spec", "spec/notes/index.md").with("tab", "rules").with("rule", ADD_RULE).with("replay", "0x1"));
+    wait_for(&mut app, &rx, "This rule is not broken on the last check, so there is nothing to replay.");
+    wait_for(&mut app, &rx, "Initial state");
+    assert_eq!(console.asked("/api/console/replay").len(), before + 1);
     assert!(console.writes().is_empty(), "{:?}", console.writes());
 }
