@@ -738,6 +738,33 @@ async function rateLimitChecks(dir: string): Promise<void> {
   }
 }
 
+/** Sign-ins sent at once, their bodies held back until each has passed the first limit check. */
+async function parallelSignInChecks(dir: string): Promise<void> {
+  const server = await rig(dir);
+  const count = CLIENT_FAILURES * 3;
+  const body = new URLSearchParams({ key: newKey() }).toString();
+  const headers = { host: TUNNEL, origin: PUBLIC_ORIGIN, "content-type": "application/x-www-form-urlencoded", "content-length": String(Buffer.byteLength(body)), expect: "100-continue" };
+  const held = Array.from({ length: count }, () => {
+    const sent = httpRequest({ host: "127.0.0.1", port: server.port, method: "POST", path: "/signin", agent: false, headers });
+    // Node says 100 Continue as it hands the request to the server, which then waits for the body.
+    const waiting = new Promise<void>((resolve, reject) => { sent.once("continue", resolve); sent.once("error", reject); });
+    const status = new Promise<number>((resolve, reject) => { sent.once("response", (response) => { response.resume(); resolve(response.statusCode ?? 0); }); sent.once("error", reject); });
+    status.catch(() => undefined);
+    sent.flushHeaders();
+    return { sent, waiting, status };
+  });
+  try {
+    await within(Promise.all(held.map((one) => one.waiting)), 10_000, "the sign-ins' headers");
+    for (const { sent } of held) sent.end(body);
+    const statuses = await within(Promise.all(held.map((one) => one.status)), 10_000, "the sign-ins sent at once");
+    const compared = statuses.filter((status) => status === 401).length;
+    assert(compared === CLIENT_FAILURES && statuses.filter((status) => status === 429).length === count - CLIENT_FAILURES, `of ${count} sign-ins sent at once, ${compared} had their key compared: ${statuses.join()}`);
+  } finally {
+    for (const { sent } of held) sent.destroy();
+    await server.close();
+  }
+}
+
 /** Per-port Tailscale Serve skips the Hub and shares its host name with every app: no sign-in there. */
 async function perPortChecks(dir: string): Promise<void> {
   const server = await rig(dir);
@@ -1450,6 +1477,7 @@ export async function hubModeChecks(): Promise<string[]> {
   return withTemp("hub-mode", async (dir) => {
     await serverChecks(dir);
     await rateLimitChecks(dir);
+    await parallelSignInChecks(dir);
     await perPortChecks(dir);
     await gatewayChecks(dir);
     await clientChecks(dir);
