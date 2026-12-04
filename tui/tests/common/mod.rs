@@ -201,6 +201,20 @@ pub fn shows(app: &mut App, width: u16, height: u16, texts: &[&str]) -> String {
     all
 }
 
+/// The screen right of the left column, its rows joined and its spaces collapsed, so wrapped
+/// text reads as one line.
+pub fn main_text(app: &mut App, width: u16, height: u16) -> String {
+    let rows = screen(app, width, height);
+    let body = &rows[1..rows.len() - 1];
+    let main: Vec<&str> = body.iter().map(|row| row.split_once('│').map_or("", |(_, main)| main).trim_end_matches(['▲', '▼', '█', '│', ' '])).collect();
+    words(&main.join(" "))
+}
+
+/// `text` with its runs of spaces collapsed to one.
+pub fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn footer(app: &mut App, width: u16, height: u16) -> String {
     screen(app, width, height).pop().expect("a footer").trim().to_string()
 }

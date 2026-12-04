@@ -92,6 +92,41 @@ fn a_broken_spec_opens_on_its_problems() {
     shows(&mut app, 80, 24, &["▶ new  Story: Archive what is done / Some run archives a…"]);
 }
 
+/// With nothing to fix, Problems says what the last check found: never run, run, run before
+/// the specs changed, or running now. A problem from such an old check says so on its card.
+#[test]
+fn problems_says_what_the_last_check_found() {
+    const STALE: &str = "From a check before the specs changed.";
+    let cases: [(&str, &[&str], &[&str]); 4] = [
+        ("status-never-checked.json", &["Nothing to fix in this spec.", "Not checked yet.", "Run check"], &[STALE, "Checked "]),
+        ("status-all-green.json", &["Nothing to fix in this spec.", ": 6 of 6 rules hold."], &[STALE, "Not checked yet.", "Run check"]),
+        ("status-stale.json", &[": 6 of 6 rules hold. From a check before the specs changed."], &["Not checked yet."]),
+        ("status-running.json", &["Nothing to fix in this spec.", "Checking…"], &["Not checked yet.", "Checked ", "Run check"]),
+    ];
+    for (fixture, wanted, unwanted) in cases {
+        let (mut app, _rx) = app_with(fixture);
+        app.navigate(Route::parse("#/spec?tab=problems"));
+        for (width, height) in SIZES {
+            let main = main_text(&mut app, width, height);
+            for words in wanted {
+                assert!(main.contains(words), "{fixture} {width}x{height}: {words:?}\n{}", text(&mut app, width, height));
+            }
+            for words in unwanted {
+                assert!(!main.contains(words), "{fixture} {width}x{height}: {words:?} should not show\n{}", text(&mut app, width, height));
+            }
+        }
+    }
+    let (mut app, _rx) = app_with("status-demo-broken.json");
+    let mut status: RepoStatus = shared("status-demo-broken.json");
+    status.problems[0].stale = true;
+    shell(&mut app, ShellMsg::Status { repo: "demo-notes".into(), serial: 0, result: Ok(status) });
+    app.navigate(Route::parse("#/spec?tab=problems"));
+    for (width, height) in SIZES {
+        // Once, on the first card.
+        assert_eq!(main_text(&mut app, width, height).matches(STALE).count(), 1, "{width}x{height}\n{}", text(&mut app, width, height));
+    }
+}
+
 #[test]
 fn e_and_q_reach_the_rules_from_a_problem() {
     let console = FakeConsole::start();

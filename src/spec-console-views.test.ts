@@ -1158,6 +1158,7 @@ async function specProblemChecks(bundle: string): Promise<void> {
     const body = quiet.document.body;
     assert(body.querySelectorAll("article.problem").length === 0 && textOf(body, ".problems-none") === "Nothing to fix in this spec.", `demo-notes' Problems reads ${textOf(body, ".problems")}`);
     assert(/Checked [^:]+: 6 of 6 rules hold\./u.test(textOf(body, ".problems")), `demo-notes' Problems does not say what the last check found: ${textOf(body, ".problems")}`);
+    assert(!textOf(body, ".problems").includes("before the specs changed"), `a check of the specs as they are reads as old: ${textOf(body, ".problems")}`);
 
     // Waiting for sign-off: demo-notes' nine sections, each linking to its diff in Review; they are
     // not problems, so the tab carries no count.
@@ -1171,6 +1172,40 @@ async function specProblemChecks(bundle: string): Promise<void> {
     assert(tabLabels(body)[0] === "Problems", `waiting changes count as problems: ${tabLabels(body)[0]}`);
   } finally {
     await quiet.close();
+  }
+
+  // With nothing to fix, what the last check found: never run, run before the specs changed,
+  // or running now.
+  const old = "From a check before the specs changed.";
+  for (const [name, wanted, unwanted] of [
+    ["status-never-checked.json", [/Not checked yet\./u], [/Checked /u, /before the specs changed/u]],
+    ["status-stale.json", [/Checked [^:]+: 6 of 6 rules hold\. From a check before the specs changed\./u], [/Not checked yet/u]],
+    ["status-running.json", [/Checking…/u], [/Not checked yet/u, /Checked /u]],
+  ] as const) {
+    const status = fixture<RepoStatus>(name);
+    const nothing = await openDemo(bundle, { status: () => status });
+    try {
+      await follow(nothing, address({ spec: SPEC, tab: "problems" }));
+      const text = textOf(nothing.document.body, ".problems");
+      assert(textOf(nothing.document.body, ".problems-none") === "Nothing to fix in this spec." && wanted.every((pattern) => pattern.test(text)) && unwanted.every((pattern) => !pattern.test(text)), `${name}: Problems reads ${text}`);
+      if (name === "status-never-checked.json") {
+        const run = withAttribute(nothing.document.body, "data-focus", "run-check");
+        assert(run.textContent === "Run check" && run.getAttribute("href") === "#/home?do=run-check", `a spec never checked offers ${run.textContent} at ${run.getAttribute("href")}`);
+      }
+    } finally {
+      await nothing.close();
+    }
+  }
+  // A problem from a check before the specs changed says so on its card.
+  const aged = structuredClone(broken) as Mutable<RepoStatus>;
+  aged.problems[0].stale = true;
+  const older = await openDemo(bundle, { status: () => aged });
+  try {
+    await follow(older, address({ spec: SPEC, tab: "problems" }));
+    const [first, second] = older.document.body.querySelectorAll("article.problem");
+    assert(first.textContent.includes(old) && !second.textContent.includes(old), `the cards read ${first.textContent} | ${second.textContent}`);
+  } finally {
+    await older.close();
   }
 
   // A problem no spec holds is listed for the whole repository, and counted.
