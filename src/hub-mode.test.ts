@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { buildSync } from "esbuild";
 import { HUB_CONSOLE, PAGE_POLICY, TOKEN_HEADER } from "./atlas-web.ts";
 import { ROOT, childEnv, readYaml } from "./core.ts";
@@ -729,18 +730,17 @@ async function containerChecks(dir: string): Promise<string[]> {
     assert(dockerfile.includes(`\n${line}\n`), `the Dockerfile lost: ${line}`);
   }
 
-  const workflow = readFileSync(join(ROOT, ".github", "workflows", "publish-image.yml"), "utf8");
-  const used = [...workflow.matchAll(/\buses:[ \t]*(.+)$/gmu)].map((match) => match[1].trim());
-  assert(used.length >= 6 && used.every((action) => /^[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/u.test(action)), `publish-image.yml has an action not pinned to a commit: ${used.join(", ")}`);
-
   // The image leaves out everything npm's package leaves out for being local or secret, and the
   // other places credentials and state gather; the documented build takes the committed files.
   const ignored = readFileSync(join(ROOT, ".dockerignore"), "utf8").split("\n");
   const { files } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { files: string[] };
   const held = files.filter((entry) => entry.startsWith("!**/") || ["!agents/**/*.redacted.*", "!profiles/machines/local.yaml", "!sync/targets.yaml"].includes(entry)).map((entry) => entry.slice(1).replace(/\/$/u, ""));
-  const others = ["**/.git", "**/.claude", "**/.auth", "**/.aws", "**/.ssh", "**/.kube", "**/.docker", "**/.config/gh", "**/.bash_history", "**/.gitcredentials", "**/*.asc", "**/runs.jsonl*", "**/*.itf.json", "**/.lemmascript", "video"];
+  const others = ["**/.git", "**/.claude", ".worktrees", "worktrees", "desktop/src-tauri/target", "tui/target", "**/.npmrc", "**/.auth", "**/.aws", "**/.ssh", "**/.kube", "**/.docker", "**/.config/gh", "**/.bash_history", "**/.gitcredentials", "**/*.asc", "**/runs.jsonl*", "**/*.itf.json", "**/.lemmascript", "video"];
   const missing = [...held, ...others].filter((entry) => !ignored.includes(entry));
   assert(held.length >= 40 && missing.length === 0, `.dockerignore lacks ${missing.join(", ")}`);
+  // Only the synthetic traces and example environment files are let back in.
+  const kept = ignored.filter((line) => line.startsWith("!")).join();
+  assert(kept === "!src/fixtures/**/*.itf.json,!**/.env.example", `.dockerignore lets back in ${kept}`);
   const guide = readFileSync(join(ROOT, "docs", "hub.md"), "utf8");
   for (const [name, text] of [["Dockerfile", dockerfile], ["docs/hub.md", guide]]) {
     assert(text.includes('src=$(mktemp -d) && git archive HEAD | tar -x -C "$src"') && text.includes('docker build -t ci-agent-sync:dev "$src"') && !/docker build -t ci-agent-sync:dev \.(?!\S)/u.test(text), `${name} does not build the committed files alone`);
@@ -808,25 +808,46 @@ async function containerChecks(dir: string): Promise<string[]> {
   return [];
 }
 
-type WorkflowStep = { name?: string; id?: string; uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
-type WorkflowJob = { outputs?: Record<string, string>; env?: Record<string, string>; steps: WorkflowStep[] };
-type Workflow = { on: { workflow_dispatch: { inputs: Record<string, { type?: string; default?: unknown }> } }; jobs: { verify: WorkflowJob; image: WorkflowJob } };
+type WorkflowStep = { name?: string; id?: string; uses?: string; run?: string; if?: string; with?: Record<string, unknown>; env?: Record<string, string>; "continue-on-error"?: unknown };
+type WorkflowJob = { needs?: unknown; if?: string; permissions?: unknown; environment?: { name?: string }; outputs?: Record<string, string>; env?: Record<string, string>; steps: WorkflowStep[] };
+type Workflow = { on: { workflow_dispatch: { inputs: Record<string, { type?: string; default?: unknown }> } }; permissions: unknown; concurrency: { "cancel-in-progress"?: unknown }; jobs: { verify: WorkflowJob; image: WorkflowJob } };
 
 /** The publish workflow (.github/workflows/publish-image.yml), with its steps' scripts run against a fixture repository and stand-ins. */
 function publishChecks(dir: string): string[] {
-  const { on, jobs: { verify, image } } = readYaml<Workflow>(join(ROOT, ".github", "workflows", "publish-image.yml"));
+  const file = join(ROOT, ".github", "workflows", "publish-image.yml");
+  const workflow = readYaml<Workflow>(file);
+  const { on, jobs: { verify, image } } = workflow;
   const step = (job: WorkflowJob, id: string): WorkflowStep & { run: string } => {
     const found = job.steps.find((each) => each.id === id);
     assert(found?.run, `publish-image.yml has no script step ${id}`);
     return found as WorkflowStep & { run: string };
   };
 
-  // The image job builds the commit the verify job checked, wherever the tag points by then.
+  // Only a dispatch runs it, and only the image job, after verify and behind the ghcr
+  // environment, may write packages.
+  assert(Object.keys(on).join() === "workflow_dispatch" && Object.keys(workflow.jobs).join() === "verify,image" && workflow.concurrency["cancel-in-progress"] === false, "publish-image.yml has another trigger or job, or cancels a publish in flight");
+  assert(isDeepStrictEqual(workflow.permissions, { contents: "read" }) && verify.permissions === undefined && isDeepStrictEqual(image.permissions, { contents: "read", packages: "write" }), "publish-image.yml grants more than reading the contents, and writing packages in the image job");
+  assert(image.needs === "verify" && image.if === undefined && image.environment?.name === "ghcr" && image.env?.IMAGE === "ghcr.io/companionintelligence/ci-agent-sync", "the image job does not wait for verify and the ghcr environment, or pushes another image");
+  const steps = [...verify.steps, ...image.steps];
+  assert(verify.steps.some((each) => each.run?.includes("./scripts/verify.sh")) && steps.every((each) => each["continue-on-error"] === undefined), "the publish can go on after a failed check");
+  // Known actions only, each pinned to a commit and named with its release.
+  const uses = [...readFileSync(file, "utf8").matchAll(/\buses:[ \t]*(.+)$/gmu)].map((match) => match[1].trim());
+  const known = /^(?:actions\/(?:checkout|setup-node)|docker\/(?:setup-qemu-action|setup-buildx-action|login-action|build-push-action))@[0-9a-f]{40} # v\d+\.\d+\.\d+$/u;
+  assert(uses.length === steps.filter((each) => each.uses).length && uses.length >= 6 && uses.every((action) => known.test(action)), `publish-image.yml uses an unknown or unpinned action: ${uses.join(", ")}`);
+  // No input or output is pasted into a script, and the run's token, for ghcr.io, is the one secret.
+  assert(steps.every((each) => !each.run?.includes("${{")), "a script in publish-image.yml has an expression pasted into it");
+  const login = steps.find((each) => each.uses?.startsWith("docker/login-action@"));
+  assert((JSON.stringify(workflow).match(/\bsecrets\b|github\.token/gu) ?? []).length === 1 && login?.with?.password === "${{ secrets.GITHUB_TOKEN }}" && login.with.registry === "ghcr.io", "publish-image.yml reads a secret besides the run's token for ghcr.io");
+  // The tag is checked out as a tag, and the image job takes the commit the verify job checked.
   const record = step(verify, "tag");
   const resolve = step(image, "version");
-  const checkout = image.steps.find((each) => each.uses?.startsWith("actions/checkout@"));
+  const checkouts = steps.filter((each) => each.uses?.startsWith("actions/checkout@"));
   const verified = "${{ needs.verify.outputs.commit }}";
-  assert(verify.steps.indexOf(record) === 1 && verify.outputs?.commit === "${{ steps.tag.outputs.commit }}" && checkout?.with?.ref === verified && resolve.env?.VERIFIED === verified, "the image job does not take the commit the verify job checked");
+  assert(checkouts.length === 2 && checkouts[0].with?.ref === "${{ format('refs/tags/{0}', inputs.tag) }}" && checkouts.every((each) => each.with?.["persist-credentials"] === false), "a checkout is not of the tag, or keeps the token");
+  assert(verify.steps.indexOf(record) === 1 && verify.outputs?.commit === "${{ steps.tag.outputs.commit }}" && checkouts[1].with?.ref === verified && resolve.env?.VERIFIED === verified, "the image job does not take the commit the verify job checked");
+  const built = image.steps.filter((each) => each.uses?.startsWith("docker/build-push-action@"));
+  const tags = String(built[0]?.with?.tags).trim().split("\n");
+  assert(built.length === 1 && built[0].if === "steps.registry.outputs.publish == 'true'" && built[0].with?.context === "." && built[0].with.platforms === "linux/amd64,linux/arm64" && tags.every((tag) => tag.startsWith("${{ env.IMAGE }}:")), "the build does not wait for the registry lookup, or builds something else");
   // The build pulls two images besides the Dockerfile's base: QEMU (run privileged) and BuildKit.
   const given = (action: string, input: string) => String(image.steps.find((each) => each.uses?.startsWith(`${action}@`))?.with?.[input]);
   const builders = [given("docker/setup-qemu-action", "image"), given("docker/setup-buildx-action", "driver-opts")];
@@ -845,9 +866,9 @@ function publishChecks(dir: string): string[] {
     assert(done.status === 0, `git ${args.join(" ")}: ${done.stderr}`);
     return done.stdout.trim();
   };
-  const commit = (version: string): string => {
+  const commit = (version: string, app = version): string => {
     writeFileSync(join(repo, "package.json"), `${JSON.stringify({ version })}\n`);
-    writeFileSync(join(repo, "src", "atlas-web.ts"), `export const APP_VERSION = "${version}";\n`);
+    writeFileSync(join(repo, "src", "atlas-web.ts"), `export const APP_VERSION = "${app}";\n`);
     git("add", "-A");
     git("commit", "--quiet", "--allow-empty", "-m", version);
     return git("rev-parse", "HEAD");
@@ -886,6 +907,24 @@ function publishChecks(dir: string): string[] {
   git("tag", "--force", "v1.2.3", released);
   git("checkout", "--quiet", "--detach", moved);
   refused("v1.2.3 moved since the verify job");
+  // Otherwise the checkout is the tag's commit: a tag off the default branch, another version
+  // than the tag's, or an APP_VERSION that disagrees, is refused, and so is a branch dispatch.
+  git("checkout", "--quiet", "--detach", released);
+  refused("not a tag in this repository", { INPUT_TAG: "v9.9.9" });
+  refused("dispatch this workflow from main, not refs/heads/side", { GITHUB_REF: "refs/heads/side" });
+  git("tag", "v7.0.0");
+  refused("tag v7.0.0 does not match package.json version 1.2.3", { INPUT_TAG: "v7.0.0" });
+  for (const [version, app, merged, message] of [
+    ["2.0.0", "2.0.0", false, "is not reachable from main"],
+    ["1.3.0", "9.9.9", true, "reports APP_VERSION '9.9.9' but package.json is 1.3.0"],
+    ["1.4", "1.4", true, "1.4 cannot be an image tag"],
+  ] as const) {
+    const made = commit(version, app);
+    git("tag", `v${version}`);
+    if (merged) git("update-ref", "refs/remotes/origin/main", made);
+    refused(message, { INPUT_TAG: `v${version}`, VERIFIED: made });
+    git("checkout", "--quiet", "--detach", released);
+  }
 
   // Only a tag the registry says it does not have is built. docker and sleep are stand-ins; docker
   // answers as buildx does, which reads every platform manifest too unless asked for --raw.
