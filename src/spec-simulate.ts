@@ -1,6 +1,6 @@
-// The simulator behind the console's States lens: replay a history of events on one literate
-// spec's state machine, then report the state it reaches, every invariant and goal in that
-// state, and the events enabled next.
+// The simulator behind Try it on the console's Spec screen: replay a history of events on one
+// literate spec's state machine, then report the state it reaches, every invariant and goal in
+// that state, and the events enabled next.
 //
 // The semantics are the spec's own Quint, through the synthesizer the 10-stage pipeline uses
 // (analyzeAndSynthesizeQuintModule): the same transitions, guards and parameter domains.

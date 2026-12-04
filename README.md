@@ -32,7 +32,7 @@ identity remain local to each app.
 | --- | --- | --- |
 | Prepare a new machine | `./scripts/bootstrap-machine.zsh` | Installs the safe local shell of the store |
 | Connect credentials | `./bin/agentctl credentials op setup` then `./bin/agentctl credentials op import` | Uses 1Password without copying values into Git |
-| Open the GUI | `./bin/agent-atlas --open` or `./bin/agentctl atlas --open` | Starts the loopback-only console at `/` (specs, the 10-stage check, blueprints, skills, agents) and the setup wizard at `/setup` |
+| Open the GUI | `./bin/agent-atlas --open` or `./bin/agentctl atlas --open` | Starts the loopback-only console at `/` (each repository's Home, its specs with Problems, Rules and Coverage, Setup and New app) and the setup wizard at `/setup` |
 | Open the desktop app | `npm run desktop:dev` | The same console in a Tauri window; quitting stops it. See [docs/agent-atlas.md](docs/agent-atlas.md#desktop-app) |
 | Open the console in a terminal | `./bin/agent-atlas-tui` or `npm run tui` | The same screens in a terminal (Rust, built on the first run); starts a console on `127.0.0.1`, or attaches to a running one with `--url`. See [docs/agent-atlas.md](docs/agent-atlas.md#terminal-console) |
 | Start a privacy-first app | `./bin/agentctl new local-first-app ../my-app --apply` | Copies a blueprint (spec, core, loopback server, cited tests, CI workflow) into a new folder. `api-service` is a keyed JSON API with export and erase; `mobile-companion` is a phone web app paired by a code from your terminal; `new list` shows every blueprint |

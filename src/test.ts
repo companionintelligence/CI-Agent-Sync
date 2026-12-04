@@ -1795,7 +1795,7 @@ async function main(): Promise<void> {
     child.kill("SIGTERM");
   }
   await specLiterateChecks();
-  // The Specs view's rule editors, review diffs and Prototypes lens.
+  // The repository status, and the Spec screen's rule editors, review diffs and prototype notes.
   await lineDiffChecks();
   skipped.push(...(await repoStatusChecks()));
   await specRuleEditChecks();

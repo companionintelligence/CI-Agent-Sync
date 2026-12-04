@@ -28,7 +28,7 @@ own) is recorded straight after with
 Before starting, `agentctl worktrees list` shows every worktree with its agent, reason and age,
 and marks the ones nobody recorded. The record lives in the repository's git folder
 (`.git/ci-agent-sync/worktrees.json`), shared by all its worktrees and never committed; the
-console's Worktrees view reads the same file.
+console's Worktrees section, under Setup, reads the same file.
 
 ## While working
 

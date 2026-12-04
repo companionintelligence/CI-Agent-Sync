@@ -1,9 +1,9 @@
-// The Review lens's findings by section. The ledger can report several findings for one section
-// (prose and model changed, or a model changed directly and through another rule), and the lens
+// The review findings by section. The ledger can report several findings for one section (prose
+// and model changed, or a model changed directly and through another rule), and Review changes
 // shows each section once, with every kind and one diff. A sign-off covers the whole repository,
-// so the lens also lists what no spec in the list holds: `//@` contracts in the source and spec
-// files removed since sign-off. It has no imports: the console bundles it for the browser and
-// the tests run it under Node.
+// so it also lists what no spec in the list holds: `//@` contracts in the source and spec files
+// removed since sign-off. It has no imports: the console bundles it for the browser and the
+// tests run it under Node.
 
 export type FindingLike = { readonly kind: string; readonly specFile?: string; readonly key: string; readonly detail: string };
 
@@ -51,7 +51,7 @@ export function groupFindings(findings: ReadonlyArray<FindingLike>, specFiles: R
   return { here, elsewhere, outside };
 }
 
-/** How the lens names a section. `loaded` says whether its spec file is still in the list. */
+/** How the console names a section. `loaded` says whether its spec file is still in the list. */
 export function sectionTitle(group: Pick<FindingGroup, "spec" | "key">, loaded: boolean): string {
   if (group.spec === undefined) return group.key;
   if (group.key === "@document") return loaded ? "Title, introduction and links" : `${group.spec} (the whole file)`;

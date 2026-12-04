@@ -1,6 +1,6 @@
-// Checks for the simulator behind the console's States lens (src/spec-simulate.ts): the types,
-// literals and candidates it derives from a spec, the module it generates, the history it
-// accepts, how it reads Quint's trace and maps its errors back to the Markdown, and
+// Checks for the simulator behind Try it on the console's Spec screen (src/spec-simulate.ts):
+// the types, literals and candidates it derives from a spec, the module it generates, the
+// history it accepts, how it reads Quint's trace and maps its errors back to the Markdown, and
 // GET /api/console/simulate end to end. The checks that need Quint run when it is installed
 // and are reported as skipped otherwise.
 

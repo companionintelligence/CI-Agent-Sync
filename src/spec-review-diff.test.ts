@@ -33,7 +33,7 @@ function find(payload: ReviewDiffPayload, spec: string | undefined, key: string)
   return payload.diffs.find((diff) => diff.spec === spec && diff.key === key);
 }
 
-/** The Review lens's grouping: one entry per section, and what no spec in the list holds. */
+/** How review findings group: one entry per section, and what no spec in the list holds. */
 function groupingChecks(): void {
   const findings = [
     { kind: "prose-changed", specFile: "spec/a.md", key: "Story: A / Rule", detail: "spec/a.md: Story: A / Rule prose changed" },

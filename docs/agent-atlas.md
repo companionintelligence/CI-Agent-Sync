@@ -309,9 +309,9 @@ only) and leaves it running. It reads the page's token into memory, sends it onl
 the reads that need it, and never prints or stores it.
 
 It has the browser console's screens, Home, Spec (Problems, Rules, Coverage), Setup and New app,
-with the repositories on the left, and shows the same status as the web console. `1` to `4` pick
-a screen, `/` opens the command palette and `?` lists every key. Every write asks first, with
-Cancel focused. A terminal cannot show a prototype page: Coverage gives its address to open in a
+with the repositories on the left, and shows the same status as the web console and
+`agentctl status`. `1` to `4` pick a screen, `/` opens the command palette and `?` lists every
+key. Every write asks first, with Cancel focused. A terminal cannot show a prototype page: Coverage gives its address to open in a
 browser. Narrower than 60 columns the left column hides and `w` picks the repository; the console
 needs at least 40 columns. `NO_COLOR` keeps every mark, so no meaning rests on colour.
 

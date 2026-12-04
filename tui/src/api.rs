@@ -1066,7 +1066,7 @@ impl CheckName {
         }
     }
 
-    /// The title the web console's Operate view gives it.
+    /// The title the web console's Operate section gives it.
     pub fn title(self) -> &'static str {
         match self {
             CheckName::BackupPlan => "Preview backup",

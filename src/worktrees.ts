@@ -27,7 +27,7 @@ import { displayPath, hideHome } from "./toolchains.ts";
 export const REGISTRY_DIR = "ci-agent-sync";
 export const REGISTRY_NAME = "worktrees.json";
 const GIT_TIMEOUT_MS = 30_000;
-/** Each git call behind the console's Worktrees view; the server keeps answering meanwhile. */
+/** Each git call behind the console's Worktrees section; the server keeps answering meanwhile. */
 export const CONSOLE_GIT_TIMEOUT_MS = 5_000;
 const ADD_TIMEOUT_MS = 120_000;
 const LOCK_WAIT_MS = 10_000;
