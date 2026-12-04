@@ -211,6 +211,11 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
     assert(pipeline.stages.find((s) => s.stage === "tests")?.status === "ok", "tests stage failed");
     assert(pipeline.stages.find((s) => s.stage === "traces")?.status === "ok", "traces stage failed");
     assert(pipeline.stages.find((s) => s.stage === "review")?.status === "ok", "review stage failed");
+    // The check runs no replay, proof, exploration or tsc, so none of them reads as passed.
+    for (const name of ["replay", "types", "proof", "explore"]) {
+      const stage = pipeline.stages.find((s) => s.stage === name);
+      assert(stage?.status === "skipped" && stage.reason.length > 0, `the ${name} stage does not report skipped: ${JSON.stringify(stage)}`);
+    }
 
     // Spec Studio loopback + CSRF security + save/check/accept
     const studio = createStudioServer(repo, { port: 0, previewUrl: "http://127.0.0.1:6006" });
@@ -390,8 +395,11 @@ function nextStepChecks(): void {
   const broken = set(set(green, "tests", "warn", "no citations"), "always", "error", "invariant(s) failed: m.alwaysX");
   assert(nextStep(broken).stage === "always" && nextStep(broken).action.startsWith("An invariant broke"), "an error did not come before a warning");
   assert(nextStep(set(green, "tests", "warn", "no citations")).action.startsWith("No test cites"), "a warning did not use its own fix");
-  const missing = set(green, "proof", "skipped", "lsc is not installed");
-  assert(nextStep(missing).stage === "proof" && nextStep(missing).action.includes("never counts as passed"), "a stage skipped for a missing tool was not named");
+  const missing = set(green, "always", "skipped", "quint is not installed on PATH or node_modules/.bin");
+  assert(nextStep(missing).stage === "always" && nextStep(missing).action.includes("never counts as passed"), "a stage skipped for a missing tool was not named");
+  // No install makes the check run a proof, so it asks for none.
+  const unproved = nextStep(set(green, "proof", "skipped", "this check runs no proof (lsc, dafny not installed)")).action;
+  assert(unproved.startsWith("No stage failed; 1 skipped (proof)"), `a missing proof tool was asked for, though none would run: ${unproved}`);
   const empty = all("skipped", "no literate specs in spec/");
   assert(nextStep(empty).action.startsWith("Write the first literate spec"), "a repository without specs was not asked for its first spec");
   const skipped = set(green, "explore", "skipped", "no index.html, src/index.html, or bombadil config");

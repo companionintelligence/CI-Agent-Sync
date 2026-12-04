@@ -1078,7 +1078,7 @@ export async function runSpecPipeline(
       }
 
       // 4: replay
-      stages.push({ stage: "replay", status: "ok", reason: `trace replay checks ready` });
+      stages.push({ stage: "replay", status: "skipped", reason: "this check replays no trace against the code" });
     }
   } finally {
     if (quintTmpDir !== undefined) removeWorkFolder(quintTmpDir);
@@ -1106,11 +1106,7 @@ export async function runSpecPipeline(
       });
     }
   } else {
-    stages.push({
-      stage: "types",
-      status: hasTsconfig ? "ok" : "skipped",
-      reason: hasTsconfig ? `mode=${loaded.config.mode}; tsconfig.json present` : "no tsconfig.json",
-    });
+    stages.push({ stage: "types", status: "skipped", reason: hasTsconfig ? `this check does not run tsc (mode=${loaded.config.mode}; tsconfig.json present)` : "no tsconfig.json" });
   }
 
   // 6: proof
@@ -1118,15 +1114,14 @@ export async function runSpecPipeline(
   const unprovedCount = Object.keys(lock?.unproved ?? {}).length;
   if (!modelValid || !hasSpecs) {
     stages.push({ stage: "proof", status: "skipped", reason: !modelValid ? "model stage failed" : "no literate specs" });
-  } else if (!lscBin || !dafnyBin) {
+  } else {
     const missing = [!lscBin ? "lsc" : undefined, !dafnyBin ? "dafny" : undefined].filter(Boolean).join(", ");
+    const found = missing ? `${missing} not installed` : "lsc and dafny are installed";
     stages.push({
       stage: "proof",
       status: "skipped",
-      reason: `${missing} not installed${unprovedCount > 0 ? `; ${unprovedCount} unproved exception(s) in lock` : ""}`,
+      reason: `this check runs no proof (${found})${unprovedCount > 0 ? `; ${unprovedCount} unproved exception(s) in lock` : ""}`,
     });
-  } else {
-    stages.push({ stage: "proof", status: "ok", reason: `lsc and dafny available` });
   }
 
   // 7: tests (citation & driver type-only check)
@@ -1192,10 +1187,8 @@ export async function runSpecPipeline(
     stages.push({ stage: "explore", status: "skipped", reason: "model stage failed" });
   } else if (exploreTargets.length === 0) {
     stages.push({ stage: "explore", status: "skipped", reason: "no index.html, src/index.html, or bombadil config" });
-  } else if (!bombadilBin) {
-    stages.push({ stage: "explore", status: "skipped", reason: `bombadil is not installed (targets: ${exploreTargets.join(", ")})` });
   } else {
-    stages.push({ stage: "explore", status: "ok", reason: `bombadil available for exploration (${exploreTargets.join(", ")})` });
+    stages.push({ stage: "explore", status: "skipped", reason: `this check runs no exploration (bombadil ${bombadilBin ? "is" : "is not"} installed; targets: ${exploreTargets.join(", ")})` });
   }
 
   // 10: review (always runs, never skipped)
@@ -1251,6 +1244,9 @@ export function freezeStages(stages: ReadonlyArray<StageOutcome>): StageOutcome[
 
 const HARDENING_LOOP = "bug-review, make-it-secure, make-it-faster, make-it-better, make-it-complete";
 
+/** Stages this check never runs a tool for: no install unskips them. */
+const NEVER_RUN: ReadonlySet<StageName> = new Set(["replay", "proof", "explore"]);
+
 /**
  * The one thing to do next: the first failing stage's fix, then the first warning's, then
  * the first stage skipped for a missing tool, then a first spec when there is none. A run
@@ -1261,11 +1257,11 @@ export function nextStep(stages: ReadonlyArray<StageOutcome>): { stage?: StageNa
   if (failed) return { stage: failed.stage, action: STAGE_FIXES[failed.stage].error };
   const warned = stages.find((stage) => stage.status === "warn");
   if (warned) return { stage: warned.stage, action: stageFix(warned.stage, "warn", warned.reason) };
-  const missing = stages.find((stage) => stage.status === "skipped" && /not installed|not found/u.test(stage.reason));
+  const missing = stages.find((stage) => stage.status === "skipped" && !NEVER_RUN.has(stage.stage) && /not installed|not found/u.test(stage.reason));
   if (missing) return { stage: missing.stage, action: `Install the pinned tool to stop skipping ${missing.stage} (${missing.reason}); \`agentctl spec toolchains\` lists the pins. A skipped stage never counts as passed.` };
   const unspecified = stages.find((stage) => stage.status === "skipped" && /no literate specs/u.test(stage.reason));
   if (unspecified) return { stage: unspecified.stage, action: "Write the first literate spec with `agentctl spec new --repo . --name <area>`, then run the check again. Until a spec exists the model, invariant, witness, replay and proof stages are skipped, and a skipped stage never counts as passed." };
   const skipped = stages.filter((stage) => stage.status === "skipped");
-  if (skipped.length) return { action: `No stage failed; ${skipped.length} skipped (${skipped.map((stage) => stage.stage).join(", ")}), and a skipped stage never counts as passed. Add what they need, or move on to the hardening loop: ${HARDENING_LOOP}.` };
+  if (skipped.length) return { action: `No stage failed; ${skipped.length} skipped (${skipped.map((stage) => stage.stage).join(", ")}), and a skipped stage never counts as passed. Each reason says why; then move on to the hardening loop: ${HARDENING_LOOP}.` };
   return { action: `All ten stages pass. Run the hardening loop: ${HARDENING_LOOP}.` };
 }

@@ -16,12 +16,12 @@ export const CHECK_STAGES = [
   { id: "model", title: "Model", tool: "Quint", detail: "Every literate spec parses, and its Quint module typechecks when Quint is installed." },
   { id: "always", title: "Always", tool: "Quint", detail: "Invariants (`always*`) hold on simulated runs; this check does not run `step*` rules." },
   { id: "sometimes", title: "Sometimes", tool: "Quint", detail: "Each `sometimes*` goal is reached by some run: a witness, not a vacuous pass. This check does not run `leadsTo*` goals." },
-  { id: "replay", title: "Replay", tool: "ITF", detail: "Passes when Quint and the model are ready. No trace is replayed yet." },
-  { id: "types", title: "Types", tool: "TypeScript", detail: "Passes when the repository has a tsconfig.json. The TypeScript compiler is not run." },
-  { id: "proof", title: "Proof", tool: "LemmaScript + Dafny", detail: "Passes when LemmaScript and Dafny are installed. No proof is run." },
+  { id: "replay", title: "Replay", tool: "ITF", detail: "Skipped: this check replays no trace against the code." },
+  { id: "types", title: "Types", tool: "TypeScript", detail: "Skipped: this check does not run the TypeScript compiler." },
+  { id: "proof", title: "Proof", tool: "LemmaScript + Dafny", detail: "Skipped: this check runs no proof." },
   { id: "tests", title: "Tests", tool: "Citation audit", detail: "Tests cite the spec rule they check; drivers import `gen/` as types only." },
   { id: "traces", title: "Traces", tool: "JSONL conformance", detail: "Recorded `test/traces/*.jsonl` runs are well formed. They are not compared with the model." },
-  { id: "explore", title: "Explore", tool: "Bombadil", detail: "Passes when Bombadil is installed and there is a web page or a Bombadil spec to explore. Nothing is explored yet." },
+  { id: "explore", title: "Explore", tool: "Bombadil", detail: "Skipped: this check runs no exploration. The reason names the web pages and Bombadil specs it found." },
   { id: "review", title: "Review", tool: "spec/lock.json", detail: "Every changed story, rule and contract has human sign-off." },
 ] as const;
 
