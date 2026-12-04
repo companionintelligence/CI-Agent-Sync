@@ -3011,9 +3011,10 @@ ${rule.key}`;
     const root = h(
       "header",
       { class: "spec-head" },
-      h("div", { class: "spec-heading" }, h("h1", null, entry?.title ?? payload.repo.name), h("p", { class: entry ? "spec-meta muted" : "muted" }, meta), state, spec?.intro ? intro(`${repo}
-${spec.file}`, spec.intro) : null),
-      h("div", { class: "head-actions" }, edit, review)
+      h("h1", null, entry?.title ?? payload.repo.name),
+      h("div", { class: "head-actions" }, edit, review),
+      h("div", { class: "spec-summary" }, h("p", { class: entry ? "spec-meta muted" : "muted" }, meta), state, spec?.intro ? intro(`${repo}
+${spec.file}`, spec.intro) : null)
     );
     const paint = () => {
       const listed = entry ? specStatusOf(screen.status(), entry.file) : void 0;
