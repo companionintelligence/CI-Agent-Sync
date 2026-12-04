@@ -310,7 +310,7 @@ function unjudged(record: RunRecord | undefined, file: string, digest: string, m
 function definitionOutcome(evidence: Evidence): Judged {
   if (!evidence.record) return unchecked(WHY.never);
   if (evidence.unjudged) return unchecked(evidence.unjudged);
-  // Without Quint the model stage still reads ok ("parsed"), so ok alone proves nothing.
+  // Only a typecheck proves a definition.
   if (evidence.stages.get("model") !== "ok") return unchecked(WHY.skipped);
   return evidence.typechecked ? { outcome: "holds", why: WHY.definition } : unchecked(WHY.untyped);
 }

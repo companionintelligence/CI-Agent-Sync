@@ -893,7 +893,7 @@ export async function runSpecPipeline(
   const stages: StageOutcome[] = [];
   const checks: Check[] = [];
   const properties: PropertyOutcome[] = [];
-  // Only Quint's own typecheck proves the model: without Quint the model stage still reads ok.
+  // Only Quint's own typecheck proves the model: without it the model stage is skipped.
   let typechecked = false;
 
   const quintBin = toolBin(repo, "quint");
@@ -964,11 +964,8 @@ export async function runSpecPipeline(
         });
       }
     } else {
-      stages.push({
-        stage: "model",
-        status: "ok",
-        reason: `${loaded.specs.length} spec module(s), ${loaded.specs.reduce((n, s) => n + s.rules.length, 0)} rule(s) parsed`,
-      });
+      const parsed = `${loaded.specs.length} spec module(s), ${loaded.specs.reduce((n, s) => n + s.rules.length, 0)} rule(s) parsed`;
+      stages.push({ stage: "model", status: "skipped", reason: quintBin ? `no spec has Quint to typecheck (${parsed})` : `quint is not installed on PATH or node_modules/.bin (${parsed}, none typechecked)` });
     }
 
     // 2-4: always, sometimes, replay

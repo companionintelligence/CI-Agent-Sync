@@ -381,8 +381,31 @@ pure val initial: BadState = { count: "wrong" }
     }
   });
 
+  await withoutQuintChecks();
   nextStepChecks();
   await specCheckCliChecks();
+}
+
+/** Without Quint nothing typechecks or runs the model, so no stage of it reads as passed. */
+async function withoutQuintChecks(): Promise<void> {
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/counter.md", "# Counter\n\n## Story: Count\n\n### Counting\n\n```quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\n```\n");
+    const path = process.env.PATH;
+    process.env.PATH = join(repo, "no-tools");
+    let stages: ReadonlyArray<StageOutcome>;
+    try {
+      stages = (await runSpecPipeline(repo)).stages;
+    } finally {
+      process.env.PATH = path;
+    }
+    for (const name of ["model", "always", "sometimes", "replay"]) {
+      const stage = stages.find((s) => s.stage === name);
+      assert(stage?.status === "skipped", `without Quint the ${name} stage reads ${JSON.stringify(stage)}`);
+    }
+    // The unsigned spec waits for review, which comes first; past that, the missing tool does.
+    const next = nextStep(stages.map((stage) => (stage.stage === "review" ? { ...stage, status: "ok" as const } : stage)));
+    assert(next.stage === "model" && next.action.startsWith("Install the pinned tool to stop skipping model"), `without Quint the next step reads ${JSON.stringify(next)}`);
+  });
 }
 
 /** The `next:` step names the one thing to do first, and never calls a run with skipped stages passing. */
