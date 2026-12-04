@@ -29,6 +29,8 @@ const SESSION_ENDED = "session-ended";
 // A console address is a short route; anything longer is not kept.
 const MAX_PLACE = 2_000;
 const PROBE_TIMEOUT_MS = 10_000;
+/** How long after a first 401 the probe asks again, before the session counts as over. */
+export const RECHECK_MS = 1_000;
 
 /** Hub mode's words where the loopback console says it is local. */
 export const HUB_PRIVACY_NOTE = "This console runs as a CI Hub app behind its own sign-in. It never shows credential values, and every write needs your confirmation and the page token.";
@@ -55,6 +57,8 @@ export type HubPage = {
   addEventListener(type: "pageshow" | "focus" | "beforeunload" | Input, listener: (event: { persisted?: boolean; isTrusted?: boolean; preventDefault?(): void }) => void, capture?: boolean): void;
   /** The console's other tabs; undefined where the browser has no way to reach them. */
   readonly tabs?: Tabs;
+  /** Waits that many milliseconds; a timer when the page gives none. */
+  pause?(ms: number): Promise<void>;
 };
 
 let sessionTabs: Tabs | undefined;
@@ -266,8 +270,16 @@ async function probe(page: HubPage): Promise<number | undefined> {
   }
 }
 
-/** Whether the session is over: a probe of the runtime answers 401. */
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Whether the session is over: two probes of the runtime, a moment apart, answer 401. Signing in
+ * again in another tab ends the old session, and its stream, before this browser holds the new
+ * one's cookie, so a probe in between answers 401 once.
+ */
 export async function sessionEnded(page: HubPage = browser()): Promise<boolean> {
+  if ((await probe(page)) !== 401) return false;
+  await (page.pause ?? wait)(RECHECK_MS);
   return (await probe(page)) === 401;
 }
 

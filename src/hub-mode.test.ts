@@ -1401,7 +1401,9 @@ function fakePage(hash = "") {
   type Seen = { persisted?: boolean; isTrusted?: boolean; preventDefault?(): void };
   const listening: Record<string, Array<(event: Seen) => void>> = {};
   const fire = (type: string, event: Seen = {}) => { for (const listener of listening[type] ?? []) listener(event); };
-  const state = { probe: 200 as number | Error, blocked: false };
+  // `afterPause`, when set, is what the probe answers once the page has waited.
+  const state = { probe: 200 as number | Error, blocked: false, afterPause: undefined as number | undefined };
+  const pauses: number[] = [];
   const location = { hash, origin: PUBLIC_ORIGIN, assign: (url: string) => void assigned.push(url) };
   const storage = {
     getItem: (key: string) => items.get(key) ?? null,
@@ -1425,8 +1427,12 @@ function fakePage(hash = "") {
       (listening[type] ??= []).push(listener);
       if (type === "pageshow") shows.push(listener);
     },
+    pause: async (ms: number) => {
+      pauses.push(ms);
+      if (state.afterPause !== undefined) state.probe = state.afterPause;
+    },
   };
-  return { page, state, items, assigned, replaced, requests, sent, shows, fire };
+  return { page, state, items, assigned, replaced, requests, sent, shows, fire, pauses };
 }
 
 /** The bundle of hub.ts and the live link it guards; each load is a page with fresh state. */
@@ -1474,7 +1480,7 @@ async function clientChecks(dir: string): Promise<void> {
     stamped.guardStream((given: { error(): void }) => { opening = given; return { close() {} }; }, early.page)({ open() {}, event() {}, error: () => { reachedLink += 1; } });
     opening?.error();
     await settle();
-    assert(early.requests.join() === "/api/console/runtime" && early.assigned.join() === "/signin" && reachedLink === 0, `a stamped page without a runtime answer asked ${early.requests.join()} and went to ${early.assigned.join()}`);
+    assert(early.requests.join() === "/api/console/runtime,/api/console/runtime" && early.assigned.join() === "/signin" && reachedLink === 0, `a stamped page without a runtime answer asked ${early.requests.join()} and went to ${early.assigned.join()}`);
     assert(stamped.inHub() && stamped.chipPlace("Loopback") === "Hub" && stamped.signOutControl(early.page) !== null && stamped.noteRuntime(undefined) === true, "a stamped page is not read as Hub mode");
     shown.stamped = false;
 
@@ -1622,7 +1628,19 @@ async function clientChecks(dir: string): Promise<void> {
     wrapped.close();
     await settle();
     assert(reported === 0, "a closed stream reported an error");
-    assert(await late.sessionEnded(Object.assign(fakePage().page, { fetch: async () => ({ status: 401 }) })) === true, "a 401 probe does not mean the session ended");
+    assert(await late.sessionEnded(Object.assign(fakePage().page, { fetch: async () => ({ status: 401 }) })) === true, "two 401 probes do not mean the session ended");
+    // Signing in again in another tab ends the old session a moment before this browser holds the
+    // new cookie: a first 401 is asked about again, after a pause, before anything leaves.
+    const raced = await load();
+    raced.noteRuntime({ hub: true });
+    const between = fakePage("#/pipeline");
+    Object.assign(between.state, { probe: 401, afterPause: 200 });
+    let errors = 0;
+    let stream: { error(): void } | undefined;
+    raced.guardStream((handlers: { error(): void }) => { stream = handlers; return { close() {} }; }, between.page)({ open() {}, event() {}, error: () => { errors += 1; } });
+    stream?.error();
+    await settle();
+    assert(between.assigned.length === 0 && errors === 1 && between.pauses.join() === String(raced.RECHECK_MS) && between.requests.length === 2, `one 401 between two cookies went to "${between.assigned.join()}" after ${between.requests.length} probes and ${errors} errors`);
     shown.body.childNodes = [];
     await followerTabChecks(load, () => elements(shown.body, (found) => found.className.split(" ").includes("session-ended")).length);
   } finally {
@@ -1668,7 +1686,7 @@ async function followerTabChecks(load: () => Promise<any>, notes: () => number):
     await sleep(60);
     assert(holder.assigned.length === 0 && streams.at(-1)?.tab === "holder", `the tab with the stream went to ${holder.assigned.join()}`);
     assert(clean.assigned.join() === "/signin" && [...clean.items.values()].join() === "#/overview", `a follower without unsaved text went to "${clean.assigned.join()}"`);
-    assert(typing.assigned.length === 0 && typing.requests.join() === "/api/console/runtime" && notes() === 2, `a follower with unsaved text went to "${typing.assigned.join()}" after asking ${typing.requests.join()}, with ${notes()} notes`);
+    assert(typing.assigned.length === 0 && typing.requests.join() === "/api/console/runtime,/api/console/runtime" && notes() === 2, `a follower with unsaved text went to "${typing.assigned.join()}" after asking ${typing.requests.join()}, with ${notes()} notes`);
     assert(loopback.requests.length === 0 && loopback.assigned.length === 0, `a loopback page asked ${loopback.requests.join()}`);
     // The word is only a hint: a tab whose session works stays, and nothing else is heard.
     const signedIn = await openTab("signed in", "#/skills");
@@ -1679,6 +1697,12 @@ async function followerTabChecks(load: () => Promise<any>, notes: () => number):
     other.post("ready");
     await sleep(40);
     assert(signedIn.requests.length === 1, "another message was read as the session ending");
+    // A tab told while its new cookie is on the way asks again before it leaves.
+    const arriving = await openTab("arriving", "#/skills");
+    Object.assign(arriving.state, { probe: 401, afterPause: 200 });
+    other.post("session-ended");
+    await sleep(40);
+    assert(arriving.assigned.length === 0 && arriving.requests.length === 2, `a tab whose new cookie was on the way went to "${arriving.assigned.join()}" after ${arriving.requests.length} probes`);
   } finally {
     for (const live of links) live.stop();
   }
@@ -1704,14 +1728,15 @@ async function followerTabChecks(load: () => Promise<any>, notes: () => number):
     let given: { error(): void } | undefined;
     staying.guardStream((handlers: { error(): void }) => { given = handlers; return { close() {} }; })({ open() {}, event() {}, error() {} });
     given?.error();
-    await sleep(40);
+    // The browser's own page waits on a timer before it asks again.
+    await sleep(staying.RECHECK_MS + 300);
     assert(said.join() === "ci-agent-sync.console.session session-ended", `the tab that stayed said "${said.join()}"`);
     const hearing = await load();
     hearing.noteRuntime({ hub: true });
     hearing.restoreAfterSignIn();
     assert(listeners.length === 1, `the console listens ${listeners.length} times`);
     listeners[0]({ data: "session-ended" });
-    await sleep(40);
+    await sleep(hearing.RECHECK_MS + 300);
     assert(fake.assigned.join() === "/signin", `a tab told over the browser's channel went to "${fake.assigned.join()}"`);
   } finally {
     for (const [name, descriptor] of saved) {

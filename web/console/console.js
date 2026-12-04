@@ -260,6 +260,7 @@
   var SESSION_ENDED = "session-ended";
   var MAX_PLACE = 2e3;
   var PROBE_TIMEOUT_MS = 1e4;
+  var RECHECK_MS = 1e3;
   var HUB_PRIVACY_NOTE = "This console runs as a CI Hub app behind its own sign-in. It never shows credential values, and every write needs your confirmation and the page token.";
   var HUB_OFFLINE_HELP = "Check in the CI Hub that CI Agent Sync is running, then reload this page.";
   var HUB_NEXT_STEPS_LEAD = "Next, in a shell in the app's container (the console has none):";
@@ -410,7 +411,10 @@
       return void 0;
     }
   }
+  var wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   async function sessionEnded(page = browser()) {
+    if (await probe(page) !== 401) return false;
+    await (page.pause ?? wait)(RECHECK_MS);
     return await probe(page) === 401;
   }
   function guardStream(connect, page) {
@@ -1780,12 +1784,12 @@ ${href2}`;
           if (!current()) return;
           this.drop();
           this.setState("offline");
-          const wait = this.delay + Math.floor((this.options.random ?? Math.random)() * 500);
+          const wait2 = this.delay + Math.floor((this.options.random ?? Math.random)() * 500);
           this.delay = Math.min(this.delay * 2, this.maxDelay);
           this.retry = setTimeout(() => {
             this.retry = void 0;
             if (!this.stopped) this.connect();
-          }, wait);
+          }, wait2);
         },
         event: (type, data) => {
           if (current()) this.deliver(type, data);
@@ -4126,12 +4130,12 @@ ${rule.key}`;
     }
     const property = rule.property ?? spec.rules.find((item) => item.key === key)?.declarations.find((decl) => decl.role === "always")?.name ?? "";
     const ask = () => {
-      const wait = awaitSimulation(screen.repo, spec, "Replaying the run with Quint\u2026");
+      const wait2 = awaitSimulation(screen.repo, spec, "Replaying the run with Quint\u2026");
       fetchReplay(screen.repo, spec.moduleName, property, seed).then(
-        (replay) => wait.start([...replay.history], `${replay.message} Seed ${replay.seed}.`, replay.reproduced ? replay.property : void 0),
+        (replay) => wait2.start([...replay.history], `${replay.message} Seed ${replay.seed}.`, replay.reproduced ? replay.property : void 0),
         (error) => {
-          if (error instanceof ApiError && error.status === 404) wait.start([], needsNewerConsole(seed));
-          else wait.fail(error instanceof Error ? error.message : String(error), ask);
+          if (error instanceof ApiError && error.status === 404) wait2.start([], needsNewerConsole(seed));
+          else wait2.fail(error instanceof Error ? error.message : String(error), ask);
         }
       );
     };
