@@ -109,8 +109,10 @@ shorter than 24 characters, or as a sign-in that fails with the key as typed.
   recently used one makes room. Signing out ends it and closes its event stream,
   and a restart ends all. The cookie is `HttpOnly` and `SameSite=Strict`, and
   over HTTPS it is `__Host-agent-sync` and `Secure`.
-- **The key.** The console keeps only an HMAC of it, compares in constant time,
-  never logs it, and takes it out of its environment before it starts anything.
+- **The key.** The console compares a key it is given, in constant time, against
+  an HMAC of its own, never logs it, and takes it out of its environment before
+  it starts anything. The text the key was read from can stay in the console's
+  memory until that memory is used again.
 - **Prototypes.** A prototype may be framed only by the console's own address.
 
 The Hub's own login is only a first layer. It sits only on the routes through
@@ -142,9 +144,13 @@ Public Web or Tailscale Services instead.
   session cookie.
 - **Checks run the repository's code.** The console's checks run Quint, Node
   tests and tools from a repository's own `node_modules`, as the console's user.
-  Code run that way can read everything under `/data`, and can read the key from
-  other processes in the container (its init process and the health check
-  still hold it). Check only repositories you trust.
+  Code run that way can read everything under `/data`, and can get the sign-in
+  key: the health check, and any `docker exec` command, carry it in their
+  environment while they run, and on some hosts the console's memory can be read
+  too. The image keeps it out of the environment of the console and of its init
+  process, and does not let a signal open Node's inspector on the console. Check
+  only repositories you trust; after checking one you do not, restart the app
+  and change the key.
 - **No private-repository credentials in `/data`.** Anything stored there is
   readable by every check, and the Hub's backups copy it.
 - **Public Web stops waiting after 125 seconds.** Cloudflare gives up on a

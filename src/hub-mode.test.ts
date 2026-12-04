@@ -660,7 +660,8 @@ async function containerChecks(dir: string): Promise<string[]> {
   }
   const packages = (/apt-get install -y --no-install-recommends([\s\S]*?)&& rm/u.exec(dockerfile)?.[1] ?? "").split(/[\s\\]+/u).filter(Boolean);
   assert(packages.length >= 6 && packages.every((name) => /^[a-z0-9.+-]+=\S+$/u.test(name)), `the Dockerfile installs unpinned packages: ${packages.join(" ")}`);
-  for (const line of ["USER 1000:1000", "EXPOSE 18802", 'ENTRYPOINT ["/usr/bin/tini", "--", "/opt/ci-agent-sync/docker/entrypoint.sh"]', '  CMD ["node", "/opt/ci-agent-sync/docker/healthcheck.mjs"]']) {
+  // The entry point runs as PID 1 until it execs tini, so tini starts without the key.
+  for (const line of ["USER 1000:1000", "EXPOSE 18802", 'ENTRYPOINT ["/opt/ci-agent-sync/docker/entrypoint.sh"]', '  CMD ["node", "/opt/ci-agent-sync/docker/healthcheck.mjs"]']) {
     assert(dockerfile.includes(`\n${line}\n`), `the Dockerfile lost: ${line}`);
   }
 
@@ -682,18 +683,22 @@ async function containerChecks(dir: string): Promise<string[]> {
   assert(gone.code === 1 && gone.output.includes("/healthz did not answer"), `the health check passed with nothing listening: ${gone.code} ${gone.output}`);
 
   if (process.platform === "win32") return ["hub: the container's entry point (a POSIX shell script)"];
-  // The entry point, with its two folders moved into a temporary one and a stand-in for node: the
-  // key reaches it on descriptor 3, whole, and not in its environment.
+  // The entry point, with its two folders moved into a temporary one and stand-ins for tini and
+  // node: the key reaches node on descriptor 3, whole, and neither tini nor node has it in its
+  // environment, which Linux keeps readable for as long as a process runs.
   const entry = join(ROOT, "docker", "entrypoint.sh");
   assert((statSync(entry).mode & 0o111) !== 0, "docker/entrypoint.sh is not executable");
   const script = readFileSync(entry, "utf8");
   const moved = script.replace(/^store=\/opt\/ci-agent-sync$/mu, `store='${join(dir, "store")}'`).replace(/^data=\/data$/mu, `data='${join(dir, "data")}'`);
   assert(moved.includes(`store='${join(dir, "store")}'`) && moved.includes(`data='${join(dir, "data")}'`), "docker/entrypoint.sh no longer sets store and data on their own lines");
-  const copy = join(dir, "entrypoint.sh");
-  writeFileSync(copy, moved);
   const bin = join(dir, "entry-bin");
   mkdirSync(bin);
-  const seen = { env: join(dir, "entry-env"), args: join(dir, "entry-args"), key: join(dir, "entry-key") };
+  const copy = join(dir, "entrypoint.sh");
+  assert((moved.match(/^ *exec \/usr\/bin\/tini -- /gmu) ?? []).length === 2, "docker/entrypoint.sh does not exec tini with and without a key");
+  writeFileSync(copy, moved.replaceAll("/usr/bin/tini", join(bin, "tini")));
+  const seen = { env: join(dir, "entry-env"), args: join(dir, "entry-args"), key: join(dir, "entry-key"), init: join(dir, "entry-init-env") };
+  writeFileSync(join(bin, "tini"), `#!/bin/sh\nenv > '${seen.init}'\n[ "$1" = -- ] || exit 3\nshift\nexec "$@"\n`);
+  chmodSync(join(bin, "tini"), 0o755);
   writeFileSync(join(bin, "node"), `#!/bin/sh\nenv > '${seen.env}'\nprintf '%s\\n' "$@" > '${seen.args}'\nif [ "$1" != none ]; then cat <&3 > '${seen.key}' 2>/dev/null || true; fi\n`);
   chmodSync(join(bin, "node"), 0o755);
   const path = `${bin}${delimiter}${process.env.PATH ?? ""}`;
@@ -701,9 +706,12 @@ async function containerChecks(dir: string): Promise<string[]> {
   const handed = await runScript("sh", [copy, "--quiet"], cleanEnv({ PATH: path, CI_AGENT_SYNC_KEY: key, CI_AGENT_SYNC_PORT: "1234" }));
   assert(handed.code === 0, `the entry point exited ${handed.code}: ${handed.output}`);
   assert(readFileSync(seen.key, "utf8") === `${key}\n`, "the key did not arrive whole on descriptor 3");
-  const given = readFileSync(seen.env, "utf8");
-  assert(!given.includes("CI_AGENT_SYNC_KEY") && !given.includes(key.slice(0, 32)), "the entry point left the key in the console's environment");
+  for (const [process_, file] of [["tini", seen.init], ["the console", seen.env]]) {
+    const given = readFileSync(file, "utf8");
+    assert(!given.includes("CI_AGENT_SYNC_KEY") && !given.includes(key.slice(0, 32)), `the entry point left the key in ${process_}'s environment`);
+  }
   const args = readFileSync(seen.args, "utf8").trimEnd().split("\n");
+  assert(args.indexOf("--disable-sigusr1") >= 0 && args.indexOf("--disable-sigusr1") < args.indexOf(join(dir, "store", "src", "cli.ts")), `the console would open Node's inspector on SIGUSR1: ${args.join(" ")}`);
   assert(args.join(" ").endsWith(`${join(dir, "store", "src", "cli.ts")} atlas --hub --bind 0.0.0.0 --port 1234 --quiet --key-fd 3`), `the entry point ran node ${args.join(" ")}`);
   for (const folder of ["home", "state", "local", "repos"]) assert(statSync(join(dir, "data", folder)).isDirectory(), `the entry point did not make data/${folder}`);
   rmSync(seen.key, { force: true });

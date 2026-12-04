@@ -78,4 +78,5 @@ USER 1000:1000
 EXPOSE 18802
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
   CMD ["node", "/opt/ci-agent-sync/docker/healthcheck.mjs"]
-ENTRYPOINT ["/usr/bin/tini", "--", "/opt/ci-agent-sync/docker/entrypoint.sh"]
+# The entry point execs tini once the key is out of the environment, so PID 1 never holds it.
+ENTRYPOINT ["/opt/ci-agent-sync/docker/entrypoint.sh"]

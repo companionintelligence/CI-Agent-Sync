@@ -1,8 +1,10 @@
 #!/bin/sh
 # The container's entry point (docs/hub.md): make the data folders, then run the console in Hub
-# mode under tini. The sign-in key goes to the console on file descriptor 3, never in its
-# environment: Linux keeps a process's starting environment readable in /proc/<pid>/environ for
-# as long as it runs. Extra container arguments go to the console.
+# mode under tini, which takes this shell's place as PID 1. The sign-in key goes to the console on
+# file descriptor 3, never in its environment or tini's: Linux keeps a process's starting
+# environment readable in /proc/<pid>/environ for as long as it runs. The console also ignores
+# SIGUSR1, which would otherwise let a process of the same user open Node's inspector on it.
+# Extra container arguments go to the console.
 set -eu
 
 store=/opt/ci-agent-sync
@@ -17,16 +19,16 @@ for folder in home state local repos; do
   fi
 done
 
-set -- node --experimental-strip-types --no-warnings "$store/src/cli.ts" atlas \
+set -- node --experimental-strip-types --no-warnings --disable-sigusr1 "$store/src/cli.ts" atlas \
   --hub --bind 0.0.0.0 --port "${CI_AGENT_SYNC_PORT:-18802}" "$@"
 
 if [ -n "${CI_AGENT_SYNC_KEY:-}" ]; then
   unset sign_in_key
   sign_in_key=$CI_AGENT_SYNC_KEY
   unset CI_AGENT_SYNC_KEY
-  exec "$@" --key-fd 3 3<<EOF
+  exec /usr/bin/tini -- "$@" --key-fd 3 3<<EOF
 $sign_in_key
 EOF
 fi
 # Without a key the console says why it does not start.
-exec "$@"
+exec /usr/bin/tini -- "$@"
