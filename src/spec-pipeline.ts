@@ -873,8 +873,8 @@ export type PropertyOutcome = {
   readonly module: string;
   readonly decl: string;
   readonly kind: "always" | "sometimes";
-  /** no-step: every run stopped in the initial state. unknown: quint ended without saying what it checked. */
-  readonly status: "holds" | "broken" | "unreached" | "no-step" | "unknown" | "timeout" | "error";
+  /** at-start: a goal true in the initial state. no-step: every run stopped there. unknown: quint ended without saying what it checked. */
+  readonly status: "holds" | "broken" | "at-start" | "unreached" | "no-step" | "unknown" | "timeout" | "error";
   /** A broken `always*` only: the seed Quint prints to run the breaking run again. */
   readonly seed?: string;
   readonly detail: string;
@@ -1217,7 +1217,7 @@ export async function runSpecPipeline(
             reached.set(target.absQnt, target);
             // Negated invariant violated => witness reached. A witness of one state took no step.
             if (quintExecution(output).length === 1) {
-              found("holds", AT_START);
+              found("at-start", AT_START);
               atStart.push(label);
               note("warn", `witness ${target.name} ${AT_START}, so reaching it takes no step and shows nothing about the events`);
             } else found("holds", "reached");

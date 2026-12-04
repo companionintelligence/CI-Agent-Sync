@@ -43,8 +43,8 @@ export type Step = { readonly id: StepId; readonly label: string; readonly state
  * the model and the model typechecked. broken: an `always*` property failed on a simulated
  * run. unreached: a `sometimes*` goal was never reached. unchecked: nothing the check runs
  * covers it (prose only, a role the check does not run, a skipped stage, a model that was
- * not typechecked, an invariant no run took a step against, a run Quint ended without a
- * result, or never checked).
+ * not typechecked, an invariant no run took a step against, a goal true in the initial
+ * state, a run Quint ended without a result, or never checked).
  */
 export type RuleOutcome = "holds" | "broken" | "unreached" | "unchecked";
 

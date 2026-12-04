@@ -533,7 +533,7 @@ async function modelRunChecks(): Promise<void> {
   const atStart = await pipelineOf("pure def canBump(s: State): bool = s.count < 3\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\npure def sometimesZero(s: State): bool = s.count == 0\npure def sometimesTwo(s: State): bool = s.count == 2");
   assert(stage(atStart, "always").status === "ok" && stage(atStart, "always").reason.endsWith("some runs stopped early, after as few as 3 step(s)"), `runs that stop early read ${JSON.stringify(stage(atStart, "always"))}`);
   assert(stage(atStart, "sometimes").status === "warn" && stage(atStart, "sometimes").reason === "holds in the initial state: probe.sometimesZero", `a goal that holds at the start reads ${JSON.stringify(stage(atStart, "sometimes"))}`);
-  assert(property(atStart, "sometimesZero") === "holds" && property(atStart, "sometimesTwo") === "holds", `the goals read ${JSON.stringify(atStart.properties)}`);
+  assert(property(atStart, "sometimesZero") === "at-start" && property(atStart, "sometimesTwo") === "holds", `the goals read ${JSON.stringify(atStart.properties)}`);
 
   // An event no run takes is named: nothing was checked after it.
   const unfired = await pipelineOf('pure val admins: Set[str] = Set("root")\npure def canPromote(s: State, by: str): bool = admins.contains(by)\npure def promote(s: State, by: str): State = { count: s.count + 2 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0');

@@ -256,6 +256,7 @@ const WHY = {
   unrunnable: "The check could not run it.",
   unstarted: "Not checked: no run took a step, so only the initial state was seen.",
   stuck: "Not reached: no run took a step.",
+  atStart: "Not checked: it holds in the initial state, so no event is needed to reach it.",
   silent: "Not checked: Quint ended without saying what it checked.",
   unrun: "The check does not run this kind of rule yet.",
   unstepped: "Not run: the check cannot step this spec's model.",
@@ -329,6 +330,8 @@ function propertyOutcome(file: string, decl: string, kind: "always" | "sometimes
     const outcome = kind === "always" ? "broken" : "unreached";
     // An invariant no step was taken against, or a run that said nothing, breaks no rule.
     if (failure.status === "unknown") return unchecked(WHY.silent);
+    // A goal true before any event ran shows nothing about them.
+    if (failure.status === "at-start") return unchecked(WHY.atStart);
     if (failure.status === "no-step") return kind === "always" ? unchecked(WHY.unstarted) : { outcome, why: WHY.stuck };
     if (failure.status === "timeout") return { outcome, why: WHY.timeout };
     if (failure.status === "error") return { outcome, why: WHY.unrunnable };
@@ -758,7 +761,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     const stories = storyCounts(item.stories, cut);
     const waiting = findings.filter((finding) => finding.specFile === file).length;
     const mine = problems.filter((problem) => problem.spec === file).length;
-    const unrun = item.rules.some((rule) => rule.status.why.startsWith(WHY.unstepped) || rule.status.why === WHY.unstarted || rule.status.why === WHY.silent);
+    const unrun = item.rules.some((rule) => rule.status.why.startsWith(WHY.unstepped) || rule.status.why === WHY.unstarted || rule.status.why === WHY.atStart || rule.status.why === WHY.silent);
     const state = mine ? "failing" : !last || !typecheckedBy(last) ? "unchecked" : waiting || unrun || (stories.tested < stories.total && cut === undefined) || stale ? "attention" : "ok";
     return {
       file,

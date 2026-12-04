@@ -1323,6 +1323,23 @@ async function unsteppedChecks(ws: string): Promise<string[]> {
   idle("mute", "'done'", "warn", "no result from quint for counter.alwaysSmall", "Not checked: Quint ended without saying what it checked.");
   idle("countless", "'[ok] No violation found (5ms).'", "warn", "no result from quint for counter.alwaysSmall", "Not checked: Quint ended without saying what it checked.");
 
+  // A goal true in the initial state shows nothing: its rule is not checked, and its stage speaks beside an unreached goal.
+  const early = join(home, "early");
+  mkdirSync(join(early, ".git"), { recursive: true });
+  write(join(early, ".agent-configs", "specs.toml"), `version = 1\nrepo = "early"\n`);
+  const goals = [["The state is typed", "type State = { n: int }\npure val initial: State = { n: 0 }\npure def up(s: State): State = { n: s.n + 1 }"], ["The count starts at zero", "pure def sometimesZero(s: State): bool = s.n == 0"], ["The count goes below zero", "pure def sometimesNegative(s: State): bool = s.n < 0"]] as const;
+  write(join(early, "spec", "counter", "index.md"), counterSpec(goals));
+  write(join(early, "test", "counter.test.ts"), goals.map(([heading]) => `// spec/counter/index.md, "${heading}"\n`).join(""));
+  assert(writeLockFile(early).ok, "the early spec was not signed off");
+  const answering = join(early, "node_modules", ".bin", "quint");
+  write(answering, `#!/bin/sh\n[ "$1" = run ] || exit 0\ncase "$*" in\n  *__not_sometimes_sometimesZero*) printf '%s\\n' 'An example execution:' '[State 0] { n: 0 }' '[violation] Found an issue (5ms).' 'Use --seed=0x2a --backend=rust to reproduce.'; exit 1 ;;\n  *) printf '%s\\n' '[ok] No violation found (5ms).' 'Trace length statistics: max=11, min=11, average=11.00' ;;\nesac\n`);
+  chmodSync(answering, 0o755);
+  const earlyEnv = { CI_ROOT: home, CI_AGENT_SYNC_STATE: join(ws, "state", "unstepped-early") };
+  const earlyRun = agentctl(["spec", "check"], early, earlyEnv);
+  const seen = repoStatus(early, ref("early"), { stateDir: earlyEnv.CI_AGENT_SYNC_STATE });
+  assert(rule(seen, "The count starts at zero")?.outcome === "unchecked" && rule(seen, "The count starts at zero")?.why === "Not checked: it holds in the initial state, so no event is needed to reach it." && rule(seen, "The count goes below zero")?.outcome === "unreached", `a goal true at the start judges ${JSON.stringify(seen.specs[0].rule_status)} ${earlyRun.out.slice(-800)}`);
+  assert(JSON.stringify(seen.problems.map((problem) => problem.id)) === JSON.stringify(["goal:spec/counter/index.md#Story: Count / The count goes below zero", "stage:sometimes"]) && seen.problems[1].detail.includes("holds in the initial state: counter.sometimesZero") && seen.counts.rules.hold === 1, `a goal true at the start reports ${JSON.stringify(seen.problems)}`);
+
   // A quint without --witnesses runs each property alone, and passes what it would have.
   const older = join(home, "older");
   write(join(older, "spec", "counter", "index.md"), counterSpec([["The state is typed", "type State = { n: int }\npure val initial: State = { n: 0 }\npure def up(s: State): State = { n: s.n + 1 }\npure def alwaysSmall(s: State): bool = s.n < 30"]]));
