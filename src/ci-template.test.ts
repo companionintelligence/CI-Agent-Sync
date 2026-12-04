@@ -174,9 +174,15 @@ function storeWorkflowChecks(): void {
       verifying.push(`${file} ${name}`);
       const checkout = steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
       assert(checkout?.with?.["fetch-depth"] === 0, `${file} job ${name} runs verify.sh on a checkout without the whole history, so the AGENT_SYNC_COMMIT pin check fails there: give its actions/checkout fetch-depth: 0`);
+      // verify.sh fails on any clippy warning, so the toolchain must not float to a newer clippy.
+      const before = steps.slice(0, steps.findIndex((step) => /(^|[\s/])scripts\/verify\.sh\b/u.test(String(step.run ?? ""))));
+      assert(before.some((step) => String(step.run ?? "").trim() === ".github/scripts/install-rust.sh"), `${file} job ${name} runs verify.sh without installing the pinned Rust toolchain first (.github/scripts/install-rust.sh)`);
+      assert(!steps.some((step) => /rustup (?:toolchain install|default) (?:stable|beta|nightly)\b/u.test(String(step.run ?? ""))), `${file} job ${name} installs a floating Rust toolchain`);
     }
   }
   assert(verifying.includes("verify.yml verify") && verifying.includes("npm-publish.yml verify"), `the jobs that run verify.sh were not found: ${verifying.join(", ") || "none"}`);
+  const rust = readFileSync(join(ROOT, ".github", "scripts", "install-rust.sh"), "utf8");
+  assert(/^readonly version=\d+\.\d+\.\d+$/mu.test(rust) && rust.includes('rustup default "$version"'), ".github/scripts/install-rust.sh does not pin one Rust release");
 }
 
 /** A checkout that converts line endings must give the same template, and Git keeps them LF. */
