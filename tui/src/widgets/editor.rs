@@ -64,17 +64,19 @@ fn byte_at(line: &str, index: usize) -> usize {
     line.grapheme_indices(true).nth(index).map(|(at, _)| at).unwrap_or(line.len())
 }
 
+/// The column the grapheme at `index` is drawn at: tabs before it count to their tab stop.
 fn width_before(line: &str, index: usize) -> usize {
-    text::width(&line[..byte_at(line, index)])
+    text::width(&text::clean(&line[..byte_at(line, index)]))
 }
 
 impl Editor {
     /// An editor holding `content`; CRLF becomes LF (the server keeps each file's own endings).
+    /// Tabs stay in the text and are expanded only where it is drawn, so saving keeps them.
     pub fn new(content: &str) -> Editor {
         let normalised = content.replace("\r\n", "\n");
         let trailing_newline = normalised.ends_with('\n');
         let body = normalised.strip_suffix('\n').unwrap_or(&normalised);
-        let lines: Vec<String> = body.split('\n').map(|line| line.replace('\t', "    ")).collect();
+        let lines: Vec<String> = body.split('\n').map(str::to_string).collect();
         Editor { lines, row: 0, col: 0, want: 0, top: 0, left: 0, original: normalised.clone(), trailing_newline, undo: Vec::new(), redo: Vec::new(), page: 10 }
     }
 
@@ -491,6 +493,20 @@ mod tests {
         editor.insert_str("X\r\nY\tZ");
         assert_eq!(editor.text(), "abX\nY  Zcd");
         assert_eq!(editor.cursor(), (2, 5));
+    }
+
+    #[test]
+    fn keeps_tabs_and_draws_them_expanded() {
+        let mut editor = Editor::new("a\tb\r\n\tc\r\n");
+        assert_eq!(editor.text(), "a\tb\n\tc\n");
+        assert!(!editor.is_dirty(), "a file with tabs is not changed by opening it");
+        editor.handle_key(key(KeyCode::Right));
+        editor.handle_key(key(KeyCode::Right));
+        assert_eq!(editor.cursor(), (1, 3));
+        assert_eq!(width_before("a\tb", 2), 4, "the cursor sits after the expanded tab");
+        assert_eq!(slice_columns(&text::clean("a\tb"), 0, 10).0, "a   b");
+        typed(&mut editor, "x");
+        assert_eq!(editor.text(), "a\txb\n\tc\n");
     }
 
     #[test]
