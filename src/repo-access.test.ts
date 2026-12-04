@@ -1,6 +1,6 @@
-// Where the console and the new commands look and write in a repository: its settings, sign-off
-// ledger, check registry, link folders and workflow folder are not used through a symbolic link
-// that leads outside the repository or into .git, and the answer says which.
+// Which files of a repository the status, setup, review, simulator, rule editor, link planner,
+// workflow plan, `agentctl review` and `agentctl accept` use: none through a symbolic link that
+// leads outside the repository or into .git, and the answer says which was left unused.
 
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
