@@ -15,6 +15,8 @@ use ratatui::crossterm::event;
 
 /// How often the screen refreshes on its own (spinners, toasts, the console's health).
 const TICK: Duration = Duration::from_millis(250);
+/// The most input events handed over at once.
+const MAX_WAITING: usize = 4096;
 
 fn main() -> ExitCode {
     match args::parse(std::env::args().skip(1)) {
@@ -51,18 +53,26 @@ fn run(options: Options) -> Result<(), String> {
     let mut guard = terminal::enter().map_err(|error| format!("Could not set up the terminal: {error}"))?;
     let (tx, rx) = mpsc::channel::<Msg>();
 
-    // Keys, mouse, paste and resizes.
+    // Keys, mouse, paste and resizes, as many as are waiting in one message, so that keys
+    // typed ahead are all handled before the next draw.
     let input = tx.clone();
     thread::spawn(move || loop {
         match event::poll(TICK) {
-            Ok(true) => match event::read() {
-                Ok(event) => {
-                    if input.send(Msg::Input(event)).is_err() {
+            Ok(true) => {
+                let mut waiting = Vec::new();
+                while waiting.len() < MAX_WAITING {
+                    match event::read() {
+                        Ok(event) => waiting.push(event),
+                        Err(_) => return,
+                    }
+                    if !matches!(event::poll(Duration::ZERO), Ok(true)) {
                         break;
                     }
                 }
-                Err(_) => break,
-            },
+                if input.send(Msg::Inputs(waiting)).is_err() {
+                    break;
+                }
+            }
             Ok(false) => {}
             Err(_) => break,
         }

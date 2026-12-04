@@ -248,6 +248,9 @@ pub enum Command {
 /// Everything that reaches the app, on one channel.
 pub enum Msg {
     Input(Event),
+    /// Everything the terminal had waiting, handled before the next draw: keys typed ahead
+    /// cannot answer a question they opened.
+    Inputs(Vec<Event>),
     Tick,
     Live(Box<LiveEvent>),
     Shell(Box<ShellMsg>),
@@ -260,6 +263,7 @@ impl fmt::Debug for Msg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Msg::Input(event) => write!(f, "Input({event:?})"),
+            Msg::Inputs(events) => write!(f, "Inputs({events:?})"),
             Msg::Tick => f.write_str("Tick"),
             Msg::Live(event) => write!(f, "Live({event:?})"),
             Msg::Shell(message) => write!(f, "Shell({})", message.name()),
@@ -585,6 +589,16 @@ pub(crate) enum Overlay {
     Repos(usize),
 }
 
+/// The question about unsaved edits in the notice a too small terminal shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuitAsk {
+    No,
+    /// `q` asked it; it is not on screen yet.
+    Asked,
+    /// On screen: `y` answers it.
+    Shown,
+}
+
 /// Things on screen a click can hit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Hit {
@@ -649,6 +663,9 @@ pub struct App {
     clipboard: Vec<String>,
     /// Ctrl-L asked for every cell of the next frame.
     repaint: bool,
+    /// The terminal is below the smallest size: only the size notice shows.
+    pub(crate) too_small: bool,
+    pub(crate) quit_ask: QuitAsk,
     quit: bool,
     last_health: Instant,
 }
@@ -688,6 +705,8 @@ impl App {
             live_seen: false,
             clipboard: Vec::new(),
             repaint: false,
+            too_small: false,
+            quit_ask: QuitAsk::No,
             quit: false,
             last_health: Instant::now(),
         }
@@ -793,6 +812,14 @@ impl App {
     pub fn update(&mut self, msg: Msg) {
         match msg {
             Msg::Input(event) => self.on_input(event),
+            Msg::Inputs(events) => {
+                for event in events {
+                    if self.quit {
+                        break;
+                    }
+                    self.on_input(event);
+                }
+            }
             Msg::Tick => self.on_tick(),
             Msg::Live(event) => self.on_live(*event),
             Msg::Shell(message) => self.on_shell(*message),
@@ -1303,7 +1330,7 @@ impl App {
         }
     }
 
-    fn unsaved(&self) -> Vec<String> {
+    pub(crate) fn unsaved(&self) -> Vec<String> {
         self.views.iter().filter_map(|view| view.unsaved().map(|what| format!("{}: {what}", view.id().title()))).collect()
     }
 
@@ -1474,9 +1501,40 @@ impl App {
     fn on_input(&mut self, event: Event) {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key),
-            Event::Mouse(mouse) => self.on_mouse(mouse),
-            Event::Paste(text) => self.on_paste(&text),
+            Event::Mouse(mouse) if !self.too_small => self.on_mouse(mouse),
+            Event::Paste(text) if !self.too_small => self.on_paste(&text),
+            Event::Resize(width, height) => self.sized(width, height),
             _ => {}
+        }
+    }
+
+    /// The terminal is this size now.
+    pub(crate) fn sized(&mut self, width: u16, height: u16) {
+        self.too_small = crate::ui::too_small(width, height);
+        if !self.too_small {
+            self.quit_ask = QuitAsk::No;
+        }
+    }
+
+    /// Below the smallest size only the size notice is on screen, so only quitting is heard.
+    /// Unsaved edits are asked about in that notice, never in a dialog nobody can see, and
+    /// only a `y` after the question has been drawn discards them.
+    fn on_small_key(&mut self, key: KeyEvent) {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('q') if !control => self.small_quit(),
+            KeyCode::Char('c') if control => self.small_quit(),
+            KeyCode::Char('y' | 'Y') if !control && self.quit_ask == QuitAsk::Shown => self.quit = true,
+            KeyCode::Char('n' | 'N') | KeyCode::Esc => self.quit_ask = QuitAsk::No,
+            _ => {}
+        }
+    }
+
+    fn small_quit(&mut self) {
+        if self.unsaved().is_empty() {
+            self.quit = true;
+        } else if self.quit_ask == QuitAsk::No {
+            self.quit_ask = QuitAsk::Asked;
         }
     }
 
@@ -1495,6 +1553,10 @@ impl App {
     }
 
     fn on_key(&mut self, key: KeyEvent) {
+        if self.too_small {
+            self.on_small_key(key);
+            return;
+        }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         // A way back when something else wrote over the screen.
         if control && key.code == KeyCode::Char('l') {

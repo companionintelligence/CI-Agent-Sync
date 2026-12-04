@@ -55,7 +55,15 @@ pub fn shared<T: DeserializeOwned>(name: &str) -> T {
     read(&format!("../src/fixtures/status/{name}"))
 }
 
+/// As the main loop, which draws between keystrokes: a dialog is on screen before a yes.
+fn seen(app: &mut App, code: KeyCode) {
+    if app.overlay_name() == Some("confirm") && matches!(code, KeyCode::Char('y' | 'Y') | KeyCode::Enter) {
+        screen(app, 120, 36);
+    }
+}
+
 pub fn key(app: &mut App, code: KeyCode) {
+    seen(app, code);
     app.update(Msg::Input(Event::Key(KeyEvent::from(code))));
 }
 

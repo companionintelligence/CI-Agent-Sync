@@ -15,7 +15,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use ratatui::Frame;
 
 use crate::api::Repo;
-use crate::app::{App, Failure, Focus, Hit, Overlay, Phase, ViewId};
+use crate::app::{App, Failure, Focus, Hit, Overlay, Phase, QuitAsk, ViewId};
 use crate::handoff::{claude_command, codex_command, sync_prompt};
 use crate::live::LiveState;
 use crate::sidebar;
@@ -41,9 +41,9 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let area = frame.area();
     app.hits.clear();
     frame.render_widget(Block::new().style(app.theme.base()), area);
-    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
-        let lines = vec![Line::styled(format!("Make the terminal at least {MIN_WIDTH} columns by {MIN_HEIGHT} rows; it is {} by {}.", area.width, area.height), app.theme.text()), Line::styled("q quits.", app.theme.muted())];
-        frame.render_widget(Paragraph::new(wrap_all(&lines, area.width as usize)), area);
+    app.sized(area.width, area.height);
+    if app.too_small {
+        size_notice(app, frame, area);
         return;
     }
     let phase = app.phase.clone();
@@ -52,6 +52,31 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) {
         Phase::Failed(failure) => failed_screen(app, frame, area, &failure),
         Phase::Ready => ready_screen(app, frame, area),
     }
+}
+
+/// Whether a terminal of this size is too small for the screens.
+pub(crate) fn too_small(width: u16, height: u16) -> bool {
+    width < MIN_WIDTH || height < MIN_HEIGHT
+}
+
+/// Below the smallest size: the size it needs and how to leave, or, once `q` asked it, the
+/// question about unsaved edits.
+fn size_notice(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
+    let theme = app.theme;
+    let size = format!("Make the terminal at least {MIN_WIDTH} columns by {MIN_HEIGHT} rows; it is {} by {}.", area.width, area.height);
+    let unsaved = !app.unsaved().is_empty();
+    let asking = unsaved && app.quit_ask != QuitAsk::No;
+    let lines = if asking {
+        vec![Line::styled("Unsaved edits would be lost.", theme.tone(Tone::Error)), Line::styled("y quits and discards them; n stays.", theme.text()), Line::default(), Line::styled(size, theme.muted())]
+    } else {
+        let keys = if unsaved { "q quits; it asks about unsaved edits." } else { "q quits." };
+        vec![Line::styled(size, theme.text()), Line::styled(keys, theme.muted())]
+    };
+    // A yes counts only once the whole question is on screen.
+    if asking && wrap_all(&lines[..2], area.width as usize).len() <= usize::from(area.height) {
+        app.quit_ask = QuitAsk::Shown;
+    }
+    frame.render_widget(Paragraph::new(wrap_all(&lines, area.width as usize)), area);
 }
 
 /// Lines wrapped to `width` (styles kept).
@@ -305,6 +330,7 @@ fn overlays(app: &mut App, frame: &mut Frame<'_>, area: Rect, body: Rect) {
             Overlay::Confirm(dialog) => {
                 let (cancel, confirm) = dialog.render(frame, area, &theme);
                 if top {
+                    dialog.mark_shown();
                     app.hits.push((cancel, Hit::ConfirmCancel));
                     app.hits.push((confirm, Hit::ConfirmYes));
                 }
