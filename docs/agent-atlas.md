@@ -28,53 +28,58 @@ The equivalent `agentctl` entry point is:
 
 ## The console
 
-The console opens on the repository picked in its sidebar: this store, or any
-git checkout under the workspace root (`CI_ROOT`, by default `~/devel/ci`).
+The console opens on the repository picked in its left column: this store, or
+any git checkout under the workspace root (`CI_ROOT`, by default `~/devel/ci`).
 The browser only ever sends a checkout's name; the server resolves it from its
 own scan of the workspace and never accepts a path.
 
-| View | What it shows | What it can write |
+It has four screens:
+
+| Screen | What it shows | What it can change |
 | --- | --- | --- |
-| Overview | The checkout's registry, specs and sign-off state, the eight delivery phases and the last 10-stage run | Nothing |
-| Pipeline | Each phase with its command, gate, output and skills; the ten check stages with the last outcome | Nothing |
-| Specs | Literate specs in six lenses: Stories (rules with role glyphs, each with an inline editor), States (the state graph and a simulator), Split, Source, Review (each change as a line diff) and Prototypes (`prototype/*.html` in a sandbox, with notes) | A spec's Markdown, one rule's section, a starter spec, the sign-off, `prototype/notes.json` |
-| Blueprints | Privacy-first app templates and a prompt to paste into an agent | A new project folder |
-| Toolchains | The pinned formal tools, and what this machine has after a probe | Nothing |
-| Skills | First-party skills, install steps per harness, the presence matrix, project links | Skill links in the picked checkout |
-| Harnesses & MCP | Harnesses, capability bundles, the MCP registry and provider routes | Nothing |
-| Workflows | Workflow packs and their approval gates | Nothing |
-| Operate | Read-only doctor, fleet, Marketplace and backup checks | Portable config and a redacted backup under `local/` |
-| Worktrees | Every git worktree of the checkout, with the agent that made it, why, its age and whether anyone recorded it | Nothing |
+| Home (`#/home`) | The checkout's three steps (Write, Check, Sign off), one button for the next step, four counts (rules, stories, sign-off and notes), its specs and the last check, which opens into the ten check stages | A starter spec. A check run writes only the tools' caches and the run log |
+| Spec (`#/spec`) | One spec's problems, rules and coverage, with a simulator and the state graph, its Markdown source and every change since sign-off | A spec's Markdown, one rule's section, the sign-off, `prototype/notes.json` |
+| Setup (`#/setup`) | A checklist with its progress (the verification tools; agents and the CI check, both optional) and one section at a time: Toolchains, Connect your agents, Skills, Harnesses & MCP, CI check, and under More the Workflows, Operate and Worktrees sections and the portable config wizard | Skill links in the checkout; portable config and a redacted backup under `local/` |
+| New app (`#/new`) | Privacy-first blueprints and a prompt to paste into an agent | A new project folder under the workspace root |
 
-The top bar shows the last 10-stage run as one dot per stage with a headline,
-the number of changes waiting for sign-off, the Activity drawer and the Run
-check button. The Activity drawer lists the session's jobs, the check's `next:`
-step, a sync prompt to copy, and least-privilege Claude Code and Codex commands
-to run in a terminal. The console copies those commands; it never starts an
-agent. ⌘K (Ctrl K) opens a palette that jumps to a view or copies any command
-the catalog knows.
+The left column lists the repositories, each with a dot whose word says where
+it stands (not checked, checking, failing, needs you or no failures), and the
+picked repository's specs under it. Checkouts with neither specs nor a registry
+are under Other checkouts. At the bottom are New app, Setup with its progress
+(such as 2 of 3), Search, the live-update state, the theme and the version. The
+top bar names the repository and the screen and opens the Activity drawer,
+which lists the session's jobs, the check's `next:` step, a sync prompt to copy,
+and least-privilege Claude Code and Codex commands to run in a terminal. The
+console copies those commands; it never starts an agent.
 
-The simulator under the States graph steps through the spec's state machine
-with Quint. It shows the current state as a tree, every invariant and goal in
-that state, and each enabled event as a button with its arguments; Back undoes
-the last step and Reset returns to `initial`. The graph marks the last step's
-event, the modes in the state and the goals reached. The server keeps no
-session: every request carries the whole history, and one bounded `quint run`
-in a temporary folder replays it from `initial` with the semantics the 10-stage
-check uses. An argument is a candidate when the step's parameter domain holds it
-or the state already contains it, and a step whose event is not enabled is
-refused. The Quint that runs is CI Agent Sync's own, from its
+⌘K (Ctrl K), or Search, opens a palette that goes to every screen, spec and
+repository, runs every action, asking just as its button does, and copies any
+command the catalog knows. Addresses of the earlier views, such as
+`#/overview` or `#/pipeline`, redirect to their new places without adding a
+history entry. A link that asks for an action (`do=run-check`, `do=link`) opens
+its confirmation with Cancel focused, so following a link never writes.
+
+Try it, on the Spec screen, steps through the spec's state machine with Quint,
+beside its state graph. It shows the current state as a tree, every invariant
+and goal in that state, and each enabled event as a button with its arguments;
+Back undoes the last step and Reset returns to `initial`. The graph marks the
+last step's event, the modes in the state and the goals reached. The server
+keeps no session: every request carries the whole history, and one bounded
+`quint run` in a temporary folder replays it from `initial` with the semantics
+the check uses. An argument is a candidate when the step's parameter domain
+holds it or the state already contains it, and a step whose event is not enabled
+is refused. The Quint that runs is CI Agent Sync's own, from its
 `node_modules/.bin` or `PATH`, never one inside the checkout, so opening a
-clone's spec runs nothing the clone carries. Without it the dock shows the
+clone's spec runs nothing the clone carries. Without it the simulator shows the
 pinned install command instead of events. A Quint error names the spec's
-Markdown line and column, and the dock shows the first error, since later ones
-usually follow from it.
+Markdown line and column, and the simulator shows the first error, since later
+ones usually follow from it.
 
 Every write is one of the fixed actions below, asks for confirmation in the
 page first, and needs the page token. Sign-off reruns all ten stages and
 refuses while any of them fails. A spec save writes only an existing `.md` file
 inside the spec folder, up to 256 KB, and only while the file is still the text
-the Source lens loaded. A new project goes only into a new or empty folder under
+Edit source loaded. A new project goes only into a new or empty folder under
 the workspace root.
 
 ### Rule editors, review diffs and prototypes
@@ -136,12 +141,19 @@ A check started on this machine, in a terminal or in another tab, shows up in
 every open console tab. `agentctl spec check` and the Run check button append a
 `check.started` line to the run log before the check and a `check.finished`
 line after it, and the server streams those lines to the page as server-sent
-events on `/api/console/events`. While a check runs, its checkout reads
-Running… in the top bar; when it ends, the stored run, the top bar and the
+events on `/api/console/events`. While a check runs, its checkout's dot says
+Checking and Home's button reads Checking…; when it ends, the dots and the
 Activity drawer update, and a toast says where it ran, such as "Check finished
-in a terminal: CI-Server - 2 failing". The sidebar chip says Live, Connecting
-or Offline. An offline tab retries with a growing delay, and on reconnecting it
-drops the runs that ended while it was away.
+in a terminal: CI-Server - 2 failing". The chip at the foot of the left column
+says Live, Connecting or Offline. An offline tab retries with a growing delay,
+and on reconnecting it drops the runs that ended while it was away.
+
+When a check of the picked checkout starts or ends, the console asks its status
+again. Only what draws that status redraws: Home, Setup's workflow phases and
+the Problems tab of the Spec screen. Everywhere else the left column, the top
+bar and the Spec screen's counts and outcomes repaint in place, so an editor, a
+draft, the review, the simulator and a prototype's frame stay as they are. A tab
+that comes back into view asks again.
 
 A browser opens at most six connections to one host, and a stream holds one for
 as long as its tab is open, so the console tabs of one browser share a single
@@ -170,18 +182,19 @@ every 15 seconds so a quiet stream stays open.
 
 ### Worktrees
 
-The Worktrees view lists every worktree of the picked checkout from
-`git worktree list`, joined with the registry that `agentctl worktrees` keeps
-at `<git common dir>/ci-agent-sync/worktrees.json`, shared by all of the
-checkout's worktrees and never committed. Each row shows the branch, the base
-it was made from and that base's commit then, the agent that made the worktree,
-why, its age and its state: registered, unregistered (nobody recorded it),
-missing (its folder is gone) or no longer a worktree. The view runs nothing. It
-offers the command that fixes each row and the `agentctl worktrees add` command
-for a new worktree, and names a worktree by its folder, or by its path from the
-checkout when that is at most two folders up, never by an absolute path. The
-server asks git without blocking and gives each git call 5 seconds; a slower
-git shows an error in the view, and every other request is answered meanwhile.
+Setup's Worktrees section (`#/setup?section=worktrees`) lists every worktree of
+the picked checkout from `git worktree list`, joined with the registry that
+`agentctl worktrees` keeps at `<git common dir>/ci-agent-sync/worktrees.json`,
+shared by all of the checkout's worktrees and never committed. Each row shows
+the branch, the base it was made from and that base's commit then, the agent
+that made the worktree, why, its age and its state: registered, unregistered
+(nobody recorded it), missing (its folder is gone) or no longer a worktree. The
+section runs nothing. It offers the command that fixes each row and the
+`agentctl worktrees add` command for a new worktree, and names a worktree by its
+folder, or by its path from the checkout when that is at most two folders up,
+never by an absolute path. The server asks git without blocking and gives each
+git call 5 seconds; a slower git shows an error in the section, and every other
+request is answered meanwhile.
 
 ```sh
 ./bin/agentctl worktrees add ../CI-Agent-Sync-docs --branch me/docs --agent claude-code --why "Rewrite the setup guide"
