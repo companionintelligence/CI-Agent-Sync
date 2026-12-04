@@ -8,6 +8,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -20,7 +21,7 @@ import { ROOT, childEnv, readYaml } from "./core.ts";
 import {
   CLIENT_FAILURES, FAILURE_WINDOW_MS, GLOBAL_FAILURES, HUB_META, KEY_ADVICE, MAX_BLOCK_MS, MAX_SESSIONS, PLAIN_COOKIE, PROBE_HEADER, RELOAD_POLICY, SECURE_COOKIE,
   SESSION_IDLE_MS, SESSION_LIFETIME_MS, SIGN_IN_POLICY, SessionStore, SignInLimiter, baseOrigins, clientAddress, createHubServer, hostAllowed,
-  hostRules, hubRequested, keyVerifier, parseAuthority, sessionCookie, startupProblem, takeKey, trustedProxies, withoutGatewayStatus,
+  hostRules, hubRequested, keyVerifier, parseAuthority, sessionCookie, startHubAtlas, startupProblem, takeKey, trustedProxies, withoutGatewayStatus,
   type ConsoleServer, type HubServer,
 } from "./hub-mode.ts";
 import { PROTOTYPE_SANDBOX } from "./prototypes.ts";
@@ -45,6 +46,28 @@ async function within<T>(promise: Promise<T>, ms: number, what: string): Promise
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** What this process writes to stdout and stderr while `task` runs. */
+async function written(task: () => Promise<void>): Promise<string> {
+  const chunks: string[] = [];
+  const saved = { stdout: process.stdout.write, stderr: process.stderr.write };
+  const keep = ((chunk: string | Uint8Array, encoding?: unknown, done?: unknown) => {
+    chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString());
+    const callback = typeof encoding === "function" ? encoding : done;
+    if (typeof callback === "function") callback();
+    return true;
+  }) as typeof process.stdout.write;
+  process.stdout.write = keep;
+  process.stderr.write = keep;
+  try {
+    await task();
+    await sleep(20);
+  } finally {
+    process.stdout.write = saved.stdout;
+    process.stderr.write = saved.stderr;
+  }
+  return chunks.join("");
 }
 
 /** A sign-in key of the shape the Hub's field makes: 32 random characters. */
@@ -189,6 +212,8 @@ function hostChecks(): void {
   }
   const origins = [...baseOrigins({ APP_PUBLIC_HOSTNAME: PUBLIC, APP_PUBLIC_URL: `${PUBLIC_ORIGIN}:443/path`, APP_URL: "http://127.0.0.1:18802", APP_BASE_URL: "not a url" })].sort();
   assert(JSON.stringify(origins) === JSON.stringify(["http://127.0.0.1:18802", PUBLIC_ORIGIN].sort()), `the app's origins are ${origins.join(", ")}`);
+  // The other names the Hub gives are hosts to answer on, never origins to take requests from.
+  assert([...baseOrigins(HUB_ENV)].join() === PUBLIC_ORIGIN, `the app's origins in a Hub are ${[...baseOrigins(HUB_ENV)].join(", ")}`);
   assert(hubRequested(["--hub"], {}) && hubRequested([], { CI_AGENT_SYNC_HUB: "1" }) && !hubRequested(["--port", "0"], {}) && !hubRequested([], { CI_AGENT_SYNC_HUB: "0" }), "Hub mode is not chosen by --hub or CI_AGENT_SYNC_HUB=1 alone");
 }
 
@@ -213,6 +238,22 @@ function keyChecks(): void {
   assert(verify(key), "the key does not verify");
   for (const wrong of ["", key.slice(0, -1), `${key}x`, `${key} `, ` ${key}`, key.toUpperCase() === key ? key.toLowerCase() : key.toUpperCase(), "x".repeat(10_000)]) assert(!verify(wrong), `a wrong key of length ${wrong.length} verified`);
   assert(keyVerifier(key)(key), "a second verifier does not verify");
+  // Whatever its length, a submitted key is compared as a SHA-256 digest by timingSafeEqual.
+  const crypto = createRequire(import.meta.url)("node:crypto");
+  const real = crypto.timingSafeEqual;
+  const compared: string[] = [];
+  crypto.timingSafeEqual = (a: Uint8Array, b: Uint8Array) => {
+    compared.push(`${a.byteLength}/${b.byteLength}`);
+    return real(a, b);
+  };
+  syncBuiltinESMExports();
+  try {
+    for (const submitted of ["", "x", key, `${key}x`]) verify(submitted);
+  } finally {
+    crypto.timingSafeEqual = real;
+    syncBuiltinESMExports();
+  }
+  assert(compared.join() === "32/32,32/32,32/32,32/32", `the key is not compared as digests by timingSafeEqual: ${compared.join() || "no calls"}`);
 
   const env = { ...HUB_ENV };
   const problem = (value: string | undefined, extra: Record<string, string> = {}) => startupProblem(value, { ...env, ...extra });
@@ -246,7 +287,18 @@ function childEnvChecks(): void {
   }
 }
 
+/** The key leaves the environment startHubAtlas is given before it can refuse to start. */
+async function startChecks(): Promise<void> {
+  const given: Record<string, string | undefined> = { ...HUB_ENV, CI_AGENT_SYNC_KEY: newKey() };
+  let code: number | undefined;
+  const output = await written(async () => {
+    code = await startHubAtlas(["--hub", "--port", "70000"], HUB_CONSOLE, given);
+  });
+  assert(code === 2 && output.includes("Invalid port: 70000") && !("CI_AGENT_SYNC_KEY" in given), `refusing to start, Hub mode exited ${code} with the key ${"CI_AGENT_SYNC_KEY" in given ? "still set" : "taken"}: ${output}`);
+}
+
 function limiterChecks(): void {
+  assert(CLIENT_FAILURES === 5 && GLOBAL_FAILURES === 50 && MAX_SESSIONS === 32 && SESSION_IDLE_MS === 60 * 60_000 && SESSION_LIFETIME_MS === 12 * 60 * 60_000, "a sign-in or session limit changed");
   let clock = 1_000_000;
   const limiter = new SignInLimiter(() => clock);
   const failTimes = (client: string, count: number) => { for (let index = 0; index < count; index += 1) limiter.fail(client); };
@@ -423,6 +475,13 @@ async function serverChecks(dir: string): Promise<void> {
     const local = await signIn(port, { key, host: LOCAL, origin: `http://${LOCAL}` });
     assert(local.status === 303 && new RegExp(`^${PLAIN_COOKIE}=[A-Za-z0-9_-]{43}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200$`, "u").test(String(local.headers["set-cookie"]?.[0])), `the http cookie is ${local.headers["set-cookie"]}`);
 
+    // Neither a key, right or wrong, nor what the Hub's proxy passes on is written out.
+    const secrets = [key, newKey(), newKey(), newKey()];
+    const output = await written(async () => {
+      for (const submitted of secrets.slice(0, 2)) await signIn(port, { key: submitted, client: "198.51.100.252", headers: { cookie: `ci-hub-session=${secrets[2]}`, authorization: `Bearer ${secrets[3]}` } });
+    });
+    assert(!secrets.some((secret) => output.includes(secret)), "a sign-in wrote a key, cookie or Authorization header to the output");
+
     // With a session the console works, and says it is in Hub mode.
     const withSession = (path: string, headers: Record<string, string> = {}, host = TUNNEL) => get(path, { cookie, ...headers }, host);
     // Even from its own page, an address written with extra slashes reaches no route.
@@ -447,6 +506,7 @@ async function serverChecks(dir: string): Promise<void> {
     for (const [headers, status] of [
       [{ origin: PUBLIC_ORIGIN }, 200], [{ origin: `https://${TUNNEL}` }, 200], [{ "sec-fetch-site": "same-origin" }, 200], [{ "sec-fetch-site": "none" }, 200],
       [{ origin: "https://attacker.test" }, 403], [{ origin: "https://sibling.example.test" }, 403], [{ origin: "null" }, 403],
+      [{ origin: `https://${HUB_ENV.APP_DOMAIN}` }, 403], [{ origin: `https://${HUB_ENV.APP_LOCAL_DOMAIN}` }, 403], [{ origin: `https://${LOCAL}` }, 403],
       [{ "sec-fetch-site": "same-site" }, 403], [{ "sec-fetch-site": "cross-site" }, 403], [{ origin: PUBLIC_ORIGIN, "sec-fetch-site": "same-site" }, 403],
     ] as Array<[Record<string, string>, number]>) {
       const answer = await withSession("/api/console/runtime", headers);
@@ -651,6 +711,16 @@ async function rateLimitChecks(dir: string): Promise<void> {
     for (let index = 0; index < CLIENT_FAILURES - 1; index += 1) assert((await wrong("198.51.100.3")).status === 401, "a success did not clear the count");
   } finally {
     await server.close();
+  }
+
+  // Only X-Forwarded-For names a client behind the proxy: a rotating X-Real-Ip changes nothing.
+  const spoofed = await rig(dir);
+  try {
+    const wrong = (address: number) => signIn(spoofed.port, { key: newKey(), headers: { "x-real-ip": `203.0.113.${address}` } });
+    for (let index = 0; index < CLIENT_FAILURES; index += 1) assert((await wrong(index)).status === 401, `failure ${index + 1} was blocked early`);
+    assert((await wrong(CLIENT_FAILURES)).status === 429, "X-Real-Ip changes who is counted");
+  } finally {
+    await spoofed.close();
   }
 
   const everyone = await rig(dir);
@@ -1055,9 +1125,11 @@ async function cliChecks(dir: string): Promise<string[]> {
     try {
       assert(handed.line.startsWith("CI Agent Sync (Hub mode) listening on 0.0.0.0:"), `the listen line is ${handed.line}`);
       assert((await signIn(handed.port, { key, host: LOCAL, origin: `http://${LOCAL}` })).status === 303, "the key from the descriptor is refused");
+      assert((await signIn(handed.port, { key: `${key}x`, host: LOCAL, origin: `http://${LOCAL}` })).status === 401, "a wrong key was accepted");
     } finally {
       await handed.stop();
     }
+    assert(!handed.output().includes(key), "Hub mode printed the key it read from the descriptor");
 
     // No child the console starts gets the key: a stand-in for Ruby writes down what it was given.
     const bin = join(dir, "bin");
@@ -1372,6 +1444,7 @@ export async function hubModeChecks(): Promise<string[]> {
   proxyChecks();
   keyChecks();
   childEnvChecks();
+  await startChecks();
   limiterChecks();
   sessionChecks();
   return withTemp("hub-mode", async (dir) => {
