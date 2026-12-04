@@ -216,6 +216,11 @@ impl<'a> Screen<'a> {
         self.entry.and_then(|entry| entry.status).and_then(|status| status.rule(key))
     }
 
+    /// Why the repository takes no new spec or sign-off.
+    pub fn read_only(&self) -> Option<&'a str> {
+        self.status.and_then(|status| status.read_only.as_deref())
+    }
+
     /// The spec's citation scan left test files unread: no rule is said to have no test.
     pub fn citations_cut(&self) -> bool {
         self.entry.and_then(|entry| entry.status).is_some_and(|status| status.stories.citations_cut())
@@ -731,7 +736,9 @@ impl SpecView {
             KeyCode::Char('s') if file.is_some() && part != Part::Source => ctx.navigate(full_route(file, Full::Source, None)),
             KeyCode::Char('v') if part != Part::Review => ctx.navigate(full_route(file, Full::Review, None)),
             KeyCode::Char('S') if part != Part::Review => {
-                if review::can_sign_off(&loaded) {
+                if let Some(reason) = loaded.read_only() {
+                    ctx.toast(Tone::Warn, reason);
+                } else if review::can_sign_off(&loaded) {
                     ctx.navigate(full_route(file, Full::Review, None).with("do", "signoff"));
                 } else {
                     ctx.toast(Tone::Info, "Nothing waits for sign-off.");
@@ -904,8 +911,8 @@ impl View for SpecView {
         hints
     }
 
-    fn keys(&self, _store: &Store) -> Vec<Hint> {
-        vec![
+    fn keys(&self, store: &Store) -> Vec<Hint> {
+        let mut keys = vec![
             ("Enter", "the selected card's main action"),
             ("↑ ↓  j k", "move"),
             ("[ ]", "previous and next tab"),
@@ -921,7 +928,12 @@ impl View for SpecView {
             ("Q", "show or hide Quint"),
             ("y", "copy"),
             ("Esc", "back"),
-        ]
+        ];
+        // A read-only repository takes no sign-off.
+        if store.read_only().is_some() {
+            keys.retain(|(key, _)| *key != "S");
+        }
+        keys
     }
 
     fn crumb(&self, store: &Store) -> Option<String> {

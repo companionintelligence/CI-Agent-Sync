@@ -464,18 +464,27 @@ impl View for SetupView {
         self.open.map(|section| section.title().to_string())
     }
 
-    fn hints(&self, _store: &Store) -> Vec<Hint> {
-        match self.open {
+    fn hints(&self, store: &Store) -> Vec<Hint> {
+        let mut hints = match self.open {
             Some(open) => {
                 let mut hints = self.section_ref(open).hints();
                 hints.push(("Esc", "close"));
                 hints
             }
             None => vec![("Enter", "open"), ("p", "check tools again"), ("l", "link skills"), ("y", "copy")],
+        };
+        // A read-only repository takes no skill link.
+        if store.read_only().is_some() {
+            hints.retain(|(key, _)| *key != "l");
         }
+        hints
     }
 
-    fn keys(&self, _store: &Store) -> Vec<Hint> {
-        vec![("Enter", "open the chosen section"), ("↑ ↓  j k", "choose a section"), ("p", "check tools again"), ("l", "link skills (asks first)"), ("y", "copy the step's command"), ("Esc", "close the section, or go back")]
+    fn keys(&self, store: &Store) -> Vec<Hint> {
+        let mut keys = vec![("Enter", "open the chosen section"), ("↑ ↓  j k", "choose a section"), ("p", "check tools again"), ("l", "link skills (asks first)"), ("y", "copy the step's command"), ("Esc", "close the section, or go back")];
+        if store.read_only().is_some() {
+            keys.retain(|(key, _)| *key != "l");
+        }
+        keys
     }
 }

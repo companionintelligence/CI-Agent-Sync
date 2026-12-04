@@ -979,6 +979,8 @@ pub struct LinkResult {
     pub skills: Vec<String>,
     pub ops: Vec<LinkOp>,
     pub message: Option<String>,
+    /// Why the repository takes no links; the plan still lists what it would do.
+    pub read_only: Option<String>,
 }
 
 /// `/api/console/scaffold-plan` and the `scaffold` action.

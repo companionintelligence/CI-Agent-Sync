@@ -36,7 +36,12 @@ enum Control {
     Link,
 }
 
-const CONTROLS: [Control; 7] = [Control::Agent(0), Control::Agent(1), Control::Agent(2), Control::Agent(3), Control::Agent(4), Control::Guardrails, Control::Link];
+const CONTROLS: &[Control] = &[Control::Agent(0), Control::Agent(1), Control::Agent(2), Control::Agent(3), Control::Agent(4), Control::Guardrails, Control::Link];
+
+/// What the arrows choose among where linking is refused: all but the button, which is last.
+fn controls(refused: bool) -> &'static [Control] {
+    &CONTROLS[..CONTROLS.len() - usize::from(refused)]
+}
 
 /// What to link into a repository: which agents, and Claude's guardrails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +81,9 @@ pub struct AgentsSection {
     choices: HashMap<String, Choice>,
     asked: Option<Asked>,
     plan: Remote<LinkResult>,
+    /// What the last plan said about linking into its repository: why it is refused, if it is.
+    /// The ticks do not change that, so it stands while a newer plan is on its way.
+    answered: Option<(String, Option<String>)>,
     /// What the last link did, and in which repository.
     linked: Option<(String, LinkResult)>,
     /// `do=link` waits for the plan before it asks.
@@ -138,6 +146,15 @@ impl AgentsSection {
         self.choices.get(repo).copied().unwrap_or_default()
     }
 
+    /// Why the chosen repository takes no skill link: as its last plan says, else, before one
+    /// is in, as its status says.
+    fn refusal<'a>(&'a self, store: &'a Store) -> Option<&'a str> {
+        match &self.answered {
+            Some((repo, reason)) if *repo == store.repo => reason.as_deref(),
+            _ => store.read_only(),
+        }
+    }
+
     /// The plan the chosen repository's ticks need.
     fn wanted(&self, store: &Store) -> Asked {
         Asked { repo: store.repo.clone(), choice: self.choice(&store.repo) }
@@ -175,6 +192,10 @@ impl AgentsSection {
             ctx.toast(Tone::Info, "Linking is already running.");
             return;
         }
+        if let Some(reason) = self.refusal(ctx.store) {
+            ctx.toast(Tone::Warn, reason);
+            return;
+        }
         let repo = ctx.store.repo.clone();
         let choice = self.choice(&repo);
         if choice.names().is_empty() {
@@ -207,9 +228,12 @@ impl AgentsSection {
         );
     }
 
-    /// `do=link`: ask once the plan is in, and only when it has something to write.
+    /// `do=link`: ask once the plan is in, and only when it has something to write and linking
+    /// is not refused.
     fn ask_if_needed(&mut self, ctx: &mut Ctx<'_>) {
         match &self.plan {
+            // The section shows why.
+            Remote::Ready(plan) if plan.read_only.is_some() => {}
             Remote::Ready(plan) if plan.status != "error" && plan.ops.iter().any(writes) => self.ask(ctx),
             Remote::Ready(plan) if plan.status != "error" => ctx.toast(Tone::Info, "Nothing to link: the plan has no new or outdated links."),
             // The section shows why there is no plan.
@@ -227,7 +251,8 @@ impl AgentsSection {
         page.blank();
         page.line(Line::styled(format!("One reviewed copy for every agent in {}", text::clean(store.repo_name(&store.repo))), theme.heading()));
         let choice = self.choice(&store.repo);
-        let selected = self.page.current(&CONTROLS);
+        let refusal = self.refusal(store);
+        let selected = self.page.current(controls(refusal.is_some()));
         let style = |control: Control| match selected == Some(control) {
             true if cx.focused => theme.focused(),
             true => theme.selected(),
@@ -262,9 +287,18 @@ impl AgentsSection {
         }
         let start = page.rows();
         let label = if self.linking { "[ Linking… ]" } else { "[ Link skills ]" };
-        let marker = if selected == Some(Control::Link) { "▶ " } else { "  " };
-        page.line(Line::from(vec![Span::styled(marker, theme.tone(Tone::Accent)), Span::styled(label, style(Control::Link))]));
-        page.item(Control::Link, start);
+        match refusal {
+            // The button is off, and why stands under it.
+            Some(reason) => {
+                page.line(Line::from(vec![Span::raw("  "), Span::styled(label, theme.muted())]));
+                page.indented(2, Line::styled(text::owned(reason), theme.tone(Tone::Warn)));
+            }
+            None => {
+                let marker = if selected == Some(Control::Link) { "▶ " } else { "  " };
+                page.line(Line::from(vec![Span::styled(marker, theme.tone(Tone::Accent)), Span::styled(label, style(Control::Link))]));
+                page.item(Control::Link, start);
+            }
+        }
         page.blank();
         match (&self.linked, &self.plan) {
             (Some((repo, result)), _) if *repo == store.repo => {
@@ -297,16 +331,17 @@ impl Section for AgentsSection {
     }
 
     fn handle_key(&mut self, key: KeyEvent, ctx: &mut Ctx<'_>) -> Handled {
+        let controls = controls(self.refusal(ctx.store).is_some());
         if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
-            return Handled::from_bool(self.page.handle_key(key, &CONTROLS));
+            return Handled::from_bool(self.page.handle_key(key, controls));
         }
-        let selected = self.page.current(&CONTROLS);
+        let selected = self.page.current(controls);
         match (key.code, selected) {
-            (KeyCode::Left, _) => self.page.step(&CONTROLS, -1),
-            (KeyCode::Right, _) => self.page.step(&CONTROLS, 1),
+            (KeyCode::Left, _) => self.page.step(controls, -1),
+            (KeyCode::Right, _) => self.page.step(controls, 1),
             (KeyCode::Enter, Some(Control::Link)) => self.ask(ctx),
             (KeyCode::Enter | KeyCode::Char(' '), Some(control @ (Control::Agent(_) | Control::Guardrails))) => self.toggle(control, ctx),
-            _ => return Handled::from_bool(self.page.handle_key(key, &CONTROLS)),
+            _ => return Handled::from_bool(self.page.handle_key(key, controls)),
         }
         Handled::Yes
     }
@@ -332,6 +367,9 @@ impl Section for AgentsSection {
                 let Planned(asked, result) = *planned;
                 // A plan for ticks since changed is old news.
                 if self.asked.as_ref() == Some(&asked) {
+                    if let Some(plan) = result.as_ref().ok().filter(|plan| plan.status != "error") {
+                        self.answered = Some((asked.repo.clone(), plan.read_only.clone()));
+                    }
                     self.plan = Remote::from_result(result);
                     if std::mem::take(&mut self.ask_when_planned) && asked.repo == ctx.store.repo {
                         self.ask_if_needed(ctx);
@@ -390,6 +428,7 @@ impl Section for AgentsSection {
     fn repo_changed(&mut self) {
         self.asked = None;
         self.plan = Remote::NotAsked;
+        self.answered = None;
         self.linked = None;
         self.ask_when_planned = false;
         self.page.reset();
@@ -400,6 +439,10 @@ impl Section for AgentsSection {
     }
 
     fn hints(&self) -> Vec<Hint> {
-        vec![("↑↓", "choose"), ("Space", "tick"), ("l", "link skills"), ("y", "copy")]
+        let mut hints = vec![("↑↓", "choose"), ("Space", "tick"), ("l", "link skills"), ("y", "copy")];
+        if matches!(self.answered, Some((_, Some(_)))) {
+            hints.retain(|(key, _)| *key != "l");
+        }
+        hints
     }
 }

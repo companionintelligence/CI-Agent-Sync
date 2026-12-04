@@ -212,6 +212,12 @@ impl Store {
         self.current_status().ready()
     }
 
+    /// Why the chosen repository takes no new spec, sign-off or skill link; None while it does,
+    /// or before its status arrived.
+    pub fn read_only(&self) -> Option<&str> {
+        self.status().and_then(|status| status.read_only.as_deref())
+    }
+
     /// Whether a check runs in a repository: one this console saw start, or its status says so.
     pub fn is_running(&self, id: &str) -> bool {
         self.running.has(id) || self.statuses.get(id).and_then(Remote::ready).is_some_and(|status| status.state == RepoState::Running)

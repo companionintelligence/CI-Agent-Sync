@@ -168,11 +168,16 @@ pub fn wait_for(app: &mut App, rx: &Receiver<Msg>, wanted: &str) {
 
 /// An app attached to the fake console, with demo-notes chosen and its Home loaded.
 pub fn connected(console: &FakeConsole) -> (App, Receiver<Msg>) {
+    connected_until(console, "Review 9 changes")
+}
+
+/// [`connected`], for a status of demo-notes whose Home says `wanted`.
+pub fn connected_until(console: &FakeConsole, wanted: &str) -> (App, Receiver<Msg>) {
     let (mut app, rx) = app_for(console.origin());
     app.start();
     settle(&mut app, &rx, |app| app.phase() == &Phase::Ready);
     choose_demo_notes(&mut app);
-    wait_for(&mut app, &rx, "Review 9 changes");
+    wait_for(&mut app, &rx, wanted);
     (app, rx)
 }
 

@@ -54,7 +54,8 @@ pub struct HomeView {
 }
 
 /// What the arrows move among: the next step, then the specs; for a repository with no
-/// literate specs but something to check, Coverage (with a registry) and New spec.
+/// literate specs but something to check, Coverage (with a registry) and New spec, unless
+/// the repository is read-only.
 fn choices(status: &RepoStatus, repo: Option<&Repo>) -> Vec<Item> {
     let mut items = vec![Item::Primary];
     items.extend(status.specs.iter().map(|spec| Item::Spec(spec.file.clone())));
@@ -62,7 +63,9 @@ fn choices(status: &RepoStatus, repo: Option<&Repo>) -> Vec<Item> {
         if repo.is_some_and(|repo| repo.registry) {
             items.push(Item::Coverage);
         }
-        items.push(Item::NewSpec);
+        if status.read_only.is_none() {
+            items.push(Item::NewSpec);
+        }
     }
     items
 }
@@ -173,6 +176,10 @@ impl HomeView {
         match store.current_status() {
             Remote::Ready(status) => {
                 let chosen = self.page.current(&choices(status, repo));
+                if let Some(reason) = &status.read_only {
+                    page.indented(usize::from(wide), Line::styled(text::owned(reason), theme.tone(Tone::Warn)));
+                    page.blank();
+                }
                 self.steps(&mut page, cx, status, wide);
                 page.blank();
                 self.primary(&mut page, cx, status, chosen == Some(Item::Primary), wide);
@@ -330,7 +337,7 @@ impl HomeView {
             let registry = repo.is_some_and(|repo| repo.registry);
             let words = if registry { "No literate specs. Its registry checks are under Coverage." } else { "No literate specs." };
             page.indented(indent, Line::styled(words, theme.text()));
-            let links = [(registry, Item::Coverage, "Open coverage"), (true, Item::NewSpec, "New spec")];
+            let links = [(registry, Item::Coverage, "Open coverage"), (status.read_only.is_none(), Item::NewSpec, "New spec")];
             for (_, item, label) in links.into_iter().filter(|(shown, ..)| *shown) {
                 let selected = chosen == Some(&item);
                 let start = page.rows();

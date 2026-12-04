@@ -399,6 +399,9 @@ pub struct RepoStatus {
     pub status: String,
     pub v: u32,
     pub repo: RepoRef,
+    /// Why nothing can be written or signed off here; absent for a writable repository.
+    #[serde(default)]
+    pub read_only: Option<String>,
     pub generated_at: String,
     pub state: RepoState,
     /// Write, Check and Sign off.

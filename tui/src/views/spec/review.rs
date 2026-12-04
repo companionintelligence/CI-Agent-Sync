@@ -90,10 +90,10 @@ fn section(group: &FindingGroup) -> Section {
     (group.spec.clone(), group.key.clone())
 }
 
-/// Sign off has something to record: changes that wait. With nothing waiting it has none,
-/// with a lock or without one.
+/// Sign off has something to record: changes that wait, in a repository that takes writes.
+/// With nothing waiting it has none, with a lock or without one.
 pub fn can_sign_off(screen: &Screen<'_>) -> bool {
-    !screen.payload.review.findings.is_empty()
+    screen.read_only().is_none() && !screen.payload.review.findings.is_empty()
 }
 
 /// The date of a git commit, as `2026-12-03T12:35:47-08:00` begins.
@@ -216,7 +216,10 @@ impl ReviewPane {
         };
         let review = &screen.payload.review;
         let count = review.findings.len();
-        let head = if !review.lock_present && count == 0 {
+        let read_only = screen.read_only();
+        let head = if !review.lock_present && read_only.is_some() {
+            Line::styled("No spec/lock.json yet.", theme.muted())
+        } else if !review.lock_present && count == 0 {
             Line::styled("Nothing to sign off yet.", theme.muted())
         } else if !review.lock_present {
             Line::styled("No spec/lock.json yet: the first sign-off creates it.", theme.tone(Tone::Warn))
@@ -236,6 +239,10 @@ impl ReviewPane {
             page.item(Item::SignOff, start);
         } else {
             page.indented(2, Line::styled(button, theme.muted()));
+        }
+        // A read-only repository takes no sign-off at all, and says why.
+        if let Some(reason) = read_only {
+            page.indented(1, Line::styled(text::owned(reason), theme.tone(Tone::Warn)));
         }
         page.blank();
         let grouped = grouped(screen);
@@ -355,6 +362,10 @@ impl ReviewPane {
 
     /// Ask a person to sign off every pending change.
     pub fn sign_off(&mut self, screen: &Screen<'_>, ctx: &mut Ctx<'_>) {
+        if let Some(reason) = screen.read_only() {
+            ctx.toast(Tone::Warn, reason);
+            return;
+        }
         if !can_sign_off(screen) {
             ctx.toast(Tone::Info, "Nothing waits for sign-off.");
             return;

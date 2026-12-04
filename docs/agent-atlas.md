@@ -330,7 +330,9 @@ machine, and Enter on a broken rule replays it. `s` edits the whole file, `v` re
 waiting for sign-off and `S` signs them off. Prototype notes on Coverage can be reworded, marked
 done or deleted, then saved to `prototype/notes.json`; new notes are added in the web console.
 On Setup, `l` links the store's skills into the repository; on New app, Enter creates a folder
-from a blueprint. Unsaved text is kept while you move around. Quitting asks first when there is
+from a blueprint. A repository the console cannot write into is offered no new spec, sign-off or
+skill link, and Home, Review and Connect your agents say why; its editors still open, and a save
+is refused. Unsaved text is kept while you move around. Quitting asks first when there is
 some, or when a check or sign-off you started is still running on a console it started, which
 quitting stops: that check shows as stopped, and nothing is signed off. `SIGTERM` and `SIGHUP`
 (closing the window, say) end it the same way without asking, and give the terminal back.

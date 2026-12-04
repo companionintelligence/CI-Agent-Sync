@@ -126,6 +126,7 @@ impl RulesTab {
     /// What the arrows move among: Try it's controls, then the rules.
     pub fn items(&self, screen: &Screen<'_>) -> Vec<Item> {
         match screen.entry {
+            None if screen.read_only().is_some() => Vec::new(),
             None => vec![Item::NewSpec],
             Some(entry) if entry.spec.is_none() => vec![Item::OpenProblems],
             Some(_) => {
@@ -254,8 +255,14 @@ impl RulesTab {
         };
         let Some(entry) = screen.entry else {
             page.indented(2, Line::styled("No literate specs yet", theme.heading()));
-            page.indented(2, Line::styled("A spec holds the stories and rules the check tests.", theme.text()));
-            link(&mut page, Item::NewSpec, "New spec");
+            // A read-only repository takes no spec: why stands where the offer would.
+            match screen.read_only() {
+                Some(reason) => page.indented(2, Line::styled(text::owned(reason), theme.text())),
+                None => {
+                    page.indented(2, Line::styled("A spec holds the stories and rules the check tests.", theme.text()));
+                    link(&mut page, Item::NewSpec, "New spec");
+                }
+            }
             return page.finish();
         };
         let Some(spec) = entry.spec else {

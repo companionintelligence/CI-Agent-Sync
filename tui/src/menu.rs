@@ -111,7 +111,8 @@ fn go_to(store: &Store, route: &Route) -> Vec<PaletteItem> {
     }
     let changes = waiting(store);
     if changes > 0 {
-        items.push(go(format!("Review {}", plural(changes as usize, "change", "changes")), "Read each change, then sign off", review_route(store)));
+        let detail = if store.read_only().is_some() { "Read each change" } else { "Read each change, then sign off" };
+        items.push(go(format!("Review {}", plural(changes as usize, "change", "changes")), detail, review_route(store)));
     }
     let counted = |label: &str, count: Option<String>| match count {
         Some(count) => format!("{label} · {count}"),
@@ -153,8 +154,12 @@ fn actions(store: &Store, route: &Route) -> Vec<PaletteItem> {
     if !running {
         items.push(do_item("Run check", "Asks first", PaletteAction::Command(Command::RunCheck)));
     }
-    items.push(do_item("New spec", "Asks first", PaletteAction::Command(Command::NewSpec)));
-    if waiting(store) > 0 {
+    // A read-only repository takes no new spec, sign-off or skill link.
+    let writable = store.read_only().is_none();
+    if writable {
+        items.push(do_item("New spec", "Asks first", PaletteAction::Command(Command::NewSpec)));
+    }
+    if writable && waiting(store) > 0 {
         items.push(do_item("Sign off", "Asks first", PaletteAction::Navigate(review_route(store).with("do", "signoff"))));
     }
     let on_spec = route.view == ViewId::Spec;
@@ -172,7 +177,9 @@ fn actions(store: &Store, route: &Route) -> Vec<PaletteItem> {
         let broken = status.problems.iter().filter(|problem| problem.kind == ProblemKind::Rule && problem.seed.is_some() && problem.spec.as_deref() == Some(entry.file.as_str()));
         items.extend(broken.map(|problem| do_item("Replay", problem.title.clone(), PaletteAction::Navigate(Route::parse(&problem.route)))));
     }
-    items.push(do_item("Link skills", "Asks first", PaletteAction::Navigate(setup("agents").with("do", "link"))));
+    if writable {
+        items.push(do_item("Link skills", "Asks first", PaletteAction::Navigate(setup("agents").with("do", "link"))));
+    }
     if !store.probing {
         items.push(do_item("Check tools again", "Setup", PaletteAction::Act(setup("tools"), Action::CheckTools)));
     }

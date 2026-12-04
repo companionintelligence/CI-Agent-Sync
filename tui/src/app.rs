@@ -1278,6 +1278,11 @@ impl App {
         if self.phase != Phase::Ready {
             return;
         }
+        // A read-only repository takes no spec: say why instead of asking.
+        if let Some(reason) = self.store.read_only().map(str::to_string) {
+            self.toast(Tone::Warn, reason);
+            return;
+        }
         let repo = self.store.repo.clone();
         let name = self.store.repo_name(&repo).to_string();
         let prompt = Prompt::new("New spec", "Spec area name")
