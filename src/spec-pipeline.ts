@@ -1289,18 +1289,24 @@ export async function runSpecPipeline(
     } else {
       let totalSteps = 0;
       let traceError: string | undefined;
+      /** Traces of the initial state alone, which show no behaviour. */
+      const idle: string[] = [];
       for (const file of jsonlFiles) {
         const res = validateJsonlTrace(readFileSync(join(tracesDir, file), "utf8"), `test/traces/${file}`);
         if (!res.ok) {
           traceError = res.error;
           break;
         }
+        if (res.steps === 0) idle.push(`test/traces/${file}`);
         totalSteps += res.steps;
       }
+      const validated = `${jsonlFiles.length} JSONL trace(s) validated (${totalSteps} step(s))`;
       stages.push(
         traceError
           ? { stage: "traces", status: "error", reason: traceError }
-          : { stage: "traces", status: "ok", reason: `${jsonlFiles.length} JSONL trace(s) validated (${totalSteps} step(s))` },
+          : idle.length
+            ? { stage: "traces", status: "warn", reason: `no step after the initial state in ${idle.slice(0, 4).join(", ")}${idle.length > 4 ? ` and ${idle.length - 4} more` : ""}; ${validated}` }
+            : { stage: "traces", status: "ok", reason: validated },
       );
     }
   }
@@ -1347,7 +1353,7 @@ export const STAGE_FIXES: Readonly<Record<StageName, { readonly error: string; r
   types: { error: "Fix the first type error (`npx tsc --noEmit`). Change the spec or the shell, never gen/ by hand." },
   proof: { error: "A `//@` contract did not prove. Add the missing precondition or split the function; record it with `agentctl spec accept --unproved` only after review." },
   tests: { error: "Cite the rule each test checks (`// spec/<area>/index.md, \"<rule>\"`) and import gen/ as types only.", warn: "No test cites a spec rule yet. Add the citation comment to the tests that check spec behaviour." },
-  traces: { error: "A recorded JSONL trace does not conform. Rerun its driver and compare the first step that differs from the model." },
+  traces: { error: "A recorded JSONL trace does not conform. Rerun its driver and compare the first step that differs from the model.", warn: "A trace of the initial state alone shows no behaviour. Record the steps that follow it, or delete the file." },
   explore: { error: "Bombadil found a property violation. Reproduce it with the saved seed, then fix the UI path." },
   review: { error: "Unaccepted spec changes in a frozen check. Run `agentctl spec review --repo .`, then sign off with `agentctl spec accept --repo . --apply` and commit spec/lock.json.", warn: "Unaccepted spec changes. Run `agentctl spec review --repo .`, read each finding, then sign off with `agentctl spec accept --repo . --apply`." },
 };

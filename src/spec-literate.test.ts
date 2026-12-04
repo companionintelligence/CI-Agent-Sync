@@ -383,6 +383,7 @@ pure val initial: BadState = { count: "wrong" }
 
   await withoutQuintChecks();
   if (commandPath("quint")) await modelRunChecks();
+  await idleTraceChecks();
   nextStepChecks();
   await specCheckCliChecks();
 }
@@ -406,6 +407,19 @@ async function withoutQuintChecks(): Promise<void> {
     // The unsigned spec waits for review, which comes first; past that, the missing tool does.
     const next = nextStep(stages.map((stage) => (stage.stage === "review" ? { ...stage, status: "ok" as const } : stage)));
     assert(next.stage === "model" && next.action.startsWith("Install the pinned tool to stop skipping model"), `without Quint the next step reads ${JSON.stringify(next)}`);
+  });
+}
+
+/** A trace of the initial state alone shows no behaviour, so the traces stage does not pass on it. */
+async function idleTraceChecks(): Promise<void> {
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/counter.md", "# Counter\n\n## Story: Count\n\n### Counting\n\n```quint\npure val limit: int = 1\n```\n");
+    writeRel(repo, "test/traces/counter.jsonl", '{"state":{"count":0}}\n');
+    writeRel(repo, "test/traces/stepped.jsonl", '{"state":{"count":0}}\n{"event":{"type":"bump"},"state":{"count":1}}\n');
+    const { stages } = await runSpecPipeline(repo);
+    const traces = stages.find((stage) => stage.stage === "traces");
+    assert(traces?.status === "warn" && traces.reason === "no step after the initial state in test/traces/counter.jsonl; 2 JSONL trace(s) validated (1 step(s))", `a trace with no step reads ${JSON.stringify(traces)}`);
+    assert(nextStep([traces]).action.startsWith("A trace of the initial state alone"), "a trace with no step did not get its own fix");
   });
 }
 
