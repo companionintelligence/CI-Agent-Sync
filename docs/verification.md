@@ -196,7 +196,7 @@ demo-notes  ~/devel/ci/demo-notes
 
 Next: Review 9 changes
   Read each change, then sign off.
-  agentctl review
+  cd ~/devel/ci/demo-notes && agentctl review
 ```
 
 Nothing runs. The status comes from the literate specs and their review ledger,

@@ -791,6 +791,10 @@ function textChecks(): void {
   const notesStatus = fixture<RepoStatus>("status-demo-notes");
   const inConsole: RepoStatus = { ...notesStatus, check: { ...notesStatus.check, last: { ...notesStatus.check.last!, source: "console" } } };
   equal(statusText(inConsole, { here: true, now: after(inConsole, 4) }), NOTES_TEXT, "demo-notes");
+  // The sample in the docs runs the command from this checkout, so its next command goes there first.
+  const guide = readFileSync(join(ROOT, "docs", "verification.md"), "utf8").replace(/\r\n/gu, "\n");
+  const sample = /```sh\n\.\/bin\/agentctl status --repo \.\.\/demo-notes\n```\n\n```text\n([\s\S]*?)```/u.exec(guide)?.[1] ?? "";
+  equal(statusText(inConsole, { here: false, now: after(inConsole, 4) }), sample, "the sample in docs/verification.md");
   const brokenStatus = fixture<RepoStatus>("status-demo-broken");
   equal(statusText(brokenStatus, { here: false, now: after(brokenStatus, 2) }), BROKEN_TEXT, "demo-broken");
   equal(statusText(fixture<RepoStatus>("status-no-specs"), { here: true }), EMPTY_TEXT, "a folder with no specs");
