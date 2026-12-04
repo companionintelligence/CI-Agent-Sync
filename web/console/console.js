@@ -3179,8 +3179,9 @@ ${spec.file}`, spec.intro) : null)
     const payload = specs.value;
     let current = asked.status === "fulfilled" ? asked.value : void 0;
     const entries = entriesOf(payload, current);
-    const entry = entries.find((item) => item.file === params.get("spec")) ?? entries[0];
-    const layout = layoutOf(params, entry);
+    const named = entries.find((item) => item.file === params.get("spec")) ?? entries[0];
+    const layout = layoutOf(params, named);
+    const entry = layout === "review" && !params.has("spec") ? entries.find((item) => payload.review.findings.some((finding) => finding.specFile === item.file)) : named;
     const tab = layout ? void 0 : tabOf(params, entry, payload, current);
     if (window.location.hash === written) {
       if (tab && params.get("tab") !== tab) rewriteAddress((query) => query.set("tab", tab));

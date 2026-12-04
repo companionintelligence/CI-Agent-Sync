@@ -323,6 +323,11 @@ function listen(root: HTMLElement, repo: string, repaint: (status: RepoStatus) =
 
 const loading = (): HTMLElement => h("div", { class: "loading" }, "Loading…");
 
+/** What the screen shows before a repository's first data arrives, for a shell that asks. */
+export function specPending(): HTMLElement {
+  return h("div", { class: "view spec-screen" }, loading());
+}
+
 export async function specView(params: URLSearchParams): Promise<Child> {
   watchAddress();
   const repo = store.repo;
@@ -336,8 +341,11 @@ export async function specView(params: URLSearchParams): Promise<Child> {
   const payload = specs.value;
   let current = asked.status === "fulfilled" ? asked.value : undefined;
   const entries = entriesOf(payload, current);
-  const entry = entries.find((item) => item.file === params.get("spec")) ?? entries[0];
-  const layout = layoutOf(params, entry);
+  const named = entries.find((item) => item.file === params.get("spec")) ?? entries[0];
+  const layout = layoutOf(params, named);
+  // Without spec=, Review covers the repository: it opens at the first spec with changes
+  // waiting, and at no spec when only changes outside the specs wait.
+  const entry = layout === "review" && !params.has("spec") ? entries.find((item) => payload.review.findings.some((finding) => finding.specFile === item.file)) : named;
   const tab = layout ? undefined : tabOf(params, entry, payload, current);
   // The address names what the screen chose, so a later redraw does not move the reader.
   if (window.location.hash === written) {

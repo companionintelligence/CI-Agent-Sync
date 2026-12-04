@@ -473,6 +473,7 @@ function install(values: Record<string, unknown>): () => void {
 type Views = {
   specView(params: URLSearchParams): Promise<unknown>;
   fromLegacy(params: URLSearchParams): URLSearchParams;
+  specPending(): unknown;
   hasSourceDraft(repo: string, file: string): boolean;
   chooseRepo(id: string): void;
   store: { repo: string; repos: unknown[] };
@@ -483,7 +484,7 @@ type Views = {
 };
 
 const ENTRY = [
-  'export { fromLegacy, specView } from "./web/console/src/views/spec-screen.ts";',
+  'export { fromLegacy, specPending, specView } from "./web/console/src/views/spec-screen.ts";',
   'export { hasSourceDraft } from "./web/console/src/views/source-editor.ts";',
   'export { chooseRepo, store } from "./web/console/src/store.ts";',
   'export { forgetStatus, loadStatus } from "./web/console/src/status.ts";',
@@ -982,13 +983,13 @@ function simulation(url: URL): Answer {
   return { body: { status: "ok", step: moves.length, machine: true, steps: moves.map(([event]) => ({ event, args: [], label: event })), state: { kind: "int", value: String(moves.length) }, invariants: [], goals: [], events: [], duration_ms: 12 } };
 }
 
-type Demo = { status: () => RepoStatus; replay?: () => Answer };
+type Demo = { status: () => RepoStatus; replay?: () => Answer; review?: { lockPresent: boolean; findings: Array<Record<string, string>> } };
 
 function demoServe(demo: Demo): Serve {
   return (url) => {
     const repo = url.searchParams.get("repo") ?? "";
     const status = demo.status();
-    if (url.pathname === "/api/console/specs") return { body: demoPayload(status) };
+    if (url.pathname === "/api/console/specs") return { body: { ...demoPayload(status), ...(demo.review ? { review: demo.review } : {}) } };
     if (url.pathname === "/api/console/status") return repo === status.repo.id ? { body: status } : { body: { ...fixture<RepoStatus>("status-untested.json"), repo: { id: repo, name: repo, display: `~/devel/ci/${repo}` } } };
     if (url.pathname === "/api/console/simulate") return simulation(url);
     if (url.pathname === "/api/console/replay") return demo.replay?.() ?? missing(url);
@@ -1062,6 +1063,7 @@ async function specTabChecks(bundle: string): Promise<void> {
   const page = await openDemo(bundle, { status: () => broken });
   try {
     const body = page.document.body;
+    assert((page.views.specPending() as FakeElement).textContent === "Loading…", "the screen has nothing to show while it loads");
     await follow(page, address({ spec: SPEC }));
     assert(queryOf(page.window.location.hash).tab === "problems" && page.window.replaced.length === 1, `a spec with problems did not open on Problems and name it in the address: ${page.window.location.hash}`);
     assert(JSON.stringify(tabLabels(body)) === JSON.stringify(["Problems 2", "Rules", "Coverage"]), `the tabs read ${JSON.stringify(tabLabels(body))}`);
@@ -1382,6 +1384,28 @@ async function specSignOffChecks(bundle: string): Promise<void> {
   }
 }
 
+/** Without spec=, Review covers the repository: no spec is named unless one has changes waiting. */
+async function specReviewScopeChecks(bundle: string): Promise<void> {
+  const notes = fixture<RepoStatus>("status-demo-notes.json");
+  const read = async (findings: Array<Record<string, string>>, check: (body: FakeElement) => void): Promise<void> => {
+    const page = await openDemo(bundle, { status: () => notes, review: { lockPresent: true, findings } });
+    try {
+      await follow(page, "#/spec?view=review");
+      check(page.document.body);
+    } finally {
+      await page.close();
+    }
+  };
+  const contract = { kind: "changed", key: "src/core.ts#add", detail: "src/core.ts#add changed since sign-off" };
+  await read([contract], (body) => {
+    assert(textOf(body, ".review-title h2") === "Review 1 change" && textOf(body, ".review-count") === "1 change in this repository awaits sign-off.", `a change outside the specs reads ${textOf(body, ".review-count")}`);
+    assert(textOf(body, ".review-outside h3") === "Changes in this repository" && textOf(body, ".back-link").endsWith(notes.repo.name), `Review of the repository is headed ${textOf(body, ".review-outside h3")}, back to ${textOf(body, ".back-link")}`);
+  });
+  await read([contract, { kind: "changed", specFile: SPEC, key: "@document", detail: `${SPEC}: @document changed` }], (body) => {
+    assert(textOf(body, ".review-count") === "2 changes in this repository await sign-off; 1 in this spec." && textOf(body, ".back-link").endsWith(notes.specs[0].title), `a waiting spec change reads ${textOf(body, ".review-count")}, back to ${textOf(body, ".back-link")}`);
+  });
+}
+
 /** Every old Specs address reads as the Spec screen's: its lens as a tab or a view. */
 async function specLegacyChecks(bundle: string): Promise<void> {
   const rows = fixture<Array<{ from: string; to: string }>>("redirects.json").filter((row) => row.from.startsWith("#/specs"));
@@ -1443,6 +1467,7 @@ export async function specConsoleViewChecks(): Promise<void> {
     await specReplayChecks(bundle);
     await specRepaintChecks(bundle);
     await specSignOffChecks(bundle);
+    await specReviewScopeChecks(bundle);
     await specLegacyChecks(bundle);
     await frameRetentionChecks(await bundleViewsWithFrames(dir));
   } finally {

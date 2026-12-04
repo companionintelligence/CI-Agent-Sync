@@ -180,7 +180,9 @@ from another rule links to that rule's diff, and the document entry shows the
 file's links when a link elsewhere in it changed. Below the spec's own sections
 Review links to the other specs with changes and lists what no spec holds: `//@`
 contracts in the source and spec files removed since sign-off, which a sign-off
-covers too. Sign off, beside the heading, asks first. git runs without a shell,
+covers too. Sign off, beside the heading, asks first. Opened without naming a
+spec, Review starts at the first spec with changes waiting, and when only
+changes outside the specs wait it lists those alone. git runs without a shell,
 with a 10-second timeout and a 4 MB output cap, on repository-relative paths
 only.
 
