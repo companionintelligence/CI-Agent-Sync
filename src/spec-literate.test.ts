@@ -10,7 +10,7 @@ import {
   parseLiterateSpec,
   scaffoldNewSpec,
 } from "./spec-literate.ts";
-import { acceptChecks } from "./spec-kit.ts";
+import { acceptChecks, alwaysChecks, verifyChecks } from "./spec-kit.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
 import { STAGES, auditTestCitations, freezeStages, nextStep, notPassed, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, validateJsonlTrace } from "./spec-pipeline.ts";
 import { STUDIO_TOKEN_HEADER, createStudioServer } from "./spec-studio.ts";
@@ -565,6 +565,15 @@ async function modelRunChecks(): Promise<void> {
   // A constant that states a rule is run, or listed, and never held by definition.
   const claims = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\npure val alwaysBroken: bool = false\npure val sometimesNever: bool = false\npure val lawNever: bool = false");
   assert(property(claims, "alwaysBroken") === "broken" && property(claims, "alwaysNotNegative") === "holds" && property(claims, "sometimesNever") === "unreached" && claims.checks.some((check) => check.id === "unrun.probe.lawNever"), `false constants read ${JSON.stringify([claims.stages, claims.properties])}`);
+
+  // Only spec check runs a literate spec: the frontmatter verbs say they ran nothing of it.
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/probe.md", "# Probe\n\n## Story: Count\n\n### Counting\n\n```quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\npure def canBump(s: State): bool = false\npure def bump(s: State): State = { count: s.count + 1 }\n```\n");
+    const verified = await verifyChecks({ repo, only: ["probe"] });
+    assert(verified.find((check) => check.id === "literate.probe")?.status === "skipped" && !verified.some((check) => check.status === "ok") && verified.filter((check) => check.detail.includes("probe")).length === 1, `spec verify of a literate spec reads ${JSON.stringify(verified)}`);
+    const run = await alwaysChecks({ repo, only: ["probe"] });
+    assert(run.length === 1 && run[0].id === "always.probe" && run[0].status === "skipped", `spec always of a literate spec reads ${JSON.stringify(run)}`);
+  });
 
   // A sign-off names the rules no run checked, beside the stages that did not pass.
   await withTemp(async (repo) => {

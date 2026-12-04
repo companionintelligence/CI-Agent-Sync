@@ -778,6 +778,16 @@ export function cachedProvider(provider: IrProvider): IrProvider {
   };
 }
 
+/** What a verb for frontmatter specs says of a literate one: it runs nothing of it. */
+const LITERATE_UNRUN = "a literate spec, which `agentctl spec check` runs";
+
+function literateSkips(options: KitOptions, verb: "model" | "always" | "sometimes"): Check[] {
+  const only = options.only ?? [];
+  return loadLiterateSpecs(options.repo).specs
+    .filter((spec) => only.length === 0 || only.includes(spec.moduleName))
+    .map((spec) => ({ id: `${verb}.${spec.moduleName}`, status: "skipped", detail: `${spec.file}: ${LITERATE_UNRUN}` }));
+}
+
 /** `agentctl spec model`: each selected model typechecks. */
 export async function modelChecks(options: KitOptions): Promise<Check[]> {
   const { specs, checks } = selectSpecs(options.repo, options.only);
@@ -790,7 +800,7 @@ export async function modelChecks(options: KitOptions): Promise<Check[]> {
     const run = await provider(spec);
     checks.push(run.ok ? { id: `model.${spec.id}`, status: "ok", detail: `${spec.model} typechecks (quint ${run.ir.quint})` } : { id: `model.${spec.id}`, status: "error", detail: run.error });
   }
-  return checks;
+  return [...checks, ...literateSkips(options, "model")];
 }
 
 function freePort(): Promise<number> {
@@ -954,7 +964,7 @@ export async function alwaysChecks(options: RunOptions): Promise<Check[]> {
       checks.push({ id: `${spec.id}.deadlock`, status: "info", detail: "deadlocks are sampled, not checked: a quint run that stops before --steps makes its always rule a warning, and TLC runs with -deadlock, so it reports none; add a leadsTo rule if progress matters" });
     }
   }
-  return checks;
+  return [...checks, ...literateSkips(options, "always")];
 }
 
 /**
@@ -995,7 +1005,7 @@ export async function sometimesChecks(options: RunOptions): Promise<Check[]> {
       else checks.push({ id, status: "ok", detail: `reached after ${stepCount(witness.steps)}, within ${samples} samples of up to ${stepCount(steps)} (${run})`, witness, ...evidence });
     }
   }
-  return checks;
+  return [...checks, ...literateSkips(options, "sometimes")];
 }
 
 // ── proof ───────────────────────────────────────────────────────────────────────────
@@ -1134,8 +1144,10 @@ export async function verifyChecks(options: RunOptions): Promise<Check[]> {
   const proof = await proofChecks(shared);
   // The format checks appear once, from stories.
   const formatIds = new Set(stories.checks.filter((check) => check.id.startsWith("spec/") || check.id === "specs" || check.id.startsWith("selection.")).map((check) => check.id));
-  const rest = [...gen.checks, ...traces, ...model, ...always, ...sometimes, ...proof].filter((check) => !formatIds.has(check.id));
-  return [...stories.checks, ...rest];
+  const rest = [...gen.checks, ...traces, ...model, ...always, ...sometimes, ...proof].filter((check) => !formatIds.has(check.id) && !String(check.detail).endsWith(LITERATE_UNRUN));
+  // Nothing here runs a literate spec, so its parse alone passes nothing.
+  const parsed = stories.checks.map((check) => (check.id.startsWith("literate.") && check.status === "ok" ? { ...check, status: "skipped" as const, detail: `${check.detail}, parsed only; run \`agentctl spec check\` to typecheck and run it` } : check));
+  return [...parsed, ...rest];
 }
 
 // ── review and accept ───────────────────────────────────────────────────────────────
