@@ -64,18 +64,13 @@ The app runs the image, publishes port 18802, mounts one volume at `/data`,
 turns the Hub login on and asks for one setting, the sign-in key. The Hub writes
 the host names and proxy addresses below into the app's environment itself.
 
-The CI Marketplace listing passes `HUB_TRUSTED_PROXY_CIDRS` to the app in its
-compose file too, though the Hub's env file already hands it over: CI Hub
-restarts a running app whose list holds an address Traefik has left only when the
-app's compose file names the variable, and the restart writes the list again. Up
-to Hub 0.3.14 the list holds Traefik's address on the network the apps share,
-which Docker can change when Traefik is recreated. From 0.3.15 it holds
-Traefik's fixed address on the app's own network, which changes when the Hub
-moves the app to another subnet; do not count on the Hub restarting the app for
-that. While the list is wrong, the sign-in limit sees everyone who comes through
-Traefik as one address, so five failed sign-ins in 15 minutes, by anyone, block
-them all. Restarting the app from the Hub rewrites the list and clears a sign-in
-lockout.
+The CI Marketplace listing also names `HUB_TRUSTED_PROXY_CIDRS` in its compose
+file so the Hub can keep it current. If the Hub's proxy address changes under a
+running app, for example after the Hub moves the app to another network, the list
+can be out of date until the app restarts. The sign-in limit then counts everyone
+who comes through the Hub's proxy as one address, so five failed sign-ins in 15
+minutes, by anyone, can block them all. Restarting the app from the Hub refreshes
+the list and clears a sign-in lockout.
 
 ## Settings
 
@@ -174,11 +169,11 @@ Public Web or Tailscale Services instead.
 
 ## Risks to know before you install it
 
-- **Hub members can read the key.** A member who can view the app can read its
-  settings, a password field included, through the Hub's API, and the Hub's
-  backups copy the app's env file, which holds it. Treat the key as shared with
-  those members and with anyone who can read a backup. To rotate it, edit the
-  field in the Hub: the app restarts, which ends every session.
+- **Treat the key as shared.** The Hub does not keep it from other members who
+  can see this app, or from anyone who can read a backup of it. Choose a key you
+  use nowhere else, and let only people you would trust with the console see the
+  app. To rotate it, edit the field in the Hub: the app restarts, which ends
+  every session.
 - **Cookies ignore ports.** On a host name that serves several apps by port,
   such as `127.0.0.1` on the Hub machine, the other apps receive the console's
   session cookie.
