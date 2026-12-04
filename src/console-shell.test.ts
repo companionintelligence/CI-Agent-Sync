@@ -1271,8 +1271,9 @@ async function liveScopeChecks(): Promise<void> {
 }
 
 /**
- * Saving prototype notes asks the status and the dots again and repaints the counts, but does
- * not draw the Spec screen again: the prototype in its frame keeps its state.
+ * proto= lands at the top of the prototype notes. Saving the notes asks the status and the dots
+ * again and repaints the counts, but does not draw the Spec screen again: the prototype in its
+ * frame keeps its state.
  */
 async function notesSaveChecks(): Promise<void> {
   const note = { id: "n1", prototype: "home", selector: "h1", text: "Notes", x: 0.5, y: 0.5, comment: "Make the heading larger", status: "open", created_at: AT };
@@ -1281,7 +1282,7 @@ async function notesSaveChecks(): Promise<void> {
   status.counts.notes = { ...status.counts.notes, open: 1, done: 0 };
   const page = await openConsole({
     repo: "demo-notes",
-    hash: "#/spec?tab=coverage",
+    hash: "#/spec?tab=coverage&proto=home",
     answers: {
       "/api/console/specs": oneSpec("demo-notes"),
       "/api/console/prototypes": prototypes,
@@ -1292,6 +1293,9 @@ async function notesSaveChecks(): Promise<void> {
       },
     },
   });
+  // The notes section is taller than the window, so proto= lands at its top.
+  const landed = JSON.stringify(page.document.scrolls);
+  assert(landed === JSON.stringify([{ id: "coverage-notes", connected: true, block: "start" }]), `proto= did not land at the top of the prototype notes: ${landed}`);
   const counts = () => page.content().querySelector("[data-notes-count]")?.textContent;
   const frame = page.content().querySelector("iframe");
   assert(frame && counts() === "1 open · 0 done", `Coverage did not show the prototype and its note: ${counts()}`);
@@ -1305,6 +1309,7 @@ async function notesSaveChecks(): Promise<void> {
   assert(frame.isConnected && page.content().querySelector("iframe") === frame, "saving the notes drew the screen again, which reloads the prototype");
   assert(counts() === "0 open · 1 done", `the note counts did not repaint after saving: ${counts()}`);
   assert(page.asked("GET /api/console/repos") === dots + 1, "saving the notes did not ask for the dots again");
+  assert(page.document.scrolls.length === 1, `saving the notes scrolled again: ${JSON.stringify(page.document.scrolls)}`);
 }
 
 /**

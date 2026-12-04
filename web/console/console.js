@@ -4430,7 +4430,7 @@ ${rule.key}`;
     const spec = screen.entry?.spec;
     const count = h("span", { class: "muted small", "data-notes-count": "" });
     paintNotes(count, screen.status());
-    const notes = h("section", { class: "panel coverage-notes", "aria-labelledby": "notes-title" }, h("header", { class: "coverage-head" }, h("h2", { id: "notes-title" }, "Prototype notes"), count));
+    const notes = h("section", { class: "panel coverage-notes", id: "coverage-notes", "aria-labelledby": "notes-title" }, h("header", { class: "coverage-head" }, h("h2", { id: "notes-title" }, "Prototype notes"), count));
     const tab = h("div", { class: "coverage" }, spec ? stories(screen, spec) : null, registry(screen), notes);
     if (screen.arriving && screen.params.get("proto")) notes.setAttribute("data-scroll-target", "");
     notes.appendChild(await prototypesLens(screen.repo, screen.params).catch((error) => loadFailure("The prototypes did not load.", error, () => emit())));
@@ -5093,7 +5093,8 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
     shownRepo = store.repo;
     if (hash !== shownHash) {
       const target = content.querySelector("[data-scroll-target]");
-      target?.scrollIntoView({ block: target.classList.contains("setup-section") ? "start" : "center" });
+      const section = target?.classList.contains("setup-section") || target?.classList.contains("coverage-notes");
+      target?.scrollIntoView({ block: section ? "start" : "center" });
     }
     shownHash = hash;
     doAsked(id, params);

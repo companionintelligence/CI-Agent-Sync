@@ -509,6 +509,7 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 
 /* Coverage: stories against their tests, the registry and the prototype notes */
 .coverage { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
+.coverage-notes { scroll-margin-top: calc(var(--topbar-h) + .75rem); }
 .coverage .panel { grid-template-columns: minmax(0, 1fr); }
 .coverage .panel p { margin: 0; }
 .coverage-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .35rem 1rem; }

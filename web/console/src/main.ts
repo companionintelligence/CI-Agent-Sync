@@ -473,7 +473,9 @@ async function renderView(): Promise<void> {
   // redraw. The screen marks the place with data-scroll-target.
   if (hash !== shownHash) {
     const target = content.querySelector<HTMLElement>("[data-scroll-target]");
-    target?.scrollIntoView({ block: target.classList.contains("setup-section") ? "start" : "center" });
+    // A section can be taller than the window, so it lands at its top; a row lands in the middle.
+    const section = target?.classList.contains("setup-section") || target?.classList.contains("coverage-notes");
+    target?.scrollIntoView({ block: section ? "start" : "center" });
   }
   shownHash = hash;
   doAsked(id, params);
