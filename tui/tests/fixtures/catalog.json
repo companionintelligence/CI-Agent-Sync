@@ -1703,12 +1703,12 @@
       "name": "Nanokvm",
       "description": "Explicitly enabled remote NanoKVM control for named appliances",
       "servers": [
-        "nanokvm-beta-ms-a2-kvm",
-        "nanokvm-core-14-kvm",
-        "nanokvm-core-17-kvm",
-        "nanokvm-core-4-kvm",
-        "nanokvm-core-5-kvm",
-        "nanokvm-core-7-kvm"
+        "nanokvm-bench-1-kvm",
+        "nanokvm-bench-2-kvm",
+        "nanokvm-bench-3-kvm",
+        "nanokvm-bench-4-kvm",
+        "nanokvm-bench-5-kvm",
+        "nanokvm-bench-6-kvm"
       ],
       "high_risk": true
     },
@@ -1938,8 +1938,8 @@
       "notes": "High-risk device-control MCP. Runs on Android with Accessibility access. Prefer adb port forwarding to a loopback host; use a public HTTPS tunnel only when explicitly required. Restrict tools and stop the server when not in use."
     },
     {
-      "id": "nanokvm-beta-ms-a2-kvm",
-      "name": "Nanokvm Beta Ms A2 Kvm",
+      "id": "nanokvm-bench-1-kvm",
+      "name": "Nanokvm Bench 1 Kvm",
       "owner": "Sipeed NanoKVM",
       "transport": "streamable-http",
       "state": "opt_in",
@@ -1951,8 +1951,8 @@
       "notes": "Remote keyboard, display, power, and virtual-media control. Confirm the named KVM target before every operation."
     },
     {
-      "id": "nanokvm-core-14-kvm",
-      "name": "Nanokvm Core 14 Kvm",
+      "id": "nanokvm-bench-2-kvm",
+      "name": "Nanokvm Bench 2 Kvm",
       "owner": "Sipeed NanoKVM",
       "transport": "streamable-http",
       "state": "opt_in",
@@ -1964,8 +1964,8 @@
       "notes": "Remote keyboard, display, power, and virtual-media control. Confirm the named KVM target before every operation."
     },
     {
-      "id": "nanokvm-core-17-kvm",
-      "name": "Nanokvm Core 17 Kvm",
+      "id": "nanokvm-bench-3-kvm",
+      "name": "Nanokvm Bench 3 Kvm",
       "owner": "Sipeed NanoKVM",
       "transport": "streamable-http",
       "state": "opt_in",
@@ -1977,8 +1977,8 @@
       "notes": "Remote keyboard, display, power, and virtual-media control. Confirm the named KVM target before every operation."
     },
     {
-      "id": "nanokvm-core-4-kvm",
-      "name": "Nanokvm Core 4 Kvm",
+      "id": "nanokvm-bench-4-kvm",
+      "name": "Nanokvm Bench 4 Kvm",
       "owner": "Sipeed NanoKVM",
       "transport": "streamable-http",
       "state": "opt_in",
@@ -1990,8 +1990,8 @@
       "notes": "Remote keyboard, display, power, and virtual-media control. Confirm the named KVM target before every operation."
     },
     {
-      "id": "nanokvm-core-5-kvm",
-      "name": "Nanokvm Core 5 Kvm",
+      "id": "nanokvm-bench-5-kvm",
+      "name": "Nanokvm Bench 5 Kvm",
       "owner": "Sipeed NanoKVM",
       "transport": "streamable-http",
       "state": "opt_in",
@@ -2003,8 +2003,8 @@
       "notes": "Remote keyboard, display, power, and virtual-media control. Confirm the named KVM target before every operation."
     },
     {
-      "id": "nanokvm-core-7-kvm",
-      "name": "Nanokvm Core 7 Kvm",
+      "id": "nanokvm-bench-6-kvm",
+      "name": "Nanokvm Bench 6 Kvm",
       "owner": "Sipeed NanoKVM",
       "transport": "streamable-http",
       "state": "opt_in",

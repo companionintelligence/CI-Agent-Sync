@@ -459,12 +459,12 @@
       "name": "Nanokvm",
       "description": "Explicitly enabled remote NanoKVM control for named appliances",
       "servers": [
-        "nanokvm-beta-ms-a2-kvm",
-        "nanokvm-core-14-kvm",
-        "nanokvm-core-17-kvm",
-        "nanokvm-core-4-kvm",
-        "nanokvm-core-5-kvm",
-        "nanokvm-core-7-kvm"
+        "nanokvm-bench-1-kvm",
+        "nanokvm-bench-2-kvm",
+        "nanokvm-bench-3-kvm",
+        "nanokvm-bench-4-kvm",
+        "nanokvm-bench-5-kvm",
+        "nanokvm-bench-6-kvm"
       ],
       "high_risk": true
     },
