@@ -46,7 +46,7 @@ export type Catalog = {
   mcp_servers: McpServer[];
 };
 
-export type Repo = { id: string; name: string; display: string; self: boolean; specs: boolean; registry: boolean; x: boolean; lock: boolean; gen: boolean };
+export type Repo = { id: string; name: string; display: string; self: boolean; specs: boolean; registry: boolean; x: boolean; lock: boolean; gen: boolean; dot?: import("../../../src/status-contract.ts").RepoDot; dot_label?: string };
 
 export type GraphNode = { id: string; label: string; kind: "initial" | "mode" | "goal" | "rule"; ruleKey?: string };
 export type GraphEdge = { id: string; from: string; to: string; label: string; guard?: string; ruleKey: string; hasEffects: boolean; hasSender: boolean };
