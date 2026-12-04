@@ -7,7 +7,8 @@
 //! address), `rule=KEY`, `try=1`, `replay=SEED`, `proto=NAME` and `view=source|split|review`.
 //!
 //! This module draws the header and the tabs and hands the rest to a [`Pane`]: a tab
-//! ([`problems`], [`rules`] with its Try it [`sim`]ulator and [`rule_edit`]ors, [`coverage`])
+//! ([`problems`], [`rules`] with its Try it [`sim`]ulator and [`rule_edit`]ors, [`coverage`]
+//! with the prototype [`notes`])
 //! or a view of its own ([`source`], [`split`], [`review`]). Side by side holds the Rules tab,
 //! so both show the same open editors. A pane's background results come back through
 //! [`Pane::handle_message`], which returns a message it does not own so the next pane can look
@@ -15,6 +16,7 @@
 
 pub mod coverage;
 pub mod graph;
+pub mod notes;
 pub mod problems;
 pub mod review;
 pub mod rule_edit;
@@ -419,6 +421,7 @@ struct Marks {
     rules: usize,
     source: bool,
     typing: bool,
+    notes: bool,
 }
 
 /// The Spec screen's title, state and tabs, or the back link of a view of its own.
@@ -510,6 +513,7 @@ fn tab_row(cx: &RenderCtx<'_>, screen: &Screen<'_>, marks: Marks, selected: Tab,
             Tab::Problems => " Problems ".into(),
             Tab::Rules if marks.rules > 0 => format!(" Rules · {} unsaved ", marks.rules),
             Tab::Rules => " Rules ".into(),
+            Tab::Coverage if marks.notes => " Coverage · unsaved ".into(),
             Tab::Coverage => " Coverage ".into(),
         };
         let style: Style = match tab == selected {
@@ -762,7 +766,8 @@ impl View for SpecView {
             return;
         };
         let width = PageBuilder::<()>::new(area.width).width();
-        let marks = loaded.file().map_or_else(Marks::default, |file| Marks { rules: self.split.rules.edits.count(loaded.repo, file), source: self.source.has_draft(loaded.repo, file), typing: self.source.editing() });
+        let mut marks = loaded.file().map_or_else(Marks::default, |file| Marks { rules: self.split.rules.edits.count(loaded.repo, file), source: self.source.has_draft(loaded.repo, file), typing: self.source.editing(), notes: false });
+        marks.notes = self.coverage.notes.dirty(loaded.repo);
         let head = header(cx, &loaded, marks, width);
         let rows = (head.lines.len() as u16).min(area.height);
         let [top, body] = Layout::vertical([Constraint::Length(rows), Constraint::Min(0)]).areas(area);
@@ -887,6 +892,8 @@ impl View for SpecView {
             ("v", "review"),
             ("S", "sign off (asks first)"),
             ("o", "open the selected rule"),
+            ("m x", "mark a prototype note done or reopen it, delete it"),
+            ("Ctrl-S u p", "save notes (asks first), discard them, copy the prototype's prompt"),
             ("Q", "show or hide Quint"),
             ("y", "copy"),
             ("Esc", "back"),
@@ -902,6 +909,7 @@ impl View for SpecView {
     }
 
     fn unsaved(&self) -> Option<String> {
-        self.panes().iter().find_map(|pane| pane.unsaved())
+        let unsaved: Vec<String> = self.panes().iter().filter_map(|pane| pane.unsaved()).collect();
+        (!unsaved.is_empty()).then(|| unsaved.join("; "))
     }
 }

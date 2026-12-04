@@ -1,7 +1,7 @@
 //! The Coverage tab: the spec's stories against the tests that cite their rules, the checks in
-//! the repository's registry with their last results, and the notes on its prototypes. A
-//! terminal cannot show a prototype: each has an address to open in a browser on this machine
-//! (copied, never opened from here).
+//! the repository's registry with their last results, and the notes on its prototypes, edited
+//! here ([`notes`](crate::views::spec::notes)). A terminal cannot show a prototype: each has an
+//! address to open in a browser on this machine (copied, never opened from here).
 
 use std::any::Any;
 use std::collections::BTreeSet;
@@ -12,15 +12,16 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::Frame;
 
-use crate::api::{ApiResult, LiterateSpec, Prototype, Prototypes, RegistryEntry};
+use crate::api::{ApiResult, LiterateSpec, Prototype, PrototypeNote, Prototypes, RegistryEntry};
 use crate::status::TestLine;
 use crate::store::Remote;
 use crate::text;
 use crate::theme::Tone;
+use crate::views::spec::notes::{Notes, Place, NOTES_FILE};
 use crate::views::spec::{Pane, Screen};
 use crate::views::{plural, Ctx, Handled, Hint, RenderCtx, ViewId};
 use crate::widgets::page::{hanging, with_right, Page, PageBuilder, Selector};
-use crate::widgets::{self, pill};
+use crate::widgets;
 
 /// From this width (as the page wraps) the stories and the registry are tables.
 const WIDE: usize = 69;
@@ -33,6 +34,8 @@ pub enum Item {
     /// The command that writes a registry.
     Init,
     Prototype(String),
+    /// A note on a prototype, by id.
+    Note(String),
 }
 
 struct Loaded {
@@ -51,6 +54,8 @@ pub struct CoverageTab {
     repo: String,
     data: Remote<Prototypes>,
     urls: Vec<(String, String)>,
+    /// The notes as edited here.
+    pub(crate) notes: Notes,
 }
 
 /// The comment that cites the first rule no test cites, when there is one.
@@ -75,9 +80,37 @@ impl CoverageTab {
             items.push(Item::Init);
         }
         if let Some(data) = self.data.ready() {
-            items.extend(data.prototypes.iter().map(|prototype| Item::Prototype(prototype.name.clone())));
+            let notes = self.working(screen.repo, data);
+            for prototype in &data.prototypes {
+                items.push(Item::Prototype(prototype.name.clone()));
+                items.extend(notes.iter().filter(|note| note.prototype == prototype.name).map(|note| Item::Note(note.id.clone())));
+            }
+            items.extend(notes.iter().filter(|note| !data.prototypes.iter().any(|prototype| prototype.name == note.prototype)).map(|note| Item::Note(note.id.clone())));
         }
         items
+    }
+
+    /// The notes of `repo` as edited here, else as the file has them.
+    fn working<'a>(&'a self, repo: &str, data: &'a Prototypes) -> &'a [PrototypeNote] {
+        self.notes.of(repo).unwrap_or(&data.notes)
+    }
+
+    /// The chosen note, with its prototype's name.
+    fn chosen_note(&self, screen: &Screen<'_>) -> Option<(Place, PrototypeNote)> {
+        let Some(Item::Note(id)) = self.page.current(&self.items(screen)) else { return None };
+        let note = self.working(screen.repo, self.data.ready()?).iter().find(|note| note.id == id)?.clone();
+        Some(((screen.repo.to_string(), id), note))
+    }
+
+    /// Delete a note, choosing the one after it, else the one before.
+    fn delete(&mut self, screen: &Screen<'_>, place: &Place) {
+        let items = self.items(screen);
+        let at = items.iter().position(|item| *item == Item::Note(place.1.clone()));
+        self.notes.delete(place);
+        let items = self.items(screen);
+        if let Some(next) = at.and_then(|at| items.get(at.min(items.len().saturating_sub(1)))) {
+            self.page.select(next.clone());
+        }
     }
 
     fn url(&self, name: &str) -> Option<&str> {
@@ -122,7 +155,7 @@ impl CoverageTab {
         }
         self.registry(&mut page, cx, screen, selected.as_ref());
         page.blank();
-        self.notes(&mut page, cx, screen, selected.as_ref());
+        self.prototype_notes(&mut page, cx, screen, selected.as_ref());
         page.finish()
     }
 
@@ -227,7 +260,7 @@ impl CoverageTab {
         }
     }
 
-    fn notes(&self, page: &mut PageBuilder<Item>, cx: &RenderCtx<'_>, screen: &Screen<'_>, selected: Option<&Item>) {
+    fn prototype_notes(&self, page: &mut PageBuilder<Item>, cx: &RenderCtx<'_>, screen: &Screen<'_>, selected: Option<&Item>) {
         let theme = cx.theme;
         let width = page.width();
         let counts = screen.status.map(|status| format!("{} open · {} done", status.counts.notes.open, status.counts.notes.done)).unwrap_or_default();
@@ -244,6 +277,12 @@ impl CoverageTab {
                 return;
             }
         };
+        let unsaved = self.notes.counts(screen.repo);
+        if unsaved.total() > 0 {
+            page.indented(1, Line::styled(format!("! {} · Ctrl-S saves · u discards", unsaved.words()), theme.tone(Tone::Warn)));
+        } else if self.notes.dirty(screen.repo) {
+            page.indented(1, Line::styled("! A note has text that is not applied yet.", theme.tone(Tone::Warn)));
+        }
         if let Some(issue) = &data.issue {
             page.text(widgets::error_lines(theme, issue));
         }
@@ -251,23 +290,30 @@ impl CoverageTab {
             page.indented(1, Line::styled(if data.folder { "No prototypes yet" } else { "No prototype/ folder" }, theme.text()));
             page.indented(1, Line::styled("The prototype skill writes one self-contained prototype/<flow>.html per question; Prototype notes shows them and collects notes on them.", theme.muted()));
         }
+        let notes = self.working(screen.repo, data);
         for prototype in &data.prototypes {
-            self.prototype(page, cx, data, prototype, selected);
+            self.prototype(page, cx, screen, prototype, selected);
         }
         if data.skipped > 0 {
             page.indented(1, Line::styled(format!("{} file(s) in prototype/ were skipped (not HTML, or too large).", data.skipped), theme.muted()));
         }
         let listed = |name: &str| data.prototypes.iter().any(|prototype| prototype.name == name);
-        let others: Vec<_> = data.notes.iter().filter(|note| !listed(&note.prototype)).collect();
+        let others: Vec<_> = notes.iter().filter(|note| !listed(&note.prototype)).collect();
         if !others.is_empty() {
             page.indented(1, Line::styled("Notes on other files", theme.muted()));
             for note in others {
-                page.laid(hanging(vec![Span::raw("   "), pill(theme, &note.status), Span::raw(" ")], Line::styled(text::owned(&format!("{}: {}", note.prototype, note.comment)), theme.text()), width));
+                self.note(page, cx, screen.repo, note, true, selected);
+            }
+        }
+        if !data.prototypes.is_empty() {
+            page.indented(1, Line::styled("Click in the web console's frame to add a note.", theme.muted()));
+            if !self.notes.dirty(screen.repo) && !notes.is_empty() {
+                page.indented(1, Line::styled(format!("Saved in {NOTES_FILE}"), theme.muted()));
             }
         }
     }
 
-    fn prototype(&self, page: &mut PageBuilder<Item>, cx: &RenderCtx<'_>, data: &Prototypes, prototype: &Prototype, selected: Option<&Item>) {
+    fn prototype(&self, page: &mut PageBuilder<Item>, cx: &RenderCtx<'_>, screen: &Screen<'_>, prototype: &Prototype, selected: Option<&Item>) {
         let theme = cx.theme;
         let width = page.width();
         let item = Item::Prototype(prototype.name.clone());
@@ -282,15 +328,33 @@ impl CoverageTab {
             page.indented(4, widgets::kv(theme, "Open in a browser", url));
         }
         page.item(item, start);
-        for note in data.notes.iter().filter(|note| note.prototype == prototype.name) {
-            let status = if note.status == "done" { "done" } else { "open" };
-            let tone = if status == "done" { Tone::Ok } else { Tone::Warn };
-            page.laid(hanging(vec![Span::raw("    "), Span::styled(format!("{status} "), theme.pill(tone))], Line::styled(text::owned(&note.comment), theme.text()), width));
-            if !note.text.is_empty() {
-                page.indented(9, Line::styled(text::owned(&format!("on \"{}\"", note.text)), theme.muted()));
+        if let Some(data) = self.data.ready() {
+            for note in self.working(screen.repo, data).iter().filter(|note| note.prototype == prototype.name) {
+                self.note(page, cx, screen.repo, note, false, selected);
             }
         }
         page.blank();
+    }
+
+    /// One note: its status, comment and what was clicked; `named` says its prototype too.
+    fn note(&self, page: &mut PageBuilder<Item>, cx: &RenderCtx<'_>, repo: &str, note: &PrototypeNote, named: bool, selected: Option<&Item>) {
+        let theme = cx.theme;
+        let width = page.width();
+        let item = Item::Note(note.id.clone());
+        let chosen = selected == Some(&item);
+        let (status, tone) = if note.status == "done" { ("done", Tone::Ok) } else { ("open", Tone::Warn) };
+        let head = vec![Span::raw("  "), Self::marker(cx, chosen), widgets::tone_pill(theme, tone, status), Span::raw(" ")];
+        let comment = if named { format!("{}: {}", note.prototype, note.comment) } else { note.comment.clone() };
+        let mut body = vec![Span::styled(text::owned(&comment), Self::chosen_style(cx, chosen, theme.text()))];
+        if let Some(mark) = self.notes.mark(repo, &note.id) {
+            body.push(Span::styled(format!("  {mark}"), theme.tone(Tone::Warn)));
+        }
+        let start = page.rows();
+        page.laid(hanging(head, Line::from(body), width));
+        if !note.text.is_empty() {
+            page.indented(11, Line::styled(text::owned(&format!("on \"{}\"", note.text)), theme.muted()));
+        }
+        page.item(item, start);
     }
 
     fn copy(&self, screen: &Screen<'_>, ctx: &mut Ctx<'_>) {
@@ -305,6 +369,11 @@ impl CoverageTab {
                 Some(url) => ctx.copy(url.to_string()),
                 None => ctx.toast(Tone::Info, "The address is not known yet."),
             },
+            Some(Item::Note(_)) => {
+                if let Some((_, note)) = self.chosen_note(screen) {
+                    ctx.copy(note.comment);
+                }
+            }
             None => ctx.copy(screen.in_repo("agentctl spec check")),
         }
     }
@@ -324,23 +393,50 @@ impl Pane for CoverageTab {
         self.load(screen.repo, ctx);
     }
 
+    fn leave(&mut self) {
+        self.notes.leave();
+    }
+
     fn render(&mut self, frame: &mut Frame<'_>, area: Rect, cx: &RenderCtx<'_>, screen: &Screen<'_>) {
+        if self.notes.editing() {
+            self.notes.render(frame, area, cx);
+            return;
+        }
         let page = self.build(cx, screen, area.width);
         self.page.render(frame, area, &page, cx.theme);
     }
 
     fn handle_key(&mut self, key: KeyEvent, screen: &Screen<'_>, ctx: &mut Ctx<'_>) -> Handled {
+        if self.notes.editing() {
+            return self.notes.handle_key(key, ctx);
+        }
         let list = self.items(screen);
         let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-        match key.code {
-            KeyCode::Enter if !list.is_empty() => self.copy(screen, ctx),
-            KeyCode::Char('y') if plain => self.copy(screen, ctx),
+        let note = self.chosen_note(screen);
+        let prototype = match (&note, self.page.current(&list)) {
+            (Some((_, note)), _) => Some(note.prototype.clone()),
+            (None, Some(Item::Prototype(name))) => Some(name),
+            _ => None,
+        };
+        match (key.code, note) {
+            (KeyCode::Char('s'), _) if key.modifiers.contains(KeyModifiers::CONTROL) => self.notes.save(screen.repo, ctx),
+            (KeyCode::Char('u'), _) if plain => self.notes.ask_discard(screen.repo, ctx),
+            (KeyCode::Char('p'), _) if plain && prototype.is_some() => self.notes.copy_prompt(screen.repo, prototype.as_deref().unwrap_or_default(), ctx),
+            (KeyCode::Enter, Some((place, _))) => self.notes.edit(place),
+            (KeyCode::Char('e'), Some((place, _))) if plain => self.notes.edit(place),
+            (KeyCode::Char('m'), Some((place, _))) if plain => self.notes.toggle_done(&place),
+            (KeyCode::Char('x'), Some((place, _))) if plain => self.delete(screen, &place),
+            (KeyCode::Enter, None) if !list.is_empty() => self.copy(screen, ctx),
+            (KeyCode::Char('y'), _) if plain => self.copy(screen, ctx),
             _ => return Handled::from_bool(self.page.handle_key(key, &list)),
         }
         Handled::Yes
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent, _screen: &Screen<'_>, _ctx: &mut Ctx<'_>) -> Handled {
+        if self.notes.editing() {
+            return self.notes.handle_mouse(mouse);
+        }
         if self.page.wheel(mouse) {
             return Handled::Yes;
         }
@@ -353,24 +449,50 @@ impl Pane for CoverageTab {
         }
     }
 
-    fn handle_message(&mut self, message: Box<dyn Any + Send>, _ctx: &mut Ctx<'_>) -> Option<Box<dyn Any + Send>> {
+    fn handle_paste(&mut self, text: &str, _ctx: &mut Ctx<'_>) -> Handled {
+        self.notes.paste(text)
+    }
+
+    fn handle_message(&mut self, message: Box<dyn Any + Send>, ctx: &mut Ctx<'_>) -> Option<Box<dyn Any + Send>> {
         let loaded = match message.downcast::<Loaded>() {
             Ok(loaded) => *loaded,
-            Err(other) => return Some(other),
+            Err(other) => return self.notes.handle_message(other, ctx),
         };
         // A late answer for another repository is dropped.
         if loaded.repo == self.repo {
+            if let Ok(payload) = &loaded.result {
+                self.notes.arrived(&loaded.repo, payload);
+            }
             self.urls = loaded.urls;
             self.data = Remote::from_result(loaded.result);
         }
         None
     }
 
+    fn editing(&self) -> bool {
+        self.notes.editing()
+    }
+
+    fn unsaved(&self) -> Option<String> {
+        self.notes.unsaved()
+    }
+
     fn hints(&self, screen: &Screen<'_>) -> Vec<Hint> {
-        match self.page.current(&self.items(screen)) {
-            Some(Item::Prototype(_)) => vec![("Enter", "copy address")],
+        if self.notes.editing() {
+            return self.notes.hints();
+        }
+        let mut hints = match self.page.current(&self.items(screen)) {
+            Some(Item::Prototype(_)) => vec![("Enter", "copy address"), ("p", "copy prompt")],
+            Some(Item::Note(_)) => {
+                let done = self.chosen_note(screen).is_some_and(|(_, note)| note.status == "done");
+                vec![("Enter", "edit"), ("m", if done { "reopen" } else { "mark done" }), ("x", "delete")]
+            }
             Some(_) => vec![("Enter", "copy")],
             None => Vec::new(),
+        };
+        if self.notes.dirty(screen.repo) {
+            hints.splice(0..0, [("Ctrl-S", "save notes"), ("u", "discard")]);
         }
+        hints
     }
 }
