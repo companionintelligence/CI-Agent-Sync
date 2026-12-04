@@ -17,7 +17,7 @@ import { buildSync } from "esbuild";
 import { HUB_CONSOLE, PAGE_POLICY, TOKEN_HEADER } from "./atlas-web.ts";
 import { ROOT, childEnv } from "./core.ts";
 import {
-  CLIENT_FAILURES, FAILURE_WINDOW_MS, GLOBAL_FAILURES, KEY_ADVICE, MAX_BLOCK_MS, MAX_SESSIONS, PLAIN_COOKIE, PROBE_HEADER, RELOAD_POLICY, SECURE_COOKIE,
+  CLIENT_FAILURES, FAILURE_WINDOW_MS, GLOBAL_FAILURES, HUB_META, KEY_ADVICE, MAX_BLOCK_MS, MAX_SESSIONS, PLAIN_COOKIE, PROBE_HEADER, RELOAD_POLICY, SECURE_COOKIE,
   SESSION_IDLE_MS, SESSION_LIFETIME_MS, SIGN_IN_POLICY, SessionStore, SignInLimiter, baseOrigins, clientAddress, createHubServer, hostAllowed,
   hostRules, hubRequested, keyVerifier, parseAuthority, sessionCookie, startupProblem, takeKey, trustedProxies, withoutGatewayStatus,
   type ConsoleServer, type HubServer,
@@ -431,6 +431,8 @@ async function serverChecks(dir: string): Promise<void> {
     }
     const page = await withSession("/", navigation);
     assert(page.status === 200 && page.headers["content-security-policy"] === PAGE_POLICY && page.text.includes(`<meta name="agent-atlas-token" content="${token}" />`), `the console page answered ${page.status}`);
+    for (const path of ["/", "/setup", "/console"]) assert((await withSession(path, navigation)).text.includes(`<meta name="agent-atlas-token" content="${token}" />\n    ${HUB_META}\n`), `${path} is not stamped as Hub mode's`);
+    assert(!(await withSession("/docs/hub.md")).text.includes(HUB_META), "a document was stamped");
     const runtime = await withSession("/api/console/runtime");
     assert(runtime.status === 200 && JSON.parse(runtime.text).hub === true && JSON.parse(runtime.text).name === "CI Agent Sync", `runtime is ${runtime.text}`);
     for (const path of ["/api/overview", "/assets/ci-common/tokens.css", "/console/console.js", "/api/console/catalog"]) assert((await withSession(path)).status === 200, `${path} is refused with a session`);
@@ -831,6 +833,7 @@ async function cliChecks(dir: string): Promise<string[]> {
     assert(post.status === 405 && JSON.parse(post.text).message === "Only the named local actions accept POST", `loopback POST /signin answered ${post.status}: ${post.text}`);
     const runtime = JSON.parse((await call(loopback.port, "GET", "/api/console/runtime")).text);
     assert(runtime.status === "ok" && !("hub" in runtime), "loopback runtime says it is in Hub mode");
+    for (const path of ["/", "/setup"]) assert(!(await call(loopback.port, "GET", path)).text.includes("agent-atlas-hub"), `loopback ${path} is stamped as Hub mode's`);
   } finally {
     await loopback.stop();
   }
@@ -840,6 +843,9 @@ async function cliChecks(dir: string): Promise<string[]> {
 // ── the console page's side: web/console/src/hub.ts, bundled and run against fakes ──────────
 
 type FakeElement = { tagName: string; className: string; attributes: Record<string, string>; listeners: Record<string, () => void>; childNodes: Array<FakeElement | { textContent: string }>; textContent: string };
+
+/** The selector of the stamp a Hub mode page carries: HUB_META, in the words a page asks it by. */
+const STAMP = 'meta[name="agent-atlas-hub"]';
 
 function fakeDocument() {
   const element = (tag: string): FakeElement => {
@@ -856,7 +862,8 @@ function fakeDocument() {
     };
     return node;
   };
-  return { createElement: element, createTextNode: (text: string) => ({ textContent: text }) };
+  const doc = { stamped: false, createElement: element, createTextNode: (text: string) => ({ textContent: text }), querySelector: (selector: string) => (doc.stamped && selector === STAMP ? element("meta") : null) };
+  return doc;
 }
 
 /** A page as hub.ts sees one; `probe` is what /api/console/runtime answers. */
@@ -906,7 +913,8 @@ async function clientChecks(dir: string): Promise<void> {
   const load = await clientBundle(dir);
   const settle = () => sleep(30);
   const saved = Object.getOwnPropertyDescriptor(globalThis, "document");
-  Object.defineProperty(globalThis, "document", { value: fakeDocument(), configurable: true, writable: true });
+  const shown = fakeDocument();
+  Object.defineProperty(globalThis, "document", { value: shown, configurable: true, writable: true });
   try {
     // On loopback nothing changes: the same words, no sign-out, errors straight to the live link.
     const loopback = await load();
@@ -921,6 +929,21 @@ async function clientChecks(dir: string): Promise<void> {
     handlers?.error();
     await settle();
     assert(passed === 1 && closed === 0 && quiet.requests.length === 0 && quiet.assigned.length === 0, "on loopback a stream error did not pass straight through");
+
+    // A page the Hub mode server stamped is Hub mode's before, and without, the runtime.
+    shown.stamped = true;
+    const stamped = await load();
+    assert(stamped.HUB_STAMP === STAMP && HUB_META.startsWith('<meta name="agent-atlas-hub" '), "the stamp and its selector differ");
+    const early = fakePage("#/pipeline");
+    early.state.probe = 401;
+    let reachedLink = 0;
+    let opening: { error(): void } | undefined;
+    stamped.guardStream((given: { error(): void }) => { opening = given; return { close() {} }; }, early.page)({ open() {}, event() {}, error: () => { reachedLink += 1; } });
+    opening?.error();
+    await settle();
+    assert(early.requests.join() === "/api/console/runtime" && early.assigned.join() === "/signin" && reachedLink === 0, `a stamped page without a runtime answer asked ${early.requests.join()} and went to ${early.assigned.join()}`);
+    assert(stamped.inHub() && stamped.chipPlace("Loopback") === "Hub" && stamped.signOutControl(early.page) !== null && stamped.noteRuntime(undefined) === true, "a stamped page is not read as Hub mode");
+    shown.stamped = false;
 
     // In Hub mode the chip and the sign-out say so.
     const hub = await load();

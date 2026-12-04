@@ -1,6 +1,7 @@
 // Hub mode in the console page (the server side is src/hub-mode.ts): what the page does once its
 // session has ended, and what it says when the CI Hub runs it instead of this machine. A loopback
-// console never answers 401, and the rest changes nothing unless the runtime says `hub: true`.
+// console never answers 401, and the rest changes nothing unless the page the Hub mode server
+// served, or the runtime, says it is Hub mode.
 //
 // Only dom.ts is imported, and no browser global is touched when this file loads, so the tests
 // bundle it and drive it with fakes. api.ts, live.ts, main.ts and the prototype view call it.
@@ -12,6 +13,8 @@ export const SIGN_OUT_PATH = "/signout";
 const RUNTIME_PATH = "/api/console/runtime";
 /** Tells the server the probe is the page's own, not activity (PROBE_HEADER in src/hub-mode.ts). */
 export const PROBE_HEADER = "x-agent-sync-probe";
+/** The meta tag the Hub mode server adds to the pages it serves (HUB_META in src/hub-mode.ts). */
+export const HUB_STAMP = 'meta[name="agent-atlas-hub"]';
 /** The sessionStorage key of the console address to return to after signing in. */
 export const PLACE_KEY = "ci-agent-sync.console.place";
 // A console address is a short route; anything longer is not kept.
@@ -44,8 +47,8 @@ function browser(): HubPage {
   };
 }
 
-/** What the runtime said, once it has. */
-let hub = false;
+/** Whether this is Hub mode, once the page or the runtime has been asked. */
+let hub: boolean | undefined;
 /** This page is on its way to the sign-in page: signing out, or its session ended. */
 let leaving = false;
 
@@ -55,11 +58,16 @@ export function isHub(runtime: unknown): boolean {
 
 /** Call as soon as /api/console/runtime answers. */
 export function noteRuntime(runtime: unknown): boolean {
-  hub = isHub(runtime);
-  return hub;
+  if (isHub(runtime)) hub = true;
+  return inHub();
 }
 
+/**
+ * The page's stamp says so from the start, so the live stream is guarded and the chip and sign-out
+ * are right even before the runtime answers, or when it never does.
+ */
 export function inHub(): boolean {
+  hub ??= typeof document !== "undefined" && document.querySelector(HUB_STAMP) !== null;
   return hub;
 }
 
@@ -137,7 +145,7 @@ export function guardStream<T extends { error(): void }>(connect: (handlers: T) 
       ...handlers,
       error: () => {
         if (closed || probing) return;
-        if (!hub) {
+        if (!inHub()) {
           handlers.error();
           return;
         }
@@ -162,17 +170,17 @@ export function guardStream<T extends { error(): void }>(connect: (handlers: T) 
 
 /** The live chip's place: "Hub" in Hub mode, else `place`. */
 export function chipPlace(place: string): string {
-  return hub ? "Hub" : place;
+  return inHub() ? "Hub" : place;
 }
 
 /** The first sentence of the live chip's title. */
 export function chipLead(loopback: string): string {
-  return hub ? "Signed in through the CI Hub." : loopback;
+  return inHub() ? "Signed in through the CI Hub." : loopback;
 }
 
 /** In Hub mode, a "Sign out" button that posts to /signout; null on loopback. */
 export function signOutControl(page?: HubPage): HTMLFormElement | null {
-  if (!hub) return null;
+  if (!inHub()) return null;
   return h(
     "form",
     {

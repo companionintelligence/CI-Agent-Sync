@@ -25,6 +25,8 @@ const HEALTH_PATH = "/healthz";
 const RUNTIME_PATH = "/api/console/runtime";
 /** Marks the page's own check of its session (web/console/src/hub.ts), which is not activity. */
 export const PROBE_HEADER = "x-agent-sync-probe";
+/** Added to each page that carries the token, so its script knows Hub mode before the runtime answers. */
+export const HUB_META = '<meta name="agent-atlas-hub" content="1" />';
 const PROTOTYPE_PATH = "/api/console/prototype";
 
 export const MIN_KEY_LENGTH = 24;
@@ -659,6 +661,9 @@ export function createHubServer(atlas: ConsoleServer, options: HubOptions): HubS
     // handle() reads the body itself, so nothing resumes the request before it.
     let reply = await atlas.handle(request, boundary, check);
     if (url.pathname === RUNTIME_PATH && reply.status === 200) reply = { ...reply, body: JSON.stringify({ ...JSON.parse(reply.body), hub: true }) };
+    // A static file comes as bytes; the console's own pages, which carry the token, as text.
+    const tokenMeta = `<meta name="agent-atlas-token" content="${options.token}" />`;
+    if (typeof reply.body === "string" && reply.body.includes(tokenMeta)) reply = { ...reply, body: reply.body.replace(tokenMeta, `${tokenMeta}\n    ${HUB_META}`) };
     answer(reply);
   }
 
