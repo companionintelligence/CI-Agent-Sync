@@ -7,9 +7,9 @@ mod common;
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -116,6 +116,19 @@ impl Running {
         screen_after(drawn.rsplit_once("\x1b[?1049l").map_or(&*drawn, |(before, _)| before))
     }
 
+    /// Whether it left the full screen.
+    fn left_the_screen(&self) -> bool {
+        String::from_utf8_lossy(&self.drawn.lock().expect("drawn")).contains("\x1b[?1049l")
+    }
+
+    /// Whether the terminal reads whole lines and echoes them again, as before raw mode.
+    fn reads_lines(&self) -> bool {
+        // SAFETY: tcgetattr fills the mode of the open terminal.
+        let mut mode = unsafe { std::mem::zeroed::<libc::termios>() };
+        assert_eq!(unsafe { libc::tcgetattr(self.keys.as_raw_fd(), &mut mode) }, 0, "{}", std::io::Error::last_os_error());
+        mode.c_lflag & (libc::ICANON | libc::ECHO) == libc::ICANON | libc::ECHO
+    }
+
     fn exit(&mut self) -> std::process::ExitStatus {
         let mut status = None;
         until(|| { status = self.program.try_wait().expect("the program"); status.is_some() }, "the program ends");
@@ -207,4 +220,29 @@ fn quitting_its_own_console_asks_about_a_running_check_and_says_it_is_stopping()
     until(|| running.screen().contains("Stopping the console…"), "it says the console is stopping");
     fs::remove_dir_all(&folder).expect("removed");
     assert!(status.success(), "{status}");
+}
+
+/// SIGTERM and SIGHUP end the program as quitting does, without asking: the console it started
+/// is stopped, the terminal is given back, and the process still ends by the signal.
+#[test]
+fn a_signal_to_stop_gives_the_terminal_back() {
+    for signal in [libc::SIGTERM, libc::SIGHUP] {
+        let console = FakeConsole::start();
+        console.hold("/api/action/spec-check");
+        let folder = std::env::temp_dir().join(format!("agent-atlas-tui-signal-{signal}-{}", std::process::id()));
+        let mut running = Running::with_own_console(&console, &folder);
+        running.send("c");
+        until(|| running.screen().contains("Run the check?"), "the check is asked about");
+        running.send("y");
+        until(|| !console.writes().is_empty(), "the check is sent");
+        assert!(!running.reads_lines(), "the program reads key by key");
+        // SAFETY: the signal goes to the program started here, which is running.
+        assert_eq!(unsafe { libc::kill(running.program.id() as libc::pid_t, signal) }, 0);
+        let status = running.exit();
+        until(|| running.left_the_screen(), "it leaves the full screen");
+        assert!(running.reads_lines(), "the terminal is still raw");
+        until(|| running.screen().contains("Stopping the console…"), "it says the console is stopping");
+        fs::remove_dir_all(&folder).expect("removed");
+        assert_eq!(status.signal(), Some(signal), "{status}");
+    }
 }

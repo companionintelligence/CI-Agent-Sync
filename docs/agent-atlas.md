@@ -330,7 +330,8 @@ done or deleted, then saved to `prototype/notes.json`; new notes are added in th
 On Setup, `l` links the store's skills into the repository; on New app, Enter creates a folder
 from a blueprint. Unsaved text is kept while you move around. Quitting asks first when there is
 some, or when a check or sign-off you started is still running on a console it started, which
-quitting stops: that check shows as stopped, and nothing is signed off.
+quitting stops: that check shows as stopped, and nothing is signed off. `SIGTERM` and `SIGHUP`
+(closing the window, say) end it the same way without asking, and give the terminal back.
 
 ## Wizard flow
 

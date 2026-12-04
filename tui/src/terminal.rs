@@ -4,16 +4,24 @@
 //! and returns a [`TerminalGuard`]. The terminal is restored (raw mode off, alternate screen
 //! left, mouse and paste reporting off, cursor shown) when the guard drops, on a normal exit
 //! and on an error, and by the panic hook [`install_panic_hook`] before a panic's message is
-//! printed. [`restore`] is idempotent, so the paths may overlap.
+//! printed. [`restore`] is idempotent, so the paths may overlap. [`StopSignals`] catches
+//! SIGTERM and SIGHUP, so that they too end the program through these paths.
 
 use std::io::{self, Stdout, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::Arc;
+#[cfg(unix)]
+use std::thread;
 
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture};
 use ratatui::crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::crossterm::{cursor, execute};
 use ratatui::Terminal;
+#[cfg(unix)]
+use signal_hook::consts::signal::{SIGHUP, SIGTERM};
+#[cfg(unix)]
+use signal_hook::iterator::Signals;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -66,6 +74,43 @@ pub fn install_panic_hook() {
         restore();
         previous(info);
     }));
+}
+
+/// SIGTERM and SIGHUP, caught so that the program stops as it does on quit: what it started
+/// is stopped and the terminal restored. [`StopSignals::end`] then ends the process by the
+/// signal that arrived.
+pub struct StopSignals(Arc<AtomicI32>);
+
+impl StopSignals {
+    /// Call `stop` when SIGTERM or SIGHUP arrives.
+    #[cfg(unix)]
+    pub fn catch(stop: impl Fn() + Send + 'static) -> io::Result<StopSignals> {
+        let mut signals = Signals::new([SIGHUP, SIGTERM])?;
+        let arrived = Arc::new(AtomicI32::new(0));
+        let kept = arrived.clone();
+        thread::spawn(move || {
+            for signal in signals.forever() {
+                kept.store(signal, Ordering::SeqCst);
+                stop();
+            }
+        });
+        Ok(StopSignals(arrived))
+    }
+
+    /// Nothing to catch here.
+    #[cfg(not(unix))]
+    pub fn catch(_stop: impl Fn() + Send + 'static) -> io::Result<StopSignals> {
+        Ok(StopSignals(Arc::new(AtomicI32::new(0))))
+    }
+
+    /// If a signal arrived, end the process as it would have. Call once the terminal is
+    /// restored.
+    pub fn end(&self) {
+        #[cfg(unix)]
+        if let signal @ 1.. = self.0.load(Ordering::SeqCst) {
+            let _ = signal_hook::low_level::emulate_default_handler(signal);
+        }
+    }
 }
 
 /// Put `text` on the system clipboard through the terminal (OSC 52). Terminals without it

@@ -49,9 +49,15 @@ fn run(options: Options) -> Result<(), String> {
     };
     let config = Config { target, theme: Theme::from_env(&launch::process_env), console_env: Vec::new(), node: None };
 
+    let (tx, rx) = mpsc::channel::<Msg>();
+    // Caught before the terminal changes, so no signal can leave it that way.
+    let stop = tx.clone();
+    let signals = terminal::StopSignals::catch(move || {
+        let _ = stop.send(Msg::Stop);
+    })
+    .map_err(|error| format!("Could not watch for signals: {error}"))?;
     terminal::install_panic_hook();
     let mut guard = terminal::enter().map_err(|error| format!("Could not set up the terminal: {error}"))?;
-    let (tx, rx) = mpsc::channel::<Msg>();
 
     // Keys, mouse, paste and resizes, as many as are waiting in one message, so that keys
     // typed ahead are all handled before the next draw.
@@ -115,5 +121,6 @@ fn run(options: Options) -> Result<(), String> {
     }
     app.shutdown();
     drop(guard);
+    signals.end();
     result
 }

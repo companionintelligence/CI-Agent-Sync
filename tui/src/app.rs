@@ -257,6 +257,8 @@ pub enum Msg {
     /// A result for one view, from `Ctx::spawn` or `Ctx::track`.
     View(ViewId, Box<dyn Any + Send>),
     JobDone { id: u64, status: JobStatus, message: String },
+    /// The process was told to stop (SIGTERM or SIGHUP): quit, without asking.
+    Stop,
 }
 
 impl fmt::Debug for Msg {
@@ -269,6 +271,7 @@ impl fmt::Debug for Msg {
             Msg::Shell(message) => write!(f, "Shell({})", message.name()),
             Msg::View(view, _) => write!(f, "View({view:?})"),
             Msg::JobDone { id, status, .. } => write!(f, "JobDone({id}, {status:?})"),
+            Msg::Stop => f.write_str("Stop"),
         }
     }
 }
@@ -885,6 +888,7 @@ impl App {
                 self.ctx_effects(view, |view, ctx| view.handle_message(payload, ctx));
             }
             Msg::JobDone { id, status, message } => self.finish_job(id, status, message),
+            Msg::Stop => self.quit = true,
         }
         if self.tasks.client.as_ref().is_some_and(|client| client.take_stale()) {
             self.reread_console();
