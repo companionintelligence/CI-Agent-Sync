@@ -18,8 +18,9 @@ import { QUINT_PINNED, quintVersion } from "./quint-ir.ts";
 import { repoStatus, setupStatus, setupText, statusText } from "./repo-status.ts";
 import { MAX_RECORD_BYTES, appendRun, beginRun, runLogPath, type RunCheck, type RunRecord, type RunRule } from "./run-log.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
-import { writeLockFile } from "./spec-lock.ts";
-import { nextStep, reproducingSeed, runSpecPipeline, type StageOutcome } from "./spec-pipeline.ts";
+import { loadLiterateSpecs } from "./spec-literate.ts";
+import { diffAgainstLock, writeLockFile } from "./spec-lock.ts";
+import { nextStep, reproducingSeed, ruleCitations, runSpecPipeline, testFiles, type StageOutcome } from "./spec-pipeline.ts";
 import { replay } from "./spec-replay.ts";
 import { simulatorQuint } from "./spec-simulate.ts";
 import type { ReplayPayload, RepoRef, RepoStatus, RuleStatus, SetupStatus, StatusError } from "./status-contract.ts";
@@ -1001,6 +1002,53 @@ function citationScanChecks(ws: string): void {
   assert(done.state === "all-green" && done.next.detail === "Nothing to do. 3 checks skipped. Only the first 1 test file was read." && done.specs[0].state === "ok", `a cut scan with nothing left reads ${done.state}/${done.specs[0].state}: ${done.next.detail}`);
 }
 
+// ── outside the repository ──────────────────────────────────────────────────────────
+
+const AWAY_CITATION = `// ${FILE}, "The notebook never holds more than its limit"\n`;
+
+/** The status reads nothing outside the repository: a path that leaves it is refused, and a folder linked out of it is not read. */
+function outsideChecks(ws: string): string[] {
+  const home = join(ws, "leaving");
+  const away = join(home, "away");
+  write(join(away, "test", "away.test.ts"), AWAY_CITATION);
+  write(join(away, "src", "away.test.ts"), AWAY_CITATION);
+  write(join(away, "src", "away.ts"), CONTRACT);
+  const read = (repo: string): { status: RepoStatus; cited: string[]; contracts: string[] } => {
+    const status = repoStatus(repo, ref("demo-notes"), { stateDir: join(ws, "state", "leaving"), now: NOW });
+    const cited = status.specs.flatMap((spec) => spec.rule_status.flatMap((rule) => rule.cited_by));
+    return { status, cited, contracts: diffAgainstLock(repo).findings.filter((finding) => finding.specFile === undefined).map((finding) => finding.key) };
+  };
+
+  const named = demoNotes(join(home, "named", "demo-notes"));
+  write(join(named, "x.json"), `${JSON.stringify({ mode: "typescript", spec: { dir: "../../away", owners: { notes: "../../away" } } })}\n`);
+  const manifest = JSON.parse(readFileSync(join(named, "package.json"), "utf8")) as Record<string, unknown>;
+  write(join(named, "package.json"), `${JSON.stringify({ ...manifest, specOwners: { app: "apps/../../../away" } })}\n`);
+  const refused = read(named);
+  assert(refused.status.config.spec_dir === "spec" && refused.status.specs.some((spec) => spec.file === FILE), `an escaping spec.dir is read: ${refused.status.config.spec_dir}`);
+  assert(refused.cited.every((file) => file === "test/notes.test.ts") && !refused.contracts.some((key) => key.includes("..")), `a path outside the repository is read: ${JSON.stringify([refused.cited, refused.contracts])}`);
+  const titles = refused.status.problems.map((problem) => problem.title);
+  assert(refused.status.state === "failing" && titles.includes('spec.dir "../../away" and spec.owners.notes "../../away" leave the repository and are ignored') && titles.includes('specOwners.app "apps/../../../away" leaves the repository and is ignored'), `escaping paths are not reported: ${JSON.stringify(titles)}`);
+
+  // Past the walk's budget the scan says it was cut.
+  const budget = demoNotes(join(home, "budget", "demo-notes"));
+  write(join(budget, "packages", "lib", "src", "extra.test.ts"), AWAY_CITATION);
+  const loaded = loadLiterateSpecs(budget);
+  assert(testFiles(budget, loaded.config).length === 2 && ruleCitations(budget, loaded.specs, loaded.config, undefined, 1).cut === 1, "a walk over its budget is not cut");
+
+  if (process.platform === "win32") return ["symbolic links that lead out of a repository (Windows needs a privilege to make them)"];
+  const linked = demoNotes(join(home, "linked", "demo-notes"));
+  for (const folder of ["test", "src"]) {
+    rmSync(join(linked, folder), { recursive: true });
+    symlinkSync(join(away, folder), join(linked, folder), "dir");
+  }
+  // A link that stays inside the repository is read as before.
+  write(join(linked, "checks", "inside.test.ts"), `// ${FILE}, "Some run archives a note"\n`);
+  symlinkSync("checks", join(linked, "tests"), "dir");
+  const through = read(linked);
+  assert(JSON.stringify([...new Set(through.cited)]) === JSON.stringify(["tests/inside.test.ts"]) && through.contracts.length === 0, `a folder linked out of the repository is read: ${JSON.stringify([through.cited, through.contracts])}`);
+  return [];
+}
+
 // ── speed ───────────────────────────────────────────────────────────────────────────
 
 /** A repository with 2000 test files answers within 300 ms once their citations are cached. */
@@ -1037,6 +1085,7 @@ export async function repoStatusChecks(): Promise<string[]> {
     skipped.push(...(await openChecks(ws, workspace)));
     textChecks();
     citationScanChecks(ws);
+    skipped.push(...outsideChecks(ws));
     speedChecks(ws);
     assert(repoRef(null, ROOT).id === "self" && repoRef("self", ROOT).name === "CI-Agent-Sync", "the store is not named as the console names it");
   } finally {

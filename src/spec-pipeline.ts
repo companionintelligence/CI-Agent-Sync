@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
-import { commandPath, runCommandAsync, safeDetail } from "./core.ts";
+import { commandPath, realPathWithin, runCommandAsync, safeDetail } from "./core.ts";
 import { SEED, quintEnv } from "./quint-ir.ts";
 import { loadLiterateSpecs, loadXConfig, sha256Hex, type LiterateRule, type LiterateSpec, type QuintDecl, type XConfig } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile } from "./spec-lock.ts";
@@ -568,14 +568,20 @@ function expandSubdirRoots(repo: string, parentRel: string, suffix?: string): st
 /** A file the citation audit reads, from the repository root. A driver is checked for its gen/ imports only. */
 export type TestFile = { readonly rel: string; readonly driver: boolean };
 
-/** The test and driver files of a repository: under test/ and tests/ first, then the workspace test folders. */
-export function testFiles(repo: string, config: XConfig = loadXConfig(repo).config): TestFile[] {
+/** How many more directory entries a walk may read; `cut` once it had to stop. */
+export type WalkBudget = { entries: number; cut?: boolean };
+
+/**
+ * The test and driver files of a repository: under test/ and tests/ first, then the workspace
+ * test folders. A folder reached through a link that leads out of the repository is not read.
+ */
+export function testFiles(repo: string, config: XConfig = loadXConfig(repo).config, walk: WalkBudget = { entries: Number.POSITIVE_INFINITY }): TestFile[] {
   const found: TestFile[] = [];
   const visitedFiles = new Set<string>();
 
   const scanDir = (relDir: string, mode: "top-test" | "workspace-test"): void => {
     const abs = join(repo, relDir);
-    if (!existsSync(abs)) return;
+    if (walk.cut || !realPathWithin(repo, abs)) return;
     let entries;
     try {
       entries = readdirSync(abs, { withFileTypes: true });
@@ -583,6 +589,11 @@ export function testFiles(repo: string, config: XConfig = loadXConfig(repo).conf
       return;
     }
     for (const entry of entries) {
+      if (walk.entries <= 0) {
+        walk.cut = true;
+        return;
+      }
+      walk.entries -= 1;
       if (entry.name.startsWith(".") || SKIP_SCAN_DIRS.has(entry.name)) continue;
       const rel = posix.join(relDir, entry.name);
       if (entry.isDirectory()) {
@@ -668,6 +679,7 @@ export function auditTestCitations(
 
 // Bounds on reading test files for a rule's citations: the status asks on every request.
 const CITATION_FILES = 20_000;
+const CITATION_ENTRIES = 200_000;
 const CITATION_BYTES = 256 * 1024;
 const CITED_BY = 10;
 // Room for the citation lines of several large repositories; past it the oldest entry goes.
@@ -711,13 +723,15 @@ export type Citations = { readonly cited: Map<LiterateRule, string[]>; readonly 
 /**
  * The test files, from the repository root, that cite each rule as
  * `// <spec file>, "<rule heading>"`, at most 10 per rule. Drivers are not tests. At most
- * `limit` files are read, in the order testFiles lists them, test/ and tests/ first.
+ * `limit` files are read, in the order testFiles lists them, test/ and tests/ first, found
+ * in at most `entries` directory entries.
  */
-export function ruleCitations(repo: string, specs: ReadonlyArray<LiterateSpec>, config?: XConfig, limit: number = CITATION_FILES): Citations {
+export function ruleCitations(repo: string, specs: ReadonlyArray<LiterateSpec>, config?: XConfig, limit: number = CITATION_FILES, entries: number = CITATION_ENTRIES): Citations {
   const cited = new Map<LiterateRule, string[]>();
   const wanted = specs.flatMap((spec) => spec.rules.map((rule) => ({ rule, comment: `// ${spec.file}, "${rule.heading}"` })));
   if (wanted.length === 0) return { cited };
-  const listed = testFiles(repo, config).filter((file) => !file.driver).map((file) => file.rel);
+  const walk: WalkBudget = { entries };
+  const listed = testFiles(repo, config, walk).filter((file) => !file.driver).map((file) => file.rel);
   const files = listed.slice(0, limit).sort();
   for (const rel of files) {
     const lines = citingLines(join(repo, rel));
@@ -728,7 +742,7 @@ export function ruleCitations(repo: string, specs: ReadonlyArray<LiterateSpec>, 
       if (known.length < CITED_BY) cited.set(rule, [...known, rel]);
     }
   }
-  return { cited, ...(listed.length > files.length ? { cut: files.length } : {}) };
+  return { cited, ...(walk.cut || listed.length > files.length ? { cut: files.length } : {}) };
 }
 
 function detectExploreTargets(repo: string): string[] {
