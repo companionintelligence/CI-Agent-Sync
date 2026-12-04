@@ -138,20 +138,33 @@ The spec kit adds `stories`, `gen`, `traces`, `index`, `model`, `always`, `somet
 them. `check` also reports an acceptance (`.agent-configs/acceptance/<id>.json`) whose
 files changed since it was recorded: an error for a required entry, a warning otherwise.
 
-When the repository has literate specs (`spec/**/*.md`), `check` also runs the
+When the repository has literate specs (`spec/**/*.md`), `check` also reports
 ten stages (model, always, sometimes, replay, types, proof, tests, traces,
 explore, review), lists each failing rule under its stage, and ends with a
 `next:` line that names the one thing to do first: a registry error, then the
 first failing stage's fix, then the first warning's, then a toolchain to
-install. A run with skipped stages says so; only a run where all ten pass points
-to the hardening loop (`bug-review`, `make-it-secure`, `make-it-faster`,
-`make-it-better`, `make-it-complete`). With `--frozen`, for CI, a spec change
-that has not been signed off is an error instead of a warning. A spec whose
-`always*` or `sometimes*` rules cannot run on its whole model, with no
-`pure val initial`, no transition or a transition parameter the step cannot
-pick, warns on that stage and names what is missing. The console's Run
-check button runs the same ten stages in any checkout, shows the `next:` step in
-the Activity drawer, and asks for a first spec when a checkout has none.
+install, then a first spec. A run with skipped stages says so and is never
+called passing; then comes the hardening loop (`bug-review`, `make-it-secure`,
+`make-it-faster`, `make-it-better`, `make-it-complete`). With `--frozen`, for CI,
+a spec change that has not been signed off is an error instead of a warning. The
+console's Run check button runs the same check in any checkout, shows the
+`next:` step in the Activity drawer, and asks for a first spec when a checkout
+has none.
+
+A stage passes only on what it ran:
+
+| Stage | What runs |
+| --- | --- |
+| model | Quint typechecks each spec's module. Skipped without Quint, or when no spec has Quint. |
+| always, sometimes | Quint simulates each `always*` invariant and `sometimes*` goal on the whole model, 200 samples of up to 10 steps. The step picks each `int` from -1, 0, 1 and 5, and each `str` from `"a"`, `"b"` and up to six strings the spec compares with `==` or `!=`. Skipped when there is none to run. A broken invariant or a run that takes no step is an error. A goal that no run reaches or that holds in the initial state, a run whose result Quint does not state, and an event no run fires are warnings. When Quint prints no witness counts, the reason says events were not counted. `step*`, `leadsTo*`, `law*` and `refines*` rules, and invariants or goals over more than the state, are listed and not run. |
+| tests | The citations in the test files. No test is run. |
+| traces | Each `test/traces/*.jsonl` file is well formed; one with no step after its initial state is a warning. No trace is compared with the model. |
+| review | The specs against `spec/lock.json`. |
+| replay, types, proof, explore | Nothing: each is skipped with its reason. The check replays no trace against the code, and runs no `tsc`, proof or exploration. |
+
+A spec whose `always*` or `sometimes*` rules cannot run on its whole model, with
+no `pure val initial`, no transition or a transition parameter the step cannot
+pick, warns on that stage and names what is missing.
 
 Each `check` appends a `check.started` line to the run log before it starts and
 a `check.finished` line, with its status, stages and `next:` step, when it ends,
@@ -195,7 +208,7 @@ demo-notes  ~/devel/ci/demo-notes
   Sign-off  9 changes waiting · Never signed off
   Notes     1 open on the prototype · 1 done
 
-  Last check 4 min ago in the console: 6 passed · 1 warning · 3 skipped
+  Last check 4 min ago in the console: 4 passed · 1 warning · 5 skipped
 
 Next: Review 9 changes
   Read each change, then sign off.
@@ -223,7 +236,7 @@ passed.
 | `agentctl status [--repo DIR] [--json]` | The status of DIR, by default the current folder. It exits 0 whatever the state is, 1 when DIR is not a folder and 2 for a bad argument. `--json` prints the payload the console's `/api/console/status` route answers ([What the browser can see](agent-atlas.md#what-the-browser-can-see)). |
 | `agentctl setup [--repo DIR] [--json]` | The setup checklist: the verification tools on this machine, then your agents and the CI check in the repository, both optional. It runs version commands only and writes nothing; each open step names the command that does it. The exit codes are those of `status`. |
 | `agentctl review [--repo DIR] [--only IDS] [--json]` | `spec review`: what waits for sign-off, with literate specs, `//@` contracts and removed spec files. |
-| `agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]` | `spec accept`. Without `--apply` it changes nothing. For literate specs and `//@` contracts it runs the ten stages and, with `--apply`, records them in `spec/lock.json`; a frontmatter spec is named with `--only`. |
+| `agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]` | `spec accept`. Without `--apply` it changes nothing. For literate specs and `//@` contracts it runs the check, refuses while a stage fails and names the stages it skipped or warned about; with `--apply` it records the specs and contracts in `spec/lock.json`. A frontmatter spec is named with `--only`. |
 | `agentctl open [--bind ADDRESS] [--port PORT]` | `atlas --open`: starts the loopback console and opens it in a browser. |
 
 The package's `agent-sync` command is `agentctl` under another name, except
@@ -566,7 +579,8 @@ repository's contents.
 
 A fresh project fails the frozen check until a person has read the review
 (`agentctl spec review --repo .`), signed off with `agentctl spec accept --repo . --apply`
-and committed `spec/lock.json`. Agents never sign off.
+and committed `spec/lock.json`. Agents never sign off. A skipped stage does not
+fail the frozen check, so read which stages ran ([what each stage runs](#commands)).
 
 The workflow starts only by hand (`workflow_dispatch`), because the cost rule leaves
 automatic triggers to the owner. `ci init --triggers pr --apply` adds pull requests and

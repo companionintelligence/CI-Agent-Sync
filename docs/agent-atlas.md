@@ -77,11 +77,11 @@ Markdown line and column, and the simulator shows the first error, since later
 ones usually follow from it.
 
 Every write is one of the fixed actions below, asks for confirmation in the
-page first, and needs the page token. Sign-off reruns all ten stages and
-refuses while any of them fails. A spec save writes only an existing `.md` file
-inside the spec folder, up to 256 KB, and only while the file is still the text
-Edit source loaded. A new project goes only into a new or empty folder under
-the workspace root.
+page first, and needs the page token. Sign-off reruns the check, refuses while
+a stage fails, and names in its answer the stages that were skipped or warned.
+A spec save writes only an existing `.md` file inside the spec folder, up to
+256 KB, and only while the file is still the text Edit source loaded. A new
+project goes only into a new or empty folder under the workspace root.
 
 ### The Spec screen
 
@@ -389,7 +389,7 @@ arbitrary shell command.
 | `/api/action/spec-save` | Save an existing spec's Markdown; 409 when the file changed since it was loaded | Yes, in the checkout |
 | `/api/action/spec-rule-save` | Save one rule's section of a spec | Yes, in the checkout |
 | `/api/action/prototype-notes` | Save `prototype/notes.json` | Yes, in the checkout |
-| `/api/action/spec-accept` | Rerun every stage, then record `spec/lock.json` | Yes, in the checkout |
+| `/api/action/spec-accept` | Rerun the check, then record `spec/lock.json` if no stage fails | Yes, in the checkout |
 | `/api/action/skills-link` | Link skills, `CLAUDE.md` and a `.gitignore` block into a checkout, recording the file and blocks in its `<checkout>/.agent-configs/managed.json` and each link in its `<checkout>/.agent-configs/managed.local.json`, so an upgrade never replaces a local edit | Yes, in the checkout |
 | `/api/action/scaffold` | Copy a blueprint into a new folder under the workspace root | Yes, a new folder |
 | `/docs/portable-setup.md` | Local setup guide | No |

@@ -10,6 +10,7 @@ import { dirname, join, posix } from "node:path";
 import { commandPath, makeWorkFolder, removeWorkFolder, runCommandAsync, safeDetail } from "./core.ts";
 import { SEED, quintEnv } from "./quint-ir.ts";
 import { misplaced } from "./repo-paths.ts";
+import { quintExecution, quintResultLine, stepsTaken } from "./spec-kit.ts";
 import { loadLiterateSpecs, loadXConfig, sha256Hex, type LiterateRule, type LiterateSpec, type QuintDecl, type XConfig } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile } from "./spec-lock.ts";
 import { hideHome } from "./toolchains.ts";
@@ -86,12 +87,6 @@ function toolPlace(repo: string, bin: string): string {
 }
 
 const EXCLUDED_TRANSITION_RE = /^(?:always|step|sometimes|leadsTo|law|refines|declassify|can)[A-Z0-9_]/u;
-const QUINT_RESULT_RE = /^\[(ok|warning|violation|observed|not observed|error)\]/u;
-
-function quintResultLine(output: string): string | undefined {
-  const line = output.split(/\r?\n/u).map((item) => item.trim()).find((item) => QUINT_RESULT_RE.test(item));
-  return line?.replace(/\s*\([^()]*\)\.?\s*$/u, "");
-}
 
 function parseTypeDefinitions(allCode: string): Map<string, string> {
   const types = new Map<string, string>();
@@ -346,6 +341,8 @@ export type SynthesizedModule = {
   readonly stateType?: string;
   /** The transitions in the step, in declaration order. */
   readonly events: ReadonlyArray<SynthesizedEvent>;
+  /** In a traceable module: the variable holding the events a run has taken. */
+  readonly fired?: string;
   /** `type` definitions by name, and the strings a `str` parameter is picked from. */
   readonly typeMap: ReadonlyMap<string, string>;
   readonly strDomain: ReadonlyArray<string>;
@@ -353,9 +350,9 @@ export type SynthesizedModule = {
 
 /**
  * Names for a traceable module that meet no name the spec uses, since Quint refuses a second
- * definition: the state variable, each event's action and the prefix of its picks.
+ * definition: the state and fired-events variables, each event's action and the prefix of its picks.
  */
-function traceNames(allCode: string, moduleName: string): { readonly state: string; readonly pick: string; readonly action: (event: string) => string } {
+function traceNames(allCode: string, moduleName: string): { readonly state: string; readonly fired: string; readonly pick: string; readonly action: (event: string) => string } {
   const used = new Set([...(allCode.match(/[A-Za-z_][A-Za-z0-9_]*/gu) ?? []), moduleName]);
   const fresh = (name: string): string => {
     let candidate = name;
@@ -365,7 +362,7 @@ function traceNames(allCode: string, moduleName: string): { readonly state: stri
   };
   let pick = "pick";
   for (let n = 2; [...used].some((name) => name.startsWith(`${pick}_`)); n += 1) pick = `pick${n}`;
-  return { state: fresh("traceState"), pick, action: (event) => fresh(`take_${event}`) };
+  return { state: fresh("traceState"), fired: fresh("traceFired"), pick, action: (event) => fresh(`take_${event}`) };
 }
 
 /** An `always*` or `sometimes*` over nothing or over the state: what a run of the model checks. */
@@ -460,20 +457,13 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
         effects: isEffectsReturn,
         ...(action ? { action, sources } : {}),
       });
-      const assignStmt = `${stateVar}' = ${t.name}(${callArgs.join(", ")})${isEffectsReturn ? ".state" : ""}`;
-
-      let arm: string;
-      if (bindingLines.length === 0) {
-        arm = guardCall ? `all {\n      ${guardCall},\n      ${assignStmt},\n    }` : assignStmt;
-      } else {
-        const bodyLines = [...bindingLines];
-        if (guardCall) {
-          bodyLines.push(`all {`, `  ${guardCall},`, `  ${assignStmt},`, `}`);
-        } else {
-          bodyLines.push(assignStmt);
-        }
-        arm = `{\n${bodyLines.map((l) => `      ${l}`).join("\n")}\n    }`;
-      }
+      const statements = [
+        ...(guardCall ? [guardCall] : []),
+        `${stateVar}' = ${t.name}(${callArgs.join(", ")})${isEffectsReturn ? ".state" : ""}`,
+        ...(names ? [`${names.fired}' = ${names.fired}.union(Set(${JSON.stringify(t.name)}))`] : []),
+      ];
+      const lines = statements.length > 1 ? ["all {", ...statements.map((line) => `  ${line},`), "}"] : statements;
+      const arm = bindingLines.length === 0 ? lines.join("\n    ") : `{\n${[...bindingLines, ...lines].map((l) => `      ${l}`).join("\n")}\n    }`;
       if (action) {
         // A named action, indented as a definition of the module rather than as an arm of step.
         actions.push(`action ${action} = ${arm.replaceAll("\n    ", "\n  ")}`);
@@ -496,7 +486,8 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
 
   if (hasMachine && stateType) {
     extraLines.push(`var ${stateVar}: ${stateType}`);
-    extraLines.push(`action init = { ${stateVar}' = ${initialDecl!.name} }`);
+    if (names) extraLines.push(`var ${names.fired}: Set[str]`);
+    extraLines.push(names ? `action init = all { ${stateVar}' = ${initialDecl!.name}, ${names.fired}' = Set() }` : `action init = { ${stateVar}' = ${initialDecl!.name} }`);
     extraLines.push(...actions);
     extraLines.push(`action step = any {\n${stepArms.join(",\n")}\n  }`);
 
@@ -531,7 +522,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
   }
 
   const code = `module ${spec.moduleName} {\n${bodyParts.join("\n\n")}\n}\n`;
-  return { code, hasMachine, alwaysInvs, sometimesInvs, ...(gap ? { gap } : {}), ...(stateType ? { stateType } : {}), events, typeMap, strDomain };
+  return { code, hasMachine, alwaysInvs, sometimesInvs, ...(gap ? { gap } : {}), ...(stateType ? { stateType } : {}), events, ...(names && hasMachine ? { fired: names.fired } : {}), typeMap, strDomain };
 }
 
 /** Wrap a literate spec's Quint rule blocks into a runnable Quint module when it defines a state machine. */
@@ -861,7 +852,8 @@ export type PropertyOutcome = {
   readonly module: string;
   readonly decl: string;
   readonly kind: "always" | "sometimes";
-  readonly status: "holds" | "broken" | "unreached" | "timeout" | "error";
+  /** no-step: every run stopped in the initial state. unknown: quint ended without saying what it checked. */
+  readonly status: "holds" | "broken" | "unreached" | "no-step" | "unknown" | "timeout" | "error";
   /** A broken `always*` only: the seed Quint prints to run the breaking run again. */
   readonly seed?: string;
   readonly detail: string;
@@ -876,6 +868,88 @@ export function reproducingSeed(output: string): string | undefined {
   return printed !== undefined && SEED.test(printed) ? printed : undefined;
 }
 
+/** The result lines of a run that broke no invariant, the negated goal of a sometimes run included. */
+const NO_VIOLATION = ["[ok]", "[warning] No violation found"];
+
+/** How one property's run ended. A run that broke nothing counts only with that result line and a step taken. */
+type PropertyRun =
+  | { readonly found: "timeout" }
+  | { readonly found: "violation"; readonly line: string }
+  | { readonly found: "failed"; readonly line?: string }
+  | { readonly found: "unknown"; readonly why: string }
+  | { readonly found: "no-step" }
+  | { readonly found: "passed"; readonly fewest: number };
+
+function readRun(result: { readonly exitCode: number | null; readonly timedOut: boolean }, output: string): PropertyRun {
+  if (result.timedOut) return { found: "timeout" };
+  const line = quintResultLine(output);
+  if (line?.startsWith("[violation]")) return { found: "violation", line };
+  if (result.exitCode !== 0) return { found: "failed", line };
+  if (line === undefined || !NO_VIOLATION.some((accepted) => line.startsWith(accepted))) return { found: "unknown", why: line === undefined ? "quint printed no result line" : `quint printed "${line}"` };
+  const stepped = stepsTaken(output, CHECK_STEPS);
+  if (stepped.coverage === "unknown") return { found: "unknown", why: `${line}, but quint printed no trace length statistics` };
+  return stepped.coverage === "none" ? { found: "no-step" } : { found: "passed", fewest: stepped.taken.min };
+}
+
+/** The `--witnesses` expression of one event: some run took it. */
+const watched = (fired: string, event: string): string => `${fired}.contains(${JSON.stringify(event)})`;
+
+/** In how many runs each `--witnesses` expression held, as quint run prints it. */
+function witnessCounts(output: string): Map<string, number> {
+  return new Map([...output.matchAll(/^(.+?) was observed in (\d+) trace\(s\) out of \d+ explored/gmu)].map((match) => [match[1].trim(), Number(match[2])]));
+}
+
+/** The lines `--witnesses` adds to quint's output, left out of what a check quotes. */
+const WITNESS_LINES = /^(?:Warning: --witnesses is deprecated.*|Observations:|.+ was observed in \d+ trace\(s\) out of .*)(?:\r?\n|$)/gmu;
+
+/**
+ * The events each module's runs took, whether a run that explored every sample was among
+ * them, and whether a passing run came without counts.
+ */
+type Firing = Map<string, { readonly entry: LaidOutModule; readonly taken: Set<string>; explored: boolean; uncounted: boolean }>;
+
+/**
+ * Simulate one property, counting the runs that took each event and keeping the variable that
+ * records them out of printed states. A quint without these options runs the property alone,
+ * and no event is counted.
+ */
+async function simulateProperty(quintBin: string, entry: LaidOutModule, args: ReadonlyArray<string>, firing: Firing): Promise<{ readonly run: PropertyRun; readonly output: string; readonly exitCode: number | null }> {
+  const fired = entry.synth.fired;
+  // These options take every argument after them, so the model comes first.
+  const counting = fired ? ["--hide", fired, "--witnesses", ...entry.synth.events.map((event) => watched(fired, event.name))] : [];
+  const simulate = async (options: ReadonlyArray<string>) => {
+    const result = await runCommandAsync(quintBin, [...CHECK_RUN, ...args, entry.absQnt, ...options], { cwd: dirname(entry.absQnt), timeoutMs: 60_000, env: quintEnv() });
+    return { result, output: [result.stdout, result.stderr].filter(Boolean).join("\n") };
+  };
+  let { result, output } = await simulate(counting);
+  if (result.exitCode !== 0 && /Unknown arguments?: [^\n]*\b(?:witnesses|hide)\b/u.test(output)) ({ result, output } = await simulate([]));
+  const run = readRun(result, output);
+  const counts = witnessCounts(output);
+  if (fired) {
+    const module = firing.get(entry.absQnt) ?? { entry, taken: new Set<string>(), explored: false, uncounted: false };
+    for (const event of entry.synth.events) if ((counts.get(watched(fired, event.name)) ?? 0) > 0) module.taken.add(event.name);
+    // A run that broke the property stopped early, so only one that passed shows what none takes.
+    if (run.found === "passed" && counts.size) module.explored = true;
+    else if (run.found === "passed" && entry.synth.events.length) module.uncounted = true;
+    firing.set(entry.absQnt, module);
+  }
+  return { run, output: output.replace(WITNESS_LINES, ""), exitCode: result.exitCode };
+}
+
+/** The events no run took, in modules with a run that explored every sample. */
+function neverFired(firing: Firing): ReadonlyArray<{ readonly module: string; readonly event: string }> {
+  return [...firing.values()].filter((module) => module.explored).flatMap((module) => module.entry.synth.events.filter((event) => !module.taken.has(event.name)).map((event) => ({ module: module.entry.spec.moduleName, event: event.name })));
+}
+
+/** What a stage's reason adds when quint passed a run and counted no events in it. */
+const UNCOUNTED = "events not counted: quint printed no witness counts";
+
+/** Openings of stage reasons, which stageFix reads. */
+const NEVER_FIRED = "no simulated run fired";
+const NO_STEP = "no step was taken";
+const NO_RESULT = "no result from quint";
+const AT_START = "holds in the initial state";
+
 /** How a stage names the specs whose invariants or goals no run checks on the whole model. */
 const CANNOT_STEP = "cannot step the model of";
 
@@ -888,6 +962,33 @@ function unstepped(entries: ReadonlyArray<LaidOutModule>, kind: "always" | "some
   return blocked.length ? `${CANNOT_STEP} ${blocked.map(({ spec, synth }) => `${spec.file}: ${synth.gap}`).join("; ")}` : undefined;
 }
 
+/** A declared rule no run checks, as a stage names it. */
+type NotRun = { readonly module: string; readonly decl: string; readonly kind: string };
+
+/**
+ * The declarations that state a rule no run here checks: every `step*`, `leadsTo*`, `law*` and
+ * `refines*`, which the always stage lists, and an `always*` or `sometimes*` over more than the
+ * state, which its own stage lists.
+ */
+function rulesNotRun(entries: ReadonlyArray<LaidOutModule>): { readonly always: NotRun[]; readonly sometimes: NotRun[] } {
+  const found: { always: NotRun[]; sometimes: NotRun[] } = { always: [], sometimes: [] };
+  for (const { spec, synth } of entries) {
+    for (const decl of spec.declarations) {
+      const rule = { module: spec.moduleName, decl: decl.name };
+      if (decl.role === "step" || decl.role === "leadsTo" || decl.role === "law" || decl.role === "refines") found.always.push({ ...rule, kind: decl.role });
+      else if ((decl.role === "always" || decl.role === "sometimes") && !checksState(decl, synth.stateType)) found[decl.role].push({ ...rule, kind: `${decl.role} over more than the state` });
+    }
+  }
+  return found;
+}
+
+/** The first few of the rules not run, for a stage's reason; the check lines name them all. */
+function namedNotRun(rules: ReadonlyArray<NotRun>): string | undefined {
+  if (!rules.length) return undefined;
+  const named = rules.slice(0, 4).map((rule) => `${rule.module}.${rule.decl} (${rule.kind})`);
+  return `not run: ${named.join(", ")}${rules.length > named.length ? ` and ${rules.length - named.length} more` : ""}`;
+}
+
 // Run the 10-stage pipeline assessment on a repository with literate `spec/**/*.md` specs.
 export async function runSpecPipeline(
   repo: string,
@@ -897,7 +998,7 @@ export async function runSpecPipeline(
   const stages: StageOutcome[] = [];
   const checks: Check[] = [];
   const properties: PropertyOutcome[] = [];
-  // Only Quint's own typecheck proves the model: without Quint the model stage still reads ok.
+  // Only Quint's own typecheck proves the model: without it the model stage is skipped.
   let typechecked = false;
 
   const quintBin = toolBin(repo, "quint");
@@ -968,11 +1069,8 @@ export async function runSpecPipeline(
         });
       }
     } else {
-      stages.push({
-        stage: "model",
-        status: "ok",
-        reason: `${loaded.specs.length} spec module(s), ${loaded.specs.reduce((n, s) => n + s.rules.length, 0)} rule(s) parsed`,
-      });
+      const parsed = `${loaded.specs.length} spec module(s), ${loaded.specs.reduce((n, s) => n + s.rules.length, 0)} rule(s) parsed`;
+      stages.push({ stage: "model", status: "skipped", reason: quintBin ? `no spec has Quint to typecheck (${parsed})` : `quint is not installed on PATH or node_modules/.bin (${parsed}, none typechecked)` });
     }
 
     // 2-4: always, sometimes, replay
@@ -986,42 +1084,57 @@ export async function runSpecPipeline(
       stages.push({ stage: "sometimes", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
       stages.push({ stage: "replay", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
     } else {
+      const notRun = rulesNotRun(synthesizedEntries);
+      for (const rule of [...notRun.always, ...notRun.sometimes]) checks.push({ id: `unrun.${rule.module}.${rule.decl}`, status: "skipped", detail: `not run by this check (${rule.kind})` });
+      const firing: Firing = new Map();
+      /** A stage's outcome, its reason ending in the rules of its kind that no run checks. */
+      const outcome = (stage: "always" | "sometimes", status: StageOutcome["status"], reason: string): StageOutcome => ({ stage, status, reason: [reason, namedNotRun(notRun[stage])].filter(Boolean).join("; ") });
+
       // 2: always
       const alwaysTargets = synthesizedEntries.flatMap((e) =>
         e.synth.hasMachine ? e.synth.alwaysInvs.map((inv) => ({ ...e, ...inv })) : [],
       );
       const alwaysBlocked = unstepped(synthesizedEntries, "always");
       if (alwaysTargets.length === 0) {
-        stages.push(alwaysBlocked ? { stage: "always", status: "warn", reason: alwaysBlocked } : { stage: "always", status: "ok", reason: `quint available ${toolPlace(repo, quintBin)}; no runnable state-machine invariants` });
+        stages.push(alwaysBlocked ? outcome("always", "warn", alwaysBlocked) : outcome("always", "skipped", `no always* invariant a run can check (quint ${toolPlace(repo, quintBin)})`));
       } else {
         const failedAlways: string[] = [];
+        const unstarted: string[] = [];
+        const silent: string[] = [];
+        /** The fewest steps a run took, when some stopped before CHECK_STEPS. */
+        let fewest = CHECK_STEPS;
         for (const target of alwaysTargets) {
-          const res = await runCommandAsync(
-            quintBin,
-            [...CHECK_RUN, `--invariant=${target.invName}`, target.absQnt],
-            { cwd: dirname(target.absQnt), timeoutMs: 60_000, env: quintEnv() },
-          );
-          const output = [res.stdout, res.stderr].filter(Boolean).join("\n");
-          const line = quintResultLine(output);
-          const broken = !res.timedOut && line !== undefined && line.startsWith("[violation]");
-          const status = res.timedOut ? "timeout" : broken ? "broken" : res.exitCode !== 0 ? "error" : "holds";
-          const seed = broken ? reproducingSeed(output) : undefined;
-          properties.push({ spec: target.spec.file, module: target.spec.moduleName, decl: target.name, kind: "always", status, ...(seed ? { seed } : {}), detail: res.timedOut ? "timed out after 60 s" : (line ?? `exit ${res.exitCode}`) });
-          if (status !== "holds") {
-            const label = `${target.spec.moduleName}.${target.name}`;
+          const { run, output, exitCode } = await simulateProperty(quintBin, target, [`--invariant=${target.invName}`], firing);
+          const label = `${target.spec.moduleName}.${target.name}`;
+          const seed = run.found === "violation" ? reproducingSeed(output) : undefined;
+          const found = (status: PropertyOutcome["status"], detail: string) => properties.push({ spec: target.spec.file, module: target.spec.moduleName, decl: target.name, kind: "always", status, ...(seed ? { seed } : {}), detail });
+          if (run.found === "passed") {
+            found("holds", "held");
+            fewest = Math.min(fewest, run.fewest);
+          } else if (run.found === "no-step") {
+            found("no-step", NO_STEP);
+            unstarted.push(label);
+            checks.push({ id: `always.${label}`, status: "error", detail: `${NO_STEP}: every run stopped in the initial state, so ${target.name} was checked on that state alone; check the guards of the events` });
+          } else if (run.found === "unknown") {
+            found("unknown", run.why);
+            silent.push(label);
+            checks.push({ id: `always.${label}`, status: "warn", detail: `${run.why}, so it is not known what ${target.name} was checked on` });
+          } else {
+            const line = run.found === "timeout" ? undefined : run.line;
+            found(run.found === "timeout" ? "timeout" : run.found === "violation" ? "broken" : "error", run.found === "timeout" ? "timed out after 60 s" : (line ?? `exit ${exitCode}`));
             failedAlways.push(label);
-            const detail = res.timedOut
-              ? `invariant ${target.name} timed out`
-              : `${line ?? `exit ${res.exitCode}`}: ${hideHome(safeDetail(output, 500))}`;
-            checks.push({ id: `always.${label}`, status: "error", detail });
+            checks.push({ id: `always.${label}`, status: "error", detail: run.found === "timeout" ? `invariant ${target.name} timed out` : `${line ?? `exit ${exitCode}`}: ${hideHome(safeDetail(output, 500))}` });
           }
         }
+        const errors = [failedAlways.length ? `invariant(s) failed: ${failedAlways.join(", ")}` : undefined, unstarted.length ? `${NO_STEP} for ${unstarted.join(", ")}` : undefined].filter(Boolean);
+        const warnings = [silent.length ? `${NO_RESULT} for ${silent.join(", ")}` : undefined, alwaysBlocked].filter(Boolean);
+        const stopped = fewest < CHECK_STEPS ? `; some runs stopped early, after as few as ${fewest} step(s)` : "";
         stages.push(
-          failedAlways.length > 0
-            ? { stage: "always", status: "error", reason: `invariant(s) failed: ${failedAlways.join(", ")}` }
-            : alwaysBlocked
-              ? { stage: "always", status: "warn", reason: alwaysBlocked }
-              : { stage: "always", status: "ok", reason: `${alwaysTargets.length} always invariant(s) verified (${CHECK_SAMPLES} samples, ${CHECK_STEPS} steps)` },
+          errors.length
+            ? outcome("always", "error", errors.join("; "))
+            : warnings.length
+              ? outcome("always", "warn", warnings.join("; "))
+              : outcome("always", "ok", `${alwaysTargets.length} always invariant(s) held (${CHECK_SAMPLES} samples of up to ${CHECK_STEPS} steps)${stopped}`),
         );
       }
 
@@ -1031,58 +1144,77 @@ export async function runSpecPipeline(
       );
       const sometimesBlocked = unstepped(synthesizedEntries, "sometimes");
       if (sometimesTargets.length === 0) {
-        stages.push(sometimesBlocked ? { stage: "sometimes", status: "warn", reason: sometimesBlocked } : { stage: "sometimes", status: "ok", reason: `quint available ${toolPlace(repo, quintBin)}; no runnable sometimes witnesses` });
+        stages.push(sometimesBlocked ? outcome("sometimes", "warn", sometimesBlocked) : outcome("sometimes", "skipped", `no sometimes* goal a run can check (quint ${toolPlace(repo, quintBin)})`));
       } else {
         const notReached: string[] = [];
         const sometimesErrors: string[] = [];
+        const unstarted: string[] = [];
+        const atStart: string[] = [];
+        const silent: string[] = [];
         for (const target of sometimesTargets) {
-          const res = await runCommandAsync(
-            quintBin,
-            [...CHECK_RUN, `--invariant=${target.invName}`, target.absQnt],
-            { cwd: dirname(target.absQnt), timeoutMs: 60_000, env: quintEnv() },
-          );
-          const output = [res.stdout, res.stderr].filter(Boolean).join("\n");
-          const line = quintResultLine(output);
+          // Verbosity 3 prints the witness, whose length says whether any step reached it.
+          const { run, output, exitCode } = await simulateProperty(quintBin, target, ["--verbosity=3", `--invariant=${target.invName}`], firing);
           const label = `${target.spec.moduleName}.${target.name}`;
           const found = (status: PropertyOutcome["status"], detail: string) => properties.push({ spec: target.spec.file, module: target.spec.moduleName, decl: target.name, kind: "sometimes", status, detail });
-          if (res.timedOut) {
-            found("timeout", "timed out after 60 s");
-            sometimesErrors.push(label);
-            checks.push({ id: `sometimes.${label}`, status: "error", detail: `witness ${target.name} timed out` });
-          } else if (res.exitCode !== 0 && line?.startsWith("[violation]")) {
-            // Negated invariant violated => witness reached!
-            found("holds", "reached");
-          } else if (res.exitCode === 0) {
+          const note = (status: "warn" | "error", detail: string) => checks.push({ id: `sometimes.${label}`, status, detail });
+          if (run.found === "violation") {
+            // Negated invariant violated => witness reached. A witness of one state took no step.
+            if (quintExecution(output).length === 1) {
+              found("holds", AT_START);
+              atStart.push(label);
+              note("warn", `witness ${target.name} ${AT_START}, so reaching it takes no step and shows nothing about the events`);
+            } else found("holds", "reached");
+          } else if (run.found === "passed") {
             found("unreached", `not reached in ${CHECK_SAMPLES} samples`);
             notReached.push(target.name);
-            checks.push({
-              id: `sometimes.${label}`,
-              status: "warn",
-              detail: `witness ${target.name} not reached in ${CHECK_SAMPLES} samples`,
-            });
-          } else {
-            found("error", line ?? `exit ${res.exitCode}`);
+            note("warn", `witness ${target.name} not reached in ${CHECK_SAMPLES} samples`);
+          } else if (run.found === "no-step") {
+            found("no-step", NO_STEP);
+            unstarted.push(label);
+            note("error", `${NO_STEP}: every run stopped in the initial state, so ${target.name} was looked for there alone; check the guards of the events`);
+          } else if (run.found === "unknown") {
+            found("unknown", run.why);
+            silent.push(label);
+            note("warn", `${run.why}, so it is not known whether ${target.name} is reached`);
+          } else if (run.found === "timeout") {
+            found("timeout", "timed out after 60 s");
             sometimesErrors.push(label);
-            checks.push({
-              id: `sometimes.${label}`,
-              status: "error",
-              detail: `${line ?? `exit ${res.exitCode}`}: ${hideHome(safeDetail(output, 500))}`,
-            });
+            note("error", `witness ${target.name} timed out`);
+          } else {
+            found("error", run.line ?? `exit ${exitCode}`);
+            sometimesErrors.push(label);
+            note("error", `${run.line ?? `exit ${exitCode}`}: ${hideHome(safeDetail(output, 500))}`);
           }
         }
-        if (sometimesErrors.length > 0) {
-          stages.push({ stage: "sometimes", status: "error", reason: `sometimes check failed: ${sometimesErrors.join(", ")}` });
-        } else if (notReached.length > 0) {
-          stages.push({ stage: "sometimes", status: "warn", reason: `witness ${notReached.join(", ")} not reached` });
-        } else if (sometimesBlocked) {
-          stages.push({ stage: "sometimes", status: "warn", reason: sometimesBlocked });
-        } else {
-          stages.push({ stage: "sometimes", status: "ok", reason: `${sometimesTargets.length} sometimes witness(es) reached` });
-        }
+        const errors = [sometimesErrors.length ? `sometimes check failed: ${sometimesErrors.join(", ")}` : undefined, unstarted.length ? `${NO_STEP} for ${unstarted.join(", ")}` : undefined].filter(Boolean);
+        const warnings = [
+          notReached.length ? `witness ${notReached.join(", ")} not reached` : undefined,
+          atStart.length ? `${AT_START}: ${atStart.join(", ")}` : undefined,
+          silent.length ? `${NO_RESULT} for ${silent.join(", ")}` : undefined,
+          sometimesBlocked,
+        ].filter(Boolean);
+        stages.push(
+          errors.length
+            ? outcome("sometimes", "error", errors.join("; "))
+            : warnings.length
+              ? outcome("sometimes", "warn", warnings.join("; "))
+              : outcome("sometimes", "ok", `${sometimesTargets.length} sometimes witness(es) reached`),
+        );
+      }
+
+      // An event no run takes is checked against nothing; the stage whose runs counted it says so.
+      const unfired = neverFired(firing);
+      const at = stages.findIndex((item) => item.stage === (alwaysTargets.length ? "always" : "sometimes"));
+      if ([...firing.values()].some((module) => module.uncounted && !module.explored)) stages[at] = { ...stages[at], reason: `${stages[at].reason}; ${UNCOUNTED}` };
+      if (unfired.length) {
+        for (const { module, event } of unfired) checks.push({ id: `event.${module}.${event}`, status: "warn", detail: `never fired: no simulated run took ${event}, so nothing was checked after it; check its guard and the values the step picks for it` });
+        const stage = stages[at];
+        const warning = `${NEVER_FIRED} ${unfired.map(({ module, event }) => `${module}.${event}`).join(", ")}`;
+        stages[at] = stage.status === "ok" ? { ...stage, status: "warn", reason: `${warning}; ${stage.reason}` } : { ...stage, reason: `${stage.reason}; ${warning}` };
       }
 
       // 4: replay
-      stages.push({ stage: "replay", status: "ok", reason: `trace replay checks ready` });
+      stages.push({ stage: "replay", status: "skipped", reason: "this check replays no trace against the code" });
     }
   } finally {
     if (quintTmpDir !== undefined) removeWorkFolder(quintTmpDir);
@@ -1110,11 +1242,7 @@ export async function runSpecPipeline(
       });
     }
   } else {
-    stages.push({
-      stage: "types",
-      status: hasTsconfig ? "ok" : "skipped",
-      reason: hasTsconfig ? `mode=${loaded.config.mode}; tsconfig.json present` : "no tsconfig.json",
-    });
+    stages.push({ stage: "types", status: "skipped", reason: hasTsconfig ? `this check does not run tsc (mode=${loaded.config.mode}; tsconfig.json present)` : "no tsconfig.json" });
   }
 
   // 6: proof
@@ -1122,15 +1250,14 @@ export async function runSpecPipeline(
   const unprovedCount = Object.keys(lock?.unproved ?? {}).length;
   if (!modelValid || !hasSpecs) {
     stages.push({ stage: "proof", status: "skipped", reason: !modelValid ? "model stage failed" : "no literate specs" });
-  } else if (!lscBin || !dafnyBin) {
+  } else {
     const missing = [!lscBin ? "lsc" : undefined, !dafnyBin ? "dafny" : undefined].filter(Boolean).join(", ");
+    const found = missing ? `${missing} not installed` : "lsc and dafny are installed";
     stages.push({
       stage: "proof",
       status: "skipped",
-      reason: `${missing} not installed${unprovedCount > 0 ? `; ${unprovedCount} unproved exception(s) in lock` : ""}`,
+      reason: `this check runs no proof (${found})${unprovedCount > 0 ? `; ${unprovedCount} unproved exception(s) in lock` : ""}`,
     });
-  } else {
-    stages.push({ stage: "proof", status: "ok", reason: `lsc and dafny available` });
   }
 
   // 7: tests (citation & driver type-only check)
@@ -1174,18 +1301,24 @@ export async function runSpecPipeline(
     } else {
       let totalSteps = 0;
       let traceError: string | undefined;
+      /** Traces of the initial state alone, which show no behaviour. */
+      const idle: string[] = [];
       for (const file of jsonlFiles) {
         const res = validateJsonlTrace(readFileSync(join(tracesDir, file), "utf8"), `test/traces/${file}`);
         if (!res.ok) {
           traceError = res.error;
           break;
         }
+        if (res.steps === 0) idle.push(`test/traces/${file}`);
         totalSteps += res.steps;
       }
+      const validated = `${jsonlFiles.length} JSONL trace(s) validated (${totalSteps} step(s))`;
       stages.push(
         traceError
           ? { stage: "traces", status: "error", reason: traceError }
-          : { stage: "traces", status: "ok", reason: `${jsonlFiles.length} JSONL trace(s) validated (${totalSteps} step(s))` },
+          : idle.length
+            ? { stage: "traces", status: "warn", reason: `no step after the initial state in ${idle.slice(0, 4).join(", ")}${idle.length > 4 ? ` and ${idle.length - 4} more` : ""}; ${validated}` }
+            : { stage: "traces", status: "ok", reason: validated },
       );
     }
   }
@@ -1196,10 +1329,8 @@ export async function runSpecPipeline(
     stages.push({ stage: "explore", status: "skipped", reason: "model stage failed" });
   } else if (exploreTargets.length === 0) {
     stages.push({ stage: "explore", status: "skipped", reason: "no index.html, src/index.html, or bombadil config" });
-  } else if (!bombadilBin) {
-    stages.push({ stage: "explore", status: "skipped", reason: `bombadil is not installed (targets: ${exploreTargets.join(", ")})` });
   } else {
-    stages.push({ stage: "explore", status: "ok", reason: `bombadil available for exploration (${exploreTargets.join(", ")})` });
+    stages.push({ stage: "explore", status: "skipped", reason: `this check runs no exploration (bombadil ${bombadilBin ? "is" : "is not"} installed; targets: ${exploreTargets.join(", ")})` });
   }
 
   // 10: review (always runs, never skipped)
@@ -1234,16 +1365,25 @@ export const STAGE_FIXES: Readonly<Record<StageName, { readonly error: string; r
   types: { error: "Fix the first type error (`npx tsc --noEmit`). Change the spec or the shell, never gen/ by hand." },
   proof: { error: "A `//@` contract did not prove. Add the missing precondition or split the function; record it with `agentctl spec accept --unproved` only after review." },
   tests: { error: "Cite the rule each test checks (`// spec/<area>/index.md, \"<rule>\"`) and import gen/ as types only.", warn: "No test cites a spec rule yet. Add the citation comment to the tests that check spec behaviour." },
-  traces: { error: "A recorded JSONL trace does not conform. Rerun its driver and compare the first step that differs from the model." },
+  traces: { error: "A recorded JSONL trace does not conform. Rerun its driver and compare the first step that differs from the model.", warn: "A trace of the initial state alone shows no behaviour. Record the steps that follow it, or delete the file." },
   explore: { error: "Bombadil found a property violation. Reproduce it with the saved seed, then fix the UI path." },
   review: { error: "Unaccepted spec changes in a frozen check. Run `agentctl spec review --repo .`, then sign off with `agentctl spec accept --repo . --apply` and commit spec/lock.json.", warn: "Unaccepted spec changes. Run `agentctl spec review --repo .`, read each finding, then sign off with `agentctl spec accept --repo . --apply`." },
 };
 
 const UNSTEPPED_FIX = "No run checks these invariants or goals on the whole model. Declare `pure val initial: State = ...` and transitions that take the state first, and give every other transition parameter a type the step can pick: int, bool, str, a record or tuple of those, or a sum type without payloads.";
 
+const NEVER_FIRED_FIX = "An event no run takes is checked against nothing. Loosen its guard, or add the events that reach the state it needs. The step picks each int from -1, 0, 1 and 5, and each str from \"a\", \"b\" and strings the spec compares with == or !=.";
+const NO_STEP_FIX = "No run took a step, so only the initial state was checked. Check the guards of the events: at least one has to be enabled in the initial state.";
+const NO_RESULT_FIX = "Quint ended without saying what it checked. Compare its version with the pin (`agentctl spec toolchains`), then run the check again.";
+const AT_START_FIX = "A goal that holds at the start is reached without a step, so it shows nothing about the events. Name a state that only the events reach.";
+
 /** The fix a stage's failure or warning calls for. */
 export function stageFix(stage: StageName, status: StageOutcome["status"], reason: string): string {
   if (status === "warn" && reason.startsWith(CANNOT_STEP)) return UNSTEPPED_FIX;
+  if (status === "error" && reason.startsWith(NO_STEP)) return NO_STEP_FIX;
+  if (status === "warn" && reason.startsWith(NEVER_FIRED)) return NEVER_FIRED_FIX;
+  if (status === "warn" && reason.startsWith(NO_RESULT)) return NO_RESULT_FIX;
+  if (status === "warn" && reason.startsWith(AT_START)) return AT_START_FIX;
   const fixes = STAGE_FIXES[stage];
   return status === "warn" ? fixes.warn ?? fixes.error : fixes.error;
 }
@@ -1255,6 +1395,19 @@ export function freezeStages(stages: ReadonlyArray<StageOutcome>): StageOutcome[
 
 const HARDENING_LOOP = "bug-review, make-it-secure, make-it-faster, make-it-better, make-it-complete";
 
+/** Stages this check never runs a tool for: no install unskips them. */
+const NEVER_RUN: ReadonlySet<StageName> = new Set(["replay", "proof", "explore"]);
+
+/**
+ * What a sign-off records without a pass: the stages its run skipped or warned about, review
+ * aside, which the sign-off settles. Nothing when every other stage passed.
+ */
+export function notPassed(stages: ReadonlyArray<StageOutcome>): string | undefined {
+  const named = (status: StageOutcome["status"]) => stages.filter((stage) => stage.status === status && stage.stage !== "review").map((stage) => stage.stage).join(", ");
+  const parts = [named("skipped") && `skipped ${named("skipped")}`, named("warn") && `warned ${named("warn")}`].filter(Boolean);
+  return parts.length ? `not passed in this run: ${parts.join("; ")}` : undefined;
+}
+
 /**
  * The one thing to do next: the first failing stage's fix, then the first warning's, then
  * the first stage skipped for a missing tool, then a first spec when there is none. A run
@@ -1262,14 +1415,14 @@ const HARDENING_LOOP = "bug-review, make-it-secure, make-it-faster, make-it-bett
  */
 export function nextStep(stages: ReadonlyArray<StageOutcome>): { stage?: StageName; action: string } {
   const failed = stages.find((stage) => stage.status === "error");
-  if (failed) return { stage: failed.stage, action: STAGE_FIXES[failed.stage].error };
+  if (failed) return { stage: failed.stage, action: stageFix(failed.stage, "error", failed.reason) };
   const warned = stages.find((stage) => stage.status === "warn");
   if (warned) return { stage: warned.stage, action: stageFix(warned.stage, "warn", warned.reason) };
-  const missing = stages.find((stage) => stage.status === "skipped" && /not installed|not found/u.test(stage.reason));
+  const missing = stages.find((stage) => stage.status === "skipped" && !NEVER_RUN.has(stage.stage) && /not installed|not found/u.test(stage.reason));
   if (missing) return { stage: missing.stage, action: `Install the pinned tool to stop skipping ${missing.stage} (${missing.reason}); \`agentctl spec toolchains\` lists the pins. A skipped stage never counts as passed.` };
   const unspecified = stages.find((stage) => stage.status === "skipped" && /no literate specs/u.test(stage.reason));
   if (unspecified) return { stage: unspecified.stage, action: "Write the first literate spec with `agentctl spec new --repo . --name <area>`, then run the check again. Until a spec exists the model, invariant, witness, replay and proof stages are skipped, and a skipped stage never counts as passed." };
   const skipped = stages.filter((stage) => stage.status === "skipped");
-  if (skipped.length) return { action: `No stage failed; ${skipped.length} skipped (${skipped.map((stage) => stage.stage).join(", ")}), and a skipped stage never counts as passed. Add what they need, or move on to the hardening loop: ${HARDENING_LOOP}.` };
+  if (skipped.length) return { action: `No stage failed; ${skipped.length} skipped (${skipped.map((stage) => stage.stage).join(", ")}), and a skipped stage never counts as passed. Each reason says why; then move on to the hardening loop: ${HARDENING_LOOP}.` };
   return { action: `All ten stages pass. Run the hardening loop: ${HARDENING_LOOP}.` };
 }

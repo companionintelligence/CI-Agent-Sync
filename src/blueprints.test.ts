@@ -104,8 +104,9 @@ async function blueprintCheck(id: string, root: string, tools: Tools): Promise<v
   const stages = new Map(json<{ stages: Stage[] }>(after, `${id}: spec check --frozen`).stages.map((stage) => [stage.stage, stage]));
   const failed = [...stages.values()].filter((stage) => stage.status === "error");
   assert(after.exitCode === 0 && failed.length === 0, `${id}: spec check --frozen fails after the sign-off: ${failed.map((stage) => `${stage.stage}: ${stage.reason}`).join("; ") || output(after)}`);
-  const required = tools.quint ? ["model", "always", "tests", "review"] : ["model", "tests", "review"];
+  const required = tools.quint ? ["model", "always", "tests", "review"] : ["tests", "review"];
   for (const name of required) assert(stages.get(name)?.status === "ok", `${id}: the ${name} stage is ${stages.get(name)?.status ?? "missing"}: ${stages.get(name)?.reason ?? ""}`);
+  if (!tools.quint) assert(stages.get("model")?.status === "skipped", `${id}: without Quint the model stage is ${stages.get("model")?.status}`);
   // Sampling can miss a witness, which is a warning and not a failure.
   if (tools.quint) assert(["ok", "warn"].includes(stages.get("sometimes")?.status ?? ""), `${id}: the sometimes stage is ${stages.get("sometimes")?.status}`);
 }

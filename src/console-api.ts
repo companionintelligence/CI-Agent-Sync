@@ -13,15 +13,15 @@ const MAX_WORKSPACE_REPOS = 250;
 
 /** The ten stages of `agentctl spec check`, in the order the pipeline runs them. */
 export const CHECK_STAGES = [
-  { id: "model", title: "Model", tool: "Quint", detail: "Every literate spec parses, and its Quint module typechecks when Quint is installed." },
-  { id: "always", title: "Always", tool: "Quint", detail: "Invariants (`always*`) hold on simulated runs; this check does not run `step*` rules." },
-  { id: "sometimes", title: "Sometimes", tool: "Quint", detail: "Each `sometimes*` goal is reached by some run: a witness, not a vacuous pass. This check does not run `leadsTo*` goals." },
-  { id: "replay", title: "Replay", tool: "ITF", detail: "Passes when Quint and the model are ready. No trace is replayed yet." },
-  { id: "types", title: "Types", tool: "TypeScript", detail: "Passes when the repository has a tsconfig.json. The TypeScript compiler is not run." },
-  { id: "proof", title: "Proof", tool: "LemmaScript + Dafny", detail: "Passes when LemmaScript and Dafny are installed. No proof is run." },
+  { id: "model", title: "Model", tool: "Quint", detail: "Every literate spec parses and Quint typechecks its module. Without Quint, or Quint in a spec, the stage is skipped." },
+  { id: "always", title: "Always", tool: "Quint", detail: "Invariants (`always*`) hold on simulated runs that take steps; with none to run, the stage is skipped. An event no run takes is a warning. `step*`, `leadsTo*`, `law*` and `refines*` rules are listed, not run." },
+  { id: "sometimes", title: "Sometimes", tool: "Quint", detail: "Each `sometimes*` goal is reached by a simulated run past the initial state; with none to run, the stage is skipped." },
+  { id: "replay", title: "Replay", tool: "ITF", detail: "Skipped: this check replays no trace against the code." },
+  { id: "types", title: "Types", tool: "TypeScript", detail: "Skipped: this check does not run the TypeScript compiler." },
+  { id: "proof", title: "Proof", tool: "LemmaScript + Dafny", detail: "Skipped: this check runs no proof." },
   { id: "tests", title: "Tests", tool: "Citation audit", detail: "Tests cite the spec rule they check; drivers import `gen/` as types only." },
-  { id: "traces", title: "Traces", tool: "JSONL conformance", detail: "Recorded `test/traces/*.jsonl` runs are well formed. They are not compared with the model." },
-  { id: "explore", title: "Explore", tool: "Bombadil", detail: "Passes when Bombadil is installed and there is a web page or a Bombadil spec to explore. Nothing is explored yet." },
+  { id: "traces", title: "Traces", tool: "JSONL conformance", detail: "Recorded `test/traces/*.jsonl` runs are well formed, and one with no step after its initial state is a warning. They are not compared with the model." },
+  { id: "explore", title: "Explore", tool: "Bombadil", detail: "Skipped: this check runs no exploration. The reason names the web pages and Bombadil specs it found." },
   { id: "review", title: "Review", tool: "spec/lock.json", detail: "Every changed story, rule and contract has human sign-off." },
 ] as const;
 
@@ -499,7 +499,7 @@ export async function specSource(id: string | null, file: string | null): Promis
 export async function signOff(id: string | null, allowUnproved: boolean): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return NO_REPO;
-  const [{ runSpecPipeline }, { writeLockFile }, { loadXConfig }] = await Promise.all([import("./spec-pipeline.ts"), import("./spec-lock.ts"), import("./spec-literate.ts")]);
+  const [{ notPassed, runSpecPipeline }, { writeLockFile }, { loadXConfig }] = await Promise.all([import("./spec-pipeline.ts"), import("./spec-lock.ts"), import("./spec-literate.ts")]);
   const refused = readOnlyRefusal("spec-accept", path, loadXConfig(path).config.specDir);
   if (refused) return refused;
   const pipeline = await runSpecPipeline(path);
@@ -507,7 +507,8 @@ export async function signOff(id: string | null, allowUnproved: boolean): Promis
     return { status: 409, body: { kind: "spec-accept", status: "error", message: "Sign-off refused: a check stage fails", stages: pipeline.stages } };
   }
   const saved = writeLockFile(path, { allowUnproved });
-  return { status: saved.ok ? 200 : 400, body: { kind: "spec-accept", status: saved.ok ? "ok" : "error", message: saved.ok ? "Signed off: spec/lock.json records the reviewed specs" : saved.error ?? "spec/lock.json was not written" } };
+  const signed = ["Signed off: spec/lock.json records the reviewed specs", notPassed(pipeline.stages)].filter(Boolean).join("; ");
+  return { status: saved.ok ? 200 : 400, body: { kind: "spec-accept", status: saved.ok ? "ok" : "error", message: saved.ok ? signed : saved.error ?? "spec/lock.json was not written" } };
 }
 
 /** The link plan for one repo, or apply it when the person has confirmed. */

@@ -87,7 +87,7 @@
           "stage": "always",
           "title": "Always",
           "status": "ok",
-          "reason": "2 always invariant(s) verified (200 samples, 10 steps)"
+          "reason": "2 always invariant(s) held (200 samples of up to 10 steps); some runs stopped early, after as few as 4 step(s)"
         },
         {
           "stage": "sometimes",
@@ -98,20 +98,20 @@
         {
           "stage": "replay",
           "title": "Replay",
-          "status": "ok",
-          "reason": "trace replay checks ready"
+          "status": "skipped",
+          "reason": "this check replays no trace against the code"
         },
         {
           "stage": "types",
           "title": "Types",
-          "status": "ok",
-          "reason": "mode=typescript; tsconfig.json present"
+          "status": "skipped",
+          "reason": "this check does not run tsc (mode=typescript; tsconfig.json present)"
         },
         {
           "stage": "proof",
           "title": "Proof",
           "status": "skipped",
-          "reason": "lsc not installed"
+          "reason": "this check runs no proof (lsc not installed)"
         },
         {
           "stage": "tests",
@@ -138,8 +138,10 @@
           "reason": "9 unaccepted change(s) since spec/lock.json; run `agentctl spec accept --apply`"
         }
       ],
-      "summary": "6 passed · 1 warning · 3 skipped",
+      "summary": "4 passed · 1 warning · 5 skipped",
       "skipped": [
+        "Replay",
+        "Types",
         "Proof",
         "Traces",
         "Explore"

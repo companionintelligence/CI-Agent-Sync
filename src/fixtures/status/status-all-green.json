@@ -62,7 +62,7 @@
   "next": {
     "id": "done",
     "label": "No failures",
-    "detail": "Nothing to do. 3 checks skipped.",
+    "detail": "Nothing to do. 5 checks skipped.",
     "route": "#/home?details=check"
   },
   "check": {
@@ -86,7 +86,7 @@
           "stage": "always",
           "title": "Always",
           "status": "ok",
-          "reason": "2 always invariant(s) verified (200 samples, 10 steps)"
+          "reason": "2 always invariant(s) held (200 samples of up to 10 steps); some runs stopped early, after as few as 4 step(s)"
         },
         {
           "stage": "sometimes",
@@ -97,20 +97,20 @@
         {
           "stage": "replay",
           "title": "Replay",
-          "status": "ok",
-          "reason": "trace replay checks ready"
+          "status": "skipped",
+          "reason": "this check replays no trace against the code"
         },
         {
           "stage": "types",
           "title": "Types",
-          "status": "ok",
-          "reason": "mode=typescript; tsconfig.json present"
+          "status": "skipped",
+          "reason": "this check does not run tsc (mode=typescript; tsconfig.json present)"
         },
         {
           "stage": "proof",
           "title": "Proof",
           "status": "skipped",
-          "reason": "lsc not installed"
+          "reason": "this check runs no proof (lsc not installed)"
         },
         {
           "stage": "tests",
@@ -137,13 +137,15 @@
           "reason": "all stories, rules, and contracts accepted in spec/lock.json"
         }
       ],
-      "summary": "7 passed · 3 skipped",
+      "summary": "5 passed · 5 skipped",
       "skipped": [
+        "Replay",
+        "Types",
         "Proof",
         "Traces",
         "Explore"
       ],
-      "agent_next": "No stage failed; 3 skipped (proof, traces, explore), and a skipped stage never counts as passed. Add what they need, or move on to the hardening loop: bug-review, make-it-secure, make-it-faster, make-it-better, make-it-complete."
+      "agent_next": "No stage failed; 5 skipped (replay, types, proof, traces, explore), and a skipped stage never counts as passed. Each reason says why; then move on to the hardening loop: bug-review, make-it-secure, make-it-faster, make-it-better, make-it-complete."
     },
     "tests": {
       "at": "2026-12-03T22:05:12.000Z",

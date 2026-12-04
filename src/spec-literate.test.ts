@@ -11,17 +11,7 @@ import {
   scaffoldNewSpec,
 } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
-import {
-  STAGES,
-  auditTestCitations,
-  freezeStages,
-  nextStep,
-  runSpecPipeline,
-  type StageOutcome,
-  saveCounterexample,
-  synthesizeLiterateQuintModule,
-  validateJsonlTrace,
-} from "./spec-pipeline.ts";
+import { STAGES, auditTestCitations, freezeStages, nextStep, notPassed, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, validateJsonlTrace } from "./spec-pipeline.ts";
 import { STUDIO_TOKEN_HEADER, createStudioServer } from "./spec-studio.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -211,6 +201,11 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
     assert(pipeline.stages.find((s) => s.stage === "tests")?.status === "ok", "tests stage failed");
     assert(pipeline.stages.find((s) => s.stage === "traces")?.status === "ok", "traces stage failed");
     assert(pipeline.stages.find((s) => s.stage === "review")?.status === "ok", "review stage failed");
+    // The check runs no replay, proof, exploration or tsc, so none of them reads as passed.
+    for (const name of ["replay", "types", "proof", "explore"]) {
+      const stage = pipeline.stages.find((s) => s.stage === name);
+      assert(stage?.status === "skipped" && stage.reason.length > 0, `the ${name} stage does not report skipped: ${JSON.stringify(stage)}`);
+    }
 
     // Spec Studio loopback + CSRF security + save/check/accept
     const studio = createStudioServer(repo, { port: 0, previewUrl: "http://127.0.0.1:6006" });
@@ -376,8 +371,87 @@ pure val initial: BadState = { count: "wrong" }
     }
   });
 
+  await withoutQuintChecks();
+  if (commandPath("quint")) await modelRunChecks();
+  await idleTraceChecks();
   nextStepChecks();
   await specCheckCliChecks();
+}
+
+/** Without Quint nothing typechecks or runs the model, so no stage of it reads as passed. */
+async function withoutQuintChecks(): Promise<void> {
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/counter.md", "# Counter\n\n## Story: Count\n\n### Counting\n\n```quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\n```\n");
+    const path = process.env.PATH;
+    process.env.PATH = join(repo, "no-tools");
+    let stages: ReadonlyArray<StageOutcome>;
+    try {
+      stages = (await runSpecPipeline(repo)).stages;
+    } finally {
+      process.env.PATH = path;
+    }
+    for (const name of ["model", "always", "sometimes", "replay"]) {
+      const stage = stages.find((s) => s.stage === name);
+      assert(stage?.status === "skipped", `without Quint the ${name} stage reads ${JSON.stringify(stage)}`);
+    }
+    // The unsigned spec waits for review, which comes first; past that, the missing tool does.
+    const next = nextStep(stages.map((stage) => (stage.stage === "review" ? { ...stage, status: "ok" as const } : stage)));
+    assert(next.stage === "model" && next.action.startsWith("Install the pinned tool to stop skipping model"), `without Quint the next step reads ${JSON.stringify(next)}`);
+  });
+}
+
+/** A trace of the initial state alone shows no behaviour, so the traces stage does not pass on it. */
+async function idleTraceChecks(): Promise<void> {
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/counter.md", "# Counter\n\n## Story: Count\n\n### Counting\n\n```quint\npure val limit: int = 1\n```\n");
+    writeRel(repo, "test/traces/counter.jsonl", '{"state":{"count":0}}\n');
+    writeRel(repo, "test/traces/stepped.jsonl", '{"state":{"count":0}}\n{"event":{"type":"bump"},"state":{"count":1}}\n');
+    const { stages } = await runSpecPipeline(repo);
+    const traces = stages.find((stage) => stage.stage === "traces");
+    assert(traces?.status === "warn" && traces.reason === "no step after the initial state in test/traces/counter.jsonl; 2 JSONL trace(s) validated (1 step(s))", `a trace with no step reads ${JSON.stringify(traces)}`);
+    assert(nextStep([traces]).action.startsWith("A trace of the initial state alone"), "a trace with no step did not get its own fix");
+  });
+}
+
+/** One spec, `probe`, with these Quint declarations, run through the pipeline. */
+async function pipelineOf(quint: string): Promise<Awaited<ReturnType<typeof runSpecPipeline>>> {
+  let result!: Awaited<ReturnType<typeof runSpecPipeline>>;
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/probe.md", `# Probe\n\n## Story: Count\n\n### Counting\n\n\`\`\`quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\n${quint}\n\`\`\`\n`);
+    result = await runSpecPipeline(repo);
+  });
+  return result;
+}
+
+/** A run counts only when it takes a step, and a goal only when a step reaches it. */
+async function modelRunChecks(): Promise<void> {
+  const stage = (result: Awaited<ReturnType<typeof runSpecPipeline>>, name: string): StageOutcome => result.stages.find((item) => item.stage === name)!;
+  const property = (result: Awaited<ReturnType<typeof runSpecPipeline>>, decl: string) => result.properties.find((item) => item.decl === decl)?.status;
+
+  const stuck = await pipelineOf("pure def canBump(s: State): bool = false\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysAtMostOne(s: State): bool = s.count <= 1\npure def sometimesBumped(s: State): bool = s.count > 0");
+  for (const name of ["always", "sometimes"]) assert(stage(stuck, name).status === "error" && stage(stuck, name).reason.startsWith("no step was taken for probe."), `a model that never steps passes ${name}: ${JSON.stringify(stage(stuck, name))}`);
+  assert(property(stuck, "alwaysAtMostOne") === "no-step" && property(stuck, "sometimesBumped") === "no-step", `a model that never steps records ${JSON.stringify(stuck.properties)}`);
+  const next = nextStep(stuck.stages);
+  assert(next.stage === "always" && next.action.startsWith("No run took a step"), `a model that never steps asks next: ${JSON.stringify(next)}`);
+
+  const atStart = await pipelineOf("pure def canBump(s: State): bool = s.count < 3\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\npure def sometimesZero(s: State): bool = s.count == 0\npure def sometimesTwo(s: State): bool = s.count == 2");
+  assert(stage(atStart, "always").status === "ok" && stage(atStart, "always").reason.endsWith("some runs stopped early, after as few as 3 step(s)"), `runs that stop early read ${JSON.stringify(stage(atStart, "always"))}`);
+  assert(stage(atStart, "sometimes").status === "warn" && stage(atStart, "sometimes").reason === "holds in the initial state: probe.sometimesZero", `a goal that holds at the start reads ${JSON.stringify(stage(atStart, "sometimes"))}`);
+  assert(property(atStart, "sometimesZero") === "holds" && property(atStart, "sometimesTwo") === "holds", `the goals read ${JSON.stringify(atStart.properties)}`);
+
+  // An event no run takes is named: nothing was checked after it.
+  const unfired = await pipelineOf('pure val admins: Set[str] = Set("root")\npure def canPromote(s: State, by: str): bool = admins.contains(by)\npure def promote(s: State, by: str): State = { count: s.count + 2 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0');
+  assert(stage(unfired, "always").status === "warn" && stage(unfired, "always").reason.startsWith("no simulated run fired probe.promote; 1 always invariant(s) held"), `an event no run takes reads ${JSON.stringify(stage(unfired, "always"))}`);
+  assert(unfired.checks.some((check) => check.id === "event.probe.promote" && check.status === "warn") && !unfired.checks.some((check) => check.id === "event.probe.bump"), `the events read ${JSON.stringify(unfired.checks.map((check) => check.id))}`);
+  assert(nextStep(unfired.stages.map((item) => (item.stage === "review" ? { ...item, status: "ok" as const } : item))).action.startsWith("An event no run takes"), "an event no run takes did not get its own fix");
+
+  // Nothing to run passes nothing, and the rules no run checks are named.
+  const idle = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }");
+  for (const name of ["always", "sometimes"]) assert(stage(idle, name).status === "skipped", `with nothing to run ${name} reads ${JSON.stringify(stage(idle, name))}`);
+  const unrun = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\npure def alwaysBounded(s: State, limit: int): bool = s.count <= limit\npure def stepNeverDecreases(a: State, b: State): bool = b.count >= a.count\npure def leadsToTen(s: State): bool = s.count < 10\npure def lawAddCommutes(x: int, y: int): bool = x + y == y + x\npure def refinesCounter(s: State): int = s.count");
+  assert(stage(unrun, "always").status === "ok" && stage(unrun, "always").reason.endsWith("not run: probe.alwaysBounded (always over more than the state), probe.stepNeverDecreases (step), probe.leadsToTen (leadsTo), probe.lawAddCommutes (law) and 1 more"), `the rules not run read ${JSON.stringify(stage(unrun, "always"))}`);
+  const listed = unrun.checks.filter((check) => check.id.startsWith("unrun.")).map((check) => `${check.id} ${check.status}`);
+  assert(listed.length === 5 && listed.every((line) => line.endsWith(" skipped")) && listed.includes("unrun.probe.refinesCounter skipped"), `the check lines of rules not run read ${JSON.stringify(listed)}`);
 }
 
 /** The `next:` step names the one thing to do first, and never calls a run with skipped stages passing. */
@@ -390,15 +464,22 @@ function nextStepChecks(): void {
   const broken = set(set(green, "tests", "warn", "no citations"), "always", "error", "invariant(s) failed: m.alwaysX");
   assert(nextStep(broken).stage === "always" && nextStep(broken).action.startsWith("An invariant broke"), "an error did not come before a warning");
   assert(nextStep(set(green, "tests", "warn", "no citations")).action.startsWith("No test cites"), "a warning did not use its own fix");
-  const missing = set(green, "proof", "skipped", "lsc is not installed");
-  assert(nextStep(missing).stage === "proof" && nextStep(missing).action.includes("never counts as passed"), "a stage skipped for a missing tool was not named");
+  const missing = set(green, "always", "skipped", "quint is not installed on PATH or node_modules/.bin");
+  assert(nextStep(missing).stage === "always" && nextStep(missing).action.includes("never counts as passed"), "a stage skipped for a missing tool was not named");
+  // No install makes the check run a proof, so it asks for none.
+  const unproved = nextStep(set(green, "proof", "skipped", "this check runs no proof (lsc, dafny not installed)")).action;
+  assert(unproved.startsWith("No stage failed; 1 skipped (proof)"), `a missing proof tool was asked for, though none would run: ${unproved}`);
   const empty = all("skipped", "no literate specs in spec/");
   assert(nextStep(empty).action.startsWith("Write the first literate spec"), "a repository without specs was not asked for its first spec");
   const skipped = set(green, "explore", "skipped", "no index.html, src/index.html, or bombadil config");
   const said = nextStep(skipped).action;
   assert(said.startsWith("No stage failed; 1 skipped (explore)") && !said.includes("All ten"), `a run with a skipped stage was called passing: ${said}`);
 
+  // A sign-off's answer names what its run did not pass; review is what it settles.
   const review = set(green, "review", "warn", "2 unaccepted change(s)");
+  assert(notPassed(green) === undefined && notPassed(review) === undefined, "a sign-off with every other stage passed names one");
+  const unpassed = notPassed(set(set(review, "explore", "skipped", "no targets"), "traces", "warn", "no step"));
+  assert(unpassed === "not passed in this run: skipped explore; warned traces", `a sign-off over skipped and warned stages reads: ${unpassed}`);
   const frozen = freezeStages(review);
   assert(frozen.find((stage) => stage.stage === "review")?.status === "error" && frozen.filter((stage) => stage.status === "error").length === 1, "--frozen did not turn only the review warning into an error");
   assert(nextStep(frozen).action.startsWith("Unaccepted spec changes in a frozen check"), "a frozen review error did not get its own fix");

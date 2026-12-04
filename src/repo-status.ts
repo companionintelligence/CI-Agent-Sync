@@ -254,6 +254,9 @@ const WHY = {
   skipped: "Skipped on the last check.",
   untyped: "Not checked: the model was not typechecked.",
   unrunnable: "The check could not run it.",
+  unstarted: "Not checked: no run took a step, so only the initial state was seen.",
+  stuck: "Not reached: no run took a step.",
+  silent: "Not checked: Quint ended without saying what it checked.",
   unrun: "The check does not run this kind of rule yet.",
   unstepped: "Not run: the check cannot step this spec's model.",
   words: "Words only: nothing for the check to run.",
@@ -311,7 +314,7 @@ function unjudged(record: RunRecord | undefined, file: string, digest: string, m
 function definitionOutcome(evidence: Evidence): Judged {
   if (!evidence.record) return unchecked(WHY.never);
   if (evidence.unjudged) return unchecked(evidence.unjudged);
-  // Without Quint the model stage still reads ok ("parsed"), so ok alone proves nothing.
+  // Only a typecheck proves a definition.
   if (evidence.stages.get("model") !== "ok") return unchecked(WHY.skipped);
   return evidence.typechecked ? { outcome: "holds", why: WHY.definition } : unchecked(WHY.untyped);
 }
@@ -324,6 +327,9 @@ function propertyOutcome(file: string, decl: string, kind: "always" | "sometimes
   const runs = `${evidence.samples} simulated runs of up to ${evidence.steps} steps.`;
   if (failure) {
     const outcome = kind === "always" ? "broken" : "unreached";
+    // An invariant no step was taken against, or a run that said nothing, breaks no rule.
+    if (failure.status === "unknown") return unchecked(WHY.silent);
+    if (failure.status === "no-step") return kind === "always" ? unchecked(WHY.unstarted) : { outcome, why: WHY.stuck };
     if (failure.status === "timeout") return { outcome, why: WHY.timeout };
     if (failure.status === "error") return { outcome, why: WHY.unrunnable };
     if (kind === "sometimes") return { outcome, why: model.gap === undefined ? `Not reached in ${runs}` : `Not reached in ${runs} ${sentence(model.gap)}` };
@@ -360,7 +366,11 @@ function runnableProperties(spec: LiterateSpec): Runnable {
   }
 }
 
-type JudgedRule = { readonly status: Omit<RuleStatus, "cited_by">; readonly rule: LiterateRule; readonly byDefinition: boolean; readonly named: ReadonlyArray<"always" | "sometimes"> };
+/**
+ * `named`: the stages whose failures this rule shows as its own problem. `silent`: those with a
+ * recorded property that checked nothing, which only the stage's problem shows.
+ */
+type JudgedRule = { readonly status: Omit<RuleStatus, "cited_by">; readonly rule: LiterateRule; readonly byDefinition: boolean; readonly named: ReadonlyArray<"always" | "sometimes">; readonly silent: ReadonlyArray<"always" | "sometimes"> };
 
 const WORST: Readonly<Record<RuleOutcome, number>> = { broken: 0, unreached: 1, unchecked: 2, holds: 3 };
 
@@ -373,11 +383,14 @@ function judgeRule(spec: LiterateSpec, rule: LiterateRule, runnable: Runnable, e
   });
   judged.sort((a, b) => WORST[a.outcome] - WORST[b.outcome] || Number(Boolean(b.kind)) - Number(Boolean(a.kind)));
   const worst = judged[0] ?? { decl: "", ...unchecked(WHY.words) };
-  const failed = worst.outcome === "broken" || worst.outcome === "unreached";
+  const shows = (outcome: RuleOutcome): boolean => outcome === "broken" || outcome === "unreached";
+  const recorded = judged.flatMap((item) => (item.kind && evidence.failures?.has(failureKey(spec.file, item.kind, item.decl)) ? [{ kind: item.kind, outcome: item.outcome }] : []));
+  const failed = shows(worst.outcome);
   return {
     rule,
     byDefinition: worst.outcome === "holds" && rule.declarations.every((decl) => DEFINITIONS.has(decl.role)),
-    named: judged.flatMap((item) => (item.kind && evidence.failures?.has(failureKey(spec.file, item.kind, item.decl)) ? [item.kind] : [])),
+    named: recorded.filter((item) => shows(item.outcome)).map((item) => item.kind),
+    silent: recorded.filter((item) => !shows(item.outcome)).map((item) => item.kind),
     status: {
       key: rule.key,
       heading: rule.heading,
@@ -720,6 +733,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
   const issues = issueProblems(loaded.issues, new Set(loaded.specs.map((spec) => spec.file)), clean);
   // A stage problem stays only when nothing above names what failed in it.
   const covered = new Set<string>(rules.flatMap((item) => item.rule.named));
+  for (const kind of rules.flatMap((item) => item.rule.silent)) covered.delete(kind);
   if (issues.length > 0) covered.add("model");
   const problems = numbered([
     ...issues,
@@ -744,7 +758,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     const stories = storyCounts(item.stories, cut);
     const waiting = findings.filter((finding) => finding.specFile === file).length;
     const mine = problems.filter((problem) => problem.spec === file).length;
-    const unrun = item.rules.some((rule) => rule.status.why.startsWith(WHY.unstepped));
+    const unrun = item.rules.some((rule) => rule.status.why.startsWith(WHY.unstepped) || rule.status.why === WHY.unstarted || rule.status.why === WHY.silent);
     const state = mine ? "failing" : !last || !typecheckedBy(last) ? "unchecked" : waiting || unrun || (stories.tested < stories.total && cut === undefined) || stale ? "attention" : "ok";
     return {
       file,

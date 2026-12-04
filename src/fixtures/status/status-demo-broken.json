@@ -99,20 +99,20 @@
         {
           "stage": "replay",
           "title": "Replay",
-          "status": "ok",
-          "reason": "trace replay checks ready"
+          "status": "skipped",
+          "reason": "this check replays no trace against the code"
         },
         {
           "stage": "types",
           "title": "Types",
-          "status": "ok",
-          "reason": "mode=typescript; tsconfig.json present"
+          "status": "skipped",
+          "reason": "this check does not run tsc (mode=typescript; tsconfig.json present)"
         },
         {
           "stage": "proof",
           "title": "Proof",
           "status": "skipped",
-          "reason": "lsc not installed"
+          "reason": "this check runs no proof (lsc not installed)"
         },
         {
           "stage": "tests",
@@ -139,8 +139,10 @@
           "reason": "9 unaccepted change(s) since spec/lock.json; run `agentctl spec accept --apply`"
         }
       ],
-      "summary": "4 passed · 1 failed · 2 warnings · 3 skipped",
+      "summary": "2 passed · 1 failed · 2 warnings · 5 skipped",
       "skipped": [
+        "Replay",
+        "Types",
         "Proof",
         "Traces",
         "Explore"

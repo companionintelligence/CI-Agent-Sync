@@ -49,7 +49,7 @@ pub fn sync_prompt(status: Option<&RepoStatus>) -> String {
                 .map(|stage| format!("   - {}: {}, {}", stage.stage, stage.status.word(), stage.reason))
                 .collect();
             if failing.is_empty() {
-                "2. The last check had no failing stage. Install whatever a skipped stage needs, then run it again.".to_string()
+                "2. The last check had no failing stage. This check never runs replay, types, proof or explore; for any other skipped stage, add what its reason says is missing, then run it again.".to_string()
             } else {
                 format!("2. The last check reported:\n{}", failing.join("\n"))
             }
@@ -65,7 +65,7 @@ pub fn sync_prompt(status: Option<&RepoStatus>) -> String {
         report,
         start,
         "4. When behaviour changes, change spec/**/*.md first. Never edit gen/**, spec/lock.json or .spec-cache/**.".to_string(),
-        "5. Repeat until the check passes, then stop and ask me to review. Never run `agentctl spec accept` yourself.".to_string(),
+        "5. Repeat until no stage fails, then stop, tell me which stages were skipped or warned, and ask me to review. Never run `agentctl spec accept` yourself.".to_string(),
     ]
     .join("\n")
 }
@@ -149,6 +149,10 @@ mod tests {
         assert!(prompt.contains("2. The last check reported:\n   - "), "{prompt}");
         let agent_next = broken.check.last.as_ref().and_then(|last| last.agent_next.clone()).unwrap();
         assert!(prompt.contains(&format!("3. Start with: {agent_next}")), "{prompt}");
+        let green: RepoStatus = serde_json::from_str(include_str!("../../src/fixtures/status/status-all-green.json")).unwrap();
+        let prompt = sync_prompt(Some(&green));
+        assert!(prompt.contains("2. The last check had no failing stage. This check never runs replay, types, proof or explore;"), "{prompt}");
+        assert!(prompt.contains("5. Repeat until no stage fails, then stop, tell me which stages were skipped or warned"), "{prompt}");
         let command = claude_command(None, "it's");
         assert!(command.starts_with("cd . && claude -p 'it'\\''s' --permission-mode acceptEdits"));
         assert_eq!(codex_command(None, "go"), "codex exec -C . -s workspace-write 'go'");

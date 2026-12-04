@@ -378,7 +378,7 @@ async function toolPathChecks(): Promise<string[]> {
       const { stages } = await runSpecPipeline(repo);
       const reason = (name: string) => stages.find((stage) => stage.stage === name)?.reason;
       assert(stages.find((stage) => stage.stage === "model")?.status === "ok", `the stand-in quint was not used: ${JSON.stringify(stages)}`);
-      assert(reason("always") === "quint available on PATH; no runnable state-machine invariants" && reason("sometimes") === "quint available on PATH; no runnable sometimes witnesses", `the quint stages said: ${reason("always")} | ${reason("sometimes")}`);
+      assert(reason("always") === "no always* invariant a run can check (quint on PATH)" && reason("sometimes") === "no sometimes* goal a run can check (quint on PATH)", `the quint stages said: ${reason("always")} | ${reason("sometimes")}`);
       assert(stages.every((stage) => !stage.reason.includes(bin) && !stage.reason.includes(dir)), `a stage reason names a folder: ${JSON.stringify(stages)}`);
     } finally {
       if (saved === undefined) delete process.env.PATH;

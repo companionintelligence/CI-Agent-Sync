@@ -279,13 +279,14 @@ there yourself, run `git config core.filemode false`, or for a new one
 - Java. The console's checks run without it; on the command line, the `step`
   and `leadsTo` rules of a spec registry, which TLC checks, fail with a message
   that Java was not found.
-- A browser. The explore stage only reports Bombadil as available, and
-  `bombadil browser test` cannot find Chromium.
-- LemmaScript, so the proof stage is skipped unless a repository's own
-  `node_modules` has it, which takes an `npm install` with network access. Even
-  then the console runs no proof: the stage passes once LemmaScript and Dafny
-  are found. On `linux/amd64`, `agentctl spec proof`, run as above, proves the
-  specs marked `proof: true`.
+- A browser, so `bombadil browser test` cannot find Chromium. The check's
+  explore stage runs no exploration anywhere: it reports skipped and names the
+  pages and Bombadil specs it found.
+- LemmaScript, unless a repository's own `node_modules` has it, which takes an
+  `npm install` with network access. The check's proof stage runs no proof
+  either way: it reports skipped and says which of LemmaScript and Dafny are
+  missing. With LemmaScript there, on `linux/amd64`, `agentctl spec proof`, run
+  as above, proves the specs marked `proof: true`.
 - Dafny on arm64, which has no release for it, so proofs are skipped there.
 
 ## Publish the image and go live
