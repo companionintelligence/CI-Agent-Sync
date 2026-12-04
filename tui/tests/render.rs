@@ -6,9 +6,11 @@
 
 mod common;
 
-use agent_atlas_tui::app::{Failure, Focus, Msg, Route, ShellMsg, ViewId};
+use agent_atlas_tui::api::{Repo, Repos};
+use agent_atlas_tui::app::{App, Failure, Focus, Msg, Route, ShellMsg, ViewId};
 use agent_atlas_tui::live::{CheckEvent, LiveEvent};
 use agent_atlas_tui::store::JobStatus;
+use agent_atlas_tui::ui::repo_order;
 use common::*;
 use ratatui::backend::{Backend, TestBackend};
 use ratatui::buffer::Cell;
@@ -249,6 +251,32 @@ fn activity_keeps_the_line_breaks_of_the_agent_commands() {
         for line in ["  1. Run `agentctl spec check", "  3. ", "  4. When behaviour changes", "  5. Repeat until"] {
             assert!(under.iter().any(|row| row.starts_with(line)), "{line:?}\n{}", under.join("\n"));
         }
+    }
+}
+
+/// PgUp and PgDn move the repository picker by a page of the rows it shows.
+#[test]
+fn the_repository_picker_pages() {
+    let (mut app, _rx) = ready_app();
+    let mut repos: Repos = shared("repos-dots.json");
+    let demo = repos.repos.iter().find(|repo| repo.id == "demo-notes").cloned().expect("demo-notes");
+    repos.repos.extend((0..40).map(|index| Repo { id: format!("extra-{index:02}"), name: format!("extra-{index:02}"), ..demo.clone() }));
+    shell(&mut app, ShellMsg::Repos { serial: 0, result: Ok(repos) });
+    let order: Vec<String> = repo_order(&app.store).into_iter().map(|repo| repo.id.clone()).collect();
+    let pick = |app: &mut App, keys: &[KeyCode], width: u16, height: u16| {
+        press(app, 'w');
+        assert_eq!(app.overlay_name(), Some("repos"));
+        screen(app, width, height);
+        for code in keys {
+            key(app, *code);
+        }
+        key(app, KeyCode::Enter);
+        app.store.repo.clone()
+    };
+    for (width, height, page) in [(80, 24, 18), (120, 36, 30)] {
+        assert_eq!(pick(&mut app, &[KeyCode::Home, KeyCode::PageDown], width, height), order[page]);
+        assert_eq!(pick(&mut app, &[KeyCode::PageUp], width, height), order[0]);
+        assert_eq!(pick(&mut app, &[KeyCode::PageDown, KeyCode::PageDown, KeyCode::PageDown], width, height), order[order.len() - 1]);
     }
 }
 

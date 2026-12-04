@@ -593,7 +593,8 @@ pub(crate) enum Overlay {
     Palette(Box<Palette>),
     Help(ScrollView),
     Activity(ScrollView),
-    Repos(usize),
+    /// The repository picker: the chosen repository, and the rows its list showed.
+    Repos { selected: usize, rows: usize },
 }
 
 /// The question about unsaved edits in the notice a too small terminal shows.
@@ -800,7 +801,7 @@ impl App {
             Overlay::Palette(_) => "palette",
             Overlay::Help(_) => "help",
             Overlay::Activity(_) => "activity",
-            Overlay::Repos(_) => "repos",
+            Overlay::Repos { .. } => "repos",
         })
     }
 
@@ -1575,7 +1576,7 @@ impl App {
             Command::Help => self.toggle(Overlay::Help(ScrollView::new())),
             Command::PickRepo => {
                 let index = crate::ui::repo_order(&self.store).iter().position(|repo| repo.id == self.store.repo).unwrap_or(0);
-                self.overlays.push(Overlay::Repos(index));
+                self.overlays.push(Overlay::Repos { selected: index, rows: 0 });
             }
             Command::ClearJobs => self.store.jobs.retain(|job| job.status == JobStatus::Running),
             Command::Theme => {
@@ -1864,7 +1865,7 @@ impl App {
     fn overlay_key(&mut self, key: KeyEvent) {
         // Ctrl+C quits from the overlays that only show things; a dialog or the palette takes it
         // as Cancel.
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') && matches!(self.overlays.last(), Some(Overlay::Help(_) | Overlay::Activity(_) | Overlay::Repos(_))) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') && matches!(self.overlays.last(), Some(Overlay::Help(_) | Overlay::Activity(_) | Overlay::Repos { .. })) {
             self.overlays.pop();
             self.request_quit();
             return;
@@ -1934,14 +1935,18 @@ impl App {
                     _ => {}
                 }
             }
-            Overlay::Repos(selected) => {
+            Overlay::Repos { selected, rows } => {
                 let repos = crate::ui::repo_order(&self.store);
+                // A page keeps one of the rows shown in view.
+                let page = rows.saturating_sub(1).max(1);
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => {
                         self.overlays.pop();
                     }
                     KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
                     KeyCode::Down | KeyCode::Char('j') => *selected = (*selected + 1).min(repos.len().saturating_sub(1)),
+                    KeyCode::PageUp => *selected = selected.saturating_sub(page),
+                    KeyCode::PageDown => *selected = (*selected + page).min(repos.len().saturating_sub(1)),
                     KeyCode::Home => *selected = 0,
                     KeyCode::End => *selected = repos.len().saturating_sub(1),
                     KeyCode::Enter => {

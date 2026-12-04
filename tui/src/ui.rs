@@ -320,7 +320,7 @@ pub fn footer_hints(app: &App) -> Vec<Hint> {
             Overlay::Palette(_) => vec![("Enter", "go, do or copy"), ("↑↓", "choose"), ("Esc", "close")],
             Overlay::Help(_) => vec![("↑↓", "scroll"), ("Esc", "close")],
             Overlay::Activity(_) => vec![("p", "copy prompt"), ("l", "Claude"), ("x", "Codex"), ("C", "clear"), ("Esc", "close")],
-            Overlay::Repos(_) => vec![("↑↓", "choose"), ("Enter", "switch"), ("Esc", "close")],
+            Overlay::Repos { .. } => vec![("↑↓", "choose"), ("Enter", "switch"), ("Esc", "close")],
         };
     }
     let end: [Hint; 2] = [("?", "help"), ("q", "quit")];
@@ -377,7 +377,7 @@ fn overlays(app: &mut App, frame: &mut Frame<'_>, area: Rect, body: Rect) {
                 let lines = activity_lines(&theme, &app.store, &app.messages, spin);
                 panel(frame, rect, &theme, &format!(" Activity · {name} "), &lines, scroll, &[("p", "prompt"), ("l", "Claude"), ("x", "Codex"), ("C", "clear"), ("Esc", "close")]);
             }
-            Overlay::Repos(selected) => repos_overlay(frame, area, &theme, &app.store, *selected, spin),
+            Overlay::Repos { selected, rows } => *rows = repos_overlay(frame, area, &theme, &app.store, *selected, spin),
         }
     }
 }
@@ -513,7 +513,8 @@ pub fn activity_lines(theme: &Theme, store: &Store, messages: &VecDeque<(Tone, S
     lines
 }
 
-fn repos_overlay(frame: &mut Frame<'_>, area: Rect, theme: &Theme, store: &Store, selected: usize, spin: &'static str) {
+/// Draw the repository picker; returns the rows its list shows.
+fn repos_overlay(frame: &mut Frame<'_>, area: Rect, theme: &Theme, store: &Store, selected: usize, spin: &'static str) -> usize {
     let repos = repo_order(store);
     let above = repos.iter().filter(|repo| listed(repo)).count();
     let width = area.width.saturating_sub(4).min(76);
@@ -563,6 +564,7 @@ fn repos_overlay(frame: &mut Frame<'_>, area: Rect, theme: &Theme, store: &Store
         key_line.spans.push(Span::styled(format!("   ↑ {offset} more · ↓ {below} more"), theme.muted()));
     }
     frame.render_widget(Paragraph::new(key_line), keys);
+    rows
 }
 
 #[cfg(test)]
