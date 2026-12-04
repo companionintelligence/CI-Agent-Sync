@@ -123,7 +123,10 @@ export function childEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const current = process.env.RUBYOPT ?? "";
   // A caller that already chose an encoding (-E) keeps its choice.
   const rubyopt = /(^|\s)-E/.test(current) ? current : ["-Eutf-8", current].filter(Boolean).join(" ");
-  return { ...process.env, RUBYOPT: rubyopt, ...overrides };
+  const env: NodeJS.ProcessEnv = { ...process.env, RUBYOPT: rubyopt, ...overrides };
+  // The console's Hub sign-in key (src/hub-mode.ts) never reaches a child.
+  delete env.CI_AGENT_SYNC_KEY;
+  return env;
 }
 
 export function runCommand(command: string, args: string[] = [], options: CommandOptions = {}): CommandResult {

@@ -17,13 +17,14 @@ import {
 } from "./core.ts";
 import { backupPlan, createBackup, renderArtifacts } from "./operations.ts";
 import { doctor } from "./doctor.ts";
-import { consoleCatalog, hidePaths, newSpec, runStageCheck, saveSpec, scaffold, signOff, simulateSpec, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos } from "./console-api.ts";
+import { consoleCatalog, hidePaths, newSpec, runStageCheck, saveSpec, scaffold, signOff, simulateSpec, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos, type ActionHooks } from "./console-api.ts";
 import { skillsPlan } from "./skills.ts";
 import { saveSpecRule, specRule } from "./spec-rule-edit.ts";
 import { reviewDiff } from "./spec-review-diff.ts";
 import { prototypePage, prototypesPayload, savePrototypeNotes } from "./prototypes.ts";
 import { worktreesPayload } from "./console-api.ts";
 import { EVENTS_PATH, createEventHub } from "./run-events.ts";
+import { hubRequested, startHubAtlas, type ConsoleServer } from "./hub-mode.ts"; // HUB MODE hook
 
 export const APP_NAME = "CI Agent Sync";
 export const APP_VERSION = "0.2.1";
@@ -317,10 +318,12 @@ const TEXT_ACTIONS = new Set(["/api/action/spec-save", "/api/action/spec-rule-sa
 
 // The route function above is split into a small request wrapper so POST bodies
 // are only read for the allowlisted local actions.
-async function handle(request: IncomingMessage, boundary: Boundary): Promise<Routed> {
+// HUB MODE hook: Hub mode passes its own `check`, after its host, origin and session checks, and
+// what it adds to the actions.
+async function handle(request: IncomingMessage, boundary: Boundary, check: typeof refusal = refusal, hooks: ActionHooks = {}): Promise<Routed> {
   const method = request.method || "GET";
   const url = new URL(request.url || "/", "http://127.0.0.1");
-  const refused = refusal(method, url.pathname, request.headers, boundary);
+  const refused = check(method, url.pathname, request.headers, boundary);
   if (refused) {
     request.resume();
     return { status: refused.status, type: "application/json; charset=utf-8", body: json({ status: "error", message: refused.message }) };
@@ -346,7 +349,7 @@ async function handle(request: IncomingMessage, boundary: Boundary): Promise<Rou
         : url.pathname.endsWith("/spec-save") ? await saveSpec(repo, payload.file, payload.content, payload.base)
         : url.pathname.endsWith("/spec-accept") ? await signOff(repo, payload.allowUnproved === true)
         : url.pathname.endsWith("/skills-link") ? await skillLinks(repo, Array.isArray(payload.agents) ? payload.agents.map(String) : [], payload.guardrails === true, true)
-        : url.pathname.endsWith("/scaffold") ? await scaffold(payload.blueprint, payload.name, true)
+        : url.pathname.endsWith("/scaffold") ? await scaffold(payload.blueprint, payload.name, true, hooks)
         : undefined;
       if (consoleAction) return { status: consoleAction.status, type: "application/json; charset=utf-8", body: json(consoleAction.body) };
       if (url.pathname.endsWith("/render")) {
@@ -361,6 +364,9 @@ async function handle(request: IncomingMessage, boundary: Boundary): Promise<Rou
   }
   return route(request, boundary.token);
 }
+
+/** HUB MODE hook: what Hub mode (src/hub-mode.ts) reuses of this server. */
+export const HUB_CONSOLE: ConsoleServer = { handle, send, publicDetail, tokenHeader: TOKEN_HEADER, tokenReads: TOKEN_READS };
 
 function checkAssets(): number {
   const required = ["index.html", "styles.css", "app.js", "console/index.html", "console/console.css", "console/console.js", "assets/ci-common/tokens.css", "assets/ci-common/logo-mark.svg"];
@@ -381,10 +387,12 @@ export async function startAtlas(args: string[]): Promise<number> {
   const quiet = args.includes("--quiet");
   const allowRemote = args.includes("--allow-remote");
   if (args.includes("--help") || args.includes("-h")) {
-    console.log("Usage: agent-atlas [--open] [--bind ADDRESS] [--port PORT] [--allow-remote] [--quiet] [--check]");
+    console.log("Usage: agent-atlas [--open] [--bind ADDRESS] [--port PORT] [--allow-remote] [--quiet] [--check] [--hub]");
     return 0;
   }
   if (args.includes("--check")) return checkAssets();
+  // HUB MODE hook: chosen once, here. Without --hub or CI_AGENT_SYNC_HUB=1 nothing below changes.
+  if (hubRequested(args)) return startHubAtlas(args, HUB_CONSOLE);
   if (!Number.isInteger(port) || port < 0 || port > 65_535) { console.error(`Invalid port: ${portValue}`); return 2; }
   if (!allowRemote && !["127.0.0.1", "localhost", "::1"].includes(bind)) { console.error("Refusing non-loopback bind without --allow-remote"); return 2; }
   const token = randomBytes(32).toString("base64url");

@@ -20,7 +20,7 @@
           <span>CI Agent Sync</span>
         </a>
         <div class="header-actions">
-          <span class="local-chip"><span class="status-dot"></span> LOCAL</span>
+          <span class="local-chip"><span class="status-dot"></span> <span id="place-label">LOCAL</span></span>
           <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Use system theme" title="Use system theme"><span aria-hidden="true">◐</span><span class="theme-label">System</span></button>
         </div>
       </header>
@@ -72,6 +72,10 @@
           <div class="profile-list" id="profile-options"></div>
           <div class="plan-card" id="config-plan"></div>
           <button class="secondary-button full-width" id="render-button" type="button">Generate portable config</button>
+          <div class="action-confirm" id="render-confirm" role="group" aria-labelledby="render-question" hidden>
+            <p id="render-question">Write the portable agent config under local/rendered in this store? The files an earlier render wrote there are replaced.</p>
+            <div><button class="primary-button" id="render-confirm-yes" type="button">Confirm</button><button class="secondary-button" id="render-confirm-no" type="button">Cancel</button></div>
+          </div>
           <p class="action-status" id="render-status" aria-live="polite"></p>
         </section>
 
@@ -83,6 +87,10 @@
           <button class="secondary-button full-width" id="backup-plan-button" type="button">Preview backup</button>
           <div class="backup-plan" id="backup-plan" hidden></div>
           <button class="primary-button full-width" id="backup-button" type="button">Create redacted backup</button>
+          <div class="action-confirm" id="backup-confirm" role="group" aria-labelledby="backup-question" hidden>
+            <p id="backup-question">Copy the agent config files here, with secrets redacted, into a new folder under local/backups in this store?</p>
+            <div><button class="primary-button" id="backup-confirm-yes" type="button">Confirm</button><button class="secondary-button" id="backup-confirm-no" type="button">Cancel</button></div>
+          </div>
           <p class="action-status" id="backup-status" aria-live="polite"></p>
         </section>
 
