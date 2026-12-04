@@ -769,6 +769,8 @@ async function cliChecks(dir: string): Promise<string[]> {
     ["with no allowed host", ["--hub", "--port", "0"], { CI_AGENT_SYNC_KEY: key }, "Hub mode has no allowed host"],
     ["with a bad key descriptor", ["--hub", "--port", "0", "--key-fd", "1"], HUB_ENV, "Invalid --key-fd"],
     ["with a bad port", ["--hub", "--port", "70000"], { ...HUB_ENV, CI_AGENT_SYNC_KEY: key }, "Invalid port"],
+    ["with a second port", ["--hub", "--port", "0", "--port", "9000"], { ...HUB_ENV, CI_AGENT_SYNC_KEY: key }, "--port is given more than once"],
+    ["with a second bind", ["--hub", "--bind", "0.0.0.0", "--port", "0", "--bind", "127.0.0.1"], { ...HUB_ENV, CI_AGENT_SYNC_KEY: key }, "--bind is given more than once"],
   ];
   for (const [label, args, env, message] of refusals) {
     const result = run(args, env);

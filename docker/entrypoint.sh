@@ -4,7 +4,7 @@
 # file descriptor 3, never in its environment or tini's: Linux keeps a process's starting
 # environment readable in /proc/<pid>/environ for as long as it runs. The console also ignores
 # SIGUSR1, which would otherwise let a process of the same user open Node's inspector on it.
-# Extra container arguments go to the console.
+# Extra container arguments go to the console, which refuses a second --bind, --port or --key-fd.
 set -eu
 
 store=/opt/ci-agent-sync

@@ -693,6 +693,14 @@ export function createHubServer(atlas: ConsoleServer, options: HubOptions): HubS
 /** `agent-atlas --hub`: run the console as a CI Hub app until a signal stops it. */
 export async function startHubAtlas(args: readonly string[], atlas: ConsoleServer, env: Env = process.env): Promise<number> {
   const value = (flag: string): string | undefined => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
+  // The first would win and the later one be ignored without a word: the container's extra
+  // arguments come after the entry point's --bind and --port.
+  const repeated = ["--bind", "--port", "--key-fd"].find((flag) => args.indexOf(flag) !== args.lastIndexOf(flag));
+  if (repeated) {
+    delete env[KEY_VARIABLE];
+    console.error(`${repeated} is given more than once. In the container the entry point sets --bind, --port and --key-fd; set CI_AGENT_SYNC_PORT to change the port, which the health check follows too.`);
+    return 2;
+  }
   const descriptor = args.includes("--key-fd") ? Number(value("--key-fd")) : undefined;
   if (descriptor !== undefined && !(Number.isInteger(descriptor) && descriptor >= 3)) {
     console.error(`Invalid --key-fd: ${value("--key-fd")}; name a file descriptor of 3 or more`);
