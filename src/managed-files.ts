@@ -23,6 +23,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { childWithin } from "./path-containment.ts";
+import { insideGit } from "./repo-paths.ts";
 import { lineEnding } from "./spec-sections.ts";
 
 export const MANIFEST_FILE = ".agent-configs/managed.json";
@@ -81,13 +82,6 @@ export function emptyManifest(): Manifest {
 
 const SHA256_RE = /^[0-9a-f]{64}$/u;
 const KEY_RE = /^[A-Za-z0-9._@+-][A-Za-z0-9._@+/-]*(#[A-Za-z0-9:._-]+)?$/u;
-/** .git, and the spellings that reach it on case-insensitive and Windows file systems. */
-const GIT_SEGMENT = /^(?:\.git[. ]*|git~1)$/iu;
-
-/** Whether a repository-relative path is inside .git, which belongs to Git and is never written. */
-export function insideGit(rel: string): boolean {
-  return rel.split(/[\\/]/u).some((part) => GIT_SEGMENT.test(part));
-}
 
 /** The error code of a failed file operation; its message would carry an absolute path. */
 export function errorCode(error: unknown): string {
@@ -230,10 +224,10 @@ export function writeManifest(repo: string, manifest: Manifest): boolean {
 
 /**
  * The absolute path of a repository-relative file, or why it may not be written: it leaves the
- * repository, is inside .git, sits under a symlinked folder that leads out of it, or is itself a
- * symlink or a folder. The nearest existing ancestor is resolved, so a folder that does not exist
- * yet is fine. With `link`, the path itself may be a symlink (one `skills link` made or will make);
- * it is still never written through.
+ * repository, is inside .git, sits under a symlinked folder that leads out of it or into .git, or
+ * is itself a symlink or a folder. The nearest existing ancestor is resolved, so a folder that
+ * does not exist yet is fine. With `link`, the path itself may be a symlink (one `skills link`
+ * made or will make); it is still never written through.
  */
 export function resolveInRepo(repo: string, rel: string, options: { link?: boolean } = {}): string | { problem: string } {
   if (isAbsolute(rel) || rel.split(/[\\/]/u).some((part) => part === "..")) return { problem: `${rel} leaves the repository` };
@@ -252,6 +246,7 @@ export function resolveInRepo(repo: string, rel: string, options: { link?: boole
   try {
     const real = realpathSync(ancestor);
     if (real !== realRoot && !childWithin(realRoot, real, sep)) return { problem: `${rel} is under a symlinked folder that leads out of the repository` };
+    if (insideGit(relative(realRoot, real))) return { problem: `${rel} is under a symlinked folder that leads into .git` };
   } catch {
     return { problem: `${rel} could not be resolved` };
   }

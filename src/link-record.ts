@@ -10,7 +10,8 @@
 
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { errorCode, insideGit, mergeChanges, resolveInRepo, writeAtomic } from "./managed-files.ts";
+import { errorCode, mergeChanges, resolveInRepo, writeAtomic } from "./managed-files.ts";
+import { insideGit } from "./repo-paths.ts";
 
 export const LINK_RECORD_FILE = ".agent-configs/managed.local.json";
 const SCHEMA_VERSION = 1;

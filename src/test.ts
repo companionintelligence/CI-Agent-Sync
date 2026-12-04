@@ -31,6 +31,7 @@ import { contrastGateChecks } from "./contrast.test.ts";
 import { docsCheckChecks } from "./docs-check.test.ts";
 import { lineDiffChecks } from "./line-diff.test.ts";
 import { repoStatusChecks } from "./repo-status.test.ts";
+import { repoAccessChecks } from "./repo-access.test.ts";
 import { specRuleEditChecks } from "./spec-rule-edit.test.ts";
 import { reviewDiffChecks } from "./spec-review-diff.test.ts";
 import { prototypeChecks } from "./prototypes.test.ts";
@@ -1810,6 +1811,7 @@ async function main(): Promise<void> {
   // The repository status, and the Spec screen's rule editors, review diffs and prototype notes.
   await lineDiffChecks();
   skipped.push(...(await repoStatusChecks()));
+  skipped.push(...(await repoAccessChecks()));
   await specRuleEditChecks();
   await reviewDiffChecks();
   await prototypeChecks();

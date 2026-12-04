@@ -3,12 +3,12 @@
 
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { CI_WORKFLOW, applyCiInit, planCiInit } from "./ci-init.ts";
 import { ROOT, commandPath, runCommand } from "./core.ts";
 import { LINK_RECORD_FILE, readLinkRecord } from "./link-record.ts";
 import { MANIFEST_FILE, applyManaged, diffManaged, emptyManifest, planManaged, readManifest, renderManifest, resolveInRepo, sha256Text, unifiedDiff, writeManifest, type BlockTarget, type FileTarget, type Manifest } from "./managed-files.ts";
-import { IMPORTS_BEGIN, LINKS_BEGIN, LINKS_END, applyLinks, firstPartySkillIds, planLinks, selectionProblem } from "./skill-links.ts";
+import { GUARDRAILS, IMPORTS_BEGIN, LINKS_BEGIN, LINKS_END, applyLinks, firstPartySkillIds, planLinks, selectionProblem } from "./skill-links.ts";
 import { applyUpgrade, planUpgrade } from "./skills-upgrade.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -306,6 +306,76 @@ const opsOf = (result: { stdout: string; stderr: string }): CliOp[] => {
   }
 };
 
+/**
+ * Every installed command line that reaches `spec accept`, which signs specs off, has an ask
+ * rule in the guardrails: the names package.json installs and the wrappers in bin/, each with
+ * every verb the dispatcher sends there, with and without `agentctl` as the first word.
+ */
+function signOffRuleChecks(): void {
+  const read = (...path: string[]): string => readFileSync(join(ROOT, ...path), "utf8");
+  // What each name passes src/cli.ts before the words typed.
+  const names: Array<[string, string[]]> = [];
+  for (const [name, target] of Object.entries((JSON.parse(read("package.json")) as { bin: Record<string, string> }).bin)) {
+    const first = /process\.argv\.splice\(2, 0, "([a-z]+)"\)/u.exec(read("src", `${basename(target, ".js")}.ts`))?.[1];
+    names.push([name, first ? [first] : []]);
+  }
+  for (const name of readdirSync(join(ROOT, "bin"))) {
+    const wrapper = /"\$STORE_ROOT\/src\/cli\.ts"( [a-z]+)? "\$@"/u.exec(read("bin", name));
+    if (wrapper) names.push([`./bin/${name}`, wrapper[1] ? [wrapper[1].trim()] : []]);
+  }
+  const labels = /(?:case "[a-z-]+":\s*)*case "spec":\s*(?:case "[a-z-]+":\s*)*\{/u.exec(read("src", "cli.ts"))?.[0] ?? "";
+  const verbs = [["spec", "accept"], ...[...labels.matchAll(/case "([a-z-]+)":/gu)].map((match) => [match[1]]).filter(([verb]) => verb !== "spec")];
+
+  const empty = tempDir("managed-sign-off-");
+  try {
+    const seen = new Map<string, boolean>();
+    // In an empty folder `spec accept` asks which spec to accept, and writes nothing.
+    const reaches = (argv: string[]): boolean => {
+      const typed = argv.join(" ");
+      if (!seen.has(typed)) seen.set(typed, agentctl(ROOT, ...argv, "--repo", empty).stdout.includes("name the spec to accept with --only ID"));
+      return seen.get(typed)!;
+    };
+    const spellings: string[] = [];
+    // `atlas` and `store` are fixed first words: what follows goes to the console or the store commands.
+    for (const [name, first] of names.filter(([, first]) => first[0] !== "atlas" && first[0] !== "store")) {
+      for (const verb of verbs) {
+        for (const typed of [verb, ["agentctl", ...verb]]) if (reaches([...first, ...typed])) spellings.push([name, ...typed].join(" "));
+      }
+    }
+    for (const expected of ["agentctl spec accept", "agentctl accept", "./bin/agentctl spec accept", "./bin/agentctl accept", "agent-sync spec accept", "agent-sync accept", "./bin/agent-sync spec accept", "./bin/agent-sync accept"]) {
+      assert(spellings.includes(expected), `${expected} was not found to reach spec accept: ${spellings.join(", ")}`);
+    }
+    const asked = GUARDRAILS.permissions.ask.map((rule) => /^Bash\((.+):\*\)$/u.exec(rule)?.[1]);
+    const unasked = spellings.filter((spelling) => !asked.some((start) => start !== undefined && (spelling === start || spelling.startsWith(`${start} `))));
+    assert(unasked.length === 0, `these sign specs off without an ask rule: ${unasked.join(", ")}`);
+    assert(readdirSync(empty).length === 0, "finding the spellings wrote into the folder");
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
+  }
+}
+
+/** Unedited version 1 guardrails become version 2 with `skills upgrade`. */
+function guardrailUpgradeChecks(): void {
+  const repo = tempDir("managed-guardrails-");
+  try {
+    writeFileSync(join(repo, "AGENTS.md"), "# Agents\n");
+    applyLinks(planLinks(repo, { agents: ["claude"], skills: [], guardrails: true }));
+    const settings = join(repo, ".claude", "settings.json");
+    // As version 1 wrote it, asking before `agentctl spec accept` alone.
+    const first = `${JSON.stringify({ permissions: { deny: GUARDRAILS.permissions.deny, ask: ["Bash(agentctl spec accept:*)", "Bash(./bin/agentctl spec accept:*)"] } }, null, 2)}\n`;
+    writeFileSync(settings, first);
+    const record = JSON.parse(readFileSync(join(repo, MANIFEST_FILE), "utf8"));
+    record.managed[".claude/settings.json"] = { kind: "file", template: "claude-guardrails", version: 1, sha256: sha256Text(first) };
+    writeFileSync(join(repo, MANIFEST_FILE), JSON.stringify(record));
+    const upgraded = agentctl(ROOT, "skills", "upgrade", "--repo", repo, "--apply", "--json");
+    const op = opsOf(upgraded).find((item) => item.path === ".claude/settings.json");
+    assert(upgraded.exitCode === 0 && op?.status === "upgrade" && readFileSync(settings, "utf8") === `${JSON.stringify(GUARDRAILS, null, 2)}\n`, `version 1 guardrails were not upgraded: ${upgraded.stdout}${upgraded.stderr}`);
+    assert(readManifest(repo).manifest.managed[".claude/settings.json"]?.version === 2, "the upgrade was not recorded as version 2");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
+
 /** What a committed manifest or a typo can make `skills link`, `skills upgrade` and `ci init` do. */
 function upgradeSafetyChecks(): string[] {
   const skills = firstPartySkillIds();
@@ -491,5 +561,7 @@ export function managedFileChecks(): string[] {
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
+  signOffRuleChecks();
+  guardrailUpgradeChecks();
   return [...upgradeSafetyChecks(), ...storeChangeChecks()];
 }

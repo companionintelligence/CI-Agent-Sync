@@ -10,6 +10,7 @@ import { makeWorkFolder, removeWorkFolder, runCommandAsync, safeDetail } from ".
 import { itfAction, itfPicks, parseItfTrace, type ItfState, type ItfValue } from "./itf.ts";
 import { SEED, quintEnv } from "./quint-ir.ts";
 import { pickedRepo, refused } from "./repo-status.ts";
+import { SPEC_CONFIG_FILES, unreadable } from "./repo-paths.ts";
 import { loadLiterateSpecs } from "./spec-literate.ts";
 import { CHECK_STEPS, analyzeAndSynthesizeQuintModule, hasQuint, layOutModules, type ArgSource, type SynthesizedModule } from "./spec-pipeline.ts";
 import { SIMULATION_LIMITS, argumentJson, decodeHistory, describeQuintFailure, encodeHistory, parseQuintType, quintInstallCommand, runSimulation, simulationModel, simulatorQuint, takeQuintSlot, withoutPaths } from "./spec-simulate.ts";
@@ -69,6 +70,8 @@ export async function replay(repo: string, specId: unknown, property: unknown, s
 }
 
 async function replayOrThrow(repo: string, specId: unknown, property: unknown, seed: unknown, options: ReplayOptions): Promise<Reply> {
+  const settings = unreadable(repo, SPEC_CONFIG_FILES);
+  if (settings) return refused(403, `${settings.reason}, so no spec here is read`);
   const loaded = loadLiterateSpecs(repo);
   const matches = typeof specId === "string" && MODULE.test(specId) ? loaded.specs.filter((item) => item.moduleName === specId) : [];
   if (matches.length === 0) return refused(404, "No such spec in this repository");

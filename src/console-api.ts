@@ -518,8 +518,8 @@ export async function skillLinks(id: string | null, agents: string[], guardrails
   // No agent ticked links nothing rather than the defaults.
   const problem = selectionProblem({ agents });
   if (problem) return { status: 400, body: { kind: "skills-link", status: "error", message: `Choose the agents to link: ${problem}` } };
-  const { loadXConfig } = await import("./spec-literate.ts");
-  const refused = linkRefusal(path, loadXConfig(path).config.specDir)?.reason;
+  const [{ loadXConfig }, { SPEC_CONFIG_FILES, unreadable }] = await Promise.all([import("./spec-literate.ts"), import("./repo-paths.ts")]);
+  const refused = linkRefusal(path, unreadable(path, SPEC_CONFIG_FILES) ? "spec" : loadXConfig(path).config.specDir)?.reason;
   if (apply && refused) return { status: 409, body: { kind: "skills-link", status: "error", message: refused } };
   const plan = planLinks(path, { agents, guardrails });
   const ops = apply ? applyLinks(plan) : plan.ops;

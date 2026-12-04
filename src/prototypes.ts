@@ -14,10 +14,11 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { accessSync, constants, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { realPathWithin } from "./core.ts";
 import { readOnlyReason, repoPath } from "./console-api.ts";
 import { COMMENT_MESSAGE, COMMENT_MODE_MESSAGE, NOTES_FILE, PROTOTYPE_NAME, parseNotesFile, serializeNotes, validateNotes, type PrototypeNote } from "./prototype-notes.ts";
+import { insideGit, misplaced } from "./repo-paths.ts";
 
 /** Scripts in an opaque origin, inline script and style only, nothing from the network. */
 export const PROTOTYPE_SANDBOX = "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:";
@@ -55,7 +56,7 @@ function sha256(value: string | Buffer): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-/** The real path of the repo's prototype/ folder, which must lie inside the repo. */
+/** The real path of the repo's prototype/ folder, which must lie inside the repo and outside .git. */
 function prototypeFolder(repo: string): { dir: string } | Refusal {
   const dir = join(repo, "prototype");
   try {
@@ -65,6 +66,7 @@ function prototypeFolder(repo: string): { dir: string } | Refusal {
   }
   try {
     if (!realPathWithin(repo, dir) || realpathSync(dir) === realpathSync(repo)) return { status: 403, message: "prototype/ leads outside the repository" };
+    if (misplaced(repo, "prototype") === "git") return { status: 403, message: "prototype/ leads into .git" };
     if (!statSync(dir).isDirectory()) return { status: 404, message: "prototype is not a folder" };
     return { dir: realpathSync(dir) };
   } catch (error) {
@@ -86,6 +88,7 @@ function prototypeFile(repo: string, name: unknown): { path: string; name: strin
   }
   // A link may lead to another file in prototype/, never anywhere else.
   if (!realPathWithin(folder.dir, real) || real === folder.dir || !real.endsWith(".html")) return { status: 403, message: `prototype/${name}.html leads outside prototype/` };
+  if (insideGit(relative(folder.dir, real))) return { status: 403, message: `prototype/${name}.html leads into .git` };
   let stat;
   try {
     stat = statSync(real);

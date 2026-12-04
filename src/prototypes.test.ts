@@ -213,6 +213,18 @@ export async function prototypeChecks(): Promise<void> {
     symlinkSync(join(root, "elsewhere"), join(linked, "prototype"));
     assert(prototypesAt(linked, "linked").status === 403 && prototypePageAt(linked, "flow", "http://127.0.0.1:8123").status === 403, "a prototype folder outside the repo was served");
     assert(saveNotesAt(linked, [sampleNote()], "").status === 403 && !existsSync(join(root, "elsewhere", "notes.json")), "notes were written through a prototype folder outside the repo");
+    // .git is Git's: a prototype folder, or a prototype, that leads into it is refused.
+    const history = join(root, "history");
+    writeRel(history, ".git/mock/flow.html", FLOW_HTML);
+    symlinkSync(join(".git", "mock"), join(history, "prototype"));
+    const refusedFolder = prototypesAt(history, "history");
+    assert(refusedFolder.status === 403 && refusedFolder.body.message === "prototype/ leads into .git" && prototypePageAt(history, "flow", "http://127.0.0.1:8123").status === 403, `a prototype folder in .git was served: ${JSON.stringify(refusedFolder)}`);
+    assert(saveNotesAt(history, [sampleNote()], "").status === 403 && !existsSync(join(history, ".git", "mock", "notes.json")), "notes were written into .git");
+    const nested = join(root, "nested");
+    writeRel(nested, "prototype/.git/kept.html", FLOW_HTML);
+    symlinkSync(join(".git", "kept.html"), join(nested, "prototype", "shown.html"));
+    assert(prototypePageAt(nested, "shown", "http://127.0.0.1:8123").body === "prototype/shown.html leads into .git\n" && (prototypesAt(nested, "nested").body as { skipped: number }).skipped === 1, "a prototype in a .git folder was served");
+
     const bare = join(root, "bare");
     mkdirSync(bare);
     const none = prototypesAt(bare, "bare");

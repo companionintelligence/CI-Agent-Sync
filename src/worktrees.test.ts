@@ -3,7 +3,7 @@
 // console's copy, which must carry no absolute path.
 
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -91,6 +91,44 @@ function parserChecks(): void {
   assert(inline.values.get("--why") === "a = b" && inline.values.get("--agent") === "codex" && inline.json && inline.positional.join() === "../x" && inline.problems.length === 0, `inline values were misread: ${JSON.stringify([...inline.values])}`);
   const missing = parseWorktreeArgs(["--why", "--json", "--nope"]);
   assert(missing.problems.includes("--why needs a value") && missing.json && missing.problems.includes("unknown option --nope"), `a missing value was not reported: ${missing.problems.join("; ")}`);
+}
+
+/** No worktree is made in .git, and a registry reached through a link is neither read nor written. */
+function placeChecks(base: string): void {
+  const repo = join(base, "places", "repo");
+  mkdirSync(repo, { recursive: true });
+  git(repo, "init", "-q");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "start");
+  symlinkSync(".git", join(repo, "history"));
+  const add = (path: string) => addWorktree(repo, { path, branch: "agent/placed", agent: "codex", why: "Somewhere it may not be" });
+  for (const path of [".git/placed", "history/placed"]) {
+    const made = add(path);
+    assert(!made.ok && made.message.endsWith("is inside .git; a worktree is not made there"), `a worktree was made at ${path}: ${made.message}`);
+  }
+  assert(git(repo, "branch", "--list", "agent/placed") === "" && !existsSync(join(repo, ".git", "placed")), "a refused worktree left something behind");
+
+  const registry = registryFile(join(repo, ".git"));
+  const away = join(base, "places", "away");
+  mkdirSync(away);
+  const refused = (what: string, outcome: { ok: boolean; message: string }) => assert(!outcome.ok && outcome.message.includes("is a symbolic link; the worktree registry"), `${what}: ${outcome.message}`);
+  symlinkSync(away, dirname(registry));
+  refused("add with a linked registry folder", add("../placed"));
+  assert(!existsSync(join(base, "places", "placed")) && readdirSync(away).length === 0, "a worktree or a registry was made through a linked folder");
+  const listed = listWorktrees(repo);
+  assert(!("error" in listed) && listed.problem?.includes("is a symbolic link"), `list read a linked registry folder: ${JSON.stringify(listed)}`);
+  unlinkSync(dirname(registry));
+  mkdirSync(dirname(registry));
+  const kept = `${JSON.stringify({ version: 1, worktrees: [{ path: join(base, "places", "gone") }] })}\n`;
+  writeFileSync(join(away, "registry.json"), kept);
+  symlinkSync(join(away, "registry.json"), registry);
+  const read = readRegistry(registry);
+  assert("error" in read && read.error.includes("is a symbolic link"), `a linked registry was read: ${JSON.stringify(read)}`);
+  refused("prune with a linked registry", pruneWorktrees(repo));
+  assert(readFileSync(join(away, "registry.json"), "utf8") === kept, "a linked registry was written");
+  unlinkSync(registry);
+  symlinkSync(join(away, "lock"), `${registry}.lock`);
+  refused("prune with a linked lock", pruneWorktrees(repo));
+  assert(!existsSync(join(away, "lock")) && !existsSync(registry), "a linked lock file was used");
 }
 
 export async function worktreeChecks(): Promise<string[]> {
@@ -320,6 +358,9 @@ for (let index = 0; index < ${rounds}; index += 1) {
     assert(brokenView.status === 200 && typeof (brokenView.body.registry as any).problem === "string", "the console did not report a broken registry");
     noPaths(brokenView.body, [base], "the console payload for a broken registry");
     writeFileSync(registry, saved);
+
+    if (process.platform === "win32") skipped.push("worktrees in .git and linked registries (symbolic links need a privilege on Windows)");
+    else placeChecks(base);
 
     // The console's copy: folder names and short relative paths, never an absolute path.
     const far = join(base, "far");

@@ -7,8 +7,9 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix } from "node:path";
-import { commandPath, makeWorkFolder, realPathWithin, removeWorkFolder, runCommandAsync, safeDetail } from "./core.ts";
+import { commandPath, makeWorkFolder, removeWorkFolder, runCommandAsync, safeDetail } from "./core.ts";
 import { SEED, quintEnv } from "./quint-ir.ts";
+import { misplaced } from "./repo-paths.ts";
 import { loadLiterateSpecs, loadXConfig, sha256Hex, type LiterateRule, type LiterateSpec, type QuintDecl, type XConfig } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile } from "./spec-lock.ts";
 import { hideHome } from "./toolchains.ts";
@@ -586,7 +587,8 @@ export type WalkBudget = { entries: number; cut?: boolean };
 
 /**
  * The test and driver files of a repository: under test/ and tests/ first, then the workspace
- * test folders. A folder reached through a link that leads out of the repository is not read.
+ * test folders. A folder reached through a link that leads out of the repository or into .git
+ * is not read.
  */
 export function testFiles(repo: string, config: XConfig = loadXConfig(repo).config, walk: WalkBudget = { entries: Number.POSITIVE_INFINITY }): TestFile[] {
   const found: TestFile[] = [];
@@ -594,7 +596,7 @@ export function testFiles(repo: string, config: XConfig = loadXConfig(repo).conf
 
   const scanDir = (relDir: string, mode: "top-test" | "workspace-test"): void => {
     const abs = join(repo, relDir);
-    if (walk.cut || !realPathWithin(repo, abs)) return;
+    if (walk.cut || misplaced(repo, relDir)) return;
     let entries;
     try {
       entries = readdirSync(abs, { withFileTypes: true });
@@ -631,12 +633,14 @@ export function testFiles(repo: string, config: XConfig = loadXConfig(repo).conf
     extraRoots.add(posix.join(ownerDir, "tests"));
     extraRoots.add(posix.join(ownerDir, "src"));
   }
-  for (const dir of expandSubdirRoots(repo, "apps", "test")) extraRoots.add(dir);
-  for (const dir of expandSubdirRoots(repo, "apps", "tests")) extraRoots.add(dir);
-  for (const dir of expandSubdirRoots(repo, "packages", "src")) extraRoots.add(dir);
-  for (const dir of expandSubdirRoots(repo, "backend/apps", "src")) extraRoots.add(dir);
-  for (const dir of expandSubdirRoots(repo, "backend/packages", "src")) extraRoots.add(dir);
-  for (const dir of expandSubdirRoots(repo, "styles", "src")) extraRoots.add(dir);
+  // A folder of workspaces that a link takes elsewhere is not even listed.
+  const workspaces = (parent: string, folder: string): string[] => (misplaced(repo, parent) ? [] : expandSubdirRoots(repo, parent, folder));
+  for (const dir of workspaces("apps", "test")) extraRoots.add(dir);
+  for (const dir of workspaces("apps", "tests")) extraRoots.add(dir);
+  for (const dir of workspaces("packages", "src")) extraRoots.add(dir);
+  for (const dir of workspaces("backend/apps", "src")) extraRoots.add(dir);
+  for (const dir of workspaces("backend/packages", "src")) extraRoots.add(dir);
+  for (const dir of workspaces("styles", "src")) extraRoots.add(dir);
   extraRoots.add("scripts");
 
   for (const root of [...extraRoots].sort()) scanDir(root, "workspace-test");

@@ -14,6 +14,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
+import { misplaced } from "./repo-paths.ts";
 import { resolveInsideRepo } from "./verification.ts";
 
 export type ToolchainMode = "vibelang" | "typescript" | "specs-only";
@@ -199,9 +200,6 @@ const RESERVED_PREFIXES = ["std_", "nth_", "get_"];
 
 const NEAR_MISS_RE = /^(?:alwayspaid|always[a-z]|can[a-z]|step[a-z]|sometimes[a-z]|leadsto[A-Za-z]|law[a-z]|refines[a-z]|declassify[a-z]|Can[A-Z]|Always[A-Z]|Sometimes[A-Z]|LeadsTo[A-Z]|Law[A-Z]|Refines[A-Z]|Declassify[A-Z])/u;
 
-/** A normalised path from the repository root that climbs out of it. */
-const leavesRepository = (path: string): boolean => path === ".." || path.startsWith("../");
-
 /** Load `x.json` or `package.json#x` (plus `package.json#specOwners`) from a repo. */
 export function loadXConfig(repo: string): { config: XConfig; issues: LiterateIssue[] } {
   const issues: LiterateIssue[] = [];
@@ -245,17 +243,22 @@ export function loadXConfig(repo: string): { config: XConfig; issues: LiterateIs
     : {};
 
   const folder = (raw: string): string => posix.normalize(raw.replace(/\\/gu, "/")).replace(/\/+$/u, "");
-  // A spec folder or owner that climbs out of the repository is reported and left out: the
-  // status reads these folders on every request.
-  const outside: Array<{ file: string; entry: string }> = [];
+  // A spec folder or owner that is, as written or through a symbolic link, outside the
+  // repository or inside .git is reported and left out: the status reads these folders on
+  // every request.
+  const ignored: Array<{ file: string; entry: string; why: "outside" | "git" }> = [];
+  const leftOut = (dir: string, file: string, entry: string): boolean => {
+    const why = misplaced(repo, dir);
+    // Through a link that leads nowhere there is nothing to read.
+    if (why !== "outside" && why !== "git") return false;
+    ignored.push({ file, entry, why });
+    return true;
+  };
   const configFile = source === "package.json" ? "package.json" : "x.json";
 
-  const specDirRaw = typeof specSection.dir === "string" && specSection.dir.trim().length > 0 ? specSection.dir.trim() : "spec";
-  let specDir = folder(specDirRaw);
-  if (leavesRepository(specDir)) {
-    outside.push({ file: configFile, entry: `spec.dir ${JSON.stringify(specDirRaw)}` });
-    specDir = "spec";
-  }
+  const configuredDir = typeof specSection.dir === "string" && specSection.dir.trim().length > 0 ? specSection.dir.trim() : undefined;
+  let specDir = folder(configuredDir ?? "spec");
+  if (configuredDir !== undefined && leftOut(specDir, configFile, `spec.dir ${JSON.stringify(configuredDir)}`)) specDir = "spec";
 
   const exclude: string[] = [];
   if (Array.isArray(specSection.exclude)) {
@@ -272,16 +275,21 @@ export function loadXConfig(repo: string): { config: XConfig; issues: LiterateIs
     for (const [area, val] of Object.entries(listed as Record<string, unknown>)) {
       if (typeof val !== "string" || val.trim().length === 0) continue;
       const dir = folder(val.trim());
-      if (leavesRepository(dir)) outside.push({ file, entry: `${key}.${area} ${JSON.stringify(val.trim())}` });
-      else owners[area] = dir;
+      if (!leftOut(dir, file, `${key}.${area} ${JSON.stringify(val.trim())}`)) owners[area] = dir;
     }
   };
   addOwners(pkgJson?.specOwners, "package.json", "specOwners");
   addOwners(specSection.owners, configFile, "spec.owners");
   // One issue per file: its id in the status is the file.
-  for (const file of new Set(outside.map((item) => item.file))) {
-    const entries = outside.filter((item) => item.file === file).map((item) => item.entry);
-    issues.push({ file, path: "", message: `${entries.join(" and ")} ${entries.length > 1 ? "leave the repository and are" : "leaves the repository and is"} ignored` });
+  for (const file of new Set(ignored.map((item) => item.file))) {
+    const clauses = (["outside", "git"] as const).flatMap((why) => {
+      const entries = ignored.filter((item) => item.file === file && item.why === why).map((item) => item.entry);
+      if (entries.length === 0) return [];
+      const one = entries.length === 1;
+      const where = why === "outside" ? `${one ? "leaves" : "leave"} the repository` : `${one ? "is" : "are"} inside .git`;
+      return [`${entries.join(" and ")} ${where} and ${one ? "is" : "are"} ignored`];
+    });
+    issues.push({ file, path: "", message: clauses.join("; ") });
   }
 
   const modeRaw = rawX?.mode;

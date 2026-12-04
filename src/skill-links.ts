@@ -22,6 +22,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { ROOT, readYaml } from "./core.ts";
 import { LINK_RECORD_FILE, readLinkRecord, writeLinkRecord, type LinkEntry, type LinkRecord } from "./link-record.ts";
 import { MANIFEST_FILE, applyManaged, errorCode, findBlock, planManaged, readManifest, resolveInRepo, unionSelection, writeManifest, type BlockTarget, type ManagedOp, type ManagedTarget, type Manifest } from "./managed-files.ts";
+import { misplaced } from "./repo-paths.ts";
 
 export const LINKS_BEGIN = "# agent-sync:links:begin";
 export const LINKS_END = "# agent-sync:links:end";
@@ -33,7 +34,7 @@ export const LINK_TEMPLATES = {
   claudeMd: { id: "claude-md", version: 1 },
   claudeImport: { id: "claude-md-import", version: 1 },
   gitignore: { id: "gitignore-links", version: 2 },
-  guardrails: { id: "claude-guardrails", version: 1 },
+  guardrails: { id: "claude-guardrails", version: 2 },
 } as const;
 const LINK_TEMPLATE_IDS = new Set<string>(Object.values(LINK_TEMPLATES).map((template) => template.id));
 
@@ -144,6 +145,7 @@ function inspect(path: string): Found {
 /** Names of the links in one agent folder that point at this store's skill of the same name. */
 function linksIntoStore(repo: string, dir: string): string[] {
   const skills = resolve(ROOT, "skills");
+  if (misplaced(repo, dir)) return [];
   try {
     return readdirSync(join(repo, dir), { withFileTypes: true })
       .filter((entry) => entry.isSymbolicLink())
@@ -161,14 +163,18 @@ function linksIntoStore(repo: string, dir: string): string[] {
 /** Plan one link path against what is there and what the record says CI Agent Sync made. */
 function planLinkAt(repo: string, rel: string, skill: string, wanted: boolean, known: boolean, recorded: LinkEntry | undefined): LinkStep | undefined {
   const to = join(ROOT, "skills", skill);
-  const found = inspect(join(repo, rel));
   const step = (status: LinkStatus, detail: string, extra: Partial<LinkStep> = {}): LinkStep => ({ path: rel, skill, status, detail, to, ignore: false, ...extra });
   const dropped = recorded ? { entry: null } : {};
   const stale = `this store no longer has the ${skill} skill; remove the link when you are done with it (rm ${rel}), and .gitignore keeps listing it`;
+  // A folder that leads out of the repository or into .git is not looked into.
+  const where = resolveInRepo(repo, rel, { link: true });
+  if (typeof where !== "string") {
+    if (wanted) return step("kept", `${where.problem}; nothing linked`);
+    return recorded ? step("skip", `${where.problem}; left alone`) : undefined;
+  }
+  const found = inspect(where);
   if (found.kind === "absent") {
     if (!wanted) return recorded ? step("skip", "no longer here; dropped from the link record", { entry: null }) : undefined;
-    const where = resolveInRepo(repo, rel, { link: true });
-    if (typeof where !== "string") return step("kept", `${where.problem}; nothing linked`);
     return step("create", `link to this store's skills/${skill}`, { entry: { skill, target: to }, ignore: true });
   }
   if (found.kind === "other") {
@@ -181,8 +187,6 @@ function planLinkAt(repo: string, rel: string, skill: string, wanted: boolean, k
   }
   if (recorded && found.points === resolve(recorded.target)) {
     if (!known) return step("skip", `${stale} (it still points at the checkout it was linked from)`, { ignore: true });
-    const where = resolveInRepo(repo, rel, { link: true });
-    if (typeof where !== "string") return step("kept", `${where.problem}; not repointed`, { ignore: true });
     return step("upgrade", `linked from another checkout of CI Agent Sync and unchanged since; repoint it to this store's skills/${skill}`, { from: found.points, entry: { skill, target: to }, ignore: true });
   }
   // A link CI Agent Sync recorded stays in .gitignore wherever it points now.
@@ -194,11 +198,23 @@ function planLinkAt(repo: string, rel: string, skill: string, wanted: boolean, k
   return recorded ? step("skip", "relinked by hand; left alone and dropped from the link record", { entry: null, ignore: true }) : undefined;
 }
 
-/** The guardrails a Claude Code project gets: generated code and the sign-off ledger are not edited by hand. */
+/**
+ * The guardrails a Claude Code project gets: generated code and the sign-off ledger are not
+ * edited by hand, and a command that signs specs off asks first. A rule matches a command by
+ * how it starts, so there is one for every installed spelling of `spec accept`: both names, from
+ * PATH or this checkout's bin/, and the short `accept`. `agentctl` written again as the first
+ * word reaches the same commands where a name passes it on.
+ */
 export const GUARDRAILS = {
   permissions: {
     deny: ["Edit(gen/**)", "Write(gen/**)", "Edit(spec/lock.json)", "Write(spec/lock.json)", "Edit(.spec-cache/**)", "Write(.spec-cache/**)"],
-    ask: ["Bash(agentctl spec accept:*)", "Bash(./bin/agentctl spec accept:*)"],
+    ask: [
+      "Bash(agentctl spec accept:*)", "Bash(./bin/agentctl spec accept:*)",
+      "Bash(agentctl accept:*)", "Bash(./bin/agentctl accept:*)",
+      "Bash(agent-sync spec accept:*)", "Bash(./bin/agent-sync spec accept:*)",
+      "Bash(agent-sync accept:*)", "Bash(./bin/agent-sync accept:*)",
+      "Bash(agentctl agentctl:*)", "Bash(agent-sync agentctl:*)", "Bash(./bin/agent-sync agentctl:*)",
+    ],
   },
 };
 

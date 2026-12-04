@@ -8,7 +8,8 @@
 //   prune    drop the entries whose folder is gone; no worktree or branch is deleted
 //
 // The registry is <git common dir>/ci-agent-sync/worktrees.json, so every worktree of a
-// repository shares it and it is never committed. Each change is made under a lock file and
+// repository shares it and it is never committed. Neither it nor its folder or lock file is
+// read or written through a symbolic link. Each change is made under a lock file and
 // written to a temporary file that is renamed into place, so two agents recording at once
 // both keep their entries. A change rewrites only the entries it adds, replaces or drops:
 // fields and entries this version does not read are written back as they were. Git runs
@@ -20,6 +21,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { runCommand, runCommandAsync, safeDetail, type CommandResult } from "./core.ts";
+import { insideGit } from "./repo-paths.ts";
 import { processAlive } from "./run-log.ts";
 import { pathScrubber } from "./scrub-paths.ts";
 import { displayPath, hideHome } from "./toolchains.ts";
@@ -186,7 +188,24 @@ function entryOf(raw: unknown): WorktreeEntry | undefined {
   return { path: item.path, branch: text(item.branch), base: text(item.base), base_commit: text(item.base_commit), agent: text(item.agent), why: text(item.why), created_at: text(item.created_at) };
 }
 
+/** Why a registry path may not be used: one of `paths` is a symbolic link. */
+function linkProblem(paths: ReadonlyArray<string>): string | undefined {
+  const link = paths.find((path) => {
+    try {
+      return lstatSync(path).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  });
+  return link === undefined ? undefined : `${displayPath(link)} is a symbolic link; the worktree registry is not read or written through one`;
+}
+
+/** The registry's folder, file and lock file, none of which may be a link when it is changed. */
+const registryParts = (file: string): string[] => [dirname(file), file, `${file}.lock`];
+
 function loadRegistry(file: string): Loaded | { error: string } {
+  const linked = linkProblem([dirname(file), file]);
+  if (linked) return { error: linked };
   let raw: string;
   try {
     raw = readFileSync(file, "utf8");
@@ -287,6 +306,8 @@ function lockHolder(lock: string): { text: string; pid: number; at: number } | u
  * crash and is removed.
  */
 export function withRegistryLock<T>(file: string, task: () => T, waitMs = LOCK_WAIT_MS): T {
+  const linked = linkProblem(registryParts(file));
+  if (linked) throw new Error(linked);
   const lock = `${file}.lock`;
   mkdirSync(dirname(lock), { recursive: true });
   const deadline = Date.now() + waitMs;
@@ -401,6 +422,13 @@ function branchProblem(repo: string, branch: string): string | undefined {
   return undefined;
 }
 
+/** Where a folder that is not there yet would be made: below its nearest folder that is, links followed. */
+function plannedPath(path: string): string {
+  let at = path;
+  while (!lexists(at) && at !== dirname(at)) at = dirname(at);
+  return join(canonicalPath(at), relative(at, path));
+}
+
 /** Make a worktree on a new branch with `git worktree add`, then record it. */
 export function addWorktree(repo: string, options: { path: string; branch: string; base?: string; agent: string; why: string; now?: Date }): Outcome {
   const problem = describeProblem(options.agent, options.why);
@@ -409,6 +437,10 @@ export function addWorktree(repo: string, options: { path: string; branch: strin
   if ("error" in common) return { ok: false, message: common.error };
   const target = resolve(repo, options.path);
   if (lexists(target)) return { ok: false, message: `${displayPath(target)} already exists; name a new folder` };
+  if (insideGit(plannedPath(target))) return { ok: false, message: `${displayPath(target)} is inside .git; a worktree is not made there` };
+  // Checked before git makes anything, as the record could not be written after.
+  const linked = linkProblem(registryParts(registryFile(common.dir)));
+  if (linked) return { ok: false, message: linked };
   const refused = branchProblem(repo, options.branch);
   if (refused) return { ok: false, message: refused };
   const base = options.base ?? "HEAD";

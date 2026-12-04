@@ -1355,6 +1355,11 @@ function outsideChecks(ws: string): string[] {
   const titles = refused.status.problems.map((problem) => problem.title);
   assert(refused.status.state === "failing" && titles.includes('spec.dir "../../away" and spec.owners.notes "../../away" leave the repository and are ignored') && titles.includes('specOwners.app "apps/../../../away" leaves the repository and is ignored'), `escaping paths are not reported: ${JSON.stringify(titles)}`);
 
+  const hidden = demoNotes(join(home, "hidden", "demo-notes"));
+  write(join(hidden, "x.json"), `${JSON.stringify({ mode: "typescript", spec: { dir: ".git/spec", owners: { notes: ".git/notes" } } })}\n`);
+  const inside = read(hidden);
+  assert(inside.status.config.spec_dir === "spec" && inside.status.problems.some((problem) => problem.title === 'spec.dir ".git/spec" and spec.owners.notes ".git/notes" are inside .git and are ignored'), `paths inside .git are not left out: ${JSON.stringify(inside.status.problems.map((problem) => problem.title))}`);
+
   // Past the walk's budget the scan says it was cut.
   const budget = demoNotes(join(home, "budget", "demo-notes"));
   write(join(budget, "packages", "lib", "src", "extra.test.ts"), AWAY_CITATION);
@@ -1372,6 +1377,31 @@ function outsideChecks(ws: string): string[] {
   symlinkSync("checks", join(linked, "tests"), "dir");
   const through = read(linked);
   assert(JSON.stringify([...new Set(through.cited)]) === JSON.stringify(["tests/inside.test.ts"]) && through.contracts.length === 0, `a folder linked out of the repository is read: ${JSON.stringify([through.cited, through.contracts])}`);
+
+  // spec.dir and an owner that reach outside through a link in the repository are left out.
+  write(join(away, "elsewhere", "notes", "index.md"), readFileSync(join(linked, FILE), "utf8"));
+  const via = demoNotes(join(home, "via", "demo-notes"));
+  symlinkSync(away, join(via, "via"), "dir");
+  write(join(via, "x.json"), `${JSON.stringify({ mode: "typescript", spec: { dir: "via/elsewhere", owners: { notes: "via" } } })}\n`);
+  const around = read(via);
+  const aroundTitles = around.status.problems.map((problem) => problem.title);
+  assert(around.status.config.spec_dir === "spec" && around.status.specs.every((spec) => !spec.file.startsWith("via/")), `a spec.dir through a link out of the repository is read: ${JSON.stringify(around.status.specs.map((spec) => spec.file))}`);
+  assert(around.cited.every((file) => file === "test/notes.test.ts") && !around.contracts.some((key) => key.startsWith("via/")), `an owner through a link out of the repository is read: ${JSON.stringify([around.cited, around.contracts])}`);
+  assert(aroundTitles.includes('spec.dir "via/elsewhere" and spec.owners.notes "via" leave the repository and are ignored'), `paths through a link are not reported: ${JSON.stringify(aroundTitles)}`);
+
+  // test/ and src/ linked into .git, and apps/ linked out of the repository, are not read.
+  const tucked = demoNotes(join(home, "tucked", "demo-notes"));
+  for (const folder of ["test", "src"]) {
+    rmSync(join(tucked, folder), { recursive: true });
+    cpSync(join(away, folder), join(tucked, ".git", folder), { recursive: true });
+    symlinkSync(join(".git", folder), join(tucked, folder), "dir");
+  }
+  const apps = join(home, "away-apps");
+  write(join(apps, "web", "test", "away.test.ts"), AWAY_CITATION);
+  write(join(apps, "web", "src", "away.ts"), CONTRACT);
+  symlinkSync(apps, join(tucked, "apps"), "dir");
+  const kept = read(tucked);
+  assert(kept.cited.length === 0 && kept.contracts.length === 0, `a folder linked into .git or out of the repository is read: ${JSON.stringify([kept.cited, kept.contracts])}`);
   return [];
 }
 
