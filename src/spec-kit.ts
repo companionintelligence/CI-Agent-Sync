@@ -1275,7 +1275,7 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
       return { checks: pipeline.checks, records };
     }
     const recorded = lit.specs.length > 0 ? `${lit.specs.length} spec(s)` : "the repository's contracts and removals";
-    const unpassed = notPassed(pipeline.stages);
+    const unpassed = notPassed(pipeline.stages, pipeline.unrun);
     const also = unpassed ? `; ${unpassed}` : "";
     if (!options.apply) {
       const diff = diffAgainstLock(options.repo);

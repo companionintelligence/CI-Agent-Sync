@@ -10,6 +10,7 @@ import {
   parseLiterateSpec,
   scaffoldNewSpec,
 } from "./spec-literate.ts";
+import { acceptChecks } from "./spec-kit.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
 import { STAGES, auditTestCitations, freezeStages, nextStep, notPassed, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, validateJsonlTrace } from "./spec-pipeline.ts";
 import { STUDIO_TOKEN_HEADER, createStudioServer } from "./spec-studio.ts";
@@ -565,6 +566,14 @@ async function modelRunChecks(): Promise<void> {
   const claims = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\npure val alwaysBroken: bool = false\npure val sometimesNever: bool = false\npure val lawNever: bool = false");
   assert(property(claims, "alwaysBroken") === "broken" && property(claims, "alwaysNotNegative") === "holds" && property(claims, "sometimesNever") === "unreached" && claims.checks.some((check) => check.id === "unrun.probe.lawNever"), `false constants read ${JSON.stringify([claims.stages, claims.properties])}`);
 
+  // A sign-off names the rules no run checked, beside the stages that did not pass.
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/probe.md", "# Probe\n\n## Story: Count\n\n### Counting\n\n```quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def stepNeverShrinks(old: State, new: State): bool = new.count >= old.count\n```\n");
+    const { checks } = await acceptChecks({ repo, apply: false });
+    const said = checks.find((check) => check.id === "accept.lock")?.detail;
+    assert(said?.includes("; rules not run: probe.stepNeverShrinks (step)"), `a sign-off over a step rule reads: ${said ?? JSON.stringify(checks)}`);
+  });
+
   // Nothing to run passes nothing, and the rules no run checks are named.
   const idle = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }");
   for (const name of ["always", "sometimes"]) assert(stage(idle, name).status === "skipped", `with nothing to run ${name} reads ${JSON.stringify(stage(idle, name))}`);
@@ -600,6 +609,8 @@ function nextStepChecks(): void {
   assert(notPassed(green) === undefined && notPassed(review) === undefined, "a sign-off with every other stage passed names one");
   const unpassed = notPassed(set(set(review, "explore", "skipped", "no targets"), "traces", "warn", "no step"));
   assert(unpassed === "not passed in this run: skipped explore; warned traces", `a sign-off over skipped and warned stages reads: ${unpassed}`);
+  const lawful = notPassed(green, [{ module: "probe", decl: "lawKept", kind: "law" }]);
+  assert(lawful === "not passed in this run: rules not run: probe.lawKept (law)", `a sign-off over a rule no run checked reads: ${lawful}`);
   const frozen = freezeStages(review);
   assert(frozen.find((stage) => stage.stage === "review")?.status === "error" && frozen.filter((stage) => stage.status === "error").length === 1, "--frozen did not turn only the review warning into an error");
   assert(nextStep(frozen).action.startsWith("Unaccepted spec changes in a frozen check"), "a frozen review error did not get its own fix");

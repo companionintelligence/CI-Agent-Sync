@@ -988,7 +988,7 @@ function unstepped(entries: ReadonlyArray<LaidOutModule>, kind: "always" | "some
 }
 
 /** A declared rule no run checks, as a stage names it. */
-type NotRun = { readonly module: string; readonly decl: string; readonly kind: string };
+export type NotRun = { readonly module: string; readonly decl: string; readonly kind: string };
 
 /**
  * The declarations that state a rule no run here checks: every `step*`, `leadsTo*`, `law*` and
@@ -1035,11 +1035,13 @@ function namedNotRun(rules: ReadonlyArray<NotRun>): string | undefined {
 export async function runSpecPipeline(
   repo: string,
   options: { runTests?: boolean; runTypes?: boolean } = {},
-): Promise<{ stages: StageOutcome[]; checks: Check[]; properties: PropertyOutcome[]; typechecked: boolean; modules: Record<string, string> }> {
+): Promise<{ stages: StageOutcome[]; checks: Check[]; properties: PropertyOutcome[]; unrun: NotRun[]; typechecked: boolean; modules: Record<string, string> }> {
   const loaded = loadLiterateSpecs(repo);
   const stages: StageOutcome[] = [];
   const checks: Check[] = [];
   const properties: PropertyOutcome[] = [];
+  /** The declared rules no run checked. */
+  const unrun: NotRun[] = [];
   // Only Quint's own typecheck proves the model: without it the model stage is skipped.
   let typechecked = false;
 
@@ -1139,7 +1141,8 @@ export async function runSpecPipeline(
       stages.push({ stage: "replay", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
     } else {
       const notRun = rulesNotRun(synthesizedEntries);
-      for (const rule of [...notRun.always, ...notRun.sometimes]) checks.push({ id: `unrun.${rule.module}.${rule.decl}`, status: "skipped", detail: `not run by this check (${rule.kind})` });
+      unrun.push(...notRun.always, ...notRun.sometimes);
+      for (const rule of unrun) checks.push({ id: `unrun.${rule.module}.${rule.decl}`, status: "skipped", detail: `not run by this check (${rule.kind})` });
       const firing: Firing = new Map();
       /** A stage's outcome, its reason ending in the rules of its kind that no run checks. */
       const outcome = (stage: "always" | "sometimes", status: StageOutcome["status"], reason: string): StageOutcome => ({ stage, status, reason: [reason, namedNotRun(notRun[stage])].filter(Boolean).join("; ") });
@@ -1424,7 +1427,7 @@ export async function runSpecPipeline(
     checks.push({ id: `stage.${s.stage}`, status: s.status, detail: s.reason });
   }
 
-  return { stages, checks, properties, typechecked, modules: judgedDigests(loaded.specs) };
+  return { stages, checks, properties, unrun, typechecked, modules: judgedDigests(loaded.specs) };
 }
 
 // ── what to do next ─────────────────────────────────────────────────────────────────
@@ -1475,11 +1478,12 @@ const NEVER_RUN: ReadonlySet<StageName> = new Set(["replay", "proof", "explore"]
 
 /**
  * What a sign-off records without a pass: the stages its run skipped or warned about, review
- * aside, which the sign-off settles. Nothing when every other stage passed.
+ * aside, which the sign-off settles, and the rules it ran no check for. Nothing when every
+ * other stage passed and every rule was run.
  */
-export function notPassed(stages: ReadonlyArray<StageOutcome>): string | undefined {
+export function notPassed(stages: ReadonlyArray<StageOutcome>, unrun: ReadonlyArray<NotRun> = []): string | undefined {
   const named = (status: StageOutcome["status"]) => stages.filter((stage) => stage.status === status && stage.stage !== "review").map((stage) => stage.stage).join(", ");
-  const parts = [named("skipped") && `skipped ${named("skipped")}`, named("warn") && `warned ${named("warn")}`].filter(Boolean);
+  const parts = [named("skipped") && `skipped ${named("skipped")}`, named("warn") && `warned ${named("warn")}`, unrun.length > 0 && `rules ${namedNotRun(unrun)}`].filter(Boolean);
   return parts.length ? `not passed in this run: ${parts.join("; ")}` : undefined;
 }
 

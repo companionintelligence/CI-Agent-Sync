@@ -78,7 +78,8 @@ ones usually follow from it.
 
 Every write is one of the fixed actions below, asks for confirmation in the
 page first, and needs the page token. Sign-off reruns the check, refuses while
-a stage fails, and names in its answer the stages that were skipped or warned.
+a stage fails, and names in its answer the stages that were skipped or warned
+and the rules that were not run.
 A spec save writes only an existing `.md` file inside the spec folder, up to
 256 KB, and only while the file is still the text Edit source loaded. A new
 project goes only into a new or empty folder under the workspace root.

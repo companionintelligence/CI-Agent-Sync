@@ -507,7 +507,7 @@ export async function signOff(id: string | null, allowUnproved: boolean): Promis
     return { status: 409, body: { kind: "spec-accept", status: "error", message: "Sign-off refused: a check stage fails", stages: pipeline.stages } };
   }
   const saved = writeLockFile(path, { allowUnproved });
-  const signed = ["Signed off: spec/lock.json records the reviewed specs", notPassed(pipeline.stages)].filter(Boolean).join("; ");
+  const signed = ["Signed off: spec/lock.json records the reviewed specs", notPassed(pipeline.stages, pipeline.unrun)].filter(Boolean).join("; ");
   return { status: saved.ok ? 200 : 400, body: { kind: "spec-accept", status: saved.ok ? "ok" : "error", message: saved.ok ? signed : saved.error ?? "spec/lock.json was not written" } };
 }
 
