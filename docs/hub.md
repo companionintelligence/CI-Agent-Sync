@@ -182,15 +182,17 @@ Public Web or Tailscale Services instead.
 - **Cookies ignore ports.** On a host name that serves several apps by port,
   such as `127.0.0.1` on the Hub machine, the other apps receive the console's
   session cookie.
-- **Checks run the repository's code.** The console's checks run Quint, Node
-  tests and tools from a repository's own `node_modules`, as the console's user.
-  Code run that way can read everything under `/data`, and can get the sign-in
-  key: the health check, and any `docker exec` command, carry it in their
-  environment while they run, and on some hosts the console's memory can be read
-  too. The image keeps it out of the environment of the console and of its init
-  process, and does not let a signal open Node's inspector on the console. Check
-  only repositories you trust; after checking one you do not, restart the app
-  and change the key.
+- **Checks run the repository's code.** A check or a sign-off in the console
+  runs Quint, taken from the repository's `node_modules` when it has one, as the
+  console's user; it runs no tests. `agentctl spec check` in a shell also runs
+  the commands of the repository's spec registry, such as `npm test`. Code run
+  either way can read everything under `/data`, and can get the sign-in key: the
+  health check, and any `docker exec` command, carry it in their environment
+  while they run, and on some hosts the console's memory can be read too. The
+  image keeps it out of the environment of the console and of its init process,
+  and does not let a signal open Node's inspector on the console. Check only
+  repositories you trust; after checking one you do not, restart the app and
+  change the key.
 - **No private-repository credentials in `/data`.** Anything stored there is
   readable by every check, and the Hub's backups copy it.
 - **Public Web stops waiting after 125 seconds.** Cloudflare gives up on a
