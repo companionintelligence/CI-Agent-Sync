@@ -1649,6 +1649,11 @@ function consoleStyleChecks(): void {
   const declared = (selector: string, property: string) => rules.filter((rule) => rule.selectors.includes(selector)).map((rule) => rule.declarations.get(property)).filter((value) => value !== undefined);
   // The view's one column may shrink: a wide table or command scrolls in its own box, never the page.
   assert(declared(".view", "grid-template-columns").includes("minmax(0, 1fr)"), `.view does not give its items one column that may shrink: ${JSON.stringify(declared(".view", "grid-template-columns"))}`);
+  // A dialog's one column may shrink too, and its names and next steps wrap: a long path there
+  // never pushes the title and the buttons out of view.
+  for (const selector of [".dialog", ".dialog-body"]) assert(declared(selector, "grid-template-columns").includes("minmax(0, 1fr)"), `${selector} does not give its items one column that may shrink: ${JSON.stringify(declared(selector, "grid-template-columns"))}`);
+  assert(declared(".dialog-body", "overflow-wrap").includes("anywhere"), "long names in a dialog do not wrap");
+  assert(declared(".dialog .command pre", "white-space").includes("pre-wrap") && declared(".dialog .command pre", "overflow-wrap").includes("anywhere"), "a dialog's commands do not wrap");
   // A diff line wraps, indentation kept, so a change at the end of a long line is in view.
   assert(declared(".diff-line", "grid-template-columns").includes("2.6rem 2.6rem 1.2rem minmax(0, 1fr)"), `a diff line's text column grows past the box: ${JSON.stringify(declared(".diff-line", "grid-template-columns"))}`);
   assert(declared(".diff-text", "white-space").includes("pre-wrap") && declared(".diff-text", "overflow-wrap").includes("anywhere"), "diff lines do not wrap");
