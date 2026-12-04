@@ -292,7 +292,8 @@ pub fn headline(status: Option<&str>, stages: &[StageOutcome], source: &str) -> 
         if source == "console" {
             return "it could not run".into();
         }
-        return if status == Some("ok") { "registry checks passed".into() } else { "a registry check failed".into() };
+        // A registry run can skip a check, so it never reads as passed.
+        return if status == Some("ok") { "no registry check failed".into() } else { "a registry check failed".into() };
     }
     let count = |status: &str| stages.iter().filter(|stage| stage.status == status).count();
     let skipped = stages.iter().filter(|stage| !matches!(stage.status.as_str(), "ok" | "warn" | "error")).count();
@@ -364,7 +365,7 @@ mod tests {
         let stage = |status: &str| StageOutcome { stage: "s".into(), status: status.into(), reason: String::new() };
         assert_eq!(headline(Some("stopped"), &[], "cli"), "stopped before it finished");
         assert_eq!(headline(Some("error"), &[], "console"), "it could not run");
-        assert_eq!(headline(Some("ok"), &[], "cli"), "registry checks passed");
+        assert_eq!(headline(Some("ok"), &[], "cli"), "no registry check failed");
         assert_eq!(headline(Some("error"), &[], "cli"), "a registry check failed");
         assert_eq!(headline(Some("error"), &[stage("ok"), stage("error"), stage("warn")], "cli"), "1 failing");
         assert_eq!(headline(Some("error"), &[stage("ok"), stage("warn"), stage("skipped")], "cli"), "a check failed");

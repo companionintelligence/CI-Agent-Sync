@@ -1908,7 +1908,7 @@ ${href2}`;
     if (event.status === "stopped") return "stopped before it finished";
     if (stages.length === 0) {
       if (event.source === "console") return "it could not run";
-      return event.status === "ok" ? "registry checks passed" : "a registry check failed";
+      return event.status === "ok" ? "no registry check failed" : "a registry check failed";
     }
     const count = (status) => stages.filter((stage) => stage.status === status).length;
     const skipped = stages.filter((stage) => !["ok", "warn", "error"].includes(stage.status)).length;
