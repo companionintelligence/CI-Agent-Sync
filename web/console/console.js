@@ -1902,6 +1902,7 @@ ${href2}`;
   function where2(event) {
     return event.source === "console" ? "another console tab" : "a terminal";
   }
+  var ALL_STAGES = 10;
   function headline(event) {
     const stages = event.stages ?? [];
     if (event.status === "stopped") return "stopped before it finished";
@@ -1913,7 +1914,9 @@ ${href2}`;
     const skipped = stages.filter((stage) => !["ok", "warn", "error"].includes(stage.status)).length;
     if (count("error")) return `${count("error")} failing`;
     if (event.status === "error") return "a check failed";
-    return count("warn") ? `${count("warn")} to review` : skipped ? `No failures \xB7 ${skipped} skipped` : "All green";
+    if (count("warn")) return `${count("warn")} to review`;
+    if (skipped) return `No failures \xB7 ${skipped} skipped`;
+    return count("ok") === ALL_STAGES ? "All green" : "No failures";
   }
   function drawsStatus() {
     const { id, params } = resolveHash(window.location.hash);
@@ -4979,7 +4982,7 @@ ${spec.file}`, spec.intro) : null)
       h(
         "div",
         null,
-        h("p", null, "Reruns all ten stages and, if none fails, records the current specs in ", h("code", null, "spec/lock.json"), ". This is a person's sign-off; agents must not do it for you."),
+        h("p", null, "Reruns the check and, if no stage fails, records the current specs in ", h("code", null, "spec/lock.json"), "; a skipped stage did not run. This is a person's sign-off; agents must not do it for you."),
         h("ul", { class: "finding-list compact" }, all.slice(0, 12).map((finding) => h("li", null, pill(finding.kind, "warn"), " ", finding.detail))),
         all.length > 12 ? h("p", { class: "muted" }, `and ${all.length - 12} more`) : null
       ),

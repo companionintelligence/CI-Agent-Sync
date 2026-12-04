@@ -1387,6 +1387,16 @@ const HARDENING_LOOP = "bug-review, make-it-secure, make-it-faster, make-it-bett
 const NEVER_RUN: ReadonlySet<StageName> = new Set(["replay", "proof", "explore"]);
 
 /**
+ * What a sign-off records without a pass: the stages its run skipped or warned about, review
+ * aside, which the sign-off settles. Nothing when every other stage passed.
+ */
+export function notPassed(stages: ReadonlyArray<StageOutcome>): string | undefined {
+  const named = (status: StageOutcome["status"]) => stages.filter((stage) => stage.status === status && stage.stage !== "review").map((stage) => stage.stage).join(", ");
+  const parts = [named("skipped") && `skipped ${named("skipped")}`, named("warn") && `warned ${named("warn")}`].filter(Boolean);
+  return parts.length ? `not passed in this run: ${parts.join("; ")}` : undefined;
+}
+
+/**
  * The one thing to do next: the first failing stage's fix, then the first warning's, then
  * the first stage skipped for a missing tool, then a first spec when there is none. A run
  * with skipped stages says so; only a run where all ten pass is called passing.

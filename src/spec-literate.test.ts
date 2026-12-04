@@ -11,17 +11,7 @@ import {
   scaffoldNewSpec,
 } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
-import {
-  STAGES,
-  auditTestCitations,
-  freezeStages,
-  nextStep,
-  runSpecPipeline,
-  type StageOutcome,
-  saveCounterexample,
-  synthesizeLiterateQuintModule,
-  validateJsonlTrace,
-} from "./spec-pipeline.ts";
+import { STAGES, auditTestCitations, freezeStages, nextStep, notPassed, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, validateJsonlTrace } from "./spec-pipeline.ts";
 import { STUDIO_TOKEN_HEADER, createStudioServer } from "./spec-studio.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -485,7 +475,11 @@ function nextStepChecks(): void {
   const said = nextStep(skipped).action;
   assert(said.startsWith("No stage failed; 1 skipped (explore)") && !said.includes("All ten"), `a run with a skipped stage was called passing: ${said}`);
 
+  // A sign-off's answer names what its run did not pass; review is what it settles.
   const review = set(green, "review", "warn", "2 unaccepted change(s)");
+  assert(notPassed(green) === undefined && notPassed(review) === undefined, "a sign-off with every other stage passed names one");
+  const unpassed = notPassed(set(set(review, "explore", "skipped", "no targets"), "traces", "warn", "no step"));
+  assert(unpassed === "not passed in this run: skipped explore; warned traces", `a sign-off over skipped and warned stages reads: ${unpassed}`);
   const frozen = freezeStages(review);
   assert(frozen.find((stage) => stage.stage === "review")?.status === "error" && frozen.filter((stage) => stage.status === "error").length === 1, "--frozen did not turn only the review warning into an error");
   assert(nextStep(frozen).action.startsWith("Unaccepted spec changes in a frozen check"), "a frozen review error did not get its own fix");

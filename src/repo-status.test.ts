@@ -976,9 +976,9 @@ function cliChecks(ws: string, workspace: { readonly root: string; readonly stat
   const reviewed = sign("review");
   assert(reviewed.code === 0 && reviewed.out.includes("review.lock.contract-changed: contract src/size.ts is new"), `review of a contract-only repository: ${reviewed.code} ${reviewed.out}${reviewed.err}`);
   const planned = sign("accept");
-  assert(planned.code === 0 && planned.out.includes("would record the repository's contracts and removals into spec/lock.json (1 pending item(s)); pass --apply to write") && !existsSync(lock), `accept without --apply: ${planned.code} ${planned.out}${planned.err}`);
+  assert(planned.code === 0 && planned.out.includes("would record the repository's contracts and removals into spec/lock.json (1 pending item(s)); pass --apply to write; not passed in this run: skipped model, ") && !existsSync(lock), `accept without --apply: ${planned.code} ${planned.out}${planned.err}`);
   const accepted = sign("accept", "--apply");
-  assert(accepted.code === 0 && existsSync(lock), `accept --apply: ${accepted.code} ${accepted.out}${accepted.err}`);
+  assert(accepted.code === 0 && accepted.out.includes("for the repository's contracts and removals; not passed in this run: skipped model, ") && existsSync(lock), `accept --apply: ${accepted.code} ${accepted.out}${accepted.err}`);
   assert(sign("review").out.includes("spec/lock.json matches all literate specs and contracts"), "the signed contract still waits");
   write(join(contracts, "src", "size.ts"), CONTRACT.slice(CONTRACT.indexOf("export")));
   assert(sign("review").out.includes("review.lock.removed: contract src/size.ts removed"), "a removed contract is not reported");

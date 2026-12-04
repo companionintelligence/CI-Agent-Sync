@@ -26,7 +26,7 @@ import { parseItfTrace } from "./itf.ts";
 import { findSpecFiles, loadSpecs, type SpecDocument, type SpecIssue } from "./spec-format.ts";
 import { isFrontmatterSpec, loadLiterateSpecs, loadXConfig, type LiterateSpec } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
-import { runSpecPipeline } from "./spec-pipeline.ts";
+import { notPassed, runSpecPipeline } from "./spec-pipeline.ts";
 import { QUINT_MISSING, QUINT_PINNED, SEED, loadModelIr, quintEnv, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
 import { HEADER_PREFIX, SPEC_GEN_VERSION, generate, plannedOutputs, type GenFile, type GenSources } from "./spec-gen.ts";
 import { DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, REGISTRY_FILE, parseRegistry } from "./spec-registry.ts";
@@ -1275,10 +1275,12 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
       return { checks: pipeline.checks, records };
     }
     const recorded = lit.specs.length > 0 ? `${lit.specs.length} spec(s)` : "the repository's contracts and removals";
+    const unpassed = notPassed(pipeline.stages);
+    const also = unpassed ? `; ${unpassed}` : "";
     if (!options.apply) {
       const diff = diffAgainstLock(options.repo);
       return {
-        checks: [{ id: "accept.lock", status: "info", detail: `would record ${recorded} into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write` }],
+        checks: [{ id: "accept.lock", status: "info", detail: `would record ${recorded} into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write${also}` }],
         records,
       };
     }
@@ -1288,7 +1290,7 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
     }
     if (saved.lock) records.push(saved.lock as unknown as Record<string, unknown>);
     return {
-      checks: [{ id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${recorded}` }],
+      checks: [{ id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${recorded}${also}` }],
       records,
     };
   }

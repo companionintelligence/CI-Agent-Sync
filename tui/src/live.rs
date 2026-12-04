@@ -279,6 +279,9 @@ fn read_events(mut body: Box<dyn BufRead + Send>, send: &dyn Fn(LiveEvent) -> bo
     }
 }
 
+/// The stages `agentctl spec check` runs on literate specs.
+const ALL_STAGES: usize = 10;
+
 /// The verdict a finished run gets, as the web console's `headline`: only ten passing stages
 /// are all green.
 pub fn headline(status: Option<&str>, stages: &[StageOutcome], source: &str) -> String {
@@ -302,8 +305,10 @@ pub fn headline(status: Option<&str>, stages: &[StageOutcome], source: &str) -> 
         format!("{} to review", count("warn"))
     } else if skipped > 0 {
         format!("No failures · {skipped} skipped")
-    } else {
+    } else if count("ok") == ALL_STAGES {
         "All green".into()
+    } else {
+        "No failures".into()
     }
 }
 
@@ -365,6 +370,8 @@ mod tests {
         assert_eq!(headline(Some("error"), &[stage("ok"), stage("warn"), stage("skipped")], "cli"), "a check failed");
         assert_eq!(headline(Some("ok"), &[stage("ok"), stage("warn")], "cli"), "1 to review");
         assert_eq!(headline(Some("ok"), &[stage("ok"), stage("skipped")], "cli"), "No failures · 1 skipped");
-        assert_eq!(headline(Some("ok"), &[stage("ok")], "cli"), "All green");
+        assert_eq!(headline(Some("ok"), &[stage("ok")], "cli"), "No failures");
+        let ten: Vec<StageOutcome> = (0..10).map(|_| stage("ok")).collect();
+        assert_eq!(headline(Some("ok"), &ten, "cli"), "All green");
     }
 }

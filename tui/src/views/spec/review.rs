@@ -31,7 +31,7 @@ use crate::widgets;
 const LISTED: usize = 12;
 
 const OUTSIDE: &str = "These belong to no spec in the list: //@ contracts in the source, spec files removed since the last sign-off and unproved exceptions that no longer apply. A sign-off covers them as well.";
-const CONFIRM: &str = "Reruns all ten stages and, if none fails, records the current specs in spec/lock.json. This is a person's sign-off; agents must not do it for you.";
+const CONFIRM: &str = "Reruns the check and, if no stage fails, records the current specs in spec/lock.json; a skipped stage did not run. This is a person's sign-off; agents must not do it for you.";
 
 /// One section: the spec file (none for a contract) and the key.
 pub type Section = (Option<String>, String);

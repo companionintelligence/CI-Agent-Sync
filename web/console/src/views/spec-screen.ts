@@ -239,7 +239,7 @@ async function signOff(payload: SpecsPayload): Promise<void> {
   const ok = await confirmDialog(
     "Sign off every pending change?",
     h("div", null,
-      h("p", null, "Reruns all ten stages and, if none fails, records the current specs in ", h("code", null, "spec/lock.json"), ". This is a person's sign-off; agents must not do it for you."),
+      h("p", null, "Reruns the check and, if no stage fails, records the current specs in ", h("code", null, "spec/lock.json"), "; a skipped stage did not run. This is a person's sign-off; agents must not do it for you."),
       h("ul", { class: "finding-list compact" }, all.slice(0, 12).map((finding) => h("li", null, pill(finding.kind, "warn"), " ", finding.detail))),
       all.length > 12 ? h("p", { class: "muted" }, `and ${all.length - 12} more`) : null,
     ),

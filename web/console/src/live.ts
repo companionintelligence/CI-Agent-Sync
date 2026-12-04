@@ -43,6 +43,9 @@ function where(event: CheckEvent): string {
   return event.source === "console" ? "another console tab" : "a terminal";
 }
 
+/** The stages `agentctl spec check` runs on literate specs. */
+const ALL_STAGES = 10;
+
 /** A finished run's verdict, as its toast says it: only ten passing stages are all green. */
 function headline(event: Pick<CheckEvent, "status" | "stages" | "source">): string {
   const stages = event.stages ?? [];
@@ -56,7 +59,9 @@ function headline(event: Pick<CheckEvent, "status" | "stages" | "source">): stri
   if (count("error")) return `${count("error")} failing`;
   // The run failed outside its stages, as when a registry check of a terminal run failed.
   if (event.status === "error") return "a check failed";
-  return count("warn") ? `${count("warn")} to review` : skipped ? `No failures · ${skipped} skipped` : "All green";
+  if (count("warn")) return `${count("warn")} to review`;
+  if (skipped) return `No failures · ${skipped} skipped`;
+  return count("ok") === ALL_STAGES ? "All green" : "No failures";
 }
 
 /**
