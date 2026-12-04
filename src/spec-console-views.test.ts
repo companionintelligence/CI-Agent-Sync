@@ -1270,6 +1270,30 @@ async function specCitationCutChecks(bundle: string): Promise<void> {
   }
 }
 
+/** The rules, and side by side, say when their outcomes come from a check before the specs changed, and stop once they do not. */
+async function specStaleRulesChecks(bundle: string): Promise<void> {
+  const fresh = fixture<RepoStatus>("status-demo-notes.json");
+  const stale = structuredClone(fresh) as Mutable<RepoStatus>;
+  stale.check.stale = true;
+  let status: RepoStatus = stale;
+  const page = await openDemo(bundle, { status: () => status });
+  try {
+    const places: Array<Record<string, string>> = [{ spec: SPEC, tab: "rules" }, { spec: SPEC, view: "split" }];
+    for (const query of places) {
+      status = stale;
+      await hear(page, fresh.repo.id);
+      await follow(page, address(query));
+      const line = page.document.body.querySelector("[data-rules-stale]");
+      assert(line && !line.hidden && line.textContent === "From a check before the specs changed.", `${JSON.stringify(query)} does not say its outcomes are old`);
+      status = fresh;
+      await hear(page, fresh.repo.id);
+      assert(line.hidden, `${JSON.stringify(query)} still says its outcomes are old after a current check`);
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 /** A replay address runs the broken rule's run in the simulator, once per visit, and says when it cannot. */
 async function specReplayChecks(bundle: string): Promise<void> {
   const broken = fixture<RepoStatus>("status-demo-broken.json");
@@ -1563,6 +1587,7 @@ export async function specConsoleViewChecks(): Promise<void> {
     await specProblemChecks(bundle);
     await specRuleChecks(bundle);
     await specCitationCutChecks(bundle);
+    await specStaleRulesChecks(bundle);
     await specReplayChecks(bundle);
     await specRepaintChecks(bundle);
     await specSignOffChecks(bundle);

@@ -212,6 +212,21 @@ fn a_citation_scan_that_left_files_unread_says_no_rule_has_no_test() {
 }
 
 #[test]
+fn the_rules_say_when_their_outcomes_come_from_an_older_check() {
+    const OLD: &str = "From a check before the specs changed.";
+    let (mut app, _rx) = app_with("status-stale.json");
+    for route in ["#/spec?tab=rules", "#/spec?view=split"] {
+        app.navigate(Route::parse(route));
+        for (width, height) in SIZES {
+            shows(&mut app, width, height, &[OLD]);
+        }
+    }
+    let (mut current, _rx) = ready_app();
+    current.navigate(Route::parse("#/spec?tab=rules"));
+    assert!(!text(&mut current, 120, 36).contains(OLD));
+}
+
+#[test]
 fn a_repository_without_literate_specs_shows_its_registry() {
     let (mut app, _rx) = store_app();
     press(&mut app, '2');

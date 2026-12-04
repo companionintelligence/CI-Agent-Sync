@@ -27,6 +27,7 @@ const MAX_STAGES = 20;
 const MAX_RULES = 500;
 /** More than fit in one line, as MAX_RULES. */
 const MAX_CHECKS = 500;
+const MAX_MODULES = 500;
 // A rotation lock older than this was left by a process that died while rotating.
 const ROTATE_LOCK_STALE_MS = 5_000;
 
@@ -69,6 +70,11 @@ export type RunRecord = {
   typechecked?: boolean;
   /** src/spec-fingerprint.ts: what the check looked at. */
   fingerprint?: string;
+  /**
+   * Each spec file's digest as the check judged it (judgedDigests in src/spec-pipeline.ts). It
+   * stays, emptied if it must, so an entry left out never reads as judged.
+   */
+  modules?: Record<string, string>;
   samples?: number;
   steps?: number;
 };
@@ -143,18 +149,20 @@ function logChecks(checks: ReadonlyArray<RunCheck>): { checks: RunCheck[]; check
   return { checks: kept, ...(kept.length < ordered.length ? { check_totals: totalsOf(ordered) } : {}) };
 }
 
+const logModules = (modules: Readonly<Record<string, string>>): Record<string, string> => Object.fromEntries(Object.entries(modules).slice(0, MAX_MODULES).map(([file, digest]) => [clip(file, 200), clip(digest, 40)]));
+
 const recordBytes = (record: RunRecord): number => Buffer.byteLength(`${JSON.stringify(record)}\n`, "utf8");
 
 /**
  * A finished record that fits in one line (MAX_RECORD_BYTES). The status counts every failed
  * property by its spec, declaration, kind and status, so, each from the end: property details
  * go first, then the words of passing registry results, then those of failing ones, then the
- * seeds, then whole registry results (their totals stay), and only then whole properties. What
- * is left, the base record, is always written; only text no check writes could still make it
- * too long, and then its words are cut shorter.
+ * seeds, then whole registry results (their totals stay), then spec digests, and only then
+ * whole properties. What is left, the base record, is always written; only text no check
+ * writes could still make it too long, and then its words are cut shorter.
  */
 export function fitRecord(record: RunRecord, limit: number = MAX_RECORD_BYTES): RunRecord {
-  const fitted: RunRecord = { ...record, ...(record.checks ? { checks: record.checks.map((check) => ({ ...check })) } : {}), ...(record.rules ? { rules: record.rules.map((rule) => ({ ...rule })) } : {}) };
+  const fitted: RunRecord = { ...record, ...(record.checks ? { checks: record.checks.map((check) => ({ ...check })) } : {}), ...(record.rules ? { rules: record.rules.map((rule) => ({ ...rule })) } : {}), ...(record.modules ? { modules: { ...record.modules } } : {}) };
   const rules = fitted.rules ?? [];
   const checks = fitted.checks ?? [];
   const shed = <T>(items: T[], trim: (item: T) => void): void => {
@@ -179,6 +187,8 @@ export function fitRecord(record: RunRecord, limit: number = MAX_RECORD_BYTES): 
     fitted.check_totals ??= totalsOf(checks);
     checks.pop();
   }
+  const files = Object.keys(fitted.modules ?? {});
+  while (recordBytes(fitted) > limit && files.length) delete fitted.modules![files.pop()!];
   while (recordBytes(fitted) > limit && rules.length) {
     rules.pop();
     fitted.rules_cut = true;
@@ -284,6 +294,7 @@ export type RunOutcome = {
   checks?: ReadonlyArray<RunCheck>;
   typechecked?: boolean;
   fingerprint?: string;
+  modules?: Readonly<Record<string, string>>;
   samples?: number;
   steps?: number;
 };
@@ -327,6 +338,7 @@ export function beginRun(repo: string, options: { source: "cli" | "console"; tab
         ...(outcome.checks ? logChecks(outcome.checks) : {}),
         ...(outcome.typechecked !== undefined ? { typechecked: outcome.typechecked } : {}),
         ...(outcome.fingerprint ? { fingerprint: outcome.fingerprint } : {}),
+        ...(outcome.modules ? { modules: logModules(outcome.modules) } : {}),
         ...(outcome.samples !== undefined ? { samples: outcome.samples } : {}),
         ...(outcome.steps !== undefined ? { steps: outcome.steps } : {}),
       };

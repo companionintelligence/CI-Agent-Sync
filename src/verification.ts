@@ -861,7 +861,7 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
         const next = blocking ? { action: blocking.detail } : nextStep(stages);
         const code = report([...checks, ...stageChecks], { json, title: "Spec checks", extra: { selection, stages, next, frozen: args.flags.has("--frozen") } });
         if (!json) console.log(`next: ${next.action}`);
-        run.finish({ status: code === 0 ? "ok" : "error", stages, next, rules: pipeline.properties, typechecked: pipeline.typechecked, fingerprint, samples: CHECK_SAMPLES, steps: CHECK_STEPS, ...registry });
+        run.finish({ status: code === 0 ? "ok" : "error", stages, next, rules: pipeline.properties, typechecked: pipeline.typechecked, fingerprint, modules: pipeline.modules, samples: CHECK_SAMPLES, steps: CHECK_STEPS, ...registry });
         return code;
       }
       const code = report(checks, { json, title: "Spec checks", extra: { selection } });

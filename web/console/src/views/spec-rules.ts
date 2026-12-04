@@ -105,13 +105,19 @@ function paintStory(mark: HTMLElement, status: RepoStatus | undefined, file: str
   mark.textContent = story.tested ? "Tested" : citationsCut(status, file) ? "No test in the files read" : "Not tested yet";
 }
 
-/** Repaint every outcome, why line, citation and story mark under `root` from a status. */
+/** The line over the rules while their outcomes come from a check before the specs changed. */
+function paintStaleness(line: HTMLElement, status: RepoStatus | undefined): void {
+  line.hidden = !(status?.check.stale && status.check.last);
+}
+
+/** Repaint every outcome, why line, citation, story mark and staleness line under `root` from a status. */
 export function paintRules(root: HTMLElement, status: RepoStatus | undefined, file: string): void {
   keepFocus(root, () => {
     for (const mark of root.querySelectorAll<HTMLElement>("[data-outcome-for]")) paintOutcome(mark, status, file, mark.getAttribute("data-outcome-for") ?? "");
     for (const line of root.querySelectorAll<HTMLElement>("[data-why-for]")) paintWhy(line, status, file, line.getAttribute("data-why-for") ?? "");
     for (const line of root.querySelectorAll<HTMLElement>("[data-cited-for]")) paintCited(line, status, file, line.getAttribute("data-cited-for") ?? "");
     for (const mark of root.querySelectorAll<HTMLElement>("[data-story-tested]")) paintStory(mark, status, file, mark.getAttribute("data-story-tested") ?? "");
+    for (const line of root.querySelectorAll<HTMLElement>("[data-rules-stale]")) paintStaleness(line, status);
   });
 }
 
@@ -167,10 +173,13 @@ function ruleCard(screen: Screen, spec: LiterateSpec, rule: Rule, marked: string
 export function storyList(screen: Screen, spec: LiterateSpec, marked: string | undefined, land: boolean): HTMLElement {
   const stray = strayDrafts(spec.file, spec.rules);
   if (!spec.stories.length) return h("div", { class: "stories" }, stray, emptyState("No stories yet", "Add a `## Story:` heading with an \"As a …\" line, then a `###` rule under it."));
+  const stale = h("p", { class: "muted small", "data-rules-stale": "" }, "From a check before the specs changed.");
+  paintStaleness(stale, screen.status());
   return h(
     "div",
     { class: "stories" },
     stray,
+    stale,
     spec.stories.map((story) => {
       const tested = h("span", { class: "story-tested", "data-story-tested": String(story.line) });
       paintStory(tested, screen.status(), spec.file, String(story.line));

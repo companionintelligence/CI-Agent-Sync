@@ -18,7 +18,7 @@ import { planLinks } from "./skill-links.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
 import { findLiterateSpecFiles, loadLiterateSpecs, type LiterateIssue, type LiterateRule, type LiterateSpec, type QuintRole } from "./spec-literate.ts";
 import { diffAgainstLock, type ReviewFinding } from "./spec-lock.ts";
-import { CHECK_SAMPLES, CHECK_STEPS, STAGES, STAGE_FIXES, analyzeAndSynthesizeQuintModule, nextStep, ruleCitations, type StageName, type StageOutcome } from "./spec-pipeline.ts";
+import { CHECK_SAMPLES, CHECK_STEPS, STAGES, STAGE_FIXES, analyzeAndSynthesizeQuintModule, judgedDigests, nextStep, ruleCitations, type StageName, type StageOutcome } from "./spec-pipeline.ts";
 import { REGISTRY_FILE } from "./spec-registry.ts";
 import { DOT_LABELS, STATUS_VERSION, dotOf } from "./status-contract.ts";
 import type { CheckInfo, Counts, NextStep, Problem, RepoDot, RepoDotFields, RepoRef, RepoState, RepoStatus, RuleOutcome, RuleStatus, SetupStatus, SetupStep, SpecStatus, StageLine, StageStatus, StatusError, Step, StepState, StoryStatus, TestLine } from "./status-contract.ts";
@@ -196,6 +196,7 @@ function typecheckedBy(record: RunRecord): boolean {
 const WHY = {
   definition: "A definition: it typechecks.",
   never: "Not checked yet.",
+  changed: "Changed since the last check.",
   skipped: "Skipped on the last check.",
   untyped: "Not checked: the model was not typechecked.",
   unrunnable: "The check could not run it.",
@@ -217,6 +218,8 @@ type Evidence = {
   readonly failures?: ReadonlyMap<string, RunRule>;
   /** Some failures did not fit in the record. */
   readonly cut: boolean;
+  /** Why the check cannot vouch for the spec being judged: it changed since, or the check never saw it. */
+  readonly unjudged?: string;
   readonly samples: number;
   readonly steps: number;
 };
@@ -239,8 +242,20 @@ function evidenceOf(record: RunRecord | undefined): Evidence {
 type Judged = { readonly outcome: RuleOutcome; readonly why: string; readonly seed?: string };
 const unchecked = (why: string): Judged => ({ outcome: "unchecked", why });
 
+/**
+ * Why the last check's silence about a spec proves nothing: its Quint changed since, or the
+ * check never saw it. A record that keeps no digests is read as it stands.
+ */
+function unjudged(record: RunRecord | undefined, file: string, digest: string, moved: boolean): string | undefined {
+  const judged = record?.modules;
+  if (!judged || typeof judged !== "object") return undefined;
+  if (!Object.hasOwn(judged, file)) return moved ? WHY.never : undefined;
+  return judged[file] === digest ? undefined : WHY.changed;
+}
+
 function definitionOutcome(evidence: Evidence): Judged {
   if (!evidence.record) return unchecked(WHY.never);
+  if (evidence.unjudged) return unchecked(evidence.unjudged);
   // Without Quint the model stage still reads ok ("parsed"), so ok alone proves nothing.
   if (evidence.stages.get("model") !== "ok") return unchecked(WHY.skipped);
   return evidence.typechecked ? { outcome: "holds", why: WHY.definition } : unchecked(WHY.untyped);
@@ -258,6 +273,8 @@ function propertyOutcome(file: string, decl: string, kind: "always" | "sometimes
     const seed = typeof failure.seed === "string" && SEED.test(failure.seed) ? failure.seed : undefined;
     return { outcome, why: seed ? `Broke on a simulated run. Seed ${seed}.` : "Broke on a simulated run.", ...(seed ? { seed } : {}) };
   }
+  // A recorded failure stands, as a stale problem; a silence about changed Quint does not.
+  if (evidence.unjudged) return unchecked(evidence.unjudged);
   const stage = evidence.stages.get(kind);
   if (stage === undefined || stage === "skipped") return unchecked(WHY.skipped);
   // A record that does not say which property failed proves one only when its stage passed.
@@ -580,8 +597,9 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
   const stale = last !== undefined && (history.stopped || changedSince(last));
 
   const evidence = evidenceOf(last);
+  const digests = judgedDigests(loaded.specs);
   const { cited, cut } = ruleCitations(path, loaded.specs, loaded.config, testFileLimit);
-  const judged = loaded.specs.map((spec) => judgeSpec(spec, evidence, cited));
+  const judged = loaded.specs.map((spec) => judgeSpec(spec, { ...evidence, unjudged: unjudged(last, spec.file, digests[spec.file], changedSince(last)) }, cited));
   const rules = judged.flatMap((item) => item.rules.map((rule) => ({ file: item.spec.file, rule })));
   const lines = last ? stageLines(last, clean) : [];
   const testsStale = changedSince(history.tests);

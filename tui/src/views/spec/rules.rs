@@ -283,6 +283,10 @@ impl RulesTab {
             }
             page.blank();
         }
+        if screen.status.is_some_and(|status| status.check.stale && status.check.last.is_some()) {
+            page.indented(2, Line::styled("From a check before the specs changed.", theme.muted()));
+            page.blank();
+        }
         if !spec.intro.trim().is_empty() {
             page.indented(2, Line::styled(text::owned(&first_paragraph(&spec.intro)), theme.muted()));
             page.blank();

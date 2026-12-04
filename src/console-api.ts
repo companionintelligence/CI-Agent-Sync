@@ -352,7 +352,7 @@ export async function runStageCheck(id: string | null, tab?: string): Promise<{ 
     const failed = result.stages.some((stage) => stage.status === "error");
     const next = nextStep(result.stages);
     // Registry checks are not the console's to run, so this record carries none.
-    run.finish({ status: failed ? "error" : "ok", stages: result.stages, next, rules: result.properties, typechecked: result.typechecked, fingerprint, samples: CHECK_SAMPLES, steps: CHECK_STEPS });
+    run.finish({ status: failed ? "error" : "ok", stages: result.stages, next, rules: result.properties, typechecked: result.typechecked, fingerprint, modules: result.modules, samples: CHECK_SAMPLES, steps: CHECK_STEPS });
     return {
       status: 200,
       body: { kind: "spec-check", status: failed ? "error" : "ok", repo: id || "self", duration_ms: Date.now() - started, stages: result.stages, next },

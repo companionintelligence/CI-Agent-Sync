@@ -4,7 +4,7 @@
 // `agentctl status` and `agentctl setup` print and the other commands the redesign added.
 
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -16,11 +16,11 @@ import { ROOT, commandPath } from "./core.ts";
 import { cliCommands } from "./docs-check.ts";
 import { QUINT_PINNED, quintVersion } from "./quint-ir.ts";
 import { repoStatus, setupStatus, setupText, statusText } from "./repo-status.ts";
-import { MAX_RECORD_BYTES, appendRun, beginRun, runLogPath, type RunCheck, type RunRecord, type RunRule } from "./run-log.ts";
+import { MAX_RECORD_BYTES, appendRun, beginRun, fitRecord, runLogPath, type RunCheck, type RunRecord, type RunRule } from "./run-log.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
 import { loadLiterateSpecs } from "./spec-literate.ts";
 import { diffAgainstLock, writeLockFile } from "./spec-lock.ts";
-import { nextStep, reproducingSeed, ruleCitations, runSpecPipeline, testFiles, type StageOutcome } from "./spec-pipeline.ts";
+import { judgedDigests, nextStep, reproducingSeed, ruleCitations, runSpecPipeline, testFiles, type StageOutcome } from "./spec-pipeline.ts";
 import { replay } from "./spec-replay.ts";
 import { simulatorQuint } from "./spec-simulate.ts";
 import type { ReplayPayload, RepoRef, RepoStatus, RuleStatus, SetupStatus, StatusError } from "./status-contract.ts";
@@ -1015,6 +1015,96 @@ async function openChecks(ws: string, workspace: { readonly root: string; readon
   return [];
 }
 
+// ── since the check ─────────────────────────────────────────────────────────────────
+
+const IMPORTER = `# Limits
+
+## Story: Share the limit
+
+> As a writer, I want one limit.
+
+### The limit is the notes limit
+
+\`\`\`quint
+import notes.* from "../notes/index"
+pure val limit: int = MAX_NOTES
+\`\`\`
+`;
+
+const added = (heading: string, quint: string): string => `\n### ${heading}\n\n\`\`\`quint\n${quint}\n\`\`\`\n`;
+
+/** A rule the last check did not judge as it now reads never holds. */
+function unjudgedChecks(ws: string): string[] {
+  const home = join(ws, "since");
+  const state = join(ws, "state", "since");
+  const base = demoNotes(join(home, "base", "demo-notes"));
+  let copies = 0;
+  /** The status after `change`, of a copy of the demo checked as it stood before. */
+  const after = (change: (repo: string) => void, prepare: (repo: string) => void = () => {}, check: Recorded = DEMO_CHECK): RepoStatus => {
+    const repo = join(home, `copy-${(copies += 1)}`, "demo-notes");
+    cpSync(base, repo, { recursive: true });
+    prepare(repo);
+    record(state, repo, { ...check, extra: { ...check.extra, modules: judgedDigests(loadLiterateSpecs(repo).specs) } });
+    change(repo);
+    return repoStatus(repo, ref("demo-notes"), { stateDir: state, now: NOW });
+  };
+  const rulesOf = (status: RepoStatus, file: string): ReadonlyArray<RuleStatus> => status.specs.find((spec) => spec.file === file)?.rule_status ?? [];
+  const reads = (rules: ReadonlyArray<RuleStatus>, why: string): boolean => rules.length > 0 && rules.every((rule) => rule.outcome === "unchecked" && (rule.why === why || rule.why === "The check does not run this kind of rule yet."));
+
+  const prose = after((repo) => edit(join(repo, FILE), "## Story: Archive what is done", "A note about notes.\n\n## Story: Archive what is done"));
+  assert(prose.check.stale && prose.counts.rules.hold === 6, `words alone changed the outcomes: ${prose.counts.rules.label}`);
+
+  const more = after((repo) => writeFileSync(join(repo, FILE), added("Nothing to fix", "pure def alwaysImpossible(s: State): bool = false"), { flag: "a" }));
+  assert(more.counts.rules.hold === 0 && more.counts.rules.total === 7 && reads(rulesOf(more, FILE), "Changed since the last check."), `a rule added after the check reads ${JSON.stringify(rulesOf(more, FILE).at(-1))}`);
+
+  const typed = after((repo) => writeFileSync(join(repo, FILE), added("A total", `pure val total: int = "not a number"`), { flag: "a" }));
+  const total = rulesOf(typed, FILE).find((rule) => rule.heading === "A total");
+  assert(total?.outcome === "unchecked" && total.why === "Changed since the last check.", `an ill-typed definition added after the check reads ${JSON.stringify(total)}`);
+
+  const edited = after((repo) => edit(join(repo, FILE), "pure def alwaysBounded(s: State): bool = s.notes.length() <= MAX_NOTES", "pure def alwaysBounded(s: State): bool = s.notes.length() <= 99"));
+  assert(edited.counts.rules.hold === 0 && reads(rulesOf(edited, FILE), "Changed since the last check."), `an edited rule reads ${edited.counts.rules.label}`);
+
+  const created = after((repo) => write(join(repo, "spec", "tags", "index.md"), IMPORTER.replace("import notes.* from \"../notes/index\"\npure val limit: int = MAX_NOTES", "pure val limit: int = 3")));
+  assert(created.counts.rules.hold === 6 && reads(rulesOf(created, "spec/tags/index.md"), "Not checked yet."), `a spec created after the check reads ${created.counts.rules.label}`);
+
+  const renamed = after((repo) => renameSync(join(repo, "spec", "notes"), join(repo, "spec", "memo")));
+  assert(renamed.counts.rules.hold === 0 && reads(rulesOf(renamed, "spec/memo/index.md"), "Not checked yet."), `a renamed spec reads ${renamed.counts.rules.label}`);
+
+  const imported = after(
+    (repo) => edit(join(repo, FILE), "pure val MAX_NOTES: int = 3", "pure val MAX_NOTES: int = 4"),
+    (repo) => write(join(repo, "spec", "limits", "index.md"), IMPORTER),
+  );
+  assert(reads(rulesOf(imported, "spec/limits/index.md"), "Changed since the last check."), `a spec whose import changed reads ${JSON.stringify(rulesOf(imported, "spec/limits/index.md"))}`);
+
+  // A recorded failure stands as a stale problem; the rest of the changed spec is unchecked.
+  const broken = after((repo) => writeFileSync(join(repo, FILE), added("Words and more", "pure val more: int = 1"), { flag: "a" }), breakRules, BROKEN_CHECK);
+  const bounded = broken.problems.find((problem) => problem.kind === "rule");
+  assert(bounded?.stale && bounded.seed === SEED && broken.counts.rules.hold === 0, `a recorded failure of a changed spec reads ${JSON.stringify(bounded)} with ${broken.counts.rules.label}`);
+
+  // Digests dropped to fit the line never turn back into holds.
+  const full = demoNotes(join(home, "full", "demo-notes"));
+  const fakes = Object.fromEntries(Array.from({ length: 2_000 }, (_, index) => [`spec/area-${index}/index.md`, "0123456789abcdef"]));
+  const fitted = fitRecord({ v: 1, type: "check.finished", run: "FullRun00000", pid: process.pid, repo: full, source: "cli", at: "2026-12-03T21:00:00.000Z", status: "ok", stages: [...STAGES_OK], rules: [], typechecked: true, fingerprint: specFingerprint(full), modules: { ...fakes, ...judgedDigests(loadLiterateSpecs(full).specs) } });
+  assert(fitted.modules && !Object.hasOwn(fitted.modules, FILE) && appendRun(fitted, { dir: state }), "the long record did not drop digests to fit");
+  edit(join(full, FILE), "pure val MAX_NOTES: int = 3", "pure val MAX_NOTES: int = 4");
+  assert(repoStatus(full, ref("demo-notes"), { stateDir: state, now: NOW }).counts.rules.hold === 0, "a digest dropped to fit reads as holding");
+
+  if (process.platform === "win32") return ["the check of what a terminal run judged needs a shell script, so it did not run on Windows"];
+  const real = demoNotes(join(home, "real", "demo-notes"));
+  const fake = join(real, "node_modules", ".bin", "quint");
+  write(fake, FAKE_QUINT);
+  chmodSync(fake, 0o755);
+  rmSync(join(real, ".agent-configs"), { recursive: true });
+  const env = { CI_AGENT_SYNC_STATE: join(ws, "state", "since-real"), CI_ROOT: join(home, "real") };
+  const checked = agentctl(["spec", "check"], real, env);
+  edit(join(real, FILE), "pure val MAX_NOTES: int = 3", "pure val MAX_NOTES: int = 4");
+  const status = repoStatus(real, ref("demo-notes"), { stateDir: env.CI_AGENT_SYNC_STATE });
+  // The stand-in Quint breaks one invariant and misses one witness: those stand.
+  const unfailed = rulesOf(status, FILE).filter((rule) => rule.outcome !== "broken" && rule.outcome !== "unreached");
+  assert(unfailed.length === 4 && reads(unfailed, "Changed since the last check."), `after a terminal check and an edit the rules read ${JSON.stringify(unfailed)}: ${checked.out.slice(-600)}${checked.err}`);
+  return [];
+}
+
 // ── citations ───────────────────────────────────────────────────────────────────────
 
 /** test/ is read first, and a scan that leaves files unread asks for no missing citation. */
@@ -1126,6 +1216,7 @@ export async function repoStatusChecks(): Promise<string[]> {
     textChecks();
     citationScanChecks(ws);
     skipped.push(...outsideChecks(ws));
+    skipped.push(...unjudgedChecks(ws));
     speedChecks(ws);
     assert(repoRef(null, ROOT).id === "self" && repoRef("self", ROOT).name === "CI-Agent-Sync", "the store is not named as the console names it");
   } finally {

@@ -819,6 +819,19 @@ export function computeSpecCacheKey(spec: LiterateSpec): string {
   return sha256Hex(`${spec.moduleName}\n${quintOnly}`);
 }
 
+/**
+ * A digest, per spec file, of what the check judges: its module's name and Quint, so words
+ * alone keep its outcomes. A spec that imports another module depends on every spec's.
+ */
+export function judgedDigests(specs: ReadonlyArray<LiterateSpec>): Record<string, string> {
+  const quint = (spec: LiterateSpec): string => `${spec.moduleName}\n${spec.rules.flatMap((rule) => rule.quintBlocks.map((block) => block.code.trim())).filter(Boolean).join("\n\n")}`;
+  let every: string | undefined;
+  return Object.fromEntries(specs.map((spec) => {
+    const imports = spec.declarations.some((decl) => decl.role === "import");
+    return [spec.file, sha256Hex(imports ? (every ??= specs.map(quint).join("\0")) : quint(spec)).slice(0, 16)];
+  }));
+}
+
 /** How the check runs each runnable property: this many simulated runs of up to this many steps. */
 export const CHECK_SAMPLES = 200;
 export const CHECK_STEPS = 10;
@@ -850,7 +863,7 @@ export function reproducingSeed(output: string): string | undefined {
 export async function runSpecPipeline(
   repo: string,
   options: { runTests?: boolean; runTypes?: boolean } = {},
-): Promise<{ stages: StageOutcome[]; checks: Check[]; properties: PropertyOutcome[]; typechecked: boolean }> {
+): Promise<{ stages: StageOutcome[]; checks: Check[]; properties: PropertyOutcome[]; typechecked: boolean; modules: Record<string, string> }> {
   const loaded = loadLiterateSpecs(repo);
   const stages: StageOutcome[] = [];
   const checks: Check[] = [];
@@ -1174,7 +1187,7 @@ export async function runSpecPipeline(
     checks.push({ id: `stage.${s.stage}`, status: s.status, detail: s.reason });
   }
 
-  return { stages, checks, properties, typechecked };
+  return { stages, checks, properties, typechecked, modules: judgedDigests(loaded.specs) };
 }
 
 // ── what to do next ─────────────────────────────────────────────────────────────────

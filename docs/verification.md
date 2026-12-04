@@ -206,7 +206,10 @@ definition" holds because its model typechecks, not because a run found it true.
 A skipped stage is not a pass: with one skipped, the best a repository shows is
 "No failures", never "All green". For citations it reads at most 20,000 test
 files, those under `test/` and `tests/` first; when some are left unread it says
-how many it read and asks for no missing citation.
+how many it read and asks for no missing citation. A check vouches only for what
+it ran: once a spec's Quint changes, or a spec appears, its rules read unchecked
+until the next check, though a rule it found broken stays a problem from before
+the change.
 
 | Command | What it does |
 | --- | --- |

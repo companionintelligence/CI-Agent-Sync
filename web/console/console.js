@@ -3710,12 +3710,16 @@ ${rule.seed ?? ""}` : "";
     mark.className = `story-tested${story.tested ? " tone-ok" : " tone-muted"}`;
     mark.textContent = story.tested ? "Tested" : citationsCut(status, file) ? "No test in the files read" : "Not tested yet";
   }
+  function paintStaleness(line2, status) {
+    line2.hidden = !(status?.check.stale && status.check.last);
+  }
   function paintRules(root, status, file) {
     keepFocus(root, () => {
       for (const mark of root.querySelectorAll("[data-outcome-for]")) paintOutcome(mark, status, file, mark.getAttribute("data-outcome-for") ?? "");
       for (const line2 of root.querySelectorAll("[data-why-for]")) paintWhy(line2, status, file, line2.getAttribute("data-why-for") ?? "");
       for (const line2 of root.querySelectorAll("[data-cited-for]")) paintCited(line2, status, file, line2.getAttribute("data-cited-for") ?? "");
       for (const mark of root.querySelectorAll("[data-story-tested]")) paintStory(mark, status, file, mark.getAttribute("data-story-tested") ?? "");
+      for (const line2 of root.querySelectorAll("[data-rules-stale]")) paintStaleness(line2, status);
     });
   }
   function ruleBody(screen, file, rule) {
@@ -3763,10 +3767,13 @@ ${rule.key}`;
   function storyList(screen, spec, marked, land) {
     const stray = strayDrafts(spec.file, spec.rules);
     if (!spec.stories.length) return h("div", { class: "stories" }, stray, emptyState("No stories yet", 'Add a `## Story:` heading with an "As a \u2026" line, then a `###` rule under it.'));
+    const stale = h("p", { class: "muted small", "data-rules-stale": "" }, "From a check before the specs changed.");
+    paintStaleness(stale, screen.status());
     return h(
       "div",
       { class: "stories" },
       stray,
+      stale,
       spec.stories.map((story) => {
         const tested = h("span", { class: "story-tested", "data-story-tested": String(story.line) });
         paintStory(tested, screen.status(), spec.file, String(story.line));
