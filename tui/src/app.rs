@@ -236,6 +236,8 @@ pub enum Command {
     ClearJobs,
     /// Light or dark.
     Theme,
+    /// Show or hide the Quint on the Spec screen.
+    Quint,
     /// Asks first when a view has unsaved edits.
     Quit,
 }
@@ -1372,6 +1374,7 @@ impl App {
                     self.theme = Theme::new(self.theme.mode, scheme);
                 }
             }
+            Command::Quint => self.store.quint = !self.store.quint,
             Command::Quit => self.request_quit(),
         }
     }
@@ -1412,7 +1415,12 @@ impl App {
             match effect {
                 Effect::Toast(tone, text) => self.toast(tone, text),
                 Effect::Navigate(route) => self.navigate(route),
-                Effect::Replace(route) => self.route = route,
+                // Only the screen on show may change its address.
+                Effect::Replace(route) => {
+                    if route.view == self.route.view {
+                        self.route = route;
+                    }
+                }
                 Effect::Back => {
                     self.back();
                 }

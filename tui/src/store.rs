@@ -155,6 +155,8 @@ pub struct Store {
     pub console_url: String,
     /// Whether this process started the console (and stops it on exit).
     pub own_console: bool,
+    /// Show Quint: on the Spec screen every rule's description is open, with its Quint blocks.
+    pub quint: bool,
 }
 
 impl Store {
@@ -173,6 +175,7 @@ impl Store {
             jobs: Vec::new(),
             live: LiveState::Connecting,
             tab_id,
+            quint: false,
             console_url: String::new(),
             own_console: false,
         }

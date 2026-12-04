@@ -175,6 +175,10 @@ fn actions(store: &Store, route: &Route) -> Vec<PaletteItem> {
         operation("Run fleet smoke", "Read-only", Card::Check(CheckName::Fleet)),
         operation("Run marketplace audit", "Read-only", Card::Check(CheckName::Marketplace)),
     ]);
+    if route.view == ViewId::Spec {
+        let words = if store.quint { "Hide Quint" } else { "Show Quint" };
+        items.push(do_item(words, "Every rule's description, with its Quint", PaletteAction::Command(Command::Quint)));
+    }
     items.push(do_item("Open activity", "This session's jobs", PaletteAction::Command(Command::Activity)));
     if store.jobs.iter().any(|job| job.status != JobStatus::Running) {
         items.push(do_item("Clear activity", "This session's finished jobs", PaletteAction::Command(Command::ClearJobs)));

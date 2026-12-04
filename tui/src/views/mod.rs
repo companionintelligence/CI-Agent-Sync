@@ -1,4 +1,4 @@
-//! The four screens, one module each, behind the small [`View`] trait: [`home`], [`specs`] (the
+//! The four screens, one module each, behind the small [`View`] trait: [`home`], [`spec`] (the
 //! Spec screen), [`setup`] and [`new_app`].
 //!
 //! A view draws itself into the main area, takes the keys when the main area has the focus,
@@ -34,7 +34,7 @@
 pub mod home;
 pub mod new_app;
 pub mod setup;
-pub mod specs;
+pub mod spec;
 
 use std::any::Any;
 use std::time::Instant;
@@ -46,9 +46,12 @@ use ratatui::Frame;
 pub use crate::app::{outcome, Command, Ctx, Route, ViewId};
 use ratatui::text::Line;
 
+use crate::api::ApiError;
 use crate::store::{Remote, Store};
+use crate::text;
 use crate::theme::Theme;
 use crate::widgets;
+use crate::widgets::page::PageBuilder;
 use crate::widgets::palette::PaletteItem;
 
 /// Whether a view used a key or a click. An unused key goes on to the console's own keys
@@ -196,7 +199,18 @@ pub trait View {
 
 /// Every screen, in [`ViewId::ALL`]'s order.
 pub fn all() -> Vec<Box<dyn View>> {
-    vec![Box::new(home::HomeView::default()), Box::new(specs::SpecsView::default()), Box::new(setup::SetupView::default()), Box::new(new_app::NewAppView::default())]
+    vec![Box::new(home::HomeView::default()), Box::new(spec::SpecView::default()), Box::new(setup::SetupView::default()), Box::new(new_app::NewAppView::default())]
+}
+
+/// The repository status did not load: Home's block, which the Spec screen shows above its
+/// tabs.
+pub fn status_error<T>(page: &mut PageBuilder<T>, theme: &Theme, error: &ApiError) {
+    page.text(widgets::error_lines(theme, "The status of this repository did not load."));
+    page.indented(2, Line::styled(text::owned(&error.message), theme.text()));
+    if error.status == 404 {
+        page.indented(2, Line::styled("Restart the console: `./bin/agent-atlas --open`.", theme.text()));
+    }
+    page.indented(2, Line::styled("r tries again.", theme.muted()));
 }
 
 /// `1 harness`, `2 harnesses`.

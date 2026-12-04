@@ -4,135 +4,12 @@
 //! starting and error screens. No console runs here: the app gets the fixtures as if its
 //! background requests had answered.
 
-use std::fs;
-use std::path::Path;
-use std::sync::mpsc::{self, Receiver};
+mod common;
 
-use agent_atlas_tui::api::{Catalog, Repos, Runtime, SpecsPayload};
-use agent_atlas_tui::app::{App, Boot, Config, Failure, Focus, Msg, Phase, Route, ShellMsg, Target, ViewId};
-use agent_atlas_tui::http::Origin;
-use agent_atlas_tui::live::{LiveEvent, LiveState};
-use agent_atlas_tui::status::{RepoStatus, SetupStatus};
-use agent_atlas_tui::theme::Theme;
-use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use agent_atlas_tui::app::{Failure, Focus, Route, ShellMsg, ViewId};
+use common::*;
+use ratatui::crossterm::event::KeyCode;
 use ratatui::style::Color;
-use ratatui::Terminal;
-use serde::de::DeserializeOwned;
-
-const SIZES: [(u16, u16); 2] = [(80, 24), (120, 36)];
-
-fn read<T: DeserializeOwned>(path: &str) -> T {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
-    serde_json::from_slice(&fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-}
-
-/// An API answer the console tests keep.
-fn fixture<T: DeserializeOwned>(name: &str) -> T {
-    read(&format!("tests/fixtures/{name}"))
-}
-
-/// An answer of the shared status contract.
-fn shared<T: DeserializeOwned>(name: &str) -> T {
-    read(&format!("../src/fixtures/status/{name}"))
-}
-
-fn key(app: &mut App, code: KeyCode) {
-    app.update(Msg::Input(Event::Key(KeyEvent::from(code))));
-}
-
-fn press(app: &mut App, c: char) {
-    key(app, KeyCode::Char(c));
-}
-
-fn typed(app: &mut App, text: &str) {
-    for c in text.chars() {
-        press(app, c);
-    }
-}
-
-fn ctrl(app: &mut App, c: char) {
-    app.update(Msg::Input(Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))));
-}
-
-fn click(app: &mut App, column: u16, row: u16) {
-    app.update(Msg::Input(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column, row, modifiers: KeyModifiers::NONE })));
-}
-
-fn shell(app: &mut App, message: ShellMsg) {
-    app.update(Msg::Shell(Box::new(message)));
-}
-
-fn new_app() -> (App, Receiver<Msg>) {
-    let (tx, rx) = mpsc::channel();
-    let config = Config { target: Target::Attach(Origin::parse("http://127.0.0.1:9").expect("origin")), theme: Theme::plain(), console_env: Vec::new(), node: None };
-    (App::new(config, tx), rx)
-}
-
-/// An app that has "connected" and loaded the catalog and the workspace, with demo-notes
-/// chosen in the repository picker and its specs, its status (`status`, a shared fixture) and
-/// the setup checklist in.
-fn app_with(status: &str) -> (App, Receiver<Msg>) {
-    let (mut app, rx) = new_app();
-    // What a connection would have set.
-    app.store.console_url = "http://127.0.0.1:9".into();
-    let boot = Boot { catalog: fixture::<Catalog>("catalog.json"), repos: shared::<Repos>("repos-dots.json"), runtime: Some(fixture::<Runtime>("runtime.json")) };
-    shell(&mut app, ShellMsg::Booted(Ok(boot)));
-    assert_eq!(app.phase(), &Phase::Ready);
-    shell(&mut app, ShellMsg::Specs { repo: "self".into(), serial: 0, result: Ok(fixture::<SpecsPayload>("specs-self.json")) });
-    press(&mut app, 'w');
-    assert_eq!(app.overlay_name(), Some("repos"));
-    key(&mut app, KeyCode::Down);
-    key(&mut app, KeyCode::Down);
-    key(&mut app, KeyCode::Enter);
-    assert_eq!(app.store.repo, "demo-notes");
-    shell(&mut app, ShellMsg::Specs { repo: "demo-notes".into(), serial: 0, result: Ok(fixture::<SpecsPayload>("specs.json")) });
-    shell(&mut app, ShellMsg::Status { repo: "demo-notes".into(), serial: 0, result: Ok(shared::<RepoStatus>(status)) });
-    shell(&mut app, ShellMsg::Setup { repo: "demo-notes".into(), serial: 0, result: Ok(shared::<SetupStatus>("setup-demo-notes.json")) });
-    app.update(Msg::Live(Box::new(LiveEvent::State(LiveState::Live))));
-    (app, rx)
-}
-
-fn ready_app() -> (App, Receiver<Msg>) {
-    app_with("status-demo-notes.json")
-}
-
-fn draw(app: &mut App, width: u16, height: u16) -> (Vec<String>, Terminal<TestBackend>) {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
-    terminal.draw(|frame| app.draw(frame)).expect("draw");
-    let buffer = terminal.backend().buffer().clone();
-    let rows = (0..height).map(|y| (0..width).map(|x| buffer[(x, y)].symbol().to_string()).collect::<String>()).collect();
-    (rows, terminal)
-}
-
-fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
-    draw(app, width, height).0
-}
-
-fn text(app: &mut App, width: u16, height: u16) -> String {
-    screen(app, width, height).join("\n")
-}
-
-/// The screen holds every one of `texts`.
-fn shows(app: &mut App, width: u16, height: u16, texts: &[&str]) -> String {
-    let all = text(app, width, height);
-    for wanted in texts {
-        assert!(all.contains(wanted), "{wanted:?} at {width}x{height}\n{all}");
-    }
-    all
-}
-
-fn footer(app: &mut App, width: u16, height: u16) -> String {
-    screen(app, width, height).pop().expect("a footer").trim().to_string()
-}
-
-/// The column and row where `wanted` first appears.
-fn find(rows: &[String], wanted: &str) -> (u16, u16) {
-    rows.iter()
-        .enumerate()
-        .find_map(|(index, row)| row.find(wanted).map(|byte| (row[..byte].chars().count() as u16, index as u16)))
-        .unwrap_or_else(|| panic!("{wanted:?} is not on screen\n{}", rows.join("\n")))
-}
 
 #[test]
 fn draws_the_chrome_at_both_sizes() {
@@ -180,7 +57,7 @@ fn home_opens_the_check_details_the_review_and_a_spec() {
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.route().view, ViewId::Spec);
     assert_eq!(app.route().param("view"), Some("review"));
-    shows(&mut app, 120, 36, &["[Review 9]"]);
+    shows(&mut app, 120, 36, &["← Notes", "Review 9 changes", "No spec/lock.json yet: the first sign-off creates it."]);
     key(&mut app, KeyCode::Esc);
     assert_eq!(app.route().view, ViewId::Home);
     // j moves to the specs; Enter opens one.
@@ -413,17 +290,39 @@ fn the_left_column_picks_a_repository() {
 }
 
 #[test]
-fn the_spec_screen_moves_between_its_lenses() {
+fn the_spec_screen_moves_between_its_tabs_and_views() {
     let (mut app, _rx) = ready_app();
     press(&mut app, '2');
-    shows(&mut app, 120, 36, &["1 literate spec", "[Stories]", "Story: Keep notes on this machine", "Review 9"]);
+    // Nothing to fix, so the rules open, and the choice is written into the address.
+    assert_eq!(app.route().param("tab"), Some("rules"));
+    for (width, height) in SIZES {
+        shows(&mut app, width, height, &["Notes", "6 of 6 hold", "Problems", "Rules", "Coverage", "v review 9", "Keep notes on this machine", "Tested", "A note can be added while the notebook"]);
+    }
+    shows(&mut app, 120, 36, &["spec/notes/index.md · 59 lines", "s source · v review 9"]);
     press(&mut app, ']');
+    assert_eq!(app.route().param("tab"), Some("coverage"));
+    shows(&mut app, 120, 36, &["Stories and tests", "2 of 2 tested", "Checks in the registry"]);
+    press(&mut app, ']');
+    assert_eq!(app.route().param("tab"), Some("problems"));
+    shows(&mut app, 80, 24, &["Nothing to fix in this spec.", "Waiting for sign-off", "9 changes"]);
+    press(&mut app, '[');
+    assert_eq!(app.route().param("tab"), Some("coverage"));
+    // t tries the state machine above the rules.
+    press(&mut app, 't');
     assert_eq!((app.route().param("tab"), app.route().param("try")), (Some("rules"), Some("1")));
-    shows(&mut app, 120, 36, &["[States]", "TRANSITIONS"]);
-    press(&mut app, ']');
+    for (width, height) in SIZES {
+        shows(&mut app, width, height, &["Try it", "TRANSITIONS"]);
+    }
+    // s opens the source; Tab shows the rules beside the state graph.
+    press(&mut app, 's');
+    assert_eq!(app.route().param("view"), Some("source"));
+    shows(&mut app, 120, 36, &["← Notes", "Source", "Side by side", "Tab side by side"]);
+    key(&mut app, KeyCode::Tab);
     assert_eq!(app.route().param("view"), Some("split"));
-    shows(&mut app, 80, 24, &["[Split]", "STORIES", "STATES"]);
-    // Esc goes back to the lens before.
+    shows(&mut app, 80, 24, &["Side by side", "Rules", "State graph", "STATES"]);
+    // Esc goes back the way it came.
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.route().param("view"), Some("source"));
     key(&mut app, KeyCode::Esc);
     assert_eq!(app.route().param("try"), Some("1"));
 }
@@ -432,7 +331,7 @@ fn the_spec_screen_moves_between_its_lenses() {
 fn no_color_draws_no_colour() {
     let (mut app, _rx) = ready_app();
     press(&mut app, 'c');
-    for code in [None, Some(KeyCode::Esc), Some(KeyCode::Char('3'))] {
+    for code in [None, Some(KeyCode::Esc), Some(KeyCode::Char('3')), Some(KeyCode::Char('2')), Some(KeyCode::Char('s'))] {
         if let Some(code) = code {
             key(&mut app, code);
         }

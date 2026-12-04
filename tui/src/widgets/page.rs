@@ -215,6 +215,12 @@ impl<T: Clone + PartialEq> Selector<T> {
         self.follow = true;
     }
 
+    /// Choose `id` and leave the scroll position where it is (something above it is on show).
+    pub fn hold(&mut self, id: T) {
+        self.selected = Some(id);
+        self.follow = false;
+    }
+
     /// Forget the selection and go back to the top (another screen, another repository).
     pub fn reset(&mut self) {
         *self = Selector::default();

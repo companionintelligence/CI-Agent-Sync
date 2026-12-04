@@ -1,23 +1,11 @@
-//! The States lens: a spec's state machine as the Quint model declares it: the states, the
-//! transitions with their guards and rules, and the invariants and goals. The simulator
-//! (`api::Client::simulate`, which replays a history of moves on the model) belongs here.
+//! A spec's state machine as the Quint model declares it, as lines: the states, the
+//! transitions with their guards and rules, and the invariants and goals.
 
-use ratatui::crossterm::event::{KeyEvent, MouseEvent};
-use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::Frame;
 
 use crate::api::LiterateSpec;
 use crate::text;
 use crate::theme::{Theme, Tone};
-use crate::views::specs::{Lens, LensCtx};
-use crate::views::{Ctx, Handled, Hint, RenderCtx};
-use crate::widgets::ScrollView;
-
-#[derive(Default)]
-pub struct StatesLens {
-    scroll: ScrollView,
-}
 
 /// A spec's state graph as lines; the rule `highlight` names is marked.
 pub fn state_lines(theme: &Theme, spec: &LiterateSpec, highlight: Option<&str>) -> Vec<Line<'static>> {
@@ -83,26 +71,4 @@ pub fn state_lines(theme: &Theme, spec: &LiterateSpec, highlight: Option<&str>) 
         }
     }
     lines
-}
-
-impl Lens for StatesLens {
-    fn render(&mut self, frame: &mut Frame<'_>, area: Rect, cx: &RenderCtx<'_>, lens: &LensCtx<'_>) {
-        let Some(spec) = lens.spec else {
-            return;
-        };
-        let lines = state_lines(cx.theme, spec, lens.rule);
-        self.scroll.render(frame, area, &lines, cx.theme);
-    }
-
-    fn handle_key(&mut self, key: KeyEvent, _lens: &LensCtx<'_>, _ctx: &mut Ctx<'_>) -> Handled {
-        Handled::from_bool(self.scroll.handle_key(key))
-    }
-
-    fn handle_mouse(&mut self, mouse: MouseEvent, _lens: &LensCtx<'_>, _ctx: &mut Ctx<'_>) -> Handled {
-        Handled::from_bool(self.scroll.handle_mouse(mouse))
-    }
-
-    fn hints(&self) -> Vec<Hint> {
-        vec![("↑↓", "scroll")]
-    }
 }

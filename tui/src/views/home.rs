@@ -17,8 +17,7 @@ use crate::status::{self, CheckState, NextAction, NextId, RepoState, RepoStatus,
 use crate::store::{Remote, Store};
 use crate::text;
 use crate::theme::{Theme, Tone};
-use crate::views::{AppEvent, Ctx, Handled, Hint, RenderCtx, Route, View, ViewId};
-use crate::widgets;
+use crate::views::{status_error, AppEvent, Ctx, Handled, Hint, RenderCtx, Route, View, ViewId};
 use crate::widgets::page::{columns, hanging, indented, with_right, Page, PageBuilder, Selector};
 
 /// From this width (as the page wraps) the steps and the counts sit side by side.
@@ -186,12 +185,7 @@ impl HomeView {
             }
             Remote::Failed(error) => {
                 page.blank();
-                page.text(widgets::error_lines(theme, "The status of this repository did not load."));
-                page.indented(2, Line::styled(text::owned(&error.message), theme.text()));
-                if error.status == 404 {
-                    page.indented(2, Line::styled("Restart the console: `./bin/agent-atlas --open`.", theme.text()));
-                }
-                page.indented(2, Line::styled("r tries again.", theme.muted()));
+                status_error(&mut page, theme, error);
             }
             Remote::Loading | Remote::NotAsked => {
                 page.blank();
