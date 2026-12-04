@@ -808,6 +808,82 @@ async function containerChecks(dir: string): Promise<string[]> {
   return [];
 }
 
+type WorkflowStep = { name?: string; id?: string; uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
+type WorkflowJob = { outputs?: Record<string, string>; env?: Record<string, string>; steps: WorkflowStep[] };
+
+/** The publish workflow (.github/workflows/publish-image.yml), with its steps' scripts run against a fixture repository. */
+function publishChecks(dir: string): string[] {
+  const { jobs: { verify, image } } = readYaml<{ jobs: { verify: WorkflowJob; image: WorkflowJob } }>(join(ROOT, ".github", "workflows", "publish-image.yml"));
+  const step = (job: WorkflowJob, id: string): WorkflowStep & { run: string } => {
+    const found = job.steps.find((each) => each.id === id);
+    assert(found?.run, `publish-image.yml has no script step ${id}`);
+    return found as WorkflowStep & { run: string };
+  };
+
+  // The image job builds the commit the verify job checked, wherever the tag points by then.
+  const record = step(verify, "tag");
+  const resolve = step(image, "version");
+  const checkout = image.steps.find((each) => each.uses?.startsWith("actions/checkout@"));
+  const verified = "${{ needs.verify.outputs.commit }}";
+  assert(verify.steps.indexOf(record) === 1 && verify.outputs?.commit === "${{ steps.tag.outputs.commit }}" && checkout?.with?.ref === verified && resolve.env?.VERIFIED === verified, "the image job does not take the commit the verify job checked");
+
+  if (process.platform === "win32") return ["hub: the publish workflow's scripts (bash)"];
+  const lacking = ["bash", "jq"].filter((tool) => spawnSync(tool, ["--version"]).status !== 0);
+  if (lacking.length > 0 && !process.env.CI) return [`hub: the publish workflow's scripts (no ${lacking.join(" or ")})`];
+
+  const repo = join(dir, "release");
+  mkdirSync(join(repo, "src"), { recursive: true });
+  const env = cleanEnv({ HOME: repo, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.invalid" });
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete env[name];
+  const git = (...args: string[]): string => {
+    const done = spawnSync("git", args, { cwd: repo, env, encoding: "utf8" });
+    assert(done.status === 0, `git ${args.join(" ")}: ${done.stderr}`);
+    return done.stdout.trim();
+  };
+  const commit = (version: string): string => {
+    writeFileSync(join(repo, "package.json"), `${JSON.stringify({ version })}\n`);
+    writeFileSync(join(repo, "src", "atlas-web.ts"), `export const APP_VERSION = "${version}";\n`);
+    git("add", "-A");
+    git("commit", "--quiet", "--allow-empty", "-m", version);
+    return git("rev-parse", "HEAD");
+  };
+  // A step's script as the runner starts it, with its outputs in a file.
+  const run = (script: string, values: Record<string, string>) => {
+    const [file, outputs, summary] = ["step.sh", "step-outputs", "step-summary"].map((name) => join(dir, name));
+    writeFileSync(file, script);
+    writeFileSync(outputs, "");
+    writeFileSync(summary, "");
+    const done = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", file], { cwd: repo, env: { ...env, GITHUB_OUTPUT: outputs, GITHUB_STEP_SUMMARY: summary, ...values }, encoding: "utf8", timeout: 30_000 });
+    return { code: done.status, log: `${done.stdout}${done.stderr}`, outputs: readFileSync(outputs, "utf8") };
+  };
+
+  git("init", "--quiet", "--initial-branch=main");
+  const released = commit("1.2.3");
+  git("tag", "v1.2.3");
+  git("update-ref", "refs/remotes/origin/main", released);
+  const recorded = run(record.run, {});
+  assert(recorded.code === 0 && recorded.outputs === `commit=${released}\n`, `the verify job recorded ${recorded.outputs}: ${recorded.log}`);
+  const release = { INPUT_TAG: "v1.2.3", DEFAULT_BRANCH: "main", VERIFIED: released, GITHUB_REF: "refs/heads/main" };
+  const good = run(resolve.run, release);
+  assert(good.code === 0 && good.outputs === `version=1.2.3\ncommit=${released}\nshort=${released.slice(0, 12)}\n`, `releasing the verified tag exited ${good.code}: ${good.log}${good.outputs}`);
+  const refused = (message: string, values: Record<string, string> = {}) => {
+    const answer = run(resolve.run, { ...release, ...values });
+    assert(answer.code === 1 && answer.log.includes(message) && answer.outputs === "", `expected "${message}", got ${answer.code}: ${answer.log}`);
+  };
+  refused("the verify job named no commit", { VERIFIED: "" });
+  // The tag moves on while the approval waits; the image job has the verified commit checked out.
+  const moved = commit("1.2.3");
+  git("update-ref", "refs/remotes/origin/main", moved);
+  git("tag", "--force", "v1.2.3");
+  git("checkout", "--quiet", "--detach", released);
+  refused(`v1.2.3 moved since the verify job: it checked ${released}, the tag now names ${moved}`);
+  // Or the checkout is not the commit the tag still names.
+  git("tag", "--force", "v1.2.3", released);
+  git("checkout", "--quiet", "--detach", moved);
+  refused("v1.2.3 moved since the verify job");
+  return [];
+}
+
 /** The environment of a console started by these tests: this one, without any Hub or console setting. */
 function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(APP_|HUB_|CI_AGENT_SYNC_(KEY|HUB|DESKTOP|TUI|PORT)$)/u.test(name)));
@@ -1210,7 +1286,7 @@ export async function hubModeChecks(): Promise<string[]> {
     await perPortChecks(dir);
     await gatewayChecks(dir);
     await clientChecks(dir);
-    const skipped = [...await newProjectChecks(dir), ...await containerChecks(dir)];
+    const skipped = [...await newProjectChecks(dir), ...await containerChecks(dir), ...publishChecks(dir)];
     return [...skipped, ...await cliChecks(dir)];
   });
 }

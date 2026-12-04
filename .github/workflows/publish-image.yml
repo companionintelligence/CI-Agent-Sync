@@ -10,7 +10,8 @@ name: Publish container image
 #      and ARG VERSION in the Dockerfile together, merge, and tag the merge commit v<version>
 #      (for example v0.3.0).
 #   2. gh workflow run publish-image.yml --ref main -f tag=v0.3.0
-#   3. Approve the `ghcr` environment ("Review deployments"). The `image` job builds
+#   3. Approve the `ghcr` environment ("Review deployments"). The `image` job builds the
+#      commit the `verify` job checked (it stops if the tag has moved since) for
 #      linux/amd64 and linux/arm64 and pushes ghcr.io/companionintelligence/ci-agent-sync:<version>
 #      and :sha-<12 hex digits of the commit>. The run summary holds the digest and the
 #      reference for the marketplace listing. A version that is already published is not
@@ -49,6 +50,8 @@ jobs:
   verify:
     name: Verify
     runs-on: macos-latest
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
     steps:
       # refs/tags/... rather than a bare name, which checkout would resolve as a branch first.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,6 +61,14 @@ jobs:
           # against main.
           fetch-depth: 0
           persist-credentials: false
+      # The image job builds this commit, not whatever the tag names after the approval.
+      - name: Record the commit being verified
+        id: tag
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+          echo "Verifying commit ${commit}." >> "${GITHUB_STEP_SUMMARY}"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -87,10 +98,10 @@ jobs:
     env:
       IMAGE: ghcr.io/companionintelligence/ci-agent-sync
     steps:
-      - name: Checkout the tag being published
+      - name: Check out the commit that was verified
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ format('refs/tags/{0}', inputs.tag) }}
+          ref: ${{ needs.verify.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -101,13 +112,17 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          VERIFIED: ${{ needs.verify.outputs.commit }}
         run: |
           set -euo pipefail
+          # An empty ref would have checked out the dispatching branch.
+          [[ -n "${VERIFIED}" ]] \
+            || { echo "::error::the verify job named no commit"; exit 1; }
           git rev-parse -q --verify "refs/tags/${INPUT_TAG}" >/dev/null \
             || { echo "::error::${INPUT_TAG} is not a tag in this repository"; exit 1; }
           commit="$(git rev-parse "refs/tags/${INPUT_TAG}^{commit}")"
-          [[ "$(git rev-parse HEAD)" == "${commit}" ]] \
-            || { echo "::error::the checkout is not the commit of ${INPUT_TAG}"; exit 1; }
+          [[ "$(git rev-parse HEAD)" == "${VERIFIED}" && "${commit}" == "${VERIFIED}" ]] \
+            || { echo "::error::${INPUT_TAG} moved since the verify job: it checked ${VERIFIED}, the tag now names ${commit}"; exit 1; }
           # A tag is not reviewed code; what is on the default branch has been through the merge.
           git merge-base --is-ancestor "${commit}" "refs/remotes/origin/${DEFAULT_BRANCH}" \
             || { echo "::error::${INPUT_TAG} (${commit}) is not reachable from ${DEFAULT_BRANCH}"; exit 1; }
