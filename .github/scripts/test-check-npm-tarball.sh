@@ -25,7 +25,7 @@ bad() { printf '  FAIL  %s\n' "$1"; failures=$((failures + 1)); }
 # ── 1. the rules, over lists ─────────────────────────────────────────────────────────
 echo "rules (no tarball)"
 
-required="package.json LICENSE README.md dist/cli.js dist/atlas-bin.js bin/agentctl bin/agent-store-legacy web/index.html web/app.js sync/manifest.yaml"
+required="package.json LICENSE README.md dist/agent-sync-bin.js dist/cli.js dist/atlas-bin.js bin/agentctl bin/agent-store-legacy web/index.html web/app.js sync/manifest.yaml"
 
 # lists_check <entry or ""> <extra tracked path or ""> [required entry to leave out]
 lists_check() {
@@ -36,7 +36,7 @@ lists_check() {
     [ "${item}" = "${omit}" ] || printf 'package/%s\n' "${item}" >>"${work}/entries"
     printf '%s\n' "${item}" >>"${work}/tracked"
   done
-  printf '%s\n' src/cli.ts src/atlas-bin.ts >>"${work}/tracked"
+  printf '%s\n' src/agent-sync-bin.ts src/cli.ts src/atlas-bin.ts >>"${work}/tracked"
   if [ -n "${entry}" ]; then printf 'package/%s\n' "${entry}" >>"${work}/entries"; fi
   if [ -n "${tracked_extra}" ]; then printf '%s\n' "${tracked_extra}" >>"${work}/tracked"; fi
   set +e
