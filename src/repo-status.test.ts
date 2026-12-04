@@ -1318,9 +1318,10 @@ async function unsteppedChecks(ws: string): Promise<string[]> {
   idle("mute", "'done'", "warn", "no result from quint for counter.alwaysSmall", "Not checked: Quint ended without saying what it checked.");
   idle("countless", "'[ok] No violation found (5ms).'", "warn", "no result from quint for counter.alwaysSmall", "Not checked: Quint ended without saying what it checked.");
 
-  // Laws, step and liveness rules never run here: alone they ask for no model.
+  // Laws, step and liveness rules never run here: alone they ask for no model, and none passes.
   const laws = checked("laws", [["Counts are ordered", "pure def lawOrdered(n: int): bool = n <= n + 1"]]);
-  assert(laws.status.problems.length === 0 && laws.status.check.last?.stages.find((line) => line.stage === "always")?.status === "ok", `a spec with laws alone reads ${laws.status.state}: ${JSON.stringify(laws.status.problems)}`);
+  const unrun = laws.status.check.last?.stages.find((line) => line.stage === "always");
+  assert(laws.status.problems.length === 0 && unrun?.status === "skipped" && unrun.reason.endsWith("not run: counter.lawOrdered (law)") && rule(laws.status, "Counts are ordered")?.outcome === "unchecked", `a spec with laws alone reads ${laws.status.state}: ${JSON.stringify([unrun, laws.status.problems])}`);
   return [];
 }
 

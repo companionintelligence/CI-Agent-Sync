@@ -434,6 +434,14 @@ async function modelRunChecks(): Promise<void> {
   assert(stage(atStart, "always").status === "ok" && stage(atStart, "always").reason.endsWith("some runs stopped early, after as few as 3 step(s)"), `runs that stop early read ${JSON.stringify(stage(atStart, "always"))}`);
   assert(stage(atStart, "sometimes").status === "warn" && stage(atStart, "sometimes").reason === "holds in the initial state: probe.sometimesZero", `a goal that holds at the start reads ${JSON.stringify(stage(atStart, "sometimes"))}`);
   assert(property(atStart, "sometimesZero") === "holds" && property(atStart, "sometimesTwo") === "holds", `the goals read ${JSON.stringify(atStart.properties)}`);
+
+  // Nothing to run passes nothing, and the rules no run checks are named.
+  const idle = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }");
+  for (const name of ["always", "sometimes"]) assert(stage(idle, name).status === "skipped", `with nothing to run ${name} reads ${JSON.stringify(stage(idle, name))}`);
+  const unrun = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\npure def alwaysBounded(s: State, limit: int): bool = s.count <= limit\npure def stepNeverDecreases(a: State, b: State): bool = b.count >= a.count\npure def leadsToTen(s: State): bool = s.count < 10\npure def lawAddCommutes(x: int, y: int): bool = x + y == y + x\npure def refinesCounter(s: State): int = s.count");
+  assert(stage(unrun, "always").status === "ok" && stage(unrun, "always").reason.endsWith("not run: probe.alwaysBounded (always over more than the state), probe.stepNeverDecreases (step), probe.leadsToTen (leadsTo), probe.lawAddCommutes (law) and 1 more"), `the rules not run read ${JSON.stringify(stage(unrun, "always"))}`);
+  const listed = unrun.checks.filter((check) => check.id.startsWith("unrun.")).map((check) => `${check.id} ${check.status}`);
+  assert(listed.length === 5 && listed.every((line) => line.endsWith(" skipped")) && listed.includes("unrun.probe.refinesCounter skipped"), `the check lines of rules not run read ${JSON.stringify(listed)}`);
 }
 
 /** The `next:` step names the one thing to do first, and never calls a run with skipped stages passing. */

@@ -908,6 +908,33 @@ function unstepped(entries: ReadonlyArray<LaidOutModule>, kind: "always" | "some
   return blocked.length ? `${CANNOT_STEP} ${blocked.map(({ spec, synth }) => `${spec.file}: ${synth.gap}`).join("; ")}` : undefined;
 }
 
+/** A declared rule no run checks, as a stage names it. */
+type NotRun = { readonly module: string; readonly decl: string; readonly kind: string };
+
+/**
+ * The declarations that state a rule no run here checks: every `step*`, `leadsTo*`, `law*` and
+ * `refines*`, which the always stage lists, and an `always*` or `sometimes*` over more than the
+ * state, which its own stage lists.
+ */
+function rulesNotRun(entries: ReadonlyArray<LaidOutModule>): { readonly always: NotRun[]; readonly sometimes: NotRun[] } {
+  const found: { always: NotRun[]; sometimes: NotRun[] } = { always: [], sometimes: [] };
+  for (const { spec, synth } of entries) {
+    for (const decl of spec.declarations) {
+      const rule = { module: spec.moduleName, decl: decl.name };
+      if (decl.role === "step" || decl.role === "leadsTo" || decl.role === "law" || decl.role === "refines") found.always.push({ ...rule, kind: decl.role });
+      else if ((decl.role === "always" || decl.role === "sometimes") && !checksState(decl, synth.stateType)) found[decl.role].push({ ...rule, kind: `${decl.role} over more than the state` });
+    }
+  }
+  return found;
+}
+
+/** The first few of the rules not run, for a stage's reason; the check lines name them all. */
+function namedNotRun(rules: ReadonlyArray<NotRun>): string | undefined {
+  if (!rules.length) return undefined;
+  const named = rules.slice(0, 4).map((rule) => `${rule.module}.${rule.decl} (${rule.kind})`);
+  return `not run: ${named.join(", ")}${rules.length > named.length ? ` and ${rules.length - named.length} more` : ""}`;
+}
+
 // Run the 10-stage pipeline assessment on a repository with literate `spec/**/*.md` specs.
 export async function runSpecPipeline(
   repo: string,
@@ -1003,13 +1030,18 @@ export async function runSpecPipeline(
       stages.push({ stage: "sometimes", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
       stages.push({ stage: "replay", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
     } else {
+      const notRun = rulesNotRun(synthesizedEntries);
+      for (const rule of [...notRun.always, ...notRun.sometimes]) checks.push({ id: `unrun.${rule.module}.${rule.decl}`, status: "skipped", detail: `${rule.kind} rule: this check does not run it` });
+      /** A stage's outcome, its reason ending in the rules of its kind that no run checks. */
+      const outcome = (stage: "always" | "sometimes", status: StageOutcome["status"], reason: string): StageOutcome => ({ stage, status, reason: [reason, namedNotRun(notRun[stage])].filter(Boolean).join("; ") });
+
       // 2: always
       const alwaysTargets = synthesizedEntries.flatMap((e) =>
         e.synth.hasMachine ? e.synth.alwaysInvs.map((inv) => ({ ...e, ...inv })) : [],
       );
       const alwaysBlocked = unstepped(synthesizedEntries, "always");
       if (alwaysTargets.length === 0) {
-        stages.push(alwaysBlocked ? { stage: "always", status: "warn", reason: alwaysBlocked } : { stage: "always", status: "ok", reason: `quint available ${toolPlace(repo, quintBin)}; no runnable state-machine invariants` });
+        stages.push(alwaysBlocked ? outcome("always", "warn", alwaysBlocked) : outcome("always", "skipped", `no always* invariant a run can check (quint ${toolPlace(repo, quintBin)})`));
       } else {
         const failedAlways: string[] = [];
         const unstarted: string[] = [];
@@ -1050,10 +1082,10 @@ export async function runSpecPipeline(
         const stopped = fewest < CHECK_STEPS ? `; some runs stopped early, after as few as ${fewest} step(s)` : "";
         stages.push(
           errors.length
-            ? { stage: "always", status: "error", reason: errors.join("; ") }
+            ? outcome("always", "error", errors.join("; "))
             : warnings.length
-              ? { stage: "always", status: "warn", reason: warnings.join("; ") }
-              : { stage: "always", status: "ok", reason: `${alwaysTargets.length} always invariant(s) held (${CHECK_SAMPLES} samples of up to ${CHECK_STEPS} steps)${stopped}` },
+              ? outcome("always", "warn", warnings.join("; "))
+              : outcome("always", "ok", `${alwaysTargets.length} always invariant(s) held (${CHECK_SAMPLES} samples of up to ${CHECK_STEPS} steps)${stopped}`),
         );
       }
 
@@ -1063,7 +1095,7 @@ export async function runSpecPipeline(
       );
       const sometimesBlocked = unstepped(synthesizedEntries, "sometimes");
       if (sometimesTargets.length === 0) {
-        stages.push(sometimesBlocked ? { stage: "sometimes", status: "warn", reason: sometimesBlocked } : { stage: "sometimes", status: "ok", reason: `quint available ${toolPlace(repo, quintBin)}; no runnable sometimes witnesses` });
+        stages.push(sometimesBlocked ? outcome("sometimes", "warn", sometimesBlocked) : outcome("sometimes", "skipped", `no sometimes* goal a run can check (quint ${toolPlace(repo, quintBin)})`));
       } else {
         const notReached: string[] = [];
         const sometimesErrors: string[] = [];
@@ -1120,10 +1152,10 @@ export async function runSpecPipeline(
         ].filter(Boolean);
         stages.push(
           errors.length
-            ? { stage: "sometimes", status: "error", reason: errors.join("; ") }
+            ? outcome("sometimes", "error", errors.join("; "))
             : warnings.length
-              ? { stage: "sometimes", status: "warn", reason: warnings.join("; ") }
-              : { stage: "sometimes", status: "ok", reason: `${sometimesTargets.length} sometimes witness(es) reached` },
+              ? outcome("sometimes", "warn", warnings.join("; "))
+              : outcome("sometimes", "ok", `${sometimesTargets.length} sometimes witness(es) reached`),
         );
       }
 
