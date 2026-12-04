@@ -20,6 +20,8 @@ import { hideHome, resolveProbeCommand } from "./toolchains.ts";
 
 export const QUINT_PINNED = "0.34.0";
 export const IR_SCHEMA_VERSION = 1;
+/** A seed as Quint reads and prints one: `0x` and up to 16 hex digits, or up to 19 decimal digits. */
+export const SEED = /^(?:0x[0-9a-fA-F]{1,16}|\d{1,19})$/u;
 
 /** A Quint IR expression or declaration, as Quint writes it. Fields are checked where used. */
 export type QNode = { readonly id: number; readonly kind: string; readonly [field: string]: any };

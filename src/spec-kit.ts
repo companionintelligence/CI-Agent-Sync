@@ -27,7 +27,7 @@ import { findSpecFiles, loadSpecs, type SpecDocument, type SpecIssue } from "./s
 import { isFrontmatterSpec, loadLiterateSpecs, loadXConfig, type LiterateSpec } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
 import { runSpecPipeline } from "./spec-pipeline.ts";
-import { QUINT_MISSING, QUINT_PINNED, loadModelIr, quintEnv, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
+import { QUINT_MISSING, QUINT_PINNED, SEED, loadModelIr, quintEnv, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
 import { HEADER_PREFIX, SPEC_GEN_VERSION, generate, plannedOutputs, type GenFile, type GenSources } from "./spec-gen.ts";
 import { DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, REGISTRY_FILE, parseRegistry } from "./spec-registry.ts";
 import { modelView, ruleChecks } from "./spec-rules.ts";
@@ -308,7 +308,7 @@ export async function genChecks(options: KitOptions & { check?: boolean; vibe?: 
 
 export const TRACES_MANIFEST = "manifest.json";
 const DROPPED_META = ["timestamp", "description"] as const;
-const SEED = /^(?:0x[0-9a-fA-F]{1,16}|\d{1,19})$/u;
+export { SEED };
 
 /** A fresh seed, written the way Quint prints one. */
 export function freshSeed(): string {

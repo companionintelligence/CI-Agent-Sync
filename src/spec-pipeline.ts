@@ -8,7 +8,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, r
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { commandPath, runCommandAsync, safeDetail } from "./core.ts";
-import { quintEnv } from "./quint-ir.ts";
+import { SEED, quintEnv } from "./quint-ir.ts";
 import { loadLiterateSpecs, loadXConfig, sha256Hex, type LiterateRule, type LiterateSpec, type QuintDecl, type XConfig } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile } from "./spec-lock.ts";
 import { hideHome } from "./toolchains.ts";
@@ -151,6 +151,16 @@ function collectSpecStringLiterals(allCode: string): string[] {
 const MAX_BINDING_LINES = 256;
 const MAX_DOMAIN_CHARS = 4_000;
 
+/** Where one argument of a traced step comes from: a nondeterministic pick, or a value the step fixes. */
+export type ArgSource =
+  | { readonly pick: string }
+  | { readonly fixed: "Set" | "List" | "Map" }
+  | { readonly fields: ReadonlyArray<{ readonly name: string; readonly source: ArgSource }> }
+  | { readonly items: ReadonlyArray<ArgSource> };
+
+/** The lines that bind one parameter in the step, and where a trace finds its value. */
+type ParamBinding = { readonly lines: string[]; readonly source: ArgSource };
+
 /** The values the step picks a parameter of a base type from, or the one value it always uses. */
 function baseParamDomain(t: string, strDomain: ReadonlyArray<string>): { readonly pick: string } | { readonly fixed: string } | undefined {
   if (t === "int") return { pick: "Set(-1, 0, 1, 5)" };
@@ -170,32 +180,37 @@ function buildParamBinding(
   typeMap: ReadonlyMap<string, string>,
   strDomain: ReadonlyArray<string>,
   visited = new Set<string>(),
-): string[] | undefined {
+): ParamBinding | undefined {
   const t = rawType.trim();
   const base = baseParamDomain(t, strDomain);
-  if (base) return "pick" in base ? [`nondet ${varName} = oneOf(${base.pick})`] : [`val ${varName} = ${base.fixed}`];
+  if (base) {
+    if ("pick" in base) return { lines: [`nondet ${varName} = oneOf(${base.pick})`], source: { pick: varName } };
+    return { lines: [`val ${varName} = ${base.fixed}`], source: { fixed: base.fixed.slice(0, -"()".length) as "Set" | "List" | "Map" } };
+  }
 
   // Inline record `{ f1: T1, ... }`
   if (t.startsWith("{") && t.endsWith("}")) {
     const inner = t.slice(1, -1).trim();
-    if (!inner) return [`val ${varName} = {}`];
+    if (!inner) return { lines: [`val ${varName} = {}`], source: { fields: [] } };
     const fields = splitTopLevel(inner, ",");
     const lines: string[] = [];
     const fieldAssigns: string[] = [];
+    const sources: Array<{ name: string; source: ArgSource }> = [];
     for (let idx = 0; idx < fields.length; idx += 1) {
       const colon = fields[idx].indexOf(":");
       if (colon === -1) return undefined;
       const fname = fields[idx].slice(0, colon).trim();
       const ftype = fields[idx].slice(colon + 1).trim();
       const subVar = `${varName}_${idx}`;
-      const subLines = buildParamBinding(subVar, ftype, typeMap, strDomain, visited);
-      if (!subLines) return undefined;
-      lines.push(...subLines);
+      const sub = buildParamBinding(subVar, ftype, typeMap, strDomain, visited);
+      if (!sub) return undefined;
+      lines.push(...sub.lines);
       if (lines.length > MAX_BINDING_LINES) return undefined;
       fieldAssigns.push(`${fname}: ${subVar}`);
+      sources.push({ name: fname, source: sub.source });
     }
     lines.push(`val ${varName} = { ${fieldAssigns.join(", ")} }`);
-    return lines;
+    return { lines, source: { fields: sources } };
   }
 
   // Inline tuple `(T1, T2, ...)`
@@ -204,16 +219,18 @@ function buildParamBinding(
     if (parts.length === 1) return buildParamBinding(varName, parts[0], typeMap, strDomain, visited);
     const lines: string[] = [];
     const elems: string[] = [];
+    const items: ArgSource[] = [];
     for (let idx = 0; idx < parts.length; idx += 1) {
       const subVar = `${varName}_${idx}`;
-      const subLines = buildParamBinding(subVar, parts[idx], typeMap, strDomain, visited);
-      if (!subLines) return undefined;
-      lines.push(...subLines);
+      const sub = buildParamBinding(subVar, parts[idx], typeMap, strDomain, visited);
+      if (!sub) return undefined;
+      lines.push(...sub.lines);
       if (lines.length > MAX_BINDING_LINES) return undefined;
       elems.push(subVar);
+      items.push(sub.source);
     }
     lines.push(`val ${varName} = (${elems.join(", ")})`);
-    return lines;
+    return { lines, source: { items } };
   }
 
   // Sum type or type alias defined in spec
@@ -222,7 +239,7 @@ function buildParamBinding(
     if (def.includes("|")) {
       const variants = def.split("|").map((v) => v.trim()).filter(Boolean);
       if (variants.length > 0 && variants.every((v) => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(v))) {
-        return [`nondet ${varName} = oneOf(Set(${variants.join(", ")}))`];
+        return { lines: [`nondet ${varName} = oneOf(Set(${variants.join(", ")}))`], source: { pick: varName } };
       }
       return undefined;
     }
@@ -304,6 +321,18 @@ export type SynthesizedEvent = {
   readonly guard?: { readonly name: string; readonly args: ReadonlyArray<number> };
   /** The transition returns `{ state, out }`; the next state is its `.state`. */
   readonly effects: boolean;
+  /** In a traceable module: the action `step` takes for this event, as a trace names it. */
+  readonly action?: string;
+  /** In a traceable module: where each parameter's value is in a trace's picks. */
+  readonly sources?: ReadonlyArray<ArgSource>;
+};
+
+export type SynthesisOptions = {
+  /**
+   * Name the state plainly (a trace hides names that start with `__`) and give each event
+   * its own action, so a trace says which event ran and with which picks (src/spec-replay.ts).
+   */
+  readonly traceable?: boolean;
 };
 
 export type SynthesizedModule = {
@@ -319,7 +348,24 @@ export type SynthesizedModule = {
   readonly strDomain: ReadonlyArray<string>;
 };
 
-export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): SynthesizedModule {
+/**
+ * Names for a traceable module that meet no name the spec uses, since Quint refuses a second
+ * definition: the state variable, each event's action and the prefix of its picks.
+ */
+function traceNames(allCode: string, moduleName: string): { readonly state: string; readonly pick: string; readonly action: (event: string) => string } {
+  const used = new Set([...(allCode.match(/[A-Za-z_][A-Za-z0-9_]*/gu) ?? []), moduleName]);
+  const fresh = (name: string): string => {
+    let candidate = name;
+    for (let n = 2; used.has(candidate); n += 1) candidate = `${name}${n}`;
+    used.add(candidate);
+    return candidate;
+  };
+  let pick = "pick";
+  for (let n = 2; [...used].some((name) => name.startsWith(`${pick}_`)); n += 1) pick = `pick${n}`;
+  return { state: fresh("traceState"), pick, action: (event) => fresh(`take_${event}`) };
+}
+
+export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: SynthesisOptions = {}): SynthesizedModule {
   const blockTexts = spec.rules.flatMap((r) => r.quintBlocks.map((b) => b.code.trim())).filter(Boolean);
   const allCode = blockTexts.join("\n\n");
   const initialDecl = spec.declarations.find((d) => d.role === "initial");
@@ -344,24 +390,31 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): Synthesized
 
   const typeMap = parseTypeDefinitions(allCode);
   const strDomain = collectSpecStringLiterals(allCode);
+  const names = options.traceable ? traceNames(allCode, spec.moduleName) : undefined;
+  const stateVar = names ? names.state : "__state";
   const stepArms: string[] = [];
+  const actions: string[] = [];
   const events: SynthesizedEvent[] = [];
 
   if (initialDecl && stateType && transitions.length > 0) {
-    for (const t of transitions) {
+    for (const [position, t] of transitions.entries()) {
       const extraParams = t.params.slice(1);
       const bindingLines: string[] = [];
-      const callArgs = ["__state"];
+      const vars: string[] = [];
+      const sources: ArgSource[] = [];
+      const callArgs = [stateVar];
       let supported = true;
 
       for (let i = 0; i < extraParams.length; i += 1) {
-        const varName = `__p${i + 1}`;
-        const lines = buildParamBinding(varName, extraParams[i].type, typeMap, strDomain);
-        if (!lines) {
+        const varName = names ? `${names.pick}_${position}_${i + 1}` : `__p${i + 1}`;
+        const binding = buildParamBinding(varName, extraParams[i].type, typeMap, strDomain);
+        if (!binding) {
           supported = false;
           break;
         }
-        bindingLines.push(...lines);
+        bindingLines.push(...binding.lines);
+        vars.push(varName);
+        sources.push(binding.source);
         callArgs.push(varName);
       }
       if (!supported) continue;
@@ -372,7 +425,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): Synthesized
       const guardIndexes: number[] = [];
 
       if (guard && guard.params.length >= 1 && guard.params[0].type === stateType) {
-        const guardArgs = ["__state"];
+        const guardArgs = [stateVar];
         let guardMatched = true;
         for (const gp of guard.params.slice(1)) {
           const matchIdx = extraParams.findIndex((ep) => ep.name === gp.name && ep.type === gp.type);
@@ -381,7 +434,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): Synthesized
             guardMatched = false;
             break;
           }
-          guardArgs.push(`__p${fallbackIdx + 1}`);
+          guardArgs.push(vars[fallbackIdx]);
           guardIndexes.push(fallbackIdx);
         }
         if (guardMatched) {
@@ -390,20 +443,19 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): Synthesized
       }
 
       const isEffectsReturn = t.returnType !== stateType && (t.returnType ?? "").includes("state:");
+      const action = names?.action(t.name);
       events.push({
         name: t.name,
         params: extraParams.map((param) => ({ name: param.name, type: param.type })),
         ...(guard && guardCall ? { guard: { name: guard.name, args: guardIndexes } } : {}),
         effects: isEffectsReturn,
+        ...(action ? { action, sources } : {}),
       });
-      const assignStmt = `__state' = ${t.name}(${callArgs.join(", ")})${isEffectsReturn ? ".state" : ""}`;
+      const assignStmt = `${stateVar}' = ${t.name}(${callArgs.join(", ")})${isEffectsReturn ? ".state" : ""}`;
 
+      let arm: string;
       if (bindingLines.length === 0) {
-        if (guardCall) {
-          stepArms.push(`    all {\n      ${guardCall},\n      ${assignStmt},\n    }`);
-        } else {
-          stepArms.push(`    ${assignStmt}`);
-        }
+        arm = guardCall ? `all {\n      ${guardCall},\n      ${assignStmt},\n    }` : assignStmt;
       } else {
         const bodyLines = [...bindingLines];
         if (guardCall) {
@@ -411,7 +463,14 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): Synthesized
         } else {
           bodyLines.push(assignStmt);
         }
-        stepArms.push(`    {\n${bodyLines.map((l) => `      ${l}`).join("\n")}\n    }`);
+        arm = `{\n${bodyLines.map((l) => `      ${l}`).join("\n")}\n    }`;
+      }
+      if (action) {
+        // A named action, indented as a definition of the module rather than as an arm of step.
+        actions.push(`action ${action} = ${arm.replaceAll("\n    ", "\n  ")}`);
+        stepArms.push(`    ${action}`);
+      } else {
+        stepArms.push(`    ${arm}`);
       }
     }
   }
@@ -422,20 +481,21 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec): Synthesized
   const extraLines: string[] = [];
 
   if (hasMachine && stateType) {
-    extraLines.push(`var __state: ${stateType}`);
-    extraLines.push(`action init = { __state' = ${initialDecl!.name} }`);
+    extraLines.push(`var ${stateVar}: ${stateType}`);
+    extraLines.push(`action init = { ${stateVar}' = ${initialDecl!.name} }`);
+    extraLines.push(...actions);
     extraLines.push(`action step = any {\n${stepArms.join(",\n")}\n  }`);
 
     for (const d of spec.declarations) {
       if (d.role === "always" && (d.params.length === 0 || (d.params.length === 1 && d.params[0].type === stateType))) {
         const invName = `__always_${d.name}`;
-        const expr = d.params.length === 0 ? d.name : `${d.name}(__state)`;
+        const expr = d.params.length === 0 ? d.name : `${d.name}(${stateVar})`;
         extraLines.push(`val ${invName}: bool = ${expr}`);
         alwaysInvs.push({ name: d.name, invName });
       } else if (d.role === "sometimes" && (d.params.length === 0 || (d.params.length === 1 && d.params[0].type === stateType))) {
         const posName = `__sometimes_${d.name}`;
         const negName = `__not_sometimes_${d.name}`;
-        const expr = d.params.length === 0 ? d.name : `${d.name}(__state)`;
+        const expr = d.params.length === 0 ? d.name : `${d.name}(${stateVar})`;
         extraLines.push(`val ${posName}: bool = ${expr}`);
         extraLines.push(`val ${negName}: bool = not(${expr})`);
         sometimesInvs.push({ name: d.name, invName: negName });
@@ -718,14 +778,44 @@ export function computeSpecCacheKey(spec: LiterateSpec): string {
   return sha256Hex(`${spec.moduleName}\n${quintOnly}`);
 }
 
+/** How the check runs each runnable property: this many simulated runs of up to this many steps. */
+export const CHECK_SAMPLES = 200;
+export const CHECK_STEPS = 10;
+const CHECK_RUN = ["run", `--max-samples=${CHECK_SAMPLES}`, `--max-steps=${CHECK_STEPS}`];
+
+/** What the check found for one runnable `always*` or `sometimes*` declaration. */
+export type PropertyOutcome = {
+  /** The spec file. */
+  readonly spec: string;
+  readonly module: string;
+  readonly decl: string;
+  readonly kind: "always" | "sometimes";
+  readonly status: "holds" | "broken" | "unreached" | "timeout" | "error";
+  /** A broken `always*` only: the seed Quint prints to run the breaking run again. */
+  readonly seed?: string;
+  readonly detail: string;
+};
+
+/**
+ * The seed Quint prints to run a violation again, as in
+ * `Use --seed=0x1f --backend=rust to reproduce.` It is not always the seed a run was given.
+ */
+export function reproducingSeed(output: string): string | undefined {
+  const printed = /--seed=(\S+)[^\n]*to reproduce/u.exec(output.replace(/\u001b\[[0-9;]*m/gu, ""))?.[1];
+  return printed !== undefined && SEED.test(printed) ? printed : undefined;
+}
+
 // Run the 10-stage pipeline assessment on a repository with literate `spec/**/*.md` specs.
 export async function runSpecPipeline(
   repo: string,
   options: { runTests?: boolean; runTypes?: boolean } = {},
-): Promise<{ stages: StageOutcome[]; checks: Check[] }> {
+): Promise<{ stages: StageOutcome[]; checks: Check[]; properties: PropertyOutcome[]; typechecked: boolean }> {
   const loaded = loadLiterateSpecs(repo);
   const stages: StageOutcome[] = [];
   const checks: Check[] = [];
+  const properties: PropertyOutcome[] = [];
+  // Only Quint's own typecheck proves the model: without Quint the model stage still reads ok.
+  let typechecked = false;
 
   const quintBin = toolBin(repo, "quint");
   const lscBin = toolBin(repo, "lsc");
@@ -762,7 +852,8 @@ export async function runSpecPipeline(
     } else if (quintBin && specsWithQuint.length > 0) {
       quintTmpDir = mkdtempSync(join(tmpdir(), "agent-sync-pipeline-"));
       for (const s of specsWithQuint) {
-        const synth = analyzeAndSynthesizeQuintModule(s);
+        // Traceable, so a seed recorded for a broken property replays on the same module.
+        const synth = analyzeAndSynthesizeQuintModule(s, { traceable: true });
         const relUnderSpec = posix.relative(loaded.config.specDir, s.file);
         const relQnt = relUnderSpec.startsWith("..") ? `${s.moduleName}.qnt` : relUnderSpec.replace(/\.md$/u, ".qnt");
         const absQnt = join(quintTmpDir, relQnt);
@@ -796,6 +887,7 @@ export async function runSpecPipeline(
           reason: `quint typecheck failed for ${typecheckFailures.map((f) => f.file).join(", ")}: ${typecheckFailures[0].detail}`,
         });
       } else {
+        typechecked = true;
         stages.push({
           stage: "model",
           status: "ok",
@@ -832,12 +924,16 @@ export async function runSpecPipeline(
         for (const target of alwaysTargets) {
           const res = await runCommandAsync(
             quintBin,
-            ["run", "--max-samples=200", "--max-steps=10", `--invariant=${target.invName}`, target.absQnt],
+            [...CHECK_RUN, `--invariant=${target.invName}`, target.absQnt],
             { cwd: dirname(target.absQnt), timeoutMs: 60_000, env: quintEnv() },
           );
           const output = [res.stdout, res.stderr].filter(Boolean).join("\n");
           const line = quintResultLine(output);
-          if (res.timedOut || res.exitCode !== 0 || (line !== undefined && line.startsWith("[violation]"))) {
+          const broken = !res.timedOut && line !== undefined && line.startsWith("[violation]");
+          const status = res.timedOut ? "timeout" : broken ? "broken" : res.exitCode !== 0 ? "error" : "holds";
+          const seed = broken ? reproducingSeed(output) : undefined;
+          properties.push({ spec: target.spec.file, module: target.spec.moduleName, decl: target.name, kind: "always", status, ...(seed ? { seed } : {}), detail: res.timedOut ? "timed out after 60 s" : (line ?? `exit ${res.exitCode}`) });
+          if (status !== "holds") {
             const label = `${target.spec.moduleName}.${target.name}`;
             failedAlways.push(label);
             const detail = res.timedOut
@@ -849,7 +945,7 @@ export async function runSpecPipeline(
         stages.push(
           failedAlways.length > 0
             ? { stage: "always", status: "error", reason: `invariant(s) failed: ${failedAlways.join(", ")}` }
-            : { stage: "always", status: "ok", reason: `${alwaysTargets.length} always invariant(s) verified (200 samples, 10 steps)` },
+            : { stage: "always", status: "ok", reason: `${alwaysTargets.length} always invariant(s) verified (${CHECK_SAMPLES} samples, ${CHECK_STEPS} steps)` },
         );
       }
 
@@ -865,25 +961,30 @@ export async function runSpecPipeline(
         for (const target of sometimesTargets) {
           const res = await runCommandAsync(
             quintBin,
-            ["run", "--max-samples=200", "--max-steps=10", `--invariant=${target.invName}`, target.absQnt],
+            [...CHECK_RUN, `--invariant=${target.invName}`, target.absQnt],
             { cwd: dirname(target.absQnt), timeoutMs: 60_000, env: quintEnv() },
           );
           const output = [res.stdout, res.stderr].filter(Boolean).join("\n");
           const line = quintResultLine(output);
           const label = `${target.spec.moduleName}.${target.name}`;
+          const found = (status: PropertyOutcome["status"], detail: string) => properties.push({ spec: target.spec.file, module: target.spec.moduleName, decl: target.name, kind: "sometimes", status, detail });
           if (res.timedOut) {
+            found("timeout", "timed out after 60 s");
             sometimesErrors.push(label);
             checks.push({ id: `sometimes.${label}`, status: "error", detail: `witness ${target.name} timed out` });
           } else if (res.exitCode !== 0 && line?.startsWith("[violation]")) {
             // Negated invariant violated => witness reached!
+            found("holds", "reached");
           } else if (res.exitCode === 0) {
+            found("unreached", `not reached in ${CHECK_SAMPLES} samples`);
             notReached.push(target.name);
             checks.push({
               id: `sometimes.${label}`,
               status: "warn",
-              detail: `witness ${target.name} not reached in 200 samples`,
+              detail: `witness ${target.name} not reached in ${CHECK_SAMPLES} samples`,
             });
           } else {
+            found("error", line ?? `exit ${res.exitCode}`);
             sometimesErrors.push(label);
             checks.push({
               id: `sometimes.${label}`,
@@ -1042,7 +1143,7 @@ export async function runSpecPipeline(
     checks.push({ id: `stage.${s.stage}`, status: s.status, detail: s.reason });
   }
 
-  return { stages, checks };
+  return { stages, checks, properties, typechecked };
 }
 
 // ── what to do next ─────────────────────────────────────────────────────────────────

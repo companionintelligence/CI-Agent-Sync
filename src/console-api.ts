@@ -330,14 +330,17 @@ export async function toolchainProbe(): Promise<Yaml> {
 export async function runStageCheck(id: string | null, tab?: string): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return { status: 404, body: { status: "error", message: "Pick a repository from the workspace list" } };
-  const [{ nextStep, runSpecPipeline }, { beginRun }] = await Promise.all([import("./spec-pipeline.ts"), import("./run-log.ts")]);
+  const [{ CHECK_SAMPLES, CHECK_STEPS, nextStep, runSpecPipeline }, { beginRun }, { specFingerprint }] = await Promise.all([import("./spec-pipeline.ts"), import("./run-log.ts"), import("./spec-fingerprint.ts")]);
   const started = Date.now();
   const run = beginRun(path, { source: "console", tab });
   try {
+    // What the check starts from, so a spec changed while it runs reads as changed since.
+    const fingerprint = specFingerprint(path);
     const result = await runSpecPipeline(path);
     const failed = result.stages.some((stage) => stage.status === "error");
     const next = nextStep(result.stages);
-    run.finish({ status: failed ? "error" : "ok", stages: result.stages, next });
+    // Registry checks are not the console's to run, so this record carries none.
+    run.finish({ status: failed ? "error" : "ok", stages: result.stages, next, rules: result.properties, typechecked: result.typechecked, fingerprint, samples: CHECK_SAMPLES, steps: CHECK_STEPS });
     return {
       status: 200,
       body: { kind: "spec-check", status: failed ? "error" : "ok", repo: id || "self", duration_ms: Date.now() - started, stages: result.stages, next },
