@@ -291,7 +291,9 @@ app, or deploy an application.
 
 The server binds to loopback by default and rejects non-loopback binds unless
 the operator explicitly passes `--allow-remote`. That flag adds no
-authentication; use it only on a trusted, isolated network.
+authentication; use it only on a trusted, isolated network. [Hub mode](hub.md)
+(`--hub`), which runs the console as a CI Hub app with its own sign-in, checks
+requests differently; what follows is the console without it.
 
 A web page open in the same browser must not be able to use the wizard, so the
 server checks each request:

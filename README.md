@@ -125,7 +125,9 @@ The bounded process, service discovery, and recovery contract is in
 To expose the console beyond the laptop, you must opt in explicitly with
 `--allow-remote`; the console adds no authentication, so loopback is the
 recommended and supported default. Even then it answers only to an IP address
-or the `--bind` value, not to other host names.
+or the `--bind` value, not to other host names. To run it as a CI Hub app behind
+the Hub's proxy, with its own sign-in, use Hub mode and its container image, in
+[docs/hub.md](docs/hub.md).
 
 
 ## How it fits together
