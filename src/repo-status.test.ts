@@ -3,8 +3,9 @@
 // rule, what a check writes to the run log, and what `agentctl status` and `agentctl setup`
 // print.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -230,6 +231,20 @@ function record(dir: string, repo: string, check: Recorded): void {
 
 const DEMO_CHECK: Recorded = { run: "nbnKfmimjXDX", at: "2026-12-03T21:44:59.049Z", duration_ms: 2195, extra: { checks: testsPassed(237) } };
 
+const BROKEN_CHECK: Recorded = {
+  run: "2f6Y37tybpQA",
+  at: "2026-12-03T21:53:05.649Z",
+  duration_ms: 2076,
+  stages: stagesWith({ stage: "always", status: "error", reason: "invariant(s) failed: notes.alwaysBounded" }, { stage: "sometimes", status: "warn", reason: "witness sometimesArchived not reached" }),
+  extra: {
+    rules: [
+      { spec: FILE, decl: "alwaysBounded", kind: "always", status: "broken", seed: SEED, detail: "[violation] Found an issue" },
+      { spec: FILE, decl: "sometimesArchived", kind: "sometimes", status: "unreached", detail: "not reached in 200 samples" },
+    ],
+    checks: testsPassed(220),
+  },
+};
+
 // ── the fixtures ────────────────────────────────────────────────────────────────────
 
 const fixture = <T>(name: string): T => JSON.parse(readFileSync(join(ROOT, "src", "fixtures", "status", `${name}.json`), "utf8")) as T;
@@ -286,19 +301,7 @@ function fixtureChecks(ws: string): void {
   same(derive(untested, "untested"), "status-untested");
 
   const broken = breakRules(copy("broken"));
-  record(state("broken"), broken, {
-    run: "2f6Y37tybpQA",
-    at: "2026-12-03T21:53:05.649Z",
-    duration_ms: 2076,
-    stages: stagesWith({ stage: "always", status: "error", reason: "invariant(s) failed: notes.alwaysBounded" }, { stage: "sometimes", status: "warn", reason: "witness sometimesArchived not reached" }),
-    extra: {
-      rules: [
-        { spec: FILE, decl: "alwaysBounded", kind: "always", status: "broken", seed: SEED, detail: "[violation] Found an issue" },
-        { spec: FILE, decl: "sometimesArchived", kind: "sometimes", status: "unreached", detail: "not reached in 200 samples" },
-      ],
-      checks: testsPassed(220),
-    },
-  });
+  record(state("broken"), broken, BROKEN_CHECK);
   same(derive(broken, "broken", ref("demo-broken")), "status-demo-broken");
 
   const issue = copy("issue");
@@ -559,6 +562,145 @@ async function replayChecks(ws: string): Promise<string[]> {
   return [];
 }
 
+// ── the routes ──────────────────────────────────────────────────────────────────────
+
+type Answer = { readonly status: number; readonly text: string; readonly body: any };
+
+// node:http, not fetch: a test must be able to send any Host, Origin and Sec-Fetch-Site.
+function get(port: number, path: string, headers: Record<string, string> = {}): Promise<Answer> {
+  return new Promise((resolveAnswer, reject) => {
+    const sent = httpRequest({ host: "127.0.0.1", port, path, headers }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        let body: unknown;
+        try {
+          body = JSON.parse(text);
+        } catch {
+          body = undefined;
+        }
+        resolveAnswer({ status: response.statusCode ?? 0, text, body });
+      });
+      response.on("error", reject);
+    });
+    sent.on("error", reject);
+    sent.end();
+  });
+}
+
+function startConsole(env: Record<string, string>): Promise<{ port: number; stop: () => void }> {
+  const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "atlas", "--bind", "127.0.0.1", "--port", "0"], { cwd: ROOT, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  const stop = (): void => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+  };
+  return new Promise((resolveStart, reject) => {
+    let output = "";
+    const timer = setTimeout(() => {
+      stop();
+      reject(new Error(`the console did not start within 20 seconds: ${output}`));
+    }, 20_000);
+    child.stdout.on("data", (chunk) => {
+      output += String(chunk);
+      const match = /http:\/\/127\.0\.0\.1:(\d+)/u.exec(output);
+      if (match) {
+        clearTimeout(timer);
+        resolveStart({ port: Number(match[1]), stop });
+      }
+    });
+    child.stderr.on("data", (chunk) => {
+      output += String(chunk);
+    });
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
+
+/** A workspace with demo-notes and demo-broken, each checked once, and the log that says so. */
+function consoleWorkspace(ws: string): { readonly root: string; readonly state: string } {
+  const root = join(ws, "console");
+  const state = join(ws, "state", "console");
+  const notesRepo = demoNotes(join(root, "demo-notes"));
+  const broken = join(root, "demo-broken");
+  cpSync(notesRepo, broken, { recursive: true });
+  breakRules(broken);
+  record(state, notesRepo, DEMO_CHECK);
+  record(state, broken, BROKEN_CHECK);
+  return { root, state };
+}
+
+async function routeChecks(ws: string, workspace: { readonly root: string; readonly state: string }): Promise<void> {
+  const server = await startConsole({ CI_ROOT: workspace.root, CI_AGENT_SYNC_STATE: workspace.state });
+  try {
+    const { port } = server;
+    const token = /<meta name="agent-atlas-token" content="([A-Za-z0-9_-]{43})" \/>/u.exec((await get(port, "/")).text)?.[1] ?? "";
+    assert(token !== "", "the console page carries no token");
+
+    // The dots are those of each repository's status.
+    const repos = await get(port, "/api/console/repos");
+    const withoutRoot = ({ root: _root, ...rest }: Record<string, unknown>): unknown => settled(rest);
+    const dots = difference(withoutRoot(repos.body), withoutRoot(fixture("repos-dots")));
+    assert(repos.status === 200 && dots === undefined, `repos-dots: ${dots}`);
+
+    const status = await get(port, "/api/console/status?repo=demo-notes");
+    assert(status.status === 200, `the status route answers ${status.status}: ${status.text.slice(0, 300)}`);
+    same(status.body, "status-demo-notes");
+    same((await get(port, "/api/console/status?repo=demo-broken")).body, "status-demo-broken");
+
+    const setup = await get(port, "/api/console/setup?repo=demo-notes");
+    const read = setup.body as SetupStatus;
+    assert(setup.status === 200 && read.steps.map((step) => step.id).join() === "tools,agents,ci" && read.steps[1].detail === "23 skills to link for Claude Code and Codex" && read.steps[2].state === "done" && read.label === `${read.done} of 3`, `the setup route answers ${setup.status}: ${setup.text.slice(0, 400)}`);
+    const fresh = (await get(port, "/api/console/setup?repo=demo-notes&fresh=1")).body as SetupStatus;
+    const kept = (await get(port, "/api/console/setup?repo=demo-notes")).body as SetupStatus;
+    assert(fresh.probed_at !== read.probed_at && kept.probed_at === fresh.probed_at, `the tool probe is not kept until it is asked again: ${read.probed_at}, ${fresh.probed_at}, ${kept.probed_at}`);
+
+    // Reads of this page only: status and setup need no token, replay does, as the simulator.
+    const replayPath = `/api/console/replay?repo=demo-broken&spec=notes&property=alwaysBounded&seed=${SEED}`;
+    const own: Record<string, string> = { "x-agent-atlas-token": token };
+    const foreign: ReadonlyArray<Record<string, string>> = [{ host: `attacker.test:${port}` }, { origin: "http://attacker.test" }, { "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }];
+    for (const path of ["/api/console/status?repo=demo-notes", "/api/console/setup?repo=demo-notes", replayPath]) {
+      for (const headers of foreign) {
+        const answer = await get(port, path, { ...own, ...headers });
+        assert(answer.status === 403, `${path} answers ${answer.status} to ${JSON.stringify(headers)}`);
+      }
+    }
+    const strangers: ReadonlyArray<Record<string, string>> = [{}, { "x-agent-atlas-token": `${token}x` }];
+    for (const headers of strangers) assert((await get(port, replayPath, headers)).status === 403, "replay runs without the page's token");
+
+    const refusals: ReadonlyArray<readonly [string, number, string?]> = [
+      ["/api/console/status?repo=nope", 404, "Pick a repository from the workspace list"],
+      ["/api/console/setup?repo=nope", 404, "Pick a repository from the workspace list"],
+      ["/api/console/status?repo=a%20b", 400],
+      ["/api/console/setup?repo=%2Fetc", 400],
+      ["/api/console/replay?repo=nope&spec=notes&property=alwaysBounded&seed=0x1", 404],
+      ["/api/console/replay?repo=demo-broken&spec=nope&property=alwaysBounded&seed=0x1", 404],
+      ["/api/console/replay?repo=demo-broken&spec=notes&property=sometimesFull&seed=0x1", 400],
+      ["/api/console/replay?repo=demo-broken&spec=notes&property=alwaysBounded&seed=banana", 400],
+    ];
+    for (const [path, expected, message] of refusals) {
+      const answer = await get(port, path, own);
+      assert(answer.status === expected && answer.body?.status === "error" && typeof answer.body.message === "string" && (!message || answer.body.message === message), `${path} answers ${answer.status} ${answer.text.slice(0, 200)}`);
+    }
+
+    // A repository whose registry cannot be read: 500, with no path of this machine.
+    mkdirSync(join(workspace.root, "unreadable", ".git"), { recursive: true });
+    mkdirSync(join(workspace.root, "unreadable", ".agent-configs", "specs.toml"), { recursive: true });
+    const failed = await get(port, "/api/console/status?repo=unreadable");
+    assert(failed.status === 500 && failed.body?.status === "error" && !failed.text.includes(ws) && !failed.text.includes(homedir()), `an unreadable registry answers ${failed.status} ${failed.text.slice(0, 300)}`);
+    const listed = ((await get(port, "/api/console/repos")).body.repos as Array<{ id: string; dot: string }>).find((repo) => repo.id === "unreadable");
+    assert(listed?.dot === "none", `a repository that cannot be read shows ${JSON.stringify(listed)}`);
+
+    if (simulatorQuint()) {
+      const replayed = await get(port, replayPath, own);
+      assert(replayed.status === 200 && (replayed.body as ReplayPayload).reproduced, `the replay route answers ${replayed.status} ${replayed.text.slice(0, 300)}`);
+    }
+  } finally {
+    server.stop();
+  }
+}
+
 // ── the CLI's text ──────────────────────────────────────────────────────────────────
 
 const NOTES_TEXT = `demo-notes  ~/devel/ci/demo-notes
@@ -695,6 +837,8 @@ export async function repoStatusChecks(): Promise<string[]> {
     recordSizeChecks(ws);
     skipped.push(...(await seedChecks(ws)));
     skipped.push(...(await replayChecks(ws)));
+    const workspace = consoleWorkspace(ws);
+    await routeChecks(ws, workspace);
     textChecks();
     speedChecks(ws);
     assert(repoRef(null, ROOT).id === "self" && repoRef("self", ROOT).name === "CI-Agent-Sync", "the store is not named as the console names it");
