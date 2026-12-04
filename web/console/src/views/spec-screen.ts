@@ -263,12 +263,14 @@ function reviewView(screen: Screen): Child[] {
   // Grouped by section, with what no spec holds (contracts, removed spec files) and each diff.
   const findings = reviewFindings(payload, entry?.file, params.get("rule"));
   if (screen.arriving) findings.querySelector(".finding.highlight")?.setAttribute("data-scroll-target", "");
-  const sign = h("button", { class: "primary-button", type: "button", "data-focus": "sign-off", disabled: !all.length && payload.review.lockPresent, onclick: () => void signOff(payload) }, "Sign off");
+  // With nothing waiting there is nothing to record, with a lock or without one.
+  const sign = h("button", { class: "primary-button", type: "button", "data-focus": "sign-off", disabled: !all.length, onclick: () => void signOff(payload) }, "Sign off");
+  const unsigned = all.length ? "No spec/lock.json yet: the first sign-off creates it." : "Nothing to sign off yet.";
   return [
     backLink(screen),
     h("div", { class: "review-title" }, h("h2", null, all.length ? `Review ${plural(all.length, "change")}` : "Review"), sign),
     h("div", { class: "review" },
-      h("p", { class: "review-count" }, payload.review.lockPresent ? `${plural(all.length, "change")} in this repository ${all.length === 1 ? "awaits" : "await"} sign-off${entry ? `; ${mine} in this spec` : ""}.` : "No spec/lock.json yet: the first sign-off creates it."),
+      h("p", { class: "review-count" }, payload.review.lockPresent ? `${plural(all.length, "change")} in this repository ${all.length === 1 ? "awaits" : "await"} sign-off${entry ? `; ${mine} in this spec` : ""}.` : unsigned),
       findings,
       h("div", { class: "review-terminal" }, h("p", { class: "muted small" }, "In a terminal:"), commandLine(inRepo(payload.repo, "agentctl review"))),
     ),

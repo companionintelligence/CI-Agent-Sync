@@ -1413,6 +1413,23 @@ async function specSignOffChecks(bundle: string): Promise<void> {
   }
 }
 
+/** With no lock and nothing waiting there is nothing to sign: Sign off is off, and its link opens nothing. */
+async function specNothingToSignChecks(bundle: string): Promise<void> {
+  const none = fixture<RepoStatus>("status-no-specs.json");
+  const page = await openDemo(bundle, { status: () => none });
+  try {
+    const body = page.document.body;
+    await follow(page, "#/spec?do=signoff");
+    await settle();
+    assert(JSON.stringify(queryOf(page.window.location.hash)) === JSON.stringify({ view: "review" }), `do=signoff was not carried out: ${page.window.location.hash}`);
+    assert(buttonIn(body, "Sign off").disabled, "Sign off is offered with nothing waiting");
+    assert(textOf(body, ".review-count") === "Nothing to sign off yet." && !body.textContent.includes("signed-off fingerprint") && !body.textContent.includes("first sign-off"), `a repository with nothing to sign reads ${textOf(body, ".review")}`);
+    assert(body.querySelector(".dialog-backdrop") === null && !page.requests.some((line) => line.startsWith("POST")), "a confirm opened, or something was written");
+  } finally {
+    await page.close();
+  }
+}
+
 /** Without spec=, Review covers the repository: no spec is named unless one has changes waiting. */
 async function specReviewScopeChecks(bundle: string): Promise<void> {
   const notes = fixture<RepoStatus>("status-demo-notes.json");
@@ -1539,6 +1556,7 @@ export async function specConsoleViewChecks(): Promise<void> {
     await specReplayChecks(bundle);
     await specRepaintChecks(bundle);
     await specSignOffChecks(bundle);
+    await specNothingToSignChecks(bundle);
     await specReviewScopeChecks(bundle);
     await specRepositoryChecks(bundle);
     await specLoadFailureChecks(bundle);

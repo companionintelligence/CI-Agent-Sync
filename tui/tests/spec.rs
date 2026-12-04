@@ -478,6 +478,37 @@ fn review_shows_each_change_with_its_diff_and_signs_off_only_after_a_yes() {
 }
 
 #[test]
+fn with_no_lock_and_nothing_waiting_there_is_nothing_to_sign_off() {
+    let console = FakeConsole::start();
+    let mut nothing: Value = fixture("specs-self.json");
+    nothing["review"] = json!({"lockPresent": false, "findings": []});
+    console.answer("/api/console/specs", 200, nothing.to_string());
+    let (mut app, rx) = connected(&console);
+    app.navigate(Route::parse("#/spec?do=signoff"));
+    wait_for(&mut app, &rx, "Nothing to sign off yet.");
+    drain(&mut app, &rx);
+    assert_eq!(app.overlay_name(), None);
+    assert_eq!((app.route().param("view"), app.route().param("do")), (Some("review"), None));
+    for (width, height) in SIZES {
+        let all = shows(&mut app, width, height, &["Nothing to sign off yet.", "Sign off", "In a terminal:"]);
+        assert!(!all.contains("▶ Sign off") && !all.contains("first sign-off") && !all.contains("signed-off fingerprint"), "{all}");
+    }
+    let foot = footer(&mut app, 120, 36);
+    assert!(!foot.contains("sign off"), "{foot}");
+
+    // S asks nothing, on Review or from a tab.
+    press(&mut app, 'S');
+    assert_eq!(app.overlay_name(), None);
+    key(&mut app, KeyCode::Esc);
+    press(&mut app, '2');
+    drain(&mut app, &rx);
+    press(&mut app, 'S');
+    assert_eq!(app.overlay_name(), None);
+    shows(&mut app, 120, 36, &["Nothing waits for sign-off."]);
+    assert!(console.writes().is_empty(), "{:?}", console.writes());
+}
+
+#[test]
 fn a_sign_off_link_asks_once_and_a_refusal_says_why() {
     let console = FakeConsole::start();
     let (mut app, rx) = connected(&console);

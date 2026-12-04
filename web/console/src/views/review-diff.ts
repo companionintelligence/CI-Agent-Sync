@@ -125,7 +125,8 @@ export function reviewFindings(payload: SpecsPayload, selected: string | undefin
   const parts: Child[] = [];
   const total = here.length + outside.length + elsewhere.length;
   if (!total) {
-    parts.push(emptyState("Nothing to review", "Every story, rule and contract in this repository matches its signed-off fingerprint."));
+    // Without a lock nothing was ever signed off to match, and Review's head line says so.
+    if (payload.review.lockPresent) parts.push(emptyState("Nothing to review", "Every story, rule and contract in this repository matches its signed-off fingerprint."));
   } else {
     parts.push(source);
     if (selected !== undefined) {
