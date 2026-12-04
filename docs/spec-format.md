@@ -430,10 +430,10 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
 - Configure monorepo owners (`spec.owners`), excluded subdirectories (`spec.exclude`),
   toolchain mode (`"typescript"` default, `"vibelang"` experimental sandbox, or `"specs-only"`),
   and cache directory (`.spec-cache`) in `x.json` or `package.json#x`. A `spec.dir` or owner
-  that leaves the repository through `..` is reported and ignored. A test folder or `src/`
-  reached through a symbolic link that leads out of the repository is not read, so its tests
-  cite nothing and its `//@` contracts are not tracked (a sign-off that held them now lists
-  them as removed).
+  that leaves the repository or enters `.git`, through `..` or through a symbolic link, is
+  reported and ignored. A test folder or `src/` reached through a link that leads out of the
+  repository or into `.git` is not read, so its tests cite nothing and its `//@` contracts
+  are not tracked (a sign-off that held them now lists them as removed).
 - `agentctl spec check` reports all 10 stages (`model`, `always`, `sometimes`, `replay`,
   `types`, `proof`, `tests`, `traces`, `explore`, `review`), validates test citations and
   type-only `gen/` imports in `test/drivers/*.ts`, and validates `test/traces/*.jsonl`.

@@ -11,7 +11,7 @@ import {
   type LiterateSpec,
   type XConfig,
 } from "./spec-literate.ts";
-import { realPathWithin } from "./core.ts";
+import { misplaced } from "./repo-paths.ts";
 import { resolveInsideRepo } from "./verification.ts";
 
 export const LOCK_FILE = "spec/lock.json";
@@ -92,7 +92,7 @@ function scanContractFiles(repo: string, config: XConfig): Record<string, string
   }
   for (const base of ["apps", "packages"]) {
     const abs = join(repo, base);
-    if (!existsSync(abs)) continue;
+    if (!existsSync(abs) || misplaced(repo, base)) continue;
     try {
       for (const entry of readdirSync(abs, { withFileTypes: true })) {
         if (entry.isDirectory() && !entry.name.startsWith(".")) {
@@ -128,8 +128,8 @@ function scanContractFiles(repo: string, config: XConfig): Record<string, string
       }
     }
   };
-  // A source folder reached through a link that leads out of the repository is not read.
-  for (const r of [...roots].sort()) if (realPathWithin(repo, join(repo, r))) walk(r);
+  // A source folder reached through a link that leads out of the repository or into .git is not read.
+  for (const r of [...roots].sort()) if (!misplaced(repo, r)) walk(r);
   return out;
 }
 

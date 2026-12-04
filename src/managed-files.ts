@@ -23,6 +23,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { childWithin } from "./path-containment.ts";
+import { insideGit } from "./repo-paths.ts";
 import { lineEnding } from "./spec-sections.ts";
 
 export const MANIFEST_FILE = ".agent-configs/managed.json";
@@ -81,13 +82,6 @@ export function emptyManifest(): Manifest {
 
 const SHA256_RE = /^[0-9a-f]{64}$/u;
 const KEY_RE = /^[A-Za-z0-9._@+-][A-Za-z0-9._@+/-]*(#[A-Za-z0-9:._-]+)?$/u;
-/** .git, and the spellings that reach it on case-insensitive and Windows file systems. */
-const GIT_SEGMENT = /^(?:\.git[. ]*|git~1)$/iu;
-
-/** Whether a repository-relative path is inside .git, which belongs to Git and is never written. */
-export function insideGit(rel: string): boolean {
-  return rel.split(/[\\/]/u).some((part) => GIT_SEGMENT.test(part));
-}
 
 /** The error code of a failed file operation; its message would carry an absolute path. */
 export function errorCode(error: unknown): string {
