@@ -248,7 +248,10 @@ arbitrary shell command.
 | `/` | The console | No |
 | `/setup` | Mobile-first setup wizard | No |
 | `/api/console/catalog` | Stages, phases, skills, toolchains, workflows, blueprints, harnesses, bundles and MCP servers | No |
-| `/api/console/repos` | Workspace checkouts by name, without paths | No |
+| `/api/console/repos` | Workspace checkouts by name, without paths, each with the dot of its status | No |
+| `/api/console/status?repo=NAME` | One checkout's status: the Write, Check and Sign off steps, the counts, problems, specs, last check and next step, as `agentctl status --json` prints them | No |
+| `/api/console/setup?repo=NAME` | The setup checklist: this machine's verification tools (version commands only, kept for 30 s unless `fresh=1`), the checkout's agent links and its CI check | No |
+| `/api/console/replay?repo=NAME&spec=MODULE&property=NAME&seed=SEED` | The run that broke an `always` rule, run again from the seed the check recorded, as a history the simulator takes. Needs the page token | No (Quint runs in a temporary folder) |
 | `/api/console/specs?repo=NAME` | One checkout's literate specs, review findings and registry | No |
 | `/api/console/spec-source?repo=NAME&file=FILE` | One spec's Markdown and its hash | No |
 | `/api/console/spec-rule?repo=NAME&file=FILE&rule=KEY` | One rule's section of a spec and its hash | No |
@@ -281,7 +284,8 @@ arbitrary shell command.
 | `/healthz` | Server liveness | No |
 
 The API intentionally reads public YAML metadata and invokes the typed
-operations in `src/operations.ts` and `src/console-api.ts`. The write routes
+operations in `src/operations.ts`, `src/console-api.ts`, `src/repo-status.ts`
+and `src/spec-replay.ts`. The write routes
 are fixed, allowlisted actions with an explicit JSON `confirm: true` body, and
 they pass the request checks under Safety boundary. They do not read credential
 values, create 1Password items, claim a Hub, mutate a fleet node, change an
@@ -305,8 +309,8 @@ server checks each request:
 - Every `/api/action/` route also needs a JSON content type, a same-origin
   `Origin` or `Sec-Fetch-Site` header, and the token the server puts in its own
   pages, sent as `X-Agent-Atlas-Token`. The token is new on every start.
-- `/api/console/simulate` runs Quint, so it needs the same token, although it
-  writes nothing.
+- `/api/console/simulate` and `/api/console/replay` run Quint, so they need the
+  same token, although they write nothing.
 - No other page may frame the wizard (`frame-ancestors 'none'`), and a frame
   in it may load only from this server (`frame-src 'self'`). A prototype is the
   one page that can be framed, and only by the console's own origin
