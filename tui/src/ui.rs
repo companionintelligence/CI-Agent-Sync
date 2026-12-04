@@ -59,28 +59,6 @@ pub fn wrap_all(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>> {
     lines.iter().flat_map(|line| text::wrap_line(line, width)).collect()
 }
 
-/// `text` cut at the start to `max` columns, for paths: `…/ci/CI-Agent-Sync`.
-pub fn truncate_start(value: &str, max: usize) -> String {
-    if text::width(value) <= max {
-        return value.to_string();
-    }
-    if max == 0 {
-        return String::new();
-    }
-    let mut kept: Vec<char> = Vec::new();
-    let mut used = 1;
-    for c in value.chars().rev() {
-        let width = text::width(c.encode_utf8(&mut [0; 4]));
-        if used + width > max {
-            break;
-        }
-        used += width;
-        kept.push(c);
-    }
-    kept.reverse();
-    format!("…{}", kept.into_iter().collect::<String>())
-}
-
 /// `text` padded with spaces to `width` columns.
 pub(crate) fn pad(value: &str, width: usize) -> String {
     let used = text::width(value);
@@ -511,7 +489,7 @@ fn repos_overlay(frame: &mut Frame<'_>, area: Rect, theme: &Theme, store: &Store
         let (glyph, tone) = dot.mark();
         let glyph = if dot == crate::status::RepoDot::Running { spin } else { glyph };
         let name = text::truncate(&text::clean(short_name(&repo.name)), name_width);
-        let display = truncate_start(&text::clean(&repo.display), (list.width as usize).saturating_sub(name_width + 5));
+        let display = text::truncate_start(&text::clean(&repo.display), (list.width as usize).saturating_sub(name_width + 5));
         let glyph_style = if chosen { style } else { theme.tone(tone) };
         let rest = pad(&format!("{}  {display}", pad(&name, name_width)), (list.width as usize).saturating_sub(3));
         lines.push(Line::from(vec![Span::styled(marker, theme.tone(Tone::Accent)), Span::styled(format!("{glyph} "), glyph_style), Span::styled(rest, style)]));
@@ -538,8 +516,8 @@ mod tests {
 
     #[test]
     fn cuts_paths_at_the_start_and_marks_dropped_hints() {
-        assert_eq!(truncate_start("~/devel/ci/CI-Agent-Sync", 12), "…-Agent-Sync");
-        assert_eq!(truncate_start("short", 12), "short");
+        assert_eq!(text::truncate_start("~/devel/ci/CI-Agent-Sync", 12), "…-Agent-Sync");
+        assert_eq!(text::truncate_start("short", 12), "short");
         assert_eq!(short_name("CI-Agent-Sync (this store)"), "CI-Agent-Sync");
         let theme = Theme::plain();
         let hints: [Hint; 9] = [("Enter", "review"), ("c", "check"), ("d", "details"), ("y", "copy"), ("/", "search"), ("w", "repo"), ("a", "activity"), ("?", "help"), ("q", "quit")];
