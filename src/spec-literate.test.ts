@@ -371,11 +371,53 @@ pure val initial: BadState = { count: "wrong" }
     }
   });
 
+  definitionShapeChecks();
   await withoutQuintChecks();
   if (commandPath("quint")) await modelRunChecks();
   await idleTraceChecks();
   nextStepChecks();
   await specCheckCliChecks();
+}
+
+/** A definition is read however its head is laid out: over lines, with nested brackets or comments. */
+function definitionShapeChecks(): void {
+  const quint = [
+    "type State = { n: int }",
+    "pure val initial: State = { n: 0 }",
+    "pure def sink(",
+    "  s: State",
+    "): State = { n: -100 }",
+    "pure def alwaysAfter(s: State)",
+    "  : bool = s.n >= 0",
+    "pure def alwaysNext(s: State): bool",
+    "  = s.n >= 0",
+    "pure def pick(s: State, p: (int, int)): State = { n: p._1 }",
+    "pure def bag(s: State, p: Set[(int, int)]): State = s",
+    "pure def record(s: State, p: { a: (int, int), b: str }): State = s",
+    "pure def mapN(s: State, f: (int) => int): State = { n: f(s.n) }",
+    "pure def noted(s: State /* the (current) state = now */): State = s",
+    "  pure def indented(",
+    "    s: State",
+    "  ): State = s",
+    "pure def sometimesTen(",
+    "  s: State",
+    "): bool = s.n == 10",
+    "/* pure def alwaysGone(s: State): bool = false */",
+    "pure def alwaysFlag: bool = true",
+    "pure def outer(s: State): State = {",
+    "  pure def inner(",
+    "    x: int",
+    "  ): int = x",
+    "  { n: inner(s.n) }",
+    "}",
+  ].join("\n");
+  const { spec, issues } = parseLiterateSpec(`# Shapes\n\n## Story: Count\n\n### Shapes\n\n\`\`\`quint\n${quint}\n\`\`\`\n`, "spec/shapes.md");
+  assert(spec && issues.length === 0, `the shapes spec does not load: ${JSON.stringify(issues)}`);
+  const roles = Object.fromEntries(spec.declarations.map((decl) => [decl.name, decl.role]));
+  const expected = { State: "type", initial: "initial", sink: "transition", alwaysAfter: "always", alwaysNext: "always", pick: "transition", bag: "transition", record: "transition", mapN: "transition", noted: "transition", indented: "transition", sometimesTen: "sometimes", alwaysFlag: "always", outer: "transition" };
+  assert(JSON.stringify(roles) === JSON.stringify(expected), `the definitions read ${JSON.stringify(roles)}`);
+  const params = (name: string) => spec.declarations.find((decl) => decl.name === name)!.params.map((param) => param.type);
+  assert(JSON.stringify([params("pick"), params("mapN"), params("noted")]) === JSON.stringify([["State", "(int, int)"], ["State", "(int) => int"], ["State"]]), `the parameter types read ${JSON.stringify([params("pick"), params("mapN"), params("noted")])}`);
 }
 
 /** Without Quint nothing typechecks or runs the model, so no stage of it reads as passed. */
@@ -444,6 +486,20 @@ async function modelRunChecks(): Promise<void> {
   assert(stage(unfired, "always").status === "warn" && stage(unfired, "always").reason.startsWith("no simulated run fired probe.promote; 1 always invariant(s) held"), `an event no run takes reads ${JSON.stringify(stage(unfired, "always"))}`);
   assert(unfired.checks.some((check) => check.id === "event.probe.promote" && check.status === "warn") && !unfired.checks.some((check) => check.id === "event.probe.bump"), `the events read ${JSON.stringify(unfired.checks.map((check) => check.id))}`);
   assert(nextStep(unfired.stages.map((item) => (item.stage === "review" ? { ...item, status: "ok" as const } : item))).action.startsWith("An event no run takes"), "an event no run takes did not get its own fix");
+
+  // A head over several lines is read, so a transition and an invariant written so are run.
+  const wrapped = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure def sink(\n  s: State\n): State = { count: -100 }\npure def alwaysNotNegative(\n  s: State\n): bool = s.count >= 0");
+  assert(stage(wrapped, "always").status === "error" && property(wrapped, "alwaysNotNegative") === "broken", `definitions over several lines read ${JSON.stringify([stage(wrapped, "always"), wrapped.properties])}`);
+
+  // A definition the check does not read fails the model, never silently left out; helpers and
+  // variant constructors are not asked for.
+  const unread = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\ndef jump(s: State): State = { count: s.count + 2 }\ndef alwaysBelowTwo(s: State): bool = s.count < 2\ndef canBump(s: State): bool = true");
+  assert(stage(unread, "model").status === "error" && stage(unread, "model").reason.startsWith("the check does not read `") && stage(unread, "model").reason.endsWith("and 2 more") && !unread.typechecked, `unread definitions read ${JSON.stringify(stage(unread, "model"))}`);
+  const named = unread.checks.filter((check) => check.id.startsWith("model.spec/probe.md:")).map((check) => check.detail.split(" written")[0]).sort();
+  assert(JSON.stringify(named) === JSON.stringify(["`alwaysBelowTwo` is an invariant", "`canBump` is a guard", "`jump` is an event"]), `the unread definitions are named ${JSON.stringify(named)}`);
+  assert(stage(unread, "always").status === "skipped" && nextStep(unread.stages).action.startsWith("Declare each definition the model stage names"), `after unread definitions the stages read ${JSON.stringify([stage(unread, "always"), nextStep(unread.stages)])}`);
+  const helpers = await pipelineOf("type Op = Add(int) | Clear\ndef twice(x: int): int = x * 2\npure def bump(s: State): State = {\n  val after = s.count + 1\n  { count: after }\n}\npure def alwaysNotNegative(s: State): bool = s.count >= 0");
+  assert(stage(helpers, "model").status === "ok" && !stage(helpers, "model").reason.includes("not compared"), `helpers and constructors read ${JSON.stringify(stage(helpers, "model"))}`);
 
   // Nothing to run passes nothing, and the rules no run checks are named.
   const idle = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }");

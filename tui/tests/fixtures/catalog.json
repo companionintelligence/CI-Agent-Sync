@@ -24,7 +24,7 @@
       "id": "model",
       "title": "Model",
       "tool": "Quint",
-      "detail": "Every literate spec parses and Quint typechecks its module. Without Quint, or Quint in a spec, the stage is skipped."
+      "detail": "Every literate spec parses, Quint typechecks its module and the check reads every property and event Quint does. Without Quint, or Quint in a spec, the stage is skipped."
     },
     {
       "id": "always",

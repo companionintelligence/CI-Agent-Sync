@@ -448,6 +448,153 @@ function checkReservedName(name: string, file: string, line: number, column: num
   }
 }
 
+/** Quint source with each comment blanked and every line kept, so no bracket or `=` in one is read as code. */
+function blankComments(code: string): string {
+  return code.replace(/("(?:[^"\\\n]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/gu, (found: string, text: string | undefined) => text ?? found.replace(/[^\n]/gu, " "));
+}
+
+/** The first index from `from` where `stop` holds, given how many brackets are open before it; strings are skipped. */
+function scanTo(text: string, from: number, stop: (index: number, depth: number) => boolean): number {
+  let depth = 0;
+  for (let i = from; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "\"") {
+      const end = text.indexOf("\"", i + 1);
+      if (end < 0) return -1;
+      i = end;
+      continue;
+    }
+    if (stop(i, depth)) return i;
+    if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+  }
+  return -1;
+}
+
+/** Whether the `=` at `index` opens a body: part of no `=>`, `==`, `<=`, `>=` or `!=`. */
+const opensBody = (text: string, index: number): boolean => text[index] === "=" && !/[<>!=]/u.test(text[index - 1] ?? "") && !/[>=]/u.test(text[index + 1] ?? "");
+
+/** A definition up to the `=` that opens its body. */
+type DefinitionHead = {
+  readonly keyword: "val" | "def" | "temporal" | "run";
+  readonly name: string;
+  /** What stands between its parentheses, when it has any. */
+  readonly params?: string;
+  readonly returnType?: string;
+};
+
+const HEAD_RE = /^(?:pure\s+)?(val|def|temporal|run)\s+([A-Za-z_][A-Za-z0-9_]*)/u;
+
+/**
+ * The definition that comment-free `text` opens with, or undefined when it does not hold the
+ * whole head. Brackets may nest in the parameters and in the types.
+ */
+function definitionHead(text: string): DefinitionHead | undefined {
+  const match = HEAD_RE.exec(text);
+  if (!match) return undefined;
+  const keyword = match[1] as DefinitionHead["keyword"];
+  const name = match[2];
+  let at = match[0].length;
+  const skipSpace = (): void => {
+    while (/\s/u.test(text[at] ?? "")) at += 1;
+  };
+  skipSpace();
+  let params: string | undefined;
+  if (text[at] === "(") {
+    const end = scanTo(text, at, (index, depth) => text[index] === ")" && depth === 1);
+    if (end < 0) return undefined;
+    params = text.slice(at + 1, end);
+    at = end + 1;
+    skipSpace();
+  }
+  const head = { keyword, name, ...(params === undefined ? {} : { params }) };
+  if (text[at] !== ":") return opensBody(text, at) ? head : undefined;
+  const equals = scanTo(text, at + 1, (index, depth) => depth === 0 && opensBody(text, index));
+  if (equals < 0) return undefined;
+  const returnType = text.slice(at + 1, equals).trim();
+  return { ...head, ...(returnType ? { returnType } : {}) };
+}
+
+type NamedRole = { readonly role: QuintRole; readonly target?: string };
+
+/** The role a name's prefix gives a definition, when it gives one. */
+function prefixRole(name: string, returnType: string | undefined): NamedRole | undefined {
+  if (/^always[A-Z0-9_]/u.test(name)) return { role: "always" };
+  if (/^step[A-Z0-9_]/u.test(name)) return { role: "step" };
+  if (/^sometimes[A-Z0-9_]/u.test(name)) return { role: "sometimes" };
+  if (/^leadsTo[A-Z0-9_]/u.test(name)) return { role: "leadsTo" };
+  if (/^law[A-Z0-9_]/u.test(name)) return { role: "law" };
+  if (/^refines[A-Z0-9_]/u.test(name)) return { role: "refines", target: name.slice("refines".length) };
+  if (/^declassify[A-Z0-9_]/u.test(name)) return { role: "declassify" };
+  if (/^can[A-Z]/u.test(name) && returnType === "bool") {
+    const rest = name.slice(3);
+    return { role: "guard", target: rest.charAt(0).toLowerCase() + rest.slice(1) };
+  }
+  return undefined;
+}
+
+/** The role of a value, by its name. */
+function valueRole(name: string): NamedRole {
+  if (name === "initial") return { role: "initial" };
+  if (name.endsWith("Values") && name.length > "Values".length) return { role: "values", target: name.slice(0, -"Values".length) };
+  if (name.startsWith("weight_")) return { role: "weight", target: name.slice("weight_".length) };
+  if (name.startsWith("eval_witness_")) return { role: "eval-witness", target: name.slice("eval_witness_".length) };
+  if (name.startsWith("eval_refuse_")) return { role: "eval-refuse", target: name.slice("eval_refuse_".length) };
+  if (name.startsWith("fair_")) return { role: "fair", target: name.slice("fair_".length) };
+  if (name.startsWith("within_")) return { role: "within", target: name.slice("within_".length) };
+  return { role: "helper" };
+}
+
+/** The role of a definition: a `val` by its name as a value, any other by its prefix first. */
+function definitionRole(head: DefinitionHead): NamedRole {
+  if (head.keyword === "val" && head.params === undefined) return valueRole(head.name);
+  if (head.params === undefined && head.name === "initial") return { role: "initial" };
+  return prefixRole(head.name, head.returnType) ?? (head.params === undefined ? valueRole(head.name) : { role: "helper" });
+}
+
+/** A helper that takes the state first and returns it, alone or with effects, is a transition. */
+function isTransition(params: ReadonlyArray<{ readonly type: string }>, returnType: string | undefined, stateType: string | undefined): boolean {
+  const returned = returnType ?? "";
+  return Boolean(stateType) && params.length >= 1 && params[0].type === stateType && (returned === stateType || (returned.includes(`state: ${stateType}`) && returned.includes("out:")));
+}
+
+/** How many lines a definition's head may run over. */
+const HEAD_LINES = 64;
+
+const NEXT_DECLARATION = /^(?:pure|def|val|type|const|import|var|action|run|temporal|assume|module)\b/u;
+
+/**
+ * The `pure val` or `pure def` that starts line `start` of comment-free lines, with the last
+ * line of its head. Outside every bracket, a head may run over several lines.
+ */
+function pureDefinition(lines: ReadonlyArray<string>, depth: number, start: number): { readonly head: DefinitionHead; readonly text: string; readonly last: number } | undefined {
+  let text = lines[start].trim();
+  if (!/^pure\b/u.test(text)) return undefined;
+  let head = definitionHead(text);
+  let last = start;
+  while (!head && depth === 0 && last + 1 < lines.length && last + 1 - start < HEAD_LINES) {
+    const next = lines[last + 1].trim();
+    if (NEXT_DECLARATION.test(next)) break;
+    text = `${text} ${next}`.trim();
+    last += 1;
+    head = definitionHead(text);
+  }
+  return head && /^pure\s+(?:val|def)\b/u.test(text) ? { head, text, last } : undefined;
+}
+
+/** How many brackets are open at the start of each line of comment-free Quint. */
+function openBrackets(lines: ReadonlyArray<string>): number[] {
+  let depth = 0;
+  return lines.map((line) => {
+    const before = depth;
+    for (const ch of line.replace(/"(?:[^"\\]|\\.)*"/gu, "")) {
+      if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+      else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+    }
+    return before;
+  });
+}
+
 function extractQuintDeclarations(
   code: string,
   startLine: number,
@@ -461,7 +608,12 @@ function extractQuintDeclarations(
   const declarations: QuintDecl[] = [];
   const imports: Array<{ module: string; from: string; alias?: string; line: number }> = [];
   const mentionSet = new Set<string>();
+  const mention = (text: string): void => {
+    for (const tok of text.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/gu)) mentionSet.add(tok[1]);
+  };
   const lines = code.split(/\r?\n/u);
+  const uncommented = blankComments(code).split(/\r?\n/u);
+  const depths = openBrackets(uncommented);
 
   // Strip comments and check for disallowed Quint top-level keywords (`var`, `action`, `init`, `step`).
   for (let i = 0; i < lines.length; i += 1) {
@@ -533,91 +685,36 @@ function extractQuintDeclarations(
       continue;
     }
 
-    // pure val name(: Type)? = ...
-    const valMatch = /^pure\s+val\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*([^=]+))?\s*=(.*)$/u.exec(stripped);
-    if (valMatch) {
-      const [, name, typeAnn, rhs] = valMatch;
-      const col = rawLine.indexOf(name) + 1;
+    // pure val name(: Type)? = ... and pure def name(params)(: Type)? = ..., read without comments
+    const found = pureDefinition(uncommented, depths[i], i);
+    if (found) {
+      const { head, last } = found;
+      const name = head.name;
+      const col = Math.max(0, rawLine.indexOf(name)) + 1;
       checkReservedName(name, file, lineNo, col, issues);
-      let role: QuintRole = "helper";
-      let target: string | undefined;
-      if (name === "initial") role = "initial";
-      else if (name.endsWith("Values") && name.length > "Values".length) {
-        role = "values";
-        target = name.slice(0, -"Values".length);
-      } else if (name.startsWith("weight_")) {
-        role = "weight";
-        target = name.slice("weight_".length);
-      } else if (name.startsWith("eval_witness_")) {
-        role = "eval-witness";
-        target = name.slice("eval_witness_".length);
-      } else if (name.startsWith("eval_refuse_")) {
-        role = "eval-refuse";
-        target = name.slice("eval_refuse_".length);
-      } else if (name.startsWith("fair_")) {
-        role = "fair";
-        target = name.slice("fair_".length);
-      } else if (name.startsWith("within_")) {
-        role = "within";
-        target = name.slice("within_".length);
-      }
+      const params = head.params === undefined ? [] : splitParams(head.params);
+      const returnType = head.returnType;
+      const { role, target } = definitionRole(head);
+      const typed = returnType ? `: ${returnType}` : "";
       declarations.push({
         name,
         role,
         line: lineNo,
         column: col,
-        signature: stripped,
-        params: [],
-        ...(typeAnn ? { returnType: typeAnn.trim() } : {}),
-        ...(target ? { target } : {}),
-        raw: rawLine,
-      });
-      for (const tok of `${typeAnn ?? ""} ${rhs}`.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/gu)) mentionSet.add(tok[1]);
-      continue;
-    }
-
-    // pure def name(params): ReturnType = ...
-    const defMatch = /^pure\s+def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*(?::\s*([^=]+))?\s*=(.*)$/u.exec(stripped);
-    if (defMatch) {
-      const [, name, paramStr, retTypeRaw, rhs] = defMatch;
-      const col = rawLine.indexOf(name) + 1;
-      checkReservedName(name, file, lineNo, col, issues);
-      const params = splitParams(paramStr);
-      const retType = retTypeRaw?.trim();
-      let role: QuintRole = "helper";
-      let target: string | undefined;
-      if (/^always[A-Z0-9_]/u.test(name)) role = "always";
-      else if (/^step[A-Z0-9_]/u.test(name)) role = "step";
-      else if (/^sometimes[A-Z0-9_]/u.test(name)) role = "sometimes";
-      else if (/^leadsTo[A-Z0-9_]/u.test(name)) role = "leadsTo";
-      else if (/^law[A-Z0-9_]/u.test(name)) role = "law";
-      else if (/^refines[A-Z0-9_]/u.test(name)) {
-        role = "refines";
-        target = name.slice("refines".length);
-      } else if (/^declassify[A-Z0-9_]/u.test(name)) role = "declassify";
-      else if (/^can[A-Z]/u.test(name) && retType === "bool") {
-        role = "guard";
-        const rest = name.slice(3);
-        target = rest.charAt(0).toLowerCase() + rest.slice(1);
-      }
-      declarations.push({
-        name,
-        role,
-        line: lineNo,
-        column: col,
-        signature: `${name}(${paramStr})${retType ? `: ${retType}` : ""}`,
+        signature: head.params !== undefined ? `${name}(${head.params})${typed}` : head.keyword === "val" ? (last === i ? stripped : found.text) : `${name}${typed}`,
         params,
-        ...(retType ? { returnType: retType } : {}),
+        ...(returnType ? { returnType } : {}),
         ...(target ? { target } : {}),
-        raw: rawLine,
+        raw: lines.slice(i, last + 1).join("\n"),
       });
-      for (const tok of `${paramStr} ${retTypeRaw ?? ""} ${rhs}`.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/gu)) mentionSet.add(tok[1]);
+      // A rule mentions what its lines name; a head on one line, without its own keyword and name.
+      if (last === i) mention(stripped.replace(new RegExp(`^(?:pure\\s+)?(?:val|def)\\s+${name}\\b`, "u"), ""));
+      else for (let k = i; k <= last; k += 1) mention(lines[k].replace(/\/\/.*$/u, ""));
+      i = last;
       continue;
     }
 
-    for (const tok of stripped.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/gu)) {
-      mentionSet.add(tok[1]);
-    }
+    mention(stripped);
   }
 
   return { declarations, imports, mentions: [...mentionSet] };
@@ -809,15 +906,7 @@ export function parseLiterateSpec(
   // Determine stateType from `pure val initial: State = ...` and classify transitions (first param === stateType, return === stateType or `{ state: StateType, out: ... }`).
   const initialDecl = allDecls.find((d) => d.role === "initial");
   const stateType = initialDecl?.returnType;
-  const classifiedDecls = allDecls.map((decl) => {
-    if (decl.role === "helper" && stateType && decl.params.length >= 1 && decl.params[0].type === stateType) {
-      const ret = decl.returnType ?? "";
-      if (ret === stateType || (ret.includes(`state: ${stateType}`) && ret.includes("out:"))) {
-        return { ...decl, role: "transition" as const };
-      }
-    }
-    return decl;
-  });
+  const classifiedDecls = allDecls.map((decl) => (decl.role === "helper" && isTransition(decl.params, decl.returnType, stateType) ? { ...decl, role: "transition" as const } : decl));
 
   const classifiedRules = allRules.map((rule) => ({
     ...rule,
@@ -862,6 +951,32 @@ export function parseLiterateSpec(
   };
 
   return { ok: issues.length === 0, spec, issues };
+}
+
+/** A definition Quint reads at the top of a spec's module that the spec's declarations do not hold. */
+export type UnreadDefinition = { readonly name: string; readonly role: QuintRole; readonly line: number };
+
+/**
+ * Those of `defined`, the definitions Quint reads in a spec's module, that its declarations do
+ * not hold although a rule block writes them, each with the role it would have. Helpers are
+ * left out: the check has nothing to run for them. So is a definition Quint makes itself, such
+ * as a variant's constructor, since no block writes it.
+ */
+export function unreadDefinitions(spec: LiterateSpec, defined: ReadonlyArray<string>): UnreadDefinition[] {
+  const read = new Set(spec.declarations.map((decl) => decl.name));
+  const blocks = spec.rules.flatMap((rule) => rule.quintBlocks).map((block) => ({ startLine: block.startLine, code: blankComments(block.code) }));
+  return defined.filter((name) => !read.has(name) && /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)).flatMap((name) => {
+    const written = new RegExp(`(?<![A-Za-z0-9_.])(?:pure\\s+)?(?:val|def|temporal|run)\\s+${name}(?![A-Za-z0-9_])`, "u");
+    for (const block of blocks) {
+      const found = written.exec(block.code);
+      if (!found) continue;
+      const head = definitionHead(block.code.slice(found.index).split(/\r?\n/u).slice(0, HEAD_LINES).map((line) => line.trim()).join(" "));
+      let role = head ? definitionRole(head).role : (prefixRole(name, undefined) ?? valueRole(name)).role;
+      if (head && role === "helper" && isTransition(splitParams(head.params ?? ""), head.returnType, spec.stateType)) role = "transition";
+      return role === "helper" ? [] : [{ name, role, line: block.startLine + block.code.slice(0, found.index).split("\n").length - 1 }];
+    }
+    return [];
+  });
 }
 
 export type LoadedLiterateSpecs = {

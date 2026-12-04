@@ -8,10 +8,10 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { homedir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { commandPath, makeWorkFolder, removeWorkFolder, runCommandAsync, safeDetail } from "./core.ts";
-import { SEED, quintEnv } from "./quint-ir.ts";
+import { SEED, parseQuintJson, quintEnv } from "./quint-ir.ts";
 import { misplaced } from "./repo-paths.ts";
 import { quintExecution, quintResultLine, stepsTaken } from "./spec-kit.ts";
-import { loadLiterateSpecs, loadXConfig, sha256Hex, type LiterateRule, type LiterateSpec, type QuintDecl, type XConfig } from "./spec-literate.ts";
+import { loadLiterateSpecs, loadXConfig, sha256Hex, unreadDefinitions, type LiterateRule, type LiterateSpec, type QuintDecl, type QuintRole, type UnreadDefinition, type XConfig } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile } from "./spec-lock.ts";
 import { hideHome } from "./toolchains.ts";
 import { resolveInsideRepo, type Check } from "./verification.ts";
@@ -953,6 +953,9 @@ const AT_START = "holds in the initial state";
 /** How a stage names the specs whose invariants or goals no run checks on the whole model. */
 const CANNOT_STEP = "cannot step the model of";
 
+/** How the model stage names a definition the check does not read. */
+const UNREAD = "the check does not read";
+
 /**
  * The specs that declare invariants (or goals) a run cannot check on the whole model, and why.
  * A goal reached without some transition is still reached; an invariant held without it is not.
@@ -981,6 +984,23 @@ function rulesNotRun(entries: ReadonlyArray<LaidOutModule>): { readonly always: 
   }
   return found;
 }
+
+/** The definitions Quint reads in a module, as `quint parse` writes them, or undefined when it wrote none. */
+async function quintDefinitions(quintBin: string, entry: LaidOutModule): Promise<string[] | undefined> {
+  const written = `${entry.absQnt}.parse.json`;
+  const result = await runCommandAsync(quintBin, ["parse", entry.absQnt, "--out", written], { cwd: dirname(entry.absQnt), timeoutMs: 60_000, env: quintEnv() });
+  if (result.exitCode !== 0 || result.timedOut) return undefined;
+  try {
+    const found = parseQuintJson(readFileSync(written, "utf8"))?.modules?.find((module: { name?: unknown }) => module?.name === entry.spec.moduleName);
+    return Array.isArray(found?.declarations) ? found.declarations.filter((item: { kind?: unknown }) => item?.kind === "def").map((item: { name?: unknown }) => String(item.name)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What a definition the check does not read is, in a check line. */
+const UNREAD_AS: Partial<Record<QuintRole, string>> = { initial: "the initial state", transition: "an event", guard: "a guard", always: "an invariant", sometimes: "a goal", step: "a step property", leadsTo: "a liveness rule", law: "a law", refines: "a refinement" };
+const unreadAs = (role: QuintRole): string => UNREAD_AS[role] ?? `a ${role} definition`;
 
 /** The first few of the rules not run, for a stage's reason; the check lines name them all. */
 function namedNotRun(rules: ReadonlyArray<NotRun>): string | undefined {
@@ -1037,6 +1057,9 @@ export async function runSpecPipeline(
       synthesizedEntries.push(...layOutModules(loaded.config.specDir, specsWithQuint, quintTmpDir));
 
       const typecheckFailures: Array<{ file: string; detail: string }> = [];
+      /** Definitions Quint reads that this check does not, so it would run nothing for them. */
+      const unread: Array<UnreadDefinition & { file: string }> = [];
+      let uncompared = false;
       for (const entry of synthesizedEntries) {
         const res = await runCommandAsync(quintBin, ["typecheck", entry.absQnt], {
           cwd: dirname(entry.absQnt),
@@ -1050,8 +1073,13 @@ export async function runSpecPipeline(
             : hideHome(safeDetail(rawOut, 500)) || `exit ${res.exitCode}`;
           typecheckFailures.push({ file: entry.spec.file, detail });
           checks.push({ id: `model.${entry.spec.file}`, status: "error", detail });
+          continue;
         }
+        const defined = await quintDefinitions(quintBin, entry);
+        if (defined === undefined) uncompared = true;
+        else unread.push(...unreadDefinitions(entry.spec, defined).map((item) => ({ ...item, file: entry.spec.file })));
       }
+      for (const item of unread) checks.push({ id: `model.${item.file}:${item.line}`, status: "error", detail: `\`${item.name}\` is ${unreadAs(item.role)} written in a form the check does not read, so the check would leave it out; declare it with \`pure val\` or \`pure def\` at the start of its line` });
 
       if (typecheckFailures.length > 0) {
         modelValid = false;
@@ -1060,12 +1088,16 @@ export async function runSpecPipeline(
           status: "error",
           reason: `quint typecheck failed for ${typecheckFailures.map((f) => f.file).join(", ")}: ${typecheckFailures[0].detail}`,
         });
+      } else if (unread.length > 0) {
+        modelValid = false;
+        const [first] = unread;
+        stages.push({ stage: "model", status: "error", reason: `${UNREAD} \`${first.name}\` (${unreadAs(first.role)}) in ${first.file}:${first.line}${unread.length > 1 ? ` and ${unread.length - 1} more` : ""}` });
       } else {
         typechecked = true;
         stages.push({
           stage: "model",
           status: "ok",
-          reason: `${loaded.specs.length} spec module(s), ${loaded.specs.reduce((n, s) => n + s.rules.length, 0)} rule(s) parsed and typechecked`,
+          reason: `${loaded.specs.length} spec module(s), ${loaded.specs.reduce((n, s) => n + s.rules.length, 0)} rule(s) parsed and typechecked${uncompared ? "; definitions not compared: quint parse wrote no module" : ""}`,
         });
       }
     } else {
@@ -1376,9 +1408,11 @@ const NEVER_FIRED_FIX = "An event no run takes is checked against nothing. Loose
 const NO_STEP_FIX = "No run took a step, so only the initial state was checked. Check the guards of the events: at least one has to be enabled in the initial state.";
 const NO_RESULT_FIX = "Quint ended without saying what it checked. Compare its version with the pin (`agentctl spec toolchains`), then run the check again.";
 const AT_START_FIX = "A goal that holds at the start is reached without a step, so it shows nothing about the events. Name a state that only the events reach.";
+const UNREAD_FIX = "Declare each definition the model stage names with `pure val` or `pure def`, at the start of its line: the check runs only what it reads.";
 
 /** The fix a stage's failure or warning calls for. */
 export function stageFix(stage: StageName, status: StageOutcome["status"], reason: string): string {
+  if (status === "error" && reason.startsWith(UNREAD)) return UNREAD_FIX;
   if (status === "warn" && reason.startsWith(CANNOT_STEP)) return UNSTEPPED_FIX;
   if (status === "error" && reason.startsWith(NO_STEP)) return NO_STEP_FIX;
   if (status === "warn" && reason.startsWith(NEVER_FIRED)) return NEVER_FIRED_FIX;

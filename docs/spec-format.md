@@ -427,6 +427,9 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
 
 - Scaffold with `agentctl spec new [--name area/sub]` (writes `spec/<name>/index.md`, never
   overwriting non-empty files).
+- Declare with `pure val` and `pure def`, each at the start of a line; a definition's head
+  may run over several lines. An invariant, goal, event, guard or `initial` written another
+  way, such as a plain `def`, fails the model stage: the check runs only what it reads.
 - Configure monorepo owners (`spec.owners`), excluded subdirectories (`spec.exclude`),
   toolchain mode (`"typescript"` default, `"vibelang"` experimental sandbox, or `"specs-only"`),
   and cache directory (`.spec-cache`) in `x.json` or `package.json#x`. A `spec.dir` or owner
