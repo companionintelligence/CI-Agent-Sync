@@ -885,7 +885,7 @@ async function containerChecks(dir: string): Promise<string[]> {
   const installed = shipped.flatMap((tool) => [`${tool.id[0].toUpperCase()}${tool.id.slice(1)} ${tool.version}`, ...(tool.components ?? []).map((part) => `${part.name.replace(/^Quint R/u, "r")} ${part.version}`)]);
   const unnamed = installed.filter((program) => !notice.toLowerCase().includes(program.toLowerCase()));
   assert(installed.length === 5 && unnamed.length === 0, `NOTICE.md does not name what the image redistributes: ${unnamed.join(", ")}`);
-  const texts = [...notice.matchAll(/`([\w-]+(?:\.[\w-]+)*\.txt)`/gu)].map((match) => match[1]);
+  const texts = [...notice.matchAll(/`(?:(?:docker|\/opt\/toolchains)\/licenses\/([^`]+)|([\w-]+(?:\.[\w-]+)*\.txt))`/gu)].map((match) => match[1] ?? match[2]);
   assert(texts.length >= 3 && texts.every((file) => dockerfile.includes(`> /opt/toolchains/licenses/${file} `) || dockerfile.includes(`> /opt/toolchains/licenses/${file} \\`) || existsSync(join(ROOT, "docker", "licenses", file))), `the image would lack a licence text NOTICE.md names: ${texts.join(", ")}`);
   assert(dockerfile.includes("cp docker/licenses/* /opt/toolchains/licenses/"), "the image does not copy docker/licenses/");
 
@@ -956,13 +956,28 @@ function licenceGateChecks(dir: string, step: WorkflowStep & { run: string }): v
   mkdirSync(join(folder, "docker", "licenses"), { recursive: true });
   writeFileSync(join(folder, "Dockerfile"), '  && unzip -p "$jar" LICENSE > /opt/toolchains/licenses/Built-MIT.txt \\\n');
   writeFileSync(join(folder, "docker", "licenses", "Vendored-MIT.txt"), "The text.\n");
+  writeFileSync(join(folder, "docker", "licenses", "Vendored.md"), "The text.\n");
   writeFileSync(join(folder, "docker", "licenses", "Empty-MIT.txt"), "");
-  const complete = ["| Built | MIT | `Built-MIT.txt`, from a jar |", "| Vendored | MIT | `Vendored-MIT.txt` |", "| Installed | MIT | `/usr/local/LICENSE` |"];
+  const complete = [
+    "| Built | MIT | `Built-MIT.txt`, from a jar |",
+    "| Vendored | MIT | `Vendored-MIT.txt` |",
+    "| By path | MIT | `docker/licenses/Vendored.md` and `/opt/toolchains/licenses/Built-MIT.txt` |",
+    "| Installed | MIT | `/usr/local/LICENSE` |",
+    "| Debian packages | their own | `/usr/share/doc/<package>/copyright` |",
+    "| Apalache 1.0.0 | Apache-2.0 | `LICENSE` beside it |",
+  ];
+  const withRow = (row: string) => table([...complete, row]);
   for (const [label, notice, code, said] of [
     ["with every text", table(complete), 0, ""],
-    ["with a row naming no text", table([...complete, "| Z3, inside Apalache | MIT | not yet in the image |"]), 1, "names no licence text for Z3, inside Apalache\n"],
-    ["naming a text nothing provides", table([...complete, "| Z3 | MIT | `Z3-MIT.txt` |"]), 1, "NOTICE.md names Z3-MIT.txt, which"],
-    ["naming an empty text", table([...complete, "| Z3 | MIT | `Empty-MIT.txt` |"]), 1, "NOTICE.md names Empty-MIT.txt, which"],
+    ["with a row naming no text", withRow("| Z3, inside Apalache | MIT | not yet in the image |"), 1, "names no licence text for Z3, inside Apalache\n"],
+    ["naming a text nothing provides", withRow("| Z3 | MIT | `Z3-MIT.txt` |"), 1, "NOTICE.md names Z3-MIT.txt, which"],
+    ["naming an empty text", withRow("| Z3 | MIT | `Empty-MIT.txt` |"), 1, "NOTICE.md names Empty-MIT.txt, which"],
+    ["naming a missing text by its path here", withRow("| Z3 | MIT | `docker/licenses/Z3-MIT.txt` |"), 1, "NOTICE.md names docker/licenses/Z3-MIT.txt, which"],
+    ["naming a missing text by its path in the image", withRow("| Bombadil | MIT | `/opt/toolchains/licenses/Bombadil-MIT.txt` |"), 1, "NOTICE.md names /opt/toolchains/licenses/Bombadil-MIT.txt, which"],
+    ["naming only a missing text that is no .txt file", withRow("| Dafny | MIT | `LICENSE.md`, to be added |"), 1, "NOTICE.md names LICENSE.md, which neither docker/licenses/ holds nor the Dockerfile writes\n::error::NOTICE.md names no licence text for Dafny\n"],
+    ["naming a missing text beside one it has", withRow("| V8 | BSD-3-Clause | `Vendored-MIT.txt` and `LICENSE.v8` |"), 1, "NOTICE.md names LICENSE.v8, which"],
+    ["naming no more than the folder", withRow("| Z3 | MIT | to be added to `docker/licenses/` |"), 1, "NOTICE.md names docker/licenses/, which"],
+    ["naming a LICENSE outside Apalache's row", withRow("| Z3 | MIT | `LICENSE` |"), 1, "NOTICE.md names LICENSE, which"],
     ["without the table", "## Another heading\n", 1, "has no table"],
   ] as const) {
     writeFileSync(join(folder, "NOTICE.md"), notice);

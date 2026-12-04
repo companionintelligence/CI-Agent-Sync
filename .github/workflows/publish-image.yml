@@ -92,22 +92,38 @@ jobs:
             exit 1
           fi
           lacking=0
+          # Whatever a row's last column has in backquotes is a licence text, and the image must
+          # have each one: a file that docker/licenses/ holds or the Dockerfile writes, named
+          # alone or under either licenses folder; the base image's or a Debian package's; or,
+          # in Apalache's own row, the LICENSE beside it. A row must name at least one.
+          # The backquotes are the table's own, not a command.
+          # shellcheck disable=SC2016
           while IFS='|' read -r _ program _ text _; do
-            if [[ "${text}" != *'`'* ]]; then
+            named=0
+            while IFS= read -r name; do
+              file="${name#docker/licenses/}"
+              file="${file#/opt/toolchains/licenses/}"
+              case "${program# }|${name}" in
+                *'|/usr/local/LICENSE' | *'|/usr/share/doc/<package>/copyright' | 'Apalache '*'|LICENSE')
+                  named=1
+                  ;;
+                *)
+                  if [[ -n "${file}" && "${file}" != */* ]] &&
+                    { [[ -f "docker/licenses/${file}" && -s "docker/licenses/${file}" ]] ||
+                      grep -qF "> /opt/toolchains/licenses/${file} " Dockerfile; }; then
+                    named=1
+                  else
+                    echo "::error::NOTICE.md names ${name}, which neither docker/licenses/ holds nor the Dockerfile writes"
+                    lacking=1
+                  fi
+                  ;;
+              esac
+            done < <(grep -o '`[^`]*`' <<<"${text}" | tr -d '`')
+            if [[ "${named}" == 0 ]]; then
               echo "::error::NOTICE.md names no licence text for${program% }"
               lacking=1
             fi
           done <<<"${rows}"
-          # A text named as a .txt file is one the Dockerfile writes or docker/licenses/ holds.
-          # The backquotes are the table's own, not a command.
-          # shellcheck disable=SC2016
-          texts="$(grep -o '`[A-Za-z0-9._-]*\.txt`' <<<"${rows}" | tr -d '`' || true)"
-          for file in ${texts}; do
-            if [[ ! -s "docker/licenses/${file}" ]] && ! grep -qF "> /opt/toolchains/licenses/${file} " Dockerfile; then
-              echo "::error::NOTICE.md names ${file}, which neither docker/licenses/ holds nor the Dockerfile writes"
-              lacking=1
-            fi
-          done
           if [[ "${lacking}" != 0 ]]; then
             echo "::error::add the missing licence texts to docker/licenses/ and name them in NOTICE.md before publishing"
             exit 1

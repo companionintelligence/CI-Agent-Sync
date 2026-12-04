@@ -9,13 +9,14 @@ for acknowledgements.
 ## What the container image redistributes
 
 The image built by [Dockerfile](Dockerfile) carries other projects' programs.
-A file name below is in `/opt/toolchains/licenses` in the image.
+A file name below is in `/opt/toolchains/licenses` in the image. In the last
+column, only licence texts are in backquotes.
 
 | Program | Licence | Where its text is |
 | --- | --- | --- |
 | Quint 0.34.0 and its Rust evaluator 0.8.0 | Apache-2.0 | `Apache-2.0.txt`; the releases carry none, so it is the copy in Apalache's jar |
-| Apalache 0.62.4, with the Java libraries in its jar | Apache-2.0, and each library's own | `LICENSE` beside Apalache under `/opt/toolchains/cache`, and inside `apalache.jar` |
-| TLC, inside Apalache | MIT | `TLC-MIT.txt`, from `apalache.jar` |
+| Apalache 0.62.4, with the Java libraries in its jar | Apache-2.0, and each library's own | `LICENSE` beside Apalache under /opt/toolchains/cache, and inside apalache.jar |
+| TLC, inside Apalache | MIT | `TLC-MIT.txt`, from apalache.jar |
 | Z3, inside Apalache and Dafny | MIT | not yet in the image |
 | Dafny 4.11.0 and Boogie (amd64 only) | MIT | not yet in the image |
 | .NET 8 runtime, inside Dafny (amd64 only) | MIT | `dotnet-runtime-MIT.txt` |
@@ -24,8 +25,9 @@ A file name below is in `/opt/toolchains/licenses` in the image.
 | Debian bookworm packages, git among them | each its own, some GPL | `/usr/share/doc/<package>/copyright` |
 
 Add the texts marked as not yet in the image to `docker/licenses/` and name each
-file in its row. Until every row names its text,
-`.github/workflows/publish-image.yml` publishes nothing.
+file in backquotes in its row. Until every row names a licence text, and the
+image has every text a row names, `.github/workflows/publish-image.yml`
+publishes nothing.
 <!-- end hand-authored -->
 
 ## Copyleft and reciprocal-licence dependencies
