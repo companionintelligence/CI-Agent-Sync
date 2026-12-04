@@ -886,6 +886,11 @@ async function containerChecks(dir: string): Promise<string[]> {
     assert(text.includes('src=$(mktemp -d) && git archive HEAD | tar -x -C "$src"') && text.includes('docker build -t ci-agent-sync:dev "$src"') && !/docker build -t ci-agent-sync:dev \.(?!\S)/u.test(text), `${name} does not build the committed files alone`);
   }
 
+  // The shell the guide opens in the container does not carry the sign-in key, and the guide does
+  // not claim that keeps the key from code run there.
+  const shells = guide.match(/^docker exec .*$/gmu) ?? [];
+  assert(shells.length > 0 && shells.every((line) => line.includes("-e CI_AGENT_SYNC_KEY= ")) && /can\s+still\s+read\s+the\s+key\s+from\s+other\s+processes/u.test(guide), `docs/hub.md opens a shell as ${shells.join(" | ")}, or promises more than that keeps`);
+
   // NOTICE.md names what the image redistributes, at the pinned versions, and every licence text
   // it points at is one the build writes or docker/licenses/ holds.
   const notice = /<!-- hand-authored: do not regenerate this section -->[^]*?<!-- end hand-authored -->/u.exec(readFileSync(join(ROOT, "NOTICE.md"), "utf8"))?.[0] ?? "";

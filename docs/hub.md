@@ -187,12 +187,12 @@ Public Web or Tailscale Services instead.
   console's user; it runs no tests. `agentctl spec check` in a shell also runs
   the commands of the repository's spec registry, such as `npm test`. Code run
   either way can read everything under `/data`, and can get the sign-in key: the
-  health check, and any `docker exec` command, carry it in their environment
-  while they run, and on some hosts the console's memory can be read too. The
-  image keeps it out of the environment of the console and of its init process,
-  and does not let a signal open Node's inspector on the console. Check only
-  repositories you trust; after checking one you do not, restart the app and
-  change the key.
+  health check, and a `docker exec` command that does not clear it, carry it in
+  their environment while they run, and on some hosts the console's memory can
+  be read too. The image keeps it out of the environment of the console and of
+  its init process, and does not let a signal open Node's inspector on the
+  console. Check only repositories you trust; after checking one you do not,
+  restart the app and change the key.
 - **No private-repository credentials in `/data`.** Anything stored there is
   readable by every check, and the Hub's backups copy it.
 - **Public Web stops waiting after 125 seconds.** Cloudflare gives up on a
@@ -243,9 +243,12 @@ tests and committing take a shell in the container, on the Hub machine:
 docker exec -it -e CI_AGENT_SYNC_KEY= -w /data/repos/<name> <container> sh
 ```
 
-`-e CI_AGENT_SYNC_KEY=` keeps the sign-in key out of that shell and of what it
-runs, such as package install scripts. A blueprint's dev server listens on the
-container's own loopback, so nothing outside the container reaches it. The
+`-e CI_AGENT_SYNC_KEY=` keeps the sign-in key out of that shell's environment,
+and so out of the environment of what it runs. Code run there, such as a
+package install script, can still read the key from other processes in the
+container, such as the health check: run only repositories you trust there, and
+change the key after running one you do not. A blueprint's dev server listens on
+the container's own loopback, so nothing outside the container reaches it. The
 commands the console shows to copy, such as `agentctl spec check` below Home's
 Run check, name a launcher the image does not have; run them in that shell as
 [What the image leaves out](#what-the-image-leaves-out) says.
