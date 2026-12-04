@@ -413,15 +413,16 @@ impl Head {
     }
 }
 
-/// Unsaved text the header marks.
+/// What the header shows of the editors: unsaved text, and that the source editor has the keys.
 #[derive(Clone, Copy, Debug, Default)]
-struct Drafts {
+struct Marks {
     rules: usize,
     source: bool,
+    typing: bool,
 }
 
 /// The Spec screen's title, state and tabs, or the back link of a view of its own.
-fn header(cx: &RenderCtx<'_>, screen: &Screen<'_>, drafts: Drafts, width: usize) -> Head {
+fn header(cx: &RenderCtx<'_>, screen: &Screen<'_>, marks: Marks, width: usize) -> Head {
     let theme = cx.theme;
     let mut head = Head::default();
     if let Remote::Failed(error) = cx.store.current_status() {
@@ -465,7 +466,7 @@ fn header(cx: &RenderCtx<'_>, screen: &Screen<'_>, drafts: Drafts, width: usize)
                 None => head.push(vec![Line::styled("No literate specs yet", theme.muted())]),
             }
             head.push(vec![Line::default()]);
-            tab_row(cx, screen, drafts, selected, &mut head, width);
+            tab_row(cx, screen, marks, selected, &mut head, width);
         }
         Part::Source | Part::Split => {
             let chosen = if cx.focused { theme.focused() } else { theme.selected() };
@@ -476,8 +477,14 @@ fn header(cx: &RenderCtx<'_>, screen: &Screen<'_>, drafts: Drafts, width: usize)
             head.hits.push((head.lines.len(), start, start + source.width(), Hit::Source));
             head.hits.push((head.lines.len(), middle, middle + split.width(), Hit::Split));
             let other = if part == Part::Source { "side by side" } else { "source" };
-            let hint = Line::from(vec![Span::styled("Tab", theme.key()), Span::styled(format!(" {other}"), theme.muted())]);
-            head.push(with_right(0, Line::from(vec![Span::raw(" "), source, Span::raw(" "), split]), hint, width));
+            let switch = Line::from(vec![Span::raw(" "), source, Span::raw(" "), split]);
+            if marks.typing {
+                // Tab types spaces while the editor has the keys.
+                head.push(vec![switch]);
+            } else {
+                let hint = Line::from(vec![Span::styled("Tab", theme.key()), Span::styled(format!(" {other}"), theme.muted())]);
+                head.push(with_right(0, switch, hint, width));
+            }
         }
         Part::Review => {
             let changes = screen.payload.review.findings.len();
@@ -490,7 +497,7 @@ fn header(cx: &RenderCtx<'_>, screen: &Screen<'_>, drafts: Drafts, width: usize)
 }
 
 /// `Problems 2   Rules   Coverage`, and the keys to the source and the review.
-fn tab_row(cx: &RenderCtx<'_>, screen: &Screen<'_>, drafts: Drafts, selected: Tab, head: &mut Head, width: usize) {
+fn tab_row(cx: &RenderCtx<'_>, screen: &Screen<'_>, marks: Marks, selected: Tab, head: &mut Head, width: usize) {
     let theme = cx.theme;
     let (mine, shared) = screen.problems();
     let count = mine.len() + shared.len();
@@ -501,7 +508,7 @@ fn tab_row(cx: &RenderCtx<'_>, screen: &Screen<'_>, drafts: Drafts, selected: Ta
         let label = match tab {
             Tab::Problems if count > 0 => format!(" Problems {count} "),
             Tab::Problems => " Problems ".into(),
-            Tab::Rules if drafts.rules > 0 => format!(" Rules · {} unsaved ", drafts.rules),
+            Tab::Rules if marks.rules > 0 => format!(" Rules · {} unsaved ", marks.rules),
             Tab::Rules => " Rules ".into(),
             Tab::Coverage => " Coverage ".into(),
         };
@@ -518,7 +525,7 @@ fn tab_row(cx: &RenderCtx<'_>, screen: &Screen<'_>, drafts: Drafts, selected: Ta
     }
     let mut right = Vec::new();
     if screen.entry.is_some() {
-        let label = if drafts.source { " source · unsaved" } else { " source" };
+        let label = if marks.source { " source · unsaved" } else { " source" };
         right.push((vec![Span::styled("s", theme.key()), Span::styled(label, theme.muted())], Some(Hit::Source)));
     }
     let waiting = screen.waiting();
@@ -621,11 +628,11 @@ impl SpecView {
             Some(Action::Signoff) if loaded.part() != Part::Review => ctx.navigate(full_route(loaded.file(), Full::Review, None).with("do", "signoff")),
             // With nothing to sign off, the review only opens.
             Some(Action::Signoff) if review::can_sign_off(&loaded) => self.review.sign_off(&loaded, ctx),
-            Some(Action::Edit) => {
-                if let (Part::Tab(Tab::Rules) | Part::Split, Some(rule)) = (loaded.part(), &params.rule) {
-                    self.split.rules.edit(&loaded, rule, ctx);
-                }
-            }
+            Some(Action::Edit) => match (loaded.part(), &params.rule) {
+                (Part::Source, _) => self.source.edit(&loaded),
+                (Part::Tab(Tab::Rules) | Part::Split, Some(rule)) => self.split.rules.edit(&loaded, rule, ctx),
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -755,8 +762,8 @@ impl View for SpecView {
             return;
         };
         let width = PageBuilder::<()>::new(area.width).width();
-        let drafts = Drafts { rules: loaded.file().map_or(0, |file| self.split.rules.edits.count(loaded.repo, file)), source: false };
-        let head = header(cx, &loaded, drafts, width);
+        let marks = loaded.file().map_or_else(Marks::default, |file| Marks { rules: self.split.rules.edits.count(loaded.repo, file), source: self.source.has_draft(loaded.repo, file), typing: self.source.editing() });
+        let head = header(cx, &loaded, marks, width);
         let rows = (head.lines.len() as u16).min(area.height);
         let [top, body] = Layout::vertical([Constraint::Length(rows), Constraint::Min(0)]).areas(area);
         frame.render_widget(Paragraph::new(head.lines), top);
