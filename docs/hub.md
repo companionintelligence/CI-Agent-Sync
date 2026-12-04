@@ -86,8 +86,9 @@ shorter than 24 characters, or as a sign-in that fails with the key as typed.
   the prototype frame. A page request without one goes to `/signin`; any other
   request gets 401. A link from another site, the Hub's dashboard included,
   first gets a page that loads the address again, because the browser holds the
-  `SameSite=Strict` cookie back from the first request. Anything after `#` in
-  the link is lost on the way.
+  `SameSite=Strict` cookie back from the first request; a link to an `/api/`
+  address, however it is written, is refused instead. Anything after `#` in the
+  link is lost on the way.
 - **Origin.** On `/api/` and on signing in and out, `Origin` must be one of the
   app's own addresses and `Sec-Fetch-Site`, when sent, `same-origin` or `none`,
   so another Hub app on a sibling name is refused. A `POST` needs one of the two

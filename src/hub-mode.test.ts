@@ -356,8 +356,20 @@ async function serverChecks(dir: string): Promise<void> {
       assert(reload.text.includes('<meta http-equiv="refresh" content="0;url=/?next=1&amp;q=%22x%22">') && reload.text.includes('<a href="/">Continue</a>') && !/<script/iu.test(reload.text) && !reload.headers.location, `the reload page is wrong: ${reload.text}`);
     }
     const doubled = await get("//evil.test/path", { ...navigation, "sec-fetch-site": "cross-site" });
-    assert(doubled.status === 200 && doubled.text.includes('href="/path"') && !doubled.text.includes("evil.test"), `the reload page can leave this server: ${doubled.text}`);
+    assert(doubled.status === 200 && doubled.text.includes('content="0;url=/path"') && doubled.text.includes('href="/path"') && !doubled.text.includes("evil.test"), `the reload page can leave this server: ${doubled.text}`);
+    const tripled = await get("//x//evil.test/path", { ...navigation, "sec-fetch-site": "cross-site" });
+    assert(tripled.status === 200 && tripled.text.includes('content="0;url=/evil.test/path"'), `the reload page of //x//evil.test/path is ${tripled.text}`);
+    for (const target of ["/", "/docs/hub.md"]) assert((await get(target, { ...navigation, "sec-fetch-site": "cross-site" })).text.includes(`content="0;url=${target}"`), `a link to ${target} gets no reload page`);
     assert((await get("/api/overview", { "sec-fetch-site": "cross-site", ...navigation })).status === 403, "another site read the API through a navigation");
+    // An address that only becomes /api/ once its extra slashes go is refused as /api/ is, so the
+    // reload page never leads there with the cookie a link from another site arrived without.
+    const disguised = ["//x//api/overview", "//x//api/check/fleet", "/.//api/check/fleet", "/%2e//api/check/fleet", "/\\x//api/check/fleet"];
+    for (const target of disguised) {
+      for (const site of ["cross-site", "same-site"]) {
+        const answer = await get(target, { ...navigation, "sec-fetch-site": site });
+        assert(answer.status === 403 && !answer.text.includes("/api/"), `a ${site} navigation to ${target} answered ${answer.status}: ${answer.text}`);
+      }
+    }
 
     // The sign-in page: one password field, no script, and a referrer so the form names its origin.
     const form = await get("/signin", navigation);
@@ -399,6 +411,11 @@ async function serverChecks(dir: string): Promise<void> {
 
     // With a session the console works, and says it is in Hub mode.
     const withSession = (path: string, headers: Record<string, string> = {}, host = TUNNEL) => get(path, { cookie, ...headers }, host);
+    // Even from its own page, an address written with extra slashes reaches no route.
+    for (const target of disguised) {
+      const answer = await withSession(target, { "sec-fetch-site": "same-origin" });
+      assert(answer.status === 404 && answer.text === "Not found\n", `${target} with a session answered ${answer.status}: ${answer.text.slice(0, 200)}`);
+    }
     const page = await withSession("/", navigation);
     assert(page.status === 200 && page.headers["content-security-policy"] === PAGE_POLICY && page.text.includes(`<meta name="agent-atlas-token" content="${token}" />`), `the console page answered ${page.status}`);
     const runtime = await withSession("/api/console/runtime");

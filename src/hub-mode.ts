@@ -178,6 +178,9 @@ export function requestOrigins(base: ReadonlySet<string>, authority: Authority):
 
 export type HubRules = { hosts: readonly HostRule[]; origins: ReadonlySet<string> };
 
+/** The request's own path, never one a browser would read as another host (//name). */
+const ownPath = (pathname: string): string => `/${pathname.replace(/^[/\\]+/u, "")}`;
+
 /**
  * Hub mode's variant of refusal() for the host and the origin. The Host must be one of the
  * allowed hosts. A request to /api/, and a sign-in or sign-out POST, must come from one of the
@@ -186,7 +189,9 @@ export type HubRules = { hosts: readonly HostRule[]; origins: ReadonlySet<string
 export function hubRefusal(method: string, pathname: string, headers: IncomingHttpHeaders, rules: HubRules): Refusal | null {
   const authority = parseAuthority(headers.host);
   if (!authority || !hostAllowed(rules.hosts, authority)) return { status: 421, message: "This console does not answer under this host name" };
-  if (!pathname.startsWith("/api/") && !(method === "POST" && (pathname === SIGN_IN_PATH || pathname === SIGN_OUT_PATH))) return null;
+  // Judged as ownPath() writes it: the reload page of a link from another site loads that address,
+  // so one written //x//api/... or /.//api/... must not slip past these rules on its way there.
+  if (!ownPath(pathname).startsWith("/api/") && !(method === "POST" && (pathname === SIGN_IN_PATH || pathname === SIGN_OUT_PATH))) return null;
   const allowed = requestOrigins(rules.origins, authority);
   const origin = headers.origin?.toLowerCase();
   const site = headers["sec-fetch-site"] as string | undefined;
@@ -466,9 +471,6 @@ function perPortPage(host: string): string {
 function reloadPage(path: string, address: string): string {
   return `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta http-equiv="refresh" content="0;url=${escapeHtml(address)}">\n<title>CI Agent Sync</title>\n</head>\n<body>\n<p><a href="${escapeHtml(path)}">Continue</a></p>\n</body>\n</html>\n`;
 }
-
-/** The request's own path, never one a browser would read as another host (//name). */
-const ownPath = (pathname: string): string => `/${pathname.replace(/^[/\\]+/u, "")}`;
 
 /** A request a browser makes to show a page, which a redirect to the sign-in page serves. */
 export function isNavigation(method: string, headers: IncomingHttpHeaders): boolean {
