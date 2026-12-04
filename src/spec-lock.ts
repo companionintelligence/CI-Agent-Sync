@@ -11,6 +11,7 @@ import {
   type LiterateSpec,
   type XConfig,
 } from "./spec-literate.ts";
+import { realPathWithin } from "./core.ts";
 import { resolveInsideRepo } from "./verification.ts";
 
 export const LOCK_FILE = "spec/lock.json";
@@ -127,7 +128,8 @@ function scanContractFiles(repo: string, config: XConfig): Record<string, string
       }
     }
   };
-  for (const r of [...roots].sort()) walk(r);
+  // A source folder reached through a link that leads out of the repository is not read.
+  for (const r of [...roots].sort()) if (realPathWithin(repo, join(repo, r))) walk(r);
   return out;
 }
 

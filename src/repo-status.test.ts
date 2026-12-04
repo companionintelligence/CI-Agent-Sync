@@ -4,7 +4,7 @@
 // `agentctl status` and `agentctl setup` print and the other commands the redesign added.
 
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -16,12 +16,13 @@ import { ROOT, commandPath } from "./core.ts";
 import { cliCommands } from "./docs-check.ts";
 import { QUINT_PINNED, quintVersion } from "./quint-ir.ts";
 import { repoStatus, setupStatus, setupText, statusText } from "./repo-status.ts";
-import { MAX_RECORD_BYTES, appendRun, beginRun, runLogPath, type RunCheck, type RunRecord, type RunRule } from "./run-log.ts";
+import { MAX_RECORD_BYTES, appendRun, beginRun, fitRecord, runLogPath, type RunCheck, type RunRecord, type RunRule } from "./run-log.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
-import { writeLockFile } from "./spec-lock.ts";
-import { nextStep, reproducingSeed, runSpecPipeline, type StageOutcome } from "./spec-pipeline.ts";
+import { loadLiterateSpecs } from "./spec-literate.ts";
+import { diffAgainstLock, writeLockFile } from "./spec-lock.ts";
+import { judgedDigests, nextStep, reproducingSeed, ruleCitations, runSpecPipeline, testFiles, type StageOutcome } from "./spec-pipeline.ts";
 import { replay } from "./spec-replay.ts";
-import { simulatorQuint } from "./spec-simulate.ts";
+import { simulate, simulatorQuint } from "./spec-simulate.ts";
 import type { ReplayPayload, RepoRef, RepoStatus, RuleStatus, SetupStatus, StatusError } from "./status-contract.ts";
 import type { Check } from "./verification.ts";
 
@@ -463,7 +464,7 @@ function outcomeChecks(ws: string): void {
   expect(oldError, always, "unchecked", "Run the check again to see which rule broke.");
 
   const cut = outcomes("cut", { run: "Roles0Run007", at: "2026-12-03T21:00:00.000Z", stages: stagesWith({ stage: "always", status: "error", reason: "invariant(s) failed" }), extra: { rules: [], rules_cut: true, samples: 50, steps: 4 } });
-  expect(cut, always, "unchecked", "Run the check again to see which rule broke.");
+  expect(cut, always, "unchecked", "The run log keeps only some failures: agentctl spec check lists the rest.");
   expect(cut, reach, "holds", "Reached on a simulated run.");
   const bounds = outcomes("bounds", { run: "Roles0Run008", at: "2026-12-03T21:00:00.000Z", extra: { samples: 50, steps: 4 } });
   expect(bounds, always, "holds", "Held on 50 simulated runs of up to 4 steps.");
@@ -490,7 +491,54 @@ function recordSizeChecks(ws: string): void {
   assert(lines.length === 2 && lines.every((line) => Buffer.byteLength(`${line}\n`) <= MAX_RECORD_BYTES), `a long record was not kept in one line: ${lines.map((line) => Buffer.byteLength(line)).join(", ")}`);
   const kept = JSON.parse(lines[1]) as RunRecord;
   assert(kept.status === "error" && kept.stages?.length === 10 && kept.next?.stage === "always" && kept.typechecked === true && kept.fingerprint === "0123456789abcdef" && kept.samples === 200, "a long record lost its base fields");
-  assert((kept.rules?.length ?? 0) > 0 && (kept.rules?.length ?? 0) <= 30 && kept.rules_cut === true && (kept.checks?.length ?? 0) <= 20, `a long record kept ${kept.rules?.length} rules and ${kept.checks?.length} checks`);
+  const rules = kept.rules ?? [];
+  assert(rules.length >= 20 && rules.length < 60 && kept.rules_cut === true && (kept.checks?.length ?? 0) < 40, `a long record kept ${rules.length} rules and ${kept.checks?.length} checks`);
+  assert(rules.every((rule) => rule.spec && rule.decl && rule.kind === "always" && rule.status === "broken" && rule.detail === "" && !rule.seed), "a long record dropped rules before their details and seeds");
+  assert(kept.check_totals?.ok === 20 && kept.check_totals?.error === 20, `a long record lost its registry totals: ${JSON.stringify(kept.check_totals)}`);
+  manyFailures(ws);
+  manyRegistryResults(ws);
+}
+
+/** Registry results are all counted, kept as lines or not. */
+function manyRegistryResults(ws: string): void {
+  for (const [passed, failed, kept] of [[25, 25, 25], [300, 300, 50]] as const) {
+    const repo = storeShaped(join(ws, `registry-${failed}`));
+    const dir = join(ws, "state", `registry-${failed}`);
+    const checks = Array.from({ length: passed + failed }, (_, index) => ({ id: `spec.entry-${index}`, status: index < failed ? "error" : "ok", detail: "failed with exit 1: ".repeat(4), command: "npm test -- --run entry" }));
+    beginRun(repo, { source: "cli", dir }).finish({ status: "error", checks, fingerprint: specFingerprint(repo) });
+    const status = repoStatus(repo, ref("registry"), { stateDir: dir, now: NOW });
+    assert(status.check.last?.summary === `${passed} passed · ${failed} failed`, `the registry summary reads ${status.check.last?.summary}`);
+    assert(status.next.label === `Fix ${failed} problems` && status.problems.length === kept && status.steps[1].detail === `${failed} problems`, `${failed} failed entries read ${status.next.label}, ${status.problems.length} listed, ${status.steps[1].detail}`);
+    assert(readFileSync(runLogPath(dir), "utf8").split("\n").every((line) => Buffer.byteLength(`${line}\n`) <= MAX_RECORD_BYTES), "a registry record is longer than a line may be");
+
+    // A filtered check's results are fitted and counted the same way.
+    const filtered = join(ws, "state", `registry-filtered-${failed}`);
+    beginRun(repo, { source: "cli", dir: filtered }).finish({ status: "error", partial: checks, fingerprint: specFingerprint(repo) });
+    const part = repoStatus(repo, ref("registry"), { stateDir: filtered, now: NOW });
+    assert(part.next.label === `Fix ${failed} problems` && part.problems.length === kept, `${failed} entries failed by a filtered check read ${part.next.label}, ${part.problems.length} listed`);
+    assert(readFileSync(runLogPath(filtered), "utf8").split("\n").every((line) => Buffer.byteLength(`${line}\n`) <= MAX_RECORD_BYTES), "a filtered record is longer than a line may be");
+  }
+}
+
+/** One story of `count` rules, each an invariant. */
+const manyRules = (count: number): string => [
+  "# Many\n\n## Story: Many rules\n\n> As a tester, I want many rules.\n",
+  "### The state is typed\n\n```quint\ntype State = { n: int }\npure val initial: State = { n: 0 }\npure def canUp(s: State): bool = s.n < 3\npure def up(s: State): State = { n: s.n + 1 }\n```\n",
+  ...Array.from({ length: count }, (_, index) => `### Rule ${index}\n\n\`\`\`quint\npure def alwaysRule${index}(s: State): bool = s.n >= 0\n\`\`\`\n`),
+].join("\n");
+
+/** Every failed property of a check is counted, however many there are. */
+function manyFailures(ws: string): void {
+  for (const count of [35, 150]) {
+    const repo = join(ws, `many-rules-${count}`);
+    write(join(repo, "spec", "many", "index.md"), manyRules(count));
+    const dir = join(ws, "state", `many-rules-${count}`);
+    const rules = Array.from({ length: count }, (_, index) => ({ spec: "spec/many/index.md", decl: `alwaysRule${index}`, kind: "always", status: "broken", seed: SEED, detail: "[violation] Found an issue ".repeat(8) }));
+    beginRun(repo, { source: "cli", dir }).finish({ status: "error", stages: stagesWith({ stage: "always", status: "error", reason: "invariant(s) failed" }), rules, typechecked: true, fingerprint: specFingerprint(repo), samples: 200, steps: 10 });
+    const status = repoStatus(repo, ref(`many-rules-${count}`), { stateDir: dir, now: NOW });
+    const seeded = status.specs[0].rule_status.filter((rule) => rule.seed === SEED).length;
+    assert(status.counts.rules.broken === count && seeded === count, `${count} failed invariants count ${status.counts.rules.broken} broken, ${seeded} with a seed`);
+  }
 }
 
 const FAKE_QUINT = `#!/bin/sh
@@ -676,8 +724,13 @@ async function routeChecks(ws: string, workspace: { readonly root: string; reado
     const refusals: ReadonlyArray<readonly [string, number, string?]> = [
       ["/api/console/status?repo=nope", 404, "Pick a repository from the workspace list"],
       ["/api/console/setup?repo=nope", 404, "Pick a repository from the workspace list"],
-      ["/api/console/status?repo=a%20b", 400],
+      ["/api/console/status?repo=a%20b", 404, "Pick a repository from the workspace list"],
+      ["/api/console/status?repo=a%2Fb", 400],
+      ["/api/console/status?repo=a%5Cb", 400],
+      ["/api/console/status?repo=a%0Ab", 400],
+      [`/api/console/status?repo=${"a".repeat(256)}`, 400],
       ["/api/console/setup?repo=%2Fetc", 400],
+      ["/api/console/specs?repo=..%2Fdemo-notes", 404],
       ["/api/console/replay?repo=nope&spec=notes&property=alwaysBounded&seed=0x1", 404],
       ["/api/console/replay?repo=demo-broken&spec=nope&property=alwaysBounded&seed=0x1", 404],
       ["/api/console/replay?repo=demo-broken&spec=notes&property=sometimesFull&seed=0x1", 400],
@@ -686,6 +739,16 @@ async function routeChecks(ws: string, workspace: { readonly root: string; reado
     for (const [path, expected, message] of refusals) {
       const answer = await get(port, path, own);
       assert(answer.status === expected && answer.body?.status === "error" && typeof answer.body.message === "string" && (!message || answer.body.message === message), `${path} answers ${answer.status} ${answer.text.slice(0, 200)}`);
+    }
+
+    // Every folder the scan lists is read, whatever its name's spaces or script.
+    for (const name of ["my notes", "ci-r\u00e9pertoire-\u65e5\u672c\u8a9e-\u00fcn\u00efcode-\u{1f9ea}"]) {
+      mkdirSync(join(workspace.root, name, ".git"), { recursive: true });
+      const listed = ((await get(port, "/api/console/repos")).body.repos as Array<{ id: string }>).map((repo) => repo.id);
+      const answered = await get(port, `/api/console/status?repo=${encodeURIComponent(name)}`);
+      assert(listed.includes(name) && answered.status === 200 && (answered.body as RepoStatus).repo.id === name, `the folder ${name} is listed (${listed.includes(name)}) but its status answers ${answered.status} ${answered.text.slice(0, 200)}`);
+      const specs = await get(port, `/api/console/specs?repo=${encodeURIComponent(name)}`);
+      assert(specs.status === 200, `the folder ${name} answers ${specs.status} to specs`);
     }
 
     // A repository whose registry cannot be read: 500, with no path of this machine.
@@ -791,6 +854,10 @@ function textChecks(): void {
   const notesStatus = fixture<RepoStatus>("status-demo-notes");
   const inConsole: RepoStatus = { ...notesStatus, check: { ...notesStatus.check, last: { ...notesStatus.check.last!, source: "console" } } };
   equal(statusText(inConsole, { here: true, now: after(inConsole, 4) }), NOTES_TEXT, "demo-notes");
+  // The sample in the docs runs the command from this checkout, so its next command goes there first.
+  const guide = readFileSync(join(ROOT, "docs", "verification.md"), "utf8").replace(/\r\n/gu, "\n");
+  const sample = /```sh\n\.\/bin\/agentctl status --repo \.\.\/demo-notes\n```\n\n```text\n([\s\S]*?)```/u.exec(guide)?.[1] ?? "";
+  equal(statusText(inConsole, { here: false, now: after(inConsole, 4) }), sample, "the sample in docs/verification.md");
   const brokenStatus = fixture<RepoStatus>("status-demo-broken");
   equal(statusText(brokenStatus, { here: false, now: after(brokenStatus, 2) }), BROKEN_TEXT, "demo-broken");
   equal(statusText(fixture<RepoStatus>("status-no-specs"), { here: true }), EMPTY_TEXT, "a folder with no specs");
@@ -872,6 +939,19 @@ function cliChecks(ws: string, workspace: { readonly root: string; readonly stat
   const bins = (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { bin: Record<string, string> }).bin;
   assert(bins["agent-sync"] === "dist/agent-sync-bin.js" && bins.agentctl === "dist/cli.js" && bins["agent-atlas"] === "dist/atlas-bin.js", `package.json bins are ${JSON.stringify(bins)}`);
 
+  // A symbolic link beside a checkout, listed first, does not give it the link's name.
+  if (process.platform !== "win32") {
+    const root = join(ws, "linked");
+    mkdirSync(join(root, "r-params", ".git"), { recursive: true });
+    symlinkSync("r-params", join(root, "a-link"));
+    const linked = { CI_ROOT: root, CI_AGENT_SYNC_STATE: join(ws, "state", "linked") };
+    const named = (args: ReadonlyArray<string>, cwd: string): string => (JSON.parse(agentctl(["status", ...args, "--json"], cwd, linked).out) as RepoStatus).repo.id;
+    const inside = named([], join(root, "r-params"));
+    const asked = named(["--repo", join(root, "r-params")], ws);
+    const link = named(["--repo", join(root, "a-link")], ws);
+    assert(inside === "r-params" && asked === "r-params" && link === "a-link", `a checkout with a sibling link is named ${inside}, ${asked} and, through the link, ${link}`);
+  }
+
   // Exit codes: 0 whatever the state is, 1 without the folder, 2 for a bad argument.
   assert(agentctl(["status", "--repo", join(workspace.root, "demo-broken")], ws, env).code === 0, "a failing repository does not exit 0");
   for (const folder of [join(ws, "nowhere"), join(notesRepo, FILE)]) {
@@ -942,6 +1022,358 @@ async function openChecks(ws: string, workspace: { readonly root: string; readon
   return [];
 }
 
+// ── since the check ─────────────────────────────────────────────────────────────────
+
+const IMPORTER = `# Limits
+
+## Story: Share the limit
+
+> As a writer, I want one limit.
+
+### The limit is the notes limit
+
+\`\`\`quint
+import notes.* from "../notes/index"
+pure val limit: int = MAX_NOTES
+\`\`\`
+`;
+
+const added = (heading: string, quint: string): string => `\n### ${heading}\n\n\`\`\`quint\n${quint}\n\`\`\`\n`;
+
+/** A rule the last check did not judge as it now reads never holds. */
+function unjudgedChecks(ws: string): string[] {
+  const home = join(ws, "since");
+  const state = join(ws, "state", "since");
+  const base = demoNotes(join(home, "base", "demo-notes"));
+  let copies = 0;
+  /** The status after `change`, of a copy of the demo checked as it stood before. */
+  const after = (change: (repo: string) => void, prepare: (repo: string) => void = () => {}, check: Recorded = DEMO_CHECK): RepoStatus => {
+    const repo = join(home, `copy-${(copies += 1)}`, "demo-notes");
+    cpSync(base, repo, { recursive: true });
+    prepare(repo);
+    record(state, repo, { ...check, extra: { ...check.extra, modules: judgedDigests(loadLiterateSpecs(repo).specs) } });
+    change(repo);
+    return repoStatus(repo, ref("demo-notes"), { stateDir: state, now: NOW });
+  };
+  const rulesOf = (status: RepoStatus, file: string): ReadonlyArray<RuleStatus> => status.specs.find((spec) => spec.file === file)?.rule_status ?? [];
+  const reads = (rules: ReadonlyArray<RuleStatus>, why: string): boolean => rules.length > 0 && rules.every((rule) => rule.outcome === "unchecked" && (rule.why === why || rule.why === "The check does not run this kind of rule yet."));
+
+  const prose = after((repo) => edit(join(repo, FILE), "## Story: Archive what is done", "A note about notes.\n\n## Story: Archive what is done"));
+  assert(prose.check.stale && prose.counts.rules.hold === 6, `words alone changed the outcomes: ${prose.counts.rules.label}`);
+
+  const more = after((repo) => writeFileSync(join(repo, FILE), added("Nothing to fix", "pure def alwaysImpossible(s: State): bool = false"), { flag: "a" }));
+  assert(more.counts.rules.hold === 0 && more.counts.rules.total === 7 && reads(rulesOf(more, FILE), "Changed since the last check."), `a rule added after the check reads ${JSON.stringify(rulesOf(more, FILE).at(-1))}`);
+
+  const typed = after((repo) => writeFileSync(join(repo, FILE), added("A total", `pure val total: int = "not a number"`), { flag: "a" }));
+  const total = rulesOf(typed, FILE).find((rule) => rule.heading === "A total");
+  assert(total?.outcome === "unchecked" && total.why === "Changed since the last check.", `an ill-typed definition added after the check reads ${JSON.stringify(total)}`);
+
+  const edited = after((repo) => edit(join(repo, FILE), "pure def alwaysBounded(s: State): bool = s.notes.length() <= MAX_NOTES", "pure def alwaysBounded(s: State): bool = s.notes.length() <= 99"));
+  assert(edited.counts.rules.hold === 0 && reads(rulesOf(edited, FILE), "Changed since the last check."), `an edited rule reads ${edited.counts.rules.label}`);
+
+  const created = after((repo) => write(join(repo, "spec", "tags", "index.md"), IMPORTER.replace("import notes.* from \"../notes/index\"\npure val limit: int = MAX_NOTES", "pure val limit: int = 3")));
+  assert(created.counts.rules.hold === 6 && reads(rulesOf(created, "spec/tags/index.md"), "Not checked yet."), `a spec created after the check reads ${created.counts.rules.label}`);
+
+  const renamed = after((repo) => renameSync(join(repo, "spec", "notes"), join(repo, "spec", "memo")));
+  assert(renamed.counts.rules.hold === 0 && reads(rulesOf(renamed, "spec/memo/index.md"), "Not checked yet."), `a renamed spec reads ${renamed.counts.rules.label}`);
+
+  const imported = after(
+    (repo) => edit(join(repo, FILE), "pure val MAX_NOTES: int = 3", "pure val MAX_NOTES: int = 4"),
+    (repo) => write(join(repo, "spec", "limits", "index.md"), IMPORTER),
+  );
+  assert(reads(rulesOf(imported, "spec/limits/index.md"), "Changed since the last check."), `a spec whose import changed reads ${JSON.stringify(rulesOf(imported, "spec/limits/index.md"))}`);
+
+  // A recorded failure stands as a stale problem; the rest of the changed spec is unchecked.
+  const broken = after((repo) => writeFileSync(join(repo, FILE), added("Words and more", "pure val more: int = 1"), { flag: "a" }), breakRules, BROKEN_CHECK);
+  const bounded = broken.problems.find((problem) => problem.kind === "rule");
+  assert(bounded?.stale && bounded.seed === SEED && broken.counts.rules.hold === 0, `a recorded failure of a changed spec reads ${JSON.stringify(bounded)} with ${broken.counts.rules.label}`);
+
+  // Digests dropped to fit the line never turn back into holds.
+  const full = demoNotes(join(home, "full", "demo-notes"));
+  const fakes = Object.fromEntries(Array.from({ length: 2_000 }, (_, index) => [`spec/area-${index}/index.md`, "0123456789abcdef"]));
+  const fitted = fitRecord({ v: 1, type: "check.finished", run: "FullRun00000", pid: process.pid, repo: full, source: "cli", at: "2026-12-03T21:00:00.000Z", status: "ok", stages: [...STAGES_OK], rules: [], typechecked: true, fingerprint: specFingerprint(full), modules: { ...fakes, ...judgedDigests(loadLiterateSpecs(full).specs) } });
+  assert(fitted.modules && !Object.hasOwn(fitted.modules, FILE) && appendRun(fitted, { dir: state }), "the long record did not drop digests to fit");
+  edit(join(full, FILE), "pure val MAX_NOTES: int = 3", "pure val MAX_NOTES: int = 4");
+  assert(repoStatus(full, ref("demo-notes"), { stateDir: state, now: NOW }).counts.rules.hold === 0, "a digest dropped to fit reads as holding");
+
+  if (process.platform === "win32") return ["the check of what a terminal run judged needs a shell script, so it did not run on Windows"];
+  const real = demoNotes(join(home, "real", "demo-notes"));
+  const fake = join(real, "node_modules", ".bin", "quint");
+  write(fake, FAKE_QUINT);
+  chmodSync(fake, 0o755);
+  rmSync(join(real, ".agent-configs"), { recursive: true });
+  const env = { CI_AGENT_SYNC_STATE: join(ws, "state", "since-real"), CI_ROOT: join(home, "real") };
+  const checked = agentctl(["spec", "check"], real, env);
+  edit(join(real, FILE), "pure val MAX_NOTES: int = 3", "pure val MAX_NOTES: int = 4");
+  const status = repoStatus(real, ref("demo-notes"), { stateDir: env.CI_AGENT_SYNC_STATE });
+  // The stand-in Quint breaks one invariant and misses one witness: those stand.
+  const unfailed = rulesOf(status, FILE).filter((rule) => rule.outcome !== "broken" && rule.outcome !== "unreached");
+  assert(unfailed.length === 4 && reads(unfailed, "Changed since the last check."), `after a terminal check and an edit the rules read ${JSON.stringify(unfailed)}: ${checked.out.slice(-600)}${checked.err}`);
+  return [];
+}
+
+// ── filtered checks ─────────────────────────────────────────────────────────────────
+
+/** Two required entries; `notes` fails while FAILME is set. */
+const FLAKY_REGISTRY = `version = 1
+repo = "flaky"
+
+[[spec]]
+id = "notes"
+title = "Notes pass their test"
+kind = "data-contract"
+tool = "other"
+notes = "A script stands in for a test."
+status = "checked"
+gate = "required"
+artefacts = ["src/notes.ts"]
+requires = ["node"]
+check = ["node", "-e", "process.exit(process.env.FAILME ? 1 : 0)"]
+
+[[spec]]
+id = "other"
+title = "The other check passes"
+kind = "data-contract"
+tool = "other"
+notes = "A script stands in for a test."
+status = "checked"
+gate = "required"
+artefacts = ["src/notes.ts"]
+requires = ["node"]
+check = ["node", "-e", "0"]
+`;
+
+/** A stand-in Quint that holds every invariant and reaches every witness. */
+const GREEN_QUINT = `#!/bin/sh
+case "$1" in
+  --version) echo 0.34.0 ;;
+  typecheck) ;;
+  run)
+    case "$*" in
+      *sometimes*) printf '%s\\n' '[violation] Found an issue (5ms).' 'Use --seed=0x2a --backend=rust to reproduce.'; exit 1 ;;
+      *) printf '%s\\n' '[ok] No violation found (5ms).' 'Use --seed=0x1f --backend=rust to reproduce.' ;;
+    esac ;;
+esac
+`;
+
+/** A check of part of the registry says how what it ran stands, until a whole one runs again. */
+function filteredChecks(ws: string): string[] {
+  const home = join(ws, "filtered");
+  const check = (repo: string, dir: string, args: ReadonlyArray<string>, fail = false): Ran => agentctl(["spec", "check", ...args], repo, { CI_ROOT: home, CI_AGENT_SYNC_STATE: dir, FAILME: fail ? "1" : "" });
+  const exits = (result: Ran, code: number): void => assert(result.code === code, `a check exited ${result.code}: ${result.out.slice(-800)}${result.err}`);
+  const failures = (status: RepoStatus): string[] => status.problems.filter((problem) => problem.kind === "test").map((problem) => problem.id);
+  const line = (status: RepoStatus, id: string): string | undefined => status.check.tests?.lines.find((item) => item.id === id)?.status;
+  const failed = JSON.stringify(["test:spec.notes"]);
+
+  // A repository without literate specs.
+  const repo = storeShaped(join(home, "flaky"));
+  write(join(repo, ".agent-configs", "specs.toml"), FLAKY_REGISTRY);
+  write(join(repo, "src", "notes.ts"), "export const notes = [];\n");
+  const log = join(ws, "state", "filtered");
+  const read = (): RepoStatus => repoStatus(repo, ref("flaky"), { stateDir: log });
+
+  exits(check(repo, log, ["--only", "notes"], true), 1);
+  const alone = read();
+  assert(alone.state === "failing" && alone.next.label === "Fix 1 problem" && alone.check.state === "done" && !alone.check.last && line(alone, "spec.notes") === "error", `a failing --only before any whole check reads ${alone.state}/${alone.check.state}: ${JSON.stringify(alone.next)}`);
+  exits(check(repo, log, ["--only", "other"]), 0);
+  assert(JSON.stringify(failures(read())) === failed, "a passing --only of another entry cleared the failure");
+  exits(check(repo, log, ["--only", "notes"]), 0);
+  assert(failures(read()).length === 0, "a passing --only did not clear the failure");
+
+  exits(check(repo, log, []), 0);
+  const whole = read();
+  exits(check(repo, log, ["--tool", "other"], true), 1);
+  const after = read();
+  assert(after.state === "failing" && JSON.stringify(failures(after)) === failed && after.check.last?.run === whole.check.last?.run && after.check.last?.summary === "2 passed" && line(after, "spec.notes") === "error" && line(after, "spec.other") === "ok", `a failing --tool after a whole check reads ${after.state}: ${JSON.stringify(after.check)}`);
+  exits(check(repo, log, ["--only", "nope"]), 1);
+  assert(JSON.stringify(failures(read())) === failed && read().check.state === "done", "a mistyped --only changed what stands");
+  exits(check(repo, log, ["--only", "notes"]), 0);
+  exits(check(repo, log, ["--only", "nope"]), 1);
+  const mistyped = read();
+  assert(mistyped.problems.length === 0 && mistyped.state !== "failing" && mistyped.check.state === "done" && line(mistyped, "spec.notes") === "ok", `a mistyped --only reads ${mistyped.state}/${mistyped.check.state}: ${JSON.stringify(mistyped.problems)}`);
+
+  // A failed terminal check from before results were kept finished: it says it failed.
+  const old = join(ws, "state", "filtered-old");
+  record(old, repo, { run: "Old0Fail0000", at: "2026-12-03T21:00:00.000Z", status: "error", stages: [], extra: { fingerprint: undefined } });
+  const before = repoStatus(repo, ref("flaky"), { stateDir: old, now: NOW });
+  assert(before.check.state === "done" && before.state === "never-checked" && before.next.detail === "The last check failed without saying why." && before.check.last?.summary === "A check failed", `a failed run with no results reads ${before.state}/${before.check.state}: ${before.check.last?.summary}`);
+
+  if (process.platform === "win32") return ["filtered checks of literate specs need a shell script, so they did not run on Windows"];
+  const literate = demoNotes(join(home, "literate", "demo-notes"));
+  write(join(literate, ".agent-configs", "specs.toml"), FLAKY_REGISTRY);
+  const fake = join(literate, "node_modules", ".bin", "quint");
+  write(fake, GREEN_QUINT);
+  chmodSync(fake, 0o755);
+  const specs = join(ws, "state", "filtered-literate");
+  const now = (): RepoStatus => repoStatus(literate, ref("demo-notes"), { stateDir: specs });
+
+  exits(check(literate, specs, []), 0);
+  assert(failures(now()).length === 0, "the literate repository's whole check reads as failing");
+  exits(check(literate, specs, ["--only", "notes"], true), 1);
+  const broken = now();
+  assert(broken.state === "failing" && broken.next.detail === "spec.notes failed" && JSON.stringify(failures(broken)) === failed && broken.check.last?.status === "error" && line(broken, "spec.notes") === "error" && line(broken, "spec.other") === "ok", `a failing --only of a literate repository reads ${broken.state}: ${JSON.stringify(broken.check)}`);
+  // The console runs no registry entry: its check keeps the terminal's failure.
+  beginRun(literate, { source: "console", dir: specs }).finish({ status: "ok", stages: [...STAGES_OK], typechecked: true, fingerprint: specFingerprint(literate), modules: judgedDigests(loadLiterateSpecs(literate).specs) });
+  const consoled = now();
+  assert(consoled.check.last?.source === "console" && consoled.state === "failing" && JSON.stringify(failures(consoled)) === failed, `a console check after a failing --only reads ${consoled.state}`);
+  exits(check(literate, specs, ["--only", "nope"]), 1);
+  const typo = now();
+  assert(JSON.stringify(failures(typo)) === failed && typo.check.last?.summary.endsWith(" · the command failed"), `a mistyped --only after a failure reads ${typo.check.last?.summary}`);
+  exits(check(literate, specs, ["--only", "notes"]), 0);
+  assert(failures(now()).length === 0, "a passing --only did not clear a literate repository's failure");
+  exits(check(literate, specs, ["--changed-from", "no-such-ref"]), 1);
+  const refused = now();
+  assert(failures(refused).length === 0 && refused.state !== "failing" && refused.check.state === "done" && refused.check.last?.summary.endsWith(" · the command failed"), `a check from a ref git does not know reads ${refused.state}: ${refused.check.last?.summary}`);
+
+  // A failed check from before results were kept never reads as passed.
+  const unkept = join(ws, "state", "filtered-unkept");
+  record(unkept, literate, { run: "Old0Fail0001", at: "2026-12-03T21:00:00.000Z", status: "error", extra: { modules: judgedDigests(loadLiterateSpecs(literate).specs) } });
+  const seen = repoStatus(literate, ref("demo-notes"), { stateDir: unkept, now: NOW });
+  assert(seen.state === "never-checked" && seen.check.last?.summary === "6 passed · 1 warning · 3 skipped · a check failed", `a failed literate run with no results reads ${seen.state}: ${seen.check.last?.summary}`);
+  return [];
+}
+
+// ── models no run can step ──────────────────────────────────────────────────────────
+
+const counterSpec = (rules: ReadonlyArray<readonly [string, string]>): string =>
+  `# Counter\n\n## Story: Count\n\n> As a tester, I want a count.\n${rules.map(([heading, quint]) => added(heading, quint)).join("")}`;
+
+const SUM_STATE = "type State = { n: int }\ntype Op = Add(int) | Clear\npure val initial: State = { n: 0 }\npure def perform(s: State, op: Op): State =\n  match op {\n    | Add(k) => { n: s.n + k }\n    | Clear => { n: 0 }\n  }";
+
+/** A spec whose invariants or goals no run can check on the whole model never reads all green. */
+async function unsteppedChecks(ws: string): Promise<string[]> {
+  if (process.platform === "win32") return ["checks of models no run can step need a shell script, so they did not run on Windows"];
+  const home = join(ws, "unstepped");
+  const checked = (name: string, rules: ReadonlyArray<readonly [string, string]>): { readonly repo: string; readonly out: string; readonly status: RepoStatus } => {
+    const repo = join(home, name);
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    write(join(repo, ".agent-configs", "specs.toml"), `version = 1\nrepo = "${name}"\n`);
+    write(join(repo, "spec", "counter", "index.md"), counterSpec(rules));
+    write(join(repo, "test", "counter.test.ts"), rules.map(([heading]) => `// spec/counter/index.md, "${heading}"\n`).join(""));
+    assert(writeLockFile(repo).ok, `the ${name} spec was not signed off`);
+    const fake = join(repo, "node_modules", ".bin", "quint");
+    write(fake, GREEN_QUINT);
+    chmodSync(fake, 0o755);
+    const env = { CI_ROOT: home, CI_AGENT_SYNC_STATE: join(ws, "state", `unstepped-${name}`) };
+    const run = agentctl(["spec", "check"], repo, env);
+    return { repo, out: `${run.out}${run.err}`, status: repoStatus(repo, ref(name), { stateDir: env.CI_AGENT_SYNC_STATE }) };
+  };
+  const rule = (status: RepoStatus, heading: string): RuleStatus | undefined => status.specs[0].rule_status.find((item) => item.heading === heading);
+  const blocked = (name: string, run: ReturnType<typeof checked>, stages: ReadonlyArray<string>, gap: string, rules: ReadonlyArray<string>, holds: number): void => {
+    const { status, out } = run;
+    assert(status.state === "failing" && JSON.stringify(status.problems.map((problem) => problem.id)) === JSON.stringify(stages.map((stage) => `stage:${stage}`)), `${name} reads ${status.state}: ${JSON.stringify(status.problems)} ${out.slice(-800)}`);
+    const problem = status.problems[0];
+    assert(problem.title === "Always needs a look" || problem.title === "Sometimes needs a look", `${name} titles its problem ${problem.title}`);
+    assert(problem.detail === `cannot step the model of spec/counter/index.md: ${gap}` && problem.fix.startsWith("No run checks these invariants or goals"), `${name} explains it as ${problem.detail} / ${problem.fix}`);
+    assert(out.includes("next: No run checks these invariants or goals"), `${name}'s check asks next: ${out.slice(-600)}`);
+    const why = `Not run: the check cannot step this spec's model. ${gap.charAt(0).toUpperCase()}${gap.slice(1)}.`;
+    assert(rules.every((heading) => rule(status, heading)?.outcome === "unchecked" && rule(status, heading)?.why === why), `${name} judges ${JSON.stringify(status.specs[0].rule_status)}`);
+    assert(status.counts.rules.hold === holds && status.specs[0].state === "attention", `${name} counts ${status.counts.rules.label} and its spec reads ${status.specs[0].state}`);
+  };
+
+  const noInitial = checked("start", [
+    ["The state is typed", "type State = { n: int }\npure val start: State = { n: 0 }\npure def up(s: State): State = { n: s.n + 1 }"],
+    ["The count stays small", "pure def alwaysSmall(s: State): bool = s.n < 3"],
+    ["The count reaches two", "pure def sometimesTwo(s: State): bool = s.n == 2"],
+  ]);
+  blocked("a model without `initial`", noInitial, ["always", "sometimes"], "it has no `pure val initial`", ["The count stays small", "The count reaches two"], 1);
+
+  const sum = checked("sum", [["The state is typed", SUM_STATE], ["The count is negative", "pure def alwaysNegative(s: State): bool = s.n < 0"]]);
+  blocked("a model whose only transition takes a payload", sum, ["always"], "the step cannot pick `op: Op` of `perform`", ["The count is negative"], 1);
+
+  const partly = checked("partly", [
+    ["The state is typed", `${SUM_STATE}\npure def reset(s: State): State = { n: 0 }`],
+    ["The count stays small", "pure def alwaysSmall(s: State): bool = s.n < 3"],
+    ["The count reaches zero", "pure def sometimesZero(s: State): bool = s.n == 0"],
+  ]);
+  blocked("a model with a transition the step leaves out", partly, ["always"], "the step cannot pick `op: Op` of `perform`", ["The count stays small"], 2);
+  assert(rule(partly.status, "The count reaches zero")?.outcome === "holds", "a goal reached without the left-out transition does not count");
+
+  for (const [name, run, machine] of [["start", noInitial, false], ["sum", sum, false], ["partly", partly, true]] as const) {
+    const reply = await simulate(run.repo, name, "counter", null, { quint: null });
+    assert(reply.body.machine === machine && (machine || String(reply.body.message) === `This spec has no state machine to simulate: ${run.status.problems[0].detail.slice("cannot step the model of spec/counter/index.md: ".length)}.`), `the simulator says of ${name}: ${JSON.stringify(reply.body.message)}`);
+  }
+
+  // Laws, step and liveness rules never run here: alone they ask for no model.
+  const laws = checked("laws", [["Counts are ordered", "pure def lawOrdered(n: int): bool = n <= n + 1"]]);
+  assert(laws.status.problems.length === 0 && laws.status.check.last?.stages.find((line) => line.stage === "always")?.status === "ok", `a spec with laws alone reads ${laws.status.state}: ${JSON.stringify(laws.status.problems)}`);
+  return [];
+}
+
+// ── citations ───────────────────────────────────────────────────────────────────────
+
+/** test/ is read first, and a scan that leaves files unread asks for no missing citation. */
+function citationScanChecks(ws: string): void {
+  const repo = demoNotes(join(ws, "citations", "demo-notes"));
+  for (let index = 0; index < 2_000; index += 1) write(join(repo, "packages", "lib", "src", `case-${index}.test.ts`), `export const value = ${index};\n`);
+  const options = { stateDir: join(ws, "state", "citations"), now: NOW };
+  record(options.stateDir, repo, DEMO_CHECK);
+  const status = (testFileLimit?: number): RepoStatus => repoStatus(repo, ref("demo-notes"), { ...options, testFileLimit });
+  const many = status();
+  assert(many.counts.stories.tested === 2 && many.next.id !== "test", `2000 test files in a package hid the ones in test/: ${many.counts.stories.label}`);
+
+  edit(join(repo, "test", "notes.test.ts"), `// ${FILE}, "Some run archives a note"\n`, "");
+  write(join(repo, "packages", "lib", "src", "archive.test.ts"), `// ${FILE}, "Some run archives a note"\n`);
+  assert(status().counts.stories.tested === 2, "the citation in a package was not read");
+  const cut = status(1);
+  const note = "1 story without a test · only the first 1 test file was read";
+  assert(cut.counts.stories.tested === 1 && cut.counts.stories.sub === note && cut.specs[0].stories.sub === note, `a cut scan counts ${JSON.stringify(cut.counts.stories)}`);
+  assert(cut.state === "changes-waiting" && cut.next.id === "review", `a cut scan asks for tests: ${JSON.stringify(cut.next)}`);
+
+  assert(writeLockFile(repo).ok, "the demo spec was not signed off");
+  notes(repo, ["done", "done"]);
+  record(options.stateDir, repo, { run: "Cit0DoneRun0", at: "2026-12-03T21:55:00.000Z", stages: stagesWith(REVIEW_OK), next: { action: SIGNED_NEXT } });
+  const done = status(1);
+  assert(done.state === "all-green" && done.next.detail === "Nothing to do. 3 checks skipped. Only the first 1 test file was read." && done.specs[0].state === "ok", `a cut scan with nothing left reads ${done.state}/${done.specs[0].state}: ${done.next.detail}`);
+}
+
+// ── outside the repository ──────────────────────────────────────────────────────────
+
+const AWAY_CITATION = `// ${FILE}, "The notebook never holds more than its limit"\n`;
+
+/** The status reads nothing outside the repository: a path that leaves it is refused, and a folder linked out of it is not read. */
+function outsideChecks(ws: string): string[] {
+  const home = join(ws, "leaving");
+  const away = join(home, "away");
+  write(join(away, "test", "away.test.ts"), AWAY_CITATION);
+  write(join(away, "src", "away.test.ts"), AWAY_CITATION);
+  write(join(away, "src", "away.ts"), CONTRACT);
+  const read = (repo: string): { status: RepoStatus; cited: string[]; contracts: string[] } => {
+    const status = repoStatus(repo, ref("demo-notes"), { stateDir: join(ws, "state", "leaving"), now: NOW });
+    const cited = status.specs.flatMap((spec) => spec.rule_status.flatMap((rule) => rule.cited_by));
+    return { status, cited, contracts: diffAgainstLock(repo).findings.filter((finding) => finding.specFile === undefined).map((finding) => finding.key) };
+  };
+
+  const named = demoNotes(join(home, "named", "demo-notes"));
+  write(join(named, "x.json"), `${JSON.stringify({ mode: "typescript", spec: { dir: "../../away", owners: { notes: "../../away" } } })}\n`);
+  const manifest = JSON.parse(readFileSync(join(named, "package.json"), "utf8")) as Record<string, unknown>;
+  write(join(named, "package.json"), `${JSON.stringify({ ...manifest, specOwners: { app: "apps/../../../away" } })}\n`);
+  const refused = read(named);
+  assert(refused.status.config.spec_dir === "spec" && refused.status.specs.some((spec) => spec.file === FILE), `an escaping spec.dir is read: ${refused.status.config.spec_dir}`);
+  assert(refused.cited.every((file) => file === "test/notes.test.ts") && !refused.contracts.some((key) => key.includes("..")), `a path outside the repository is read: ${JSON.stringify([refused.cited, refused.contracts])}`);
+  const titles = refused.status.problems.map((problem) => problem.title);
+  assert(refused.status.state === "failing" && titles.includes('spec.dir "../../away" and spec.owners.notes "../../away" leave the repository and are ignored') && titles.includes('specOwners.app "apps/../../../away" leaves the repository and is ignored'), `escaping paths are not reported: ${JSON.stringify(titles)}`);
+
+  // Past the walk's budget the scan says it was cut.
+  const budget = demoNotes(join(home, "budget", "demo-notes"));
+  write(join(budget, "packages", "lib", "src", "extra.test.ts"), AWAY_CITATION);
+  const loaded = loadLiterateSpecs(budget);
+  assert(testFiles(budget, loaded.config).length === 2 && ruleCitations(budget, loaded.specs, loaded.config, undefined, 1).cut === 1, "a walk over its budget is not cut");
+
+  if (process.platform === "win32") return ["symbolic links that lead out of a repository (Windows needs a privilege to make them)"];
+  const linked = demoNotes(join(home, "linked", "demo-notes"));
+  for (const folder of ["test", "src"]) {
+    rmSync(join(linked, folder), { recursive: true });
+    symlinkSync(join(away, folder), join(linked, folder), "dir");
+  }
+  // A link that stays inside the repository is read as before.
+  write(join(linked, "checks", "inside.test.ts"), `// ${FILE}, "Some run archives a note"\n`);
+  symlinkSync("checks", join(linked, "tests"), "dir");
+  const through = read(linked);
+  assert(JSON.stringify([...new Set(through.cited)]) === JSON.stringify(["tests/inside.test.ts"]) && through.contracts.length === 0, `a folder linked out of the repository is read: ${JSON.stringify([through.cited, through.contracts])}`);
+  return [];
+}
+
 // ── speed ───────────────────────────────────────────────────────────────────────────
 
 /** A repository with 2000 test files answers within 300 ms once their citations are cached. */
@@ -977,6 +1409,11 @@ export async function repoStatusChecks(): Promise<string[]> {
     skipped.push(...cliChecks(ws, workspace));
     skipped.push(...(await openChecks(ws, workspace)));
     textChecks();
+    citationScanChecks(ws);
+    skipped.push(...outsideChecks(ws));
+    skipped.push(...unjudgedChecks(ws));
+    skipped.push(...filteredChecks(ws));
+    skipped.push(...(await unsteppedChecks(ws)));
     speedChecks(ws);
     assert(repoRef(null, ROOT).id === "self" && repoRef("self", ROOT).name === "CI-Agent-Sync", "the store is not named as the console names it");
   } finally {

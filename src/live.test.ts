@@ -580,6 +580,7 @@ async function cliChecks(): Promise<void> {
     assert(started.repo === repo && started.pid === plain.pid && started.source === "cli" && started.frozen === false && finished.frozen === false, `the started record is wrong: ${JSON.stringify(started)}`);
     assert(finished.status === (plain.status === 0 ? "ok" : "error"), `the logged status ${finished.status} does not match exit ${plain.status}`);
     assert(finished.stages?.length === 10 && typeof finished.next?.action === "string" && typeof finished.duration_ms === "number" && finished.duration_ms >= 0 && Date.parse(started.at) <= Date.parse(finished.at), `the finished record is incomplete: ${JSON.stringify(finished)}`);
+    assert(finished.modules?.["spec/notes/index.md"]?.length === 16, `spec check did not record what it judged: ${JSON.stringify(finished.modules)}`);
     const verdict = (output: string) => {
       const report = JSON.parse(output);
       return JSON.stringify([report.summary, report.checks.map((check: any) => `${check.id}:${check.status}`)]);
@@ -696,6 +697,8 @@ async function endpointChecks(): Promise<void> {
       const consoleRun = events(first.text(), "check.started").find((item) => item.tab === "tab_fromTest01");
       const consoleDone = events(first.text(), "check.finished").find((item) => item.tab === "tab_fromTest01");
       assert(consoleRun?.repo === "demo" && consoleDone?.run === consoleRun.run && consoleDone.stages.length === 10 && consoleDone.status === checkBody.status, `the console check's events are wrong: ${JSON.stringify(consoleDone)}`);
+      const consoleRecord = readRuns(join(state, RUN_LOG_FILE)).find((item) => item.type === "check.finished" && item.run === consoleRun.run);
+      assert(consoleRecord?.modules?.["spec/notes/index.md"]?.length === 16 && !("modules" in consoleDone), `the console check did not record what it judged: ${JSON.stringify(consoleRecord)}`);
 
       // A check from a terminal with its own TMPDIR and a quint that rejects the spec: quint's
       // error names the synthesized module in that temporary folder, and the stream cuts it

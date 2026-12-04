@@ -295,6 +295,9 @@ pub fn headline(status: Option<&str>, stages: &[StageOutcome], source: &str) -> 
     let skipped = stages.iter().filter(|stage| !matches!(stage.status.as_str(), "ok" | "warn" | "error")).count();
     if count("error") > 0 {
         format!("{} failing", count("error"))
+    } else if status == Some("error") {
+        // The run failed outside its stages, as when a registry check of a terminal run failed.
+        "a check failed".into()
     } else if count("warn") > 0 {
         format!("{} to review", count("warn"))
     } else if skipped > 0 {
@@ -359,6 +362,7 @@ mod tests {
         assert_eq!(headline(Some("ok"), &[], "cli"), "registry checks passed");
         assert_eq!(headline(Some("error"), &[], "cli"), "a registry check failed");
         assert_eq!(headline(Some("error"), &[stage("ok"), stage("error"), stage("warn")], "cli"), "1 failing");
+        assert_eq!(headline(Some("error"), &[stage("ok"), stage("warn"), stage("skipped")], "cli"), "a check failed");
         assert_eq!(headline(Some("ok"), &[stage("ok"), stage("warn")], "cli"), "1 to review");
         assert_eq!(headline(Some("ok"), &[stage("ok"), stage("skipped")], "cli"), "No failures · 1 skipped");
         assert_eq!(headline(Some("ok"), &[stage("ok")], "cli"), "All green");

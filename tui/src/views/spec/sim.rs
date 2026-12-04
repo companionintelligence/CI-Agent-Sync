@@ -470,7 +470,7 @@ impl Sim {
         let failure = match message.result {
             Ok(payload) if payload.status == "ok" => {
                 let note = format!("{} Seed {}.", payload.message, payload.seed);
-                let broke = Some(payload.property).filter(|_| payload.reproduced);
+                let broke = payload.reproduced.then_some(payload.property);
                 return self.start(payload.history, &note, broke, ctx);
             }
             // A console older than this program has no replay route.

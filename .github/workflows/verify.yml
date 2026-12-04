@@ -24,10 +24,8 @@ jobs:
       - name: Install the pinned Dafny for the path-containment proof
         run: .github/scripts/install-dafny.sh
       # verify.sh builds, tests and lints the terminal console (tui/) with cargo.
-      - name: Install a Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy
-          rustup default stable
+      - name: Install the pinned Rust toolchain
+        run: .github/scripts/install-rust.sh
       - name: Build TypeScript control plane and browser bundle
         run: npm run build
       - name: Verify scripts and secret hygiene

@@ -1609,7 +1609,8 @@ impl App {
             }
             KeyCode::Left if self.focus == Focus::Main => self.focus_sidebar(),
             KeyCode::Esc => {
-                if !self.back() && self.focus == Focus::Main {
+                let went_back = self.back();
+                if !went_back && self.focus == Focus::Main {
                     self.focus_sidebar();
                 }
             }

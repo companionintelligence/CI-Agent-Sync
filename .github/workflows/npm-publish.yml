@@ -129,6 +129,9 @@ jobs:
         run: npm ci
       - name: Install the pinned Dafny for the path-containment proof
         run: .github/scripts/install-dafny.sh
+      # As in verify.yml: verify.sh builds, tests and lints tui/ with cargo.
+      - name: Install the pinned Rust toolchain
+        run: .github/scripts/install-rust.sh
       - name: Build TypeScript control plane and browser bundle
         run: npm run build
       - name: Verify scripts and secret hygiene

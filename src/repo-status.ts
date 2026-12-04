@@ -8,7 +8,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { planCiInit } from "./ci-init.ts";
-import { CHECK_STAGES, repoPath, repoRef, toolchainProbe, workspaceRepos } from "./console-api.ts";
+import { CHECK_STAGES, isRepoId, repoPath, repoRef, toolchainProbe, workspaceRepos } from "./console-api.ts";
 import { ROOT, labelFor, parseArgs } from "./core.ts";
 import { prototypesAt } from "./prototypes.ts";
 import { SEED } from "./quint-ir.ts";
@@ -18,7 +18,7 @@ import { planLinks } from "./skill-links.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
 import { findLiterateSpecFiles, loadLiterateSpecs, type LiterateIssue, type LiterateRule, type LiterateSpec, type QuintRole } from "./spec-literate.ts";
 import { diffAgainstLock, type ReviewFinding } from "./spec-lock.ts";
-import { CHECK_SAMPLES, CHECK_STEPS, STAGES, STAGE_FIXES, analyzeAndSynthesizeQuintModule, nextStep, ruleCitations, type StageName, type StageOutcome } from "./spec-pipeline.ts";
+import { CHECK_SAMPLES, CHECK_STEPS, STAGES, STAGE_FIXES, analyzeAndSynthesizeQuintModule, checksState, judgedDigests, nextStep, ruleCitations, stageFix, type StageName, type StageOutcome } from "./spec-pipeline.ts";
 import { REGISTRY_FILE } from "./spec-registry.ts";
 import { DOT_LABELS, STATUS_VERSION, dotOf } from "./status-contract.ts";
 import type { CheckInfo, Counts, NextStep, Problem, RepoDot, RepoDotFields, RepoRef, RepoState, RepoStatus, RuleOutcome, RuleStatus, SetupStatus, SetupStep, SpecStatus, StageLine, StageStatus, StatusError, Step, StepState, StoryStatus, TestLine } from "./status-contract.ts";
@@ -30,6 +30,8 @@ export type StatusOptions = {
   readonly now?: Date;
   /** The run log's folder; by default stateDir(). */
   readonly stateDir?: string;
+  /** How many test files a citation scan reads; the tests lower it. */
+  readonly testFileLimit?: number;
 };
 
 export type SetupOptions = StatusOptions & {
@@ -44,6 +46,7 @@ export type SetupOptions = StatusOptions & {
 const CHECK_ROUTE = "#/home?details=check";
 const MAX_PROBLEMS = 50;
 const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
+const sentence = (words: string): string => `${words.charAt(0).toUpperCase()}${words.slice(1)}.`;
 /** A `#/spec` route; the parameters keep the order given. */
 const specRoute = (params: Record<string, string>): string => `#/spec?${new URLSearchParams(params)}`;
 
@@ -83,26 +86,32 @@ type History = {
   readonly state: CheckInfo["state"];
   /** The newest finished run that says how the repository stood. */
   readonly last?: RunRecord;
-  /** The newest finished run with registry results. */
-  readonly tests?: RunRecord;
+  /** The newest terminal check of the whole registry, then each filtered one since, oldest first. */
+  readonly registry: ReadonlyArray<RunRecord>;
   readonly running?: RunRecord;
   /** A run stopped or threw after the last complete one. */
   readonly stopped: boolean;
 };
 
+const sourceOf = (record: RunRecord): "cli" | "console" => (record.source === "console" ? "console" : "cli");
+
 /**
- * What a finished record says: complete when it holds stages or registry results. One with
- * neither is a console run that threw, which counts as stopped, or a run with nothing to say.
+ * What a finished record says. complete: it holds stages or a whole-registry check, or it is a
+ * terminal check that failed without saying more. partial: a terminal check of part of the
+ * registry in a repository without literate specs, which never replaces a complete one.
+ * stopped: interrupted, or a console run that threw. silent: a pass with nothing to say.
  */
-function ending(record: RunRecord): "complete" | "stopped" | "silent" {
+function ending(record: RunRecord): "complete" | "partial" | "stopped" | "silent" {
   if (record.status === "stopped") return "stopped";
   if ((Array.isArray(record.stages) && record.stages.length > 0) || Array.isArray(record.checks)) return "complete";
-  return record.status === "ok" ? "silent" : "stopped";
+  if (Array.isArray(record.partial)) return "partial";
+  if (record.status === "ok") return "silent";
+  return sourceOf(record) === "console" ? "stopped" : "complete";
 }
 
 function runHistory(records: ReadonlyArray<RunRecord>, now: Date): History {
   const finished = new Set(records.filter((record) => record.type === "check.finished").map((record) => record.run));
-  const ends: Array<{ readonly at: number; readonly kind: "complete" | "stopped"; readonly record: RunRecord }> = [];
+  const ends: Array<{ readonly at: number; readonly kind: "complete" | "partial" | "stopped"; readonly record: RunRecord }> = [];
   const open: Array<{ readonly at: number; readonly record: RunRecord }> = [];
   for (const record of records) {
     const at = Date.parse(record.at) || 0;
@@ -118,22 +127,21 @@ function runHistory(records: ReadonlyArray<RunRecord>, now: Date): History {
   // A stable sort: records of one moment keep their order in the log.
   ends.sort((a, b) => a.at - b.at);
   open.sort((a, b) => a.at - b.at);
-  const newest = ends.at(-1);
-  const complete = ends.filter((end) => end.kind === "complete").map((end) => end.record);
+  // A filtered check never stands for a whole one: it does not make up for one that stopped.
+  const whole = ends.filter((end) => end.kind !== "partial").at(-1);
   const running = open.at(-1)?.record;
-  const last = complete.at(-1);
-  const tests = complete.filter((record) => Array.isArray(record.checks)).at(-1);
-  const stopped = newest?.kind === "stopped";
+  const last = ends.filter((end) => end.kind === "complete").at(-1)?.record;
+  const reports = ends.map((end) => end.record).filter((record) => Array.isArray(record.checks) || Array.isArray(record.partial));
+  const registry = reports.slice(Math.max(0, reports.map((record) => Array.isArray(record.checks)).lastIndexOf(true)));
+  const stopped = whole?.kind === "stopped";
   return {
-    state: running ? "running" : !newest ? "never" : stopped ? "stopped" : "done",
+    state: running ? "running" : stopped ? "stopped" : ends.length > 0 ? "done" : "never",
     ...(last ? { last } : {}),
-    ...(tests ? { tests } : {}),
+    registry,
     ...(running ? { running } : {}),
     stopped,
   };
 }
-
-const sourceOf = (record: RunRecord): "cli" | "console" => (record.source === "console" ? "console" : "cli");
 
 type Clean = (text: unknown, limit: number) => string;
 
@@ -158,20 +166,76 @@ function stageLines(record: RunRecord, clean: Clean): StageLine[] {
   });
 }
 
-/** A record's registry results. An entry that did not run (planned, or its tool missing) reads as skipped. */
+/** An entry that did not run (planned, or its tool missing) reads as skipped. */
+const testStatus = (value: unknown): StageStatus => (value === "ok" || value === "warn" || value === "error" ? value : "skipped");
+
+/** A record's registry results, of a whole check or of a filtered one. */
 function testLines(record: RunRecord, clean: Clean): TestLine[] {
-  const checks = Array.isArray(record.checks) ? record.checks : [];
+  const checks = Array.isArray(record.checks) ? record.checks : Array.isArray(record.partial) ? record.partial : [];
   return checks.flatMap((check) => {
     if (!check || typeof check.id !== "string") return [];
-    const status: StageStatus = check.status === "ok" || check.status === "warn" || check.status === "error" ? check.status : "skipped";
-    return [{ id: clean(check.id, 120), status, detail: clean(check.detail, 200), ...(typeof check.command === "string" && check.command ? { command: clean(check.command, 200) } : {}) }];
+    return [{ id: clean(check.id, 120), status: testStatus(check.status), detail: clean(check.detail, 200), ...(typeof check.command === "string" && check.command ? { command: clean(check.command, 200) } : {}) }];
   });
 }
 
-function summaryOf(statuses: ReadonlyArray<StageStatus>): string {
-  const count = (status: StageStatus): number => statuses.filter((item) => item === status).length;
-  const parts = [[count("ok"), "passed"], [count("error"), "failed"], [count("warn"), count("warn") === 1 ? "warning" : "warnings"], [count("skipped"), "skipped"]] as const;
-  return parts.filter(([n]) => n > 0).map(([n, words]) => `${n} ${words}`).join(" · ") || "Nothing ran";
+/** How many registry results of a status the run had, or the lines kept when it kept them all. */
+function testCount(record: RunRecord, lines: ReadonlyArray<TestLine>, status: StageStatus): number {
+  const totals = record.check_totals;
+  if (!totals || typeof totals !== "object") return lines.filter((line) => line.status === status).length;
+  return Object.entries(totals).reduce((sum, [raw, count]) => sum + (testStatus(raw) === status && typeof count === "number" ? count : 0), 0);
+}
+
+/** What counted, then what failed when nothing counted says so: a failed run never sums up as passed. */
+function summaryOf(count: (status: StageStatus) => number, unsaid?: "command" | "check"): string {
+  const tallies = [[count("ok"), "passed"], [count("error"), "failed"], [count("warn"), count("warn") === 1 ? "warning" : "warnings"], [count("skipped"), "skipped"]] as const;
+  const parts = tallies.filter(([n]) => n > 0).map(([n, words]) => `${n} ${words}`);
+  if (unsaid) parts.push(unsaid === "command" ? "the command failed" : "a check failed");
+  const words = parts.join(" · ") || "Nothing ran";
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+}
+
+/**
+ * How a failed run's failure shows when none of its stages or registry results does: "command"
+ * for a filtered check, which failed on what it was asked, such as an --only that names nothing.
+ */
+function unsaidFailure(record: RunRecord, stages: ReadonlyArray<StageLine>, clean: Clean): "command" | "check" | undefined {
+  if (record.status !== "error" || stages.some((line) => line.status === "error") || testCount(record, testLines(record, clean), "error") > 0) return undefined;
+  return Array.isArray(record.partial) ? "command" : "check";
+}
+
+/** The lines about the registry and the toolchains file, which every terminal check reads again. */
+const REGISTRY_LINE = /^(?:registry|toolchains)(?:\.|$)/u;
+
+type Standing = {
+  readonly info?: NonNullable<CheckInfo["tests"]>;
+  /** The lines of checks that looked at the specs and the registry as they are now. */
+  readonly current: ReadonlyArray<TestLine>;
+  /** Failed results those checks counted but kept no line for. */
+  readonly unlisted: number;
+};
+
+/**
+ * The terminal's registry results as they stand: the newest check of the whole registry, overlaid
+ * with each filtered one since, which replaces what it read again and keeps the rest.
+ */
+function standingTests(reports: ReadonlyArray<RunRecord>, changed: (record: RunRecord) => boolean, clean: Clean): Standing {
+  let results: Array<{ readonly line: TestLine; readonly record: RunRecord }> = [];
+  let unlisted = 0;
+  for (const record of reports) {
+    const lines = testLines(record, clean);
+    // An entry that ran again replaces its result and its acceptance.
+    const replaced = new Set(lines.flatMap((line) => (line.id.startsWith("spec.") ? [line.id, `acceptance.${line.id.slice("spec.".length)}`] : [line.id])));
+    results = [...results.filter((result) => !replaced.has(result.line.id) && !REGISTRY_LINE.test(result.line.id)), ...lines.map((line) => ({ line, record }))];
+    if (!changed(record)) unlisted += Math.max(0, testCount(record, lines, "error") - lines.filter((line) => line.status === "error").length);
+  }
+  // Dated by the newest check that still shows, or by the whole one when nothing does.
+  const newest = reports.filter((record, index) => (index === 0 && Array.isArray(record.checks)) || results.some((result) => result.record === record)).at(-1);
+  const stale = results.length > 0 ? results.some((result) => changed(result.record)) : newest !== undefined && changed(newest);
+  return {
+    ...(newest ? { info: { at: clean(newest.at, 40), stale, lines: results.map((result) => result.line) } } : {}),
+    current: results.filter((result) => !changed(result.record)).map((result) => result.line),
+    unlisted,
+  };
 }
 
 function typecheckedBy(record: RunRecord): boolean {
@@ -185,12 +249,15 @@ function typecheckedBy(record: RunRecord): boolean {
 const WHY = {
   definition: "A definition: it typechecks.",
   never: "Not checked yet.",
+  changed: "Changed since the last check.",
   skipped: "Skipped on the last check.",
   untyped: "Not checked: the model was not typechecked.",
   unrunnable: "The check could not run it.",
   unrun: "The check does not run this kind of rule yet.",
+  unstepped: "Not run: the check cannot step this spec's model.",
   words: "Words only: nothing for the check to run.",
   again: "Run the check again to see which rule broke.",
+  kept: "The run log keeps only some failures: agentctl spec check lists the rest.",
   timeout: "Timed out after 60 s.",
 } as const;
 
@@ -205,6 +272,8 @@ type Evidence = {
   readonly failures?: ReadonlyMap<string, RunRule>;
   /** Some failures did not fit in the record. */
   readonly cut: boolean;
+  /** Why the check cannot vouch for the spec being judged: it changed since, or the check never saw it. */
+  readonly unjudged?: string;
   readonly samples: number;
   readonly steps: number;
 };
@@ -227,42 +296,66 @@ function evidenceOf(record: RunRecord | undefined): Evidence {
 type Judged = { readonly outcome: RuleOutcome; readonly why: string; readonly seed?: string };
 const unchecked = (why: string): Judged => ({ outcome: "unchecked", why });
 
+/**
+ * Why the last check's silence about a spec proves nothing: its Quint changed since, or the
+ * check never saw it. A record that keeps no digests is read as it stands.
+ */
+function unjudged(record: RunRecord | undefined, file: string, digest: string, moved: boolean): string | undefined {
+  const judged = record?.modules;
+  if (!judged || typeof judged !== "object") return undefined;
+  if (!Object.hasOwn(judged, file)) return moved ? WHY.never : undefined;
+  return judged[file] === digest ? undefined : WHY.changed;
+}
+
 function definitionOutcome(evidence: Evidence): Judged {
   if (!evidence.record) return unchecked(WHY.never);
+  if (evidence.unjudged) return unchecked(evidence.unjudged);
   // Without Quint the model stage still reads ok ("parsed"), so ok alone proves nothing.
   if (evidence.stages.get("model") !== "ok") return unchecked(WHY.skipped);
   return evidence.typechecked ? { outcome: "holds", why: WHY.definition } : unchecked(WHY.untyped);
 }
 
-function propertyOutcome(file: string, decl: string, kind: "always" | "sometimes", evidence: Evidence): Judged {
+function propertyOutcome(file: string, decl: string, kind: "always" | "sometimes", evidence: Evidence, model: Runnable): Judged {
   if (!evidence.record) return unchecked(WHY.never);
+  // A goal reached without some transition is still reached; an invariant held without it is not.
+  const gap = model.gap !== undefined && (kind === "always" || !model.machine) ? model.gap : undefined;
   const failure = evidence.failures?.get(failureKey(file, kind, decl));
   const runs = `${evidence.samples} simulated runs of up to ${evidence.steps} steps.`;
   if (failure) {
     const outcome = kind === "always" ? "broken" : "unreached";
     if (failure.status === "timeout") return { outcome, why: WHY.timeout };
     if (failure.status === "error") return { outcome, why: WHY.unrunnable };
-    if (kind === "sometimes") return { outcome, why: `Not reached in ${runs}` };
+    if (kind === "sometimes") return { outcome, why: model.gap === undefined ? `Not reached in ${runs}` : `Not reached in ${runs} ${sentence(model.gap)}` };
     const seed = typeof failure.seed === "string" && SEED.test(failure.seed) ? failure.seed : undefined;
     return { outcome, why: seed ? `Broke on a simulated run. Seed ${seed}.` : "Broke on a simulated run.", ...(seed ? { seed } : {}) };
   }
+  // A recorded failure stands, as a stale problem; a silence about changed Quint does not.
+  if (evidence.unjudged) return unchecked(evidence.unjudged);
   const stage = evidence.stages.get(kind);
   if (stage === undefined || stage === "skipped") return unchecked(WHY.skipped);
+  if (gap !== undefined) return unchecked(`${WHY.unstepped} ${sentence(gap)}`);
   // A record that does not say which property failed proves one only when its stage passed.
-  if (stage !== "ok" && (!evidence.failures || evidence.cut)) return unchecked(WHY.again);
-  if (stage === "warn" && kind === "always") return unchecked(WHY.skipped);
+  if (stage !== "ok" && evidence.cut) return unchecked(WHY.kept);
+  if (stage !== "ok" && !evidence.failures) return unchecked(WHY.again);
   return { outcome: "holds", why: kind === "always" ? `Held on ${runs}` : "Reached on a simulated run." };
 }
 
-type Runnable = { readonly always: ReadonlySet<string>; readonly sometimes: ReadonlySet<string> };
+type Runnable = {
+  readonly always: ReadonlySet<string>;
+  readonly sometimes: ReadonlySet<string>;
+  /** The synthesis has a machine to run, and what keeps a run from taking all of its transitions. */
+  readonly machine: boolean;
+  readonly gap?: string;
+};
 
-/** The `always*` and `sometimes*` declarations the check runs, as its synthesis lists them. */
+/** The `always*` and `sometimes*` declarations over nothing or the state, which a run of the model checks. */
 function runnableProperties(spec: LiterateSpec): Runnable {
   try {
     const synth = analyzeAndSynthesizeQuintModule(spec);
-    return { always: new Set(synth.alwaysInvs.map((item) => item.name)), sometimes: new Set(synth.sometimesInvs.map((item) => item.name)) };
+    const checked = (role: "always" | "sometimes") => new Set(spec.declarations.filter((decl) => decl.role === role && checksState(decl, synth.stateType)).map((decl) => decl.name));
+    return { always: checked("always"), sometimes: checked("sometimes"), machine: synth.hasMachine, ...(synth.gap ? { gap: synth.gap } : {}) };
   } catch {
-    return { always: new Set(), sometimes: new Set() };
+    return { always: new Set(), sometimes: new Set(), machine: false };
   }
 }
 
@@ -275,7 +368,7 @@ function judgeRule(spec: LiterateSpec, rule: LiterateRule, runnable: Runnable, e
   const judged = rule.declarations.map((decl) => {
     if (DEFINITIONS.has(decl.role)) return { decl: decl.name, kind: undefined, ...definitionOutcome(evidence) };
     const kind = decl.role === "always" && runnable.always.has(decl.name) ? ("always" as const) : decl.role === "sometimes" && runnable.sometimes.has(decl.name) ? ("sometimes" as const) : undefined;
-    return kind ? { decl: decl.name, kind, ...propertyOutcome(spec.file, decl.name, kind, evidence) } : { decl: decl.name, kind, ...unchecked(WHY.unrun) };
+    return kind ? { decl: decl.name, kind, ...propertyOutcome(spec.file, decl.name, kind, evidence, runnable) } : { decl: decl.name, kind, ...unchecked(WHY.unrun) };
   });
   judged.sort((a, b) => WORST[a.outcome] - WORST[b.outcome] || Number(Boolean(b.kind)) - Number(Boolean(a.kind)));
   const worst = judged[0] ?? { decl: "", ...unchecked(WHY.words) };
@@ -325,11 +418,15 @@ function ruleCounts(rules: ReadonlyArray<JudgedRule>, checked: boolean): Counts[
   return { label, ...(sub ? { sub } : {}), total, hold, broken, unchecked: open };
 }
 
-function storyCounts(stories: ReadonlyArray<StoryStatus>): Counts["stories"] {
+/** What a citation scan that left files unread says; the web and terminal consoles look for "only the first". */
+const firstFilesRead = (files: number): string => `only the first ${files.toLocaleString("en-US")} test ${files === 1 ? "file was" : "files were"} read`;
+
+function storyCounts(stories: ReadonlyArray<StoryStatus>, cut?: number): Counts["stories"] {
   const total = stories.length;
   const tested = stories.filter((story) => story.tested).length;
   const without = total - tested;
-  return { label: total === 0 ? "No stories yet" : `${tested} of ${total} tested`, ...(without ? { sub: `${plural(without, "story", "stories")} without a test` } : {}), total, tested };
+  const sub = without ? [`${plural(without, "story", "stories")} without a test`, ...(cut === undefined ? [] : [firstFilesRead(cut)])].join(" · ") : "";
+  return { label: total === 0 ? "No stories yet" : `${tested} of ${total} tested`, ...(sub ? { sub } : {}), total, tested };
 }
 
 function signoffCounts(waiting: number, lock: boolean): Counts["signoff"] {
@@ -397,7 +494,7 @@ function stageProblems(lines: ReadonlyArray<StageLine>, covered: ReadonlySet<str
     const stage = line.stage as StageName;
     // Waiting changes belong to Sign off, and tests that cite nothing to the untested state.
     if ((line.status !== "error" && line.status !== "warn") || stage === "review" || (stage === "tests" && line.status === "warn") || covered.has(stage)) return [];
-    const fix = line.status === "warn" ? STAGE_FIXES[stage].warn ?? STAGE_FIXES[stage].error : STAGE_FIXES[stage].error;
+    const fix = stageFix(stage, line.status, line.reason);
     const command = STAGE_COMMANDS[stage];
     return [{ id: `stage:${stage}`, kind: "stage" as const, title: `${line.title} ${line.status === "error" ? "failed" : "needs a look"}`, detail: line.reason, fix, ...(command ? { command } : {}), route: CHECK_ROUTE, stale }];
   });
@@ -428,9 +525,15 @@ type Facts = {
   /** Some spec has Quint for the check to typecheck. */
   readonly typecheckable: boolean;
   readonly problems: ReadonlyArray<Problem>;
+  /** Failed registry results the terminal's checks counted but had no line for. */
+  readonly unlisted: number;
+  /** The last check failed and nothing it recorded says how. */
+  readonly unexplained: boolean;
   readonly counts: Counts;
   readonly stageLines: ReadonlyArray<StageLine>;
   readonly untestedSpec?: string;
+  /** Some test files were not read, so a story without a citation may have one: how many were read. */
+  readonly cut?: number;
   readonly waitingSpec?: string;
   readonly firstSpec?: string;
   readonly openPrototype?: string;
@@ -447,10 +550,11 @@ function decide(facts: Facts): Row {
   const fix = (): Row => {
     const first = problems[0];
     const route = first.kind === "stage" || first.kind === "test" ? first.route : specRoute({ ...(first.spec ? { spec: first.spec } : {}), tab: "problems" });
+    const all = problems.length + facts.unlisted;
     return {
       state: "failing",
-      next: { id: "fix", label: `Fix ${plural(problems.length, "problem")}`, detail: first.title, route, command: "agentctl spec check" },
-      check: { state: "error", detail: plural(problems.length, "problem") },
+      next: { id: "fix", label: `Fix ${plural(all, "problem")}`, detail: first.title, route, command: "agentctl spec check" },
+      check: { state: "error", detail: plural(all, "problem") },
     };
   };
   const done = { state: "done" as const, detail: counts.rules.total ? `${counts.rules.hold} of ${counts.rules.total} rules hold` : "No failures" };
@@ -471,12 +575,17 @@ function decide(facts: Facts): Row {
   }
   if (facts.issues > 0) return fix();
   if (!history.last) {
+    // A filtered check can fail before the repository was ever checked whole.
+    if (problems.length > 0) return fix();
     return { state: "never-checked", next: runCheck(history.stopped ? stoppedLast : "This repository has not been checked yet."), check: { state: "todo", detail: history.stopped ? "The last check stopped" : "Not checked yet" } };
   }
   if (facts.stale) {
     return { state: "stale", next: runCheck(history.stopped ? stoppedLast : "The specs changed since the last check."), check: { state: "todo", detail: history.stopped ? "The last check stopped" : "Specs changed since the last check" } };
   }
   if (problems.length > 0) return fix();
+  if (facts.unexplained) {
+    return { state: "never-checked", next: runCheck("The last check failed without saying why."), check: { state: "todo", detail: "The last check failed" } };
+  }
   // A machine without Quint parses the specs but runs nothing, which must never read as passing.
   if (facts.typecheckable && !typecheckedBy(history.last)) {
     return {
@@ -485,7 +594,8 @@ function decide(facts: Facts): Row {
       check: { state: "todo", detail: "Model not checked" },
     };
   }
-  if (untested > 0) {
+  // A story that reads as untested may be cited in a file the scan did not read.
+  if (untested > 0 && facts.cut === undefined) {
     return {
       state: "untested",
       next: { id: "test", label: `Test ${plural(untested, "story", "stories")}`, detail: "Cite each rule in a test that checks it.", route: specRoute({ ...(facts.untestedSpec ? { spec: facts.untestedSpec } : {}), tab: "coverage" }) },
@@ -509,9 +619,10 @@ function decide(facts: Facts): Row {
   // A skipped stage never counts as passed, and a run without stages passed none.
   const allPassed = facts.stageLines.length === STAGES.length && facts.stageLines.every((line) => line.status === "ok");
   const skipped = recordedStages(history.last).length === 0 ? 0 : facts.stageLines.filter((line) => line.status === "skipped").length;
+  const unread = untested > 0 && facts.cut !== undefined ? ` ${sentence(firstFilesRead(facts.cut))}` : "";
   return {
     state: "all-green",
-    next: { id: "done", label: allPassed ? "All green" : "No failures", detail: skipped ? `Nothing to do. ${plural(skipped, "check")} skipped.` : "Nothing to do.", route: CHECK_ROUTE },
+    next: { id: "done", label: allPassed ? "All green" : "No failures", detail: `Nothing to do.${skipped ? ` ${plural(skipped, "check")} skipped.` : ""}${unread}`, route: CHECK_ROUTE },
     check: done,
   };
 }
@@ -540,10 +651,10 @@ function steps(facts: Facts, row: Row): RepoStatus["steps"] {
 
 /** Where one checkout stands. `ref` names it as every payload does. */
 export function repoStatus(path: string, ref: RepoRef, options: StatusOptions = {}): RepoStatus {
-  return derive(path, ref, options.now ?? new Date(), readRunLog(options.stateDir ?? stateDir()));
+  return derive(path, ref, options.now ?? new Date(), readRunLog(options.stateDir ?? stateDir()), options.testFileLimit);
 }
 
-function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, ReadonlyArray<RunRecord>>): RepoStatus {
+function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, ReadonlyArray<RunRecord>>, testFileLimit?: number): RepoStatus {
   const clean = scrubber(path);
   const loaded = loadLiterateSpecs(path);
   const ledger = diffAgainstLock(path);
@@ -556,12 +667,13 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
   const stale = last !== undefined && (history.stopped || changedSince(last));
 
   const evidence = evidenceOf(last);
-  const cited = ruleCitations(path, loaded.specs, loaded.config);
-  const judged = loaded.specs.map((spec) => judgeSpec(spec, evidence, cited));
+  const digests = judgedDigests(loaded.specs);
+  const { cited, cut } = ruleCitations(path, loaded.specs, loaded.config, testFileLimit);
+  const judged = loaded.specs.map((spec) => judgeSpec(spec, { ...evidence, unjudged: unjudged(last, spec.file, digests[spec.file], changedSince(last)) }, cited));
   const rules = judged.flatMap((item) => item.rules.map((rule) => ({ file: item.spec.file, rule })));
   const lines = last ? stageLines(last, clean) : [];
-  const testsStale = changedSince(history.tests);
-  const tests = history.tests ? testLines(history.tests, clean) : [];
+  const tests = standingTests(history.registry, changedSince, clean);
+  const unsaid = last ? unsaidFailure(last, lines, clean) : undefined;
 
   const issues = issueProblems(loaded.issues, new Set(loaded.specs.map((spec) => spec.file)), clean);
   // A stage problem stays only when nothing above names what failed in it.
@@ -572,14 +684,14 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     ...rules.filter((item) => item.rule.status.outcome === "broken").map((item) => propertyProblem(item.file, item.rule, "rule", stale)),
     ...rules.filter((item) => item.rule.status.outcome === "unreached").map((item) => propertyProblem(item.file, item.rule, "goal", stale)),
     ...stageProblems(recordedStages(last).length ? lines : [], covered, stale),
-    ...(testsStale ? [] : testProblems(tests)),
+    ...testProblems(tests.current),
   ]);
 
   const notes = noteCounts(path, ref.id);
   const checked = last !== undefined;
   const counts: Counts = {
     rules: ruleCounts(rules.map((item) => item.rule), checked),
-    stories: storyCounts(judged.flatMap((item) => item.stories)),
+    stories: storyCounts(judged.flatMap((item) => item.stories), cut),
     signoff: signoffCounts(findings.length, ledger.lockPresent),
     notes: notes.counts,
   };
@@ -587,10 +699,11 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
   const specs: SpecStatus[] = judged.map((item) => {
     const file = item.spec.file;
     const specRules = ruleCounts(item.rules, checked);
-    const stories = storyCounts(item.stories);
+    const stories = storyCounts(item.stories, cut);
     const waiting = findings.filter((finding) => finding.specFile === file).length;
     const mine = problems.filter((problem) => problem.spec === file).length;
-    const state = mine ? "failing" : !last || !typecheckedBy(last) ? "unchecked" : waiting || stories.tested < stories.total || stale ? "attention" : "ok";
+    const unrun = item.rules.some((rule) => rule.status.why.startsWith(WHY.unstepped));
+    const state = mine ? "failing" : !last || !typecheckedBy(last) ? "unchecked" : waiting || unrun || (stories.tested < stories.total && cut === undefined) || stale ? "attention" : "ok";
     return {
       file,
       title: item.spec.title,
@@ -616,9 +729,12 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     specs: loaded.specs.length,
     typecheckable: loaded.specs.some((spec) => spec.rules.some((rule) => rule.quintBlocks.length > 0)),
     problems,
+    unlisted: tests.unlisted,
+    unexplained: unsaid === "check",
     counts,
     stageLines: lines,
     untestedSpec: judged.find((item) => item.stories.some((story) => !story.tested))?.spec.file,
+    ...(cut === undefined ? {} : { cut }),
     waitingSpec: specs.find((spec) => spec.waiting > 0)?.file,
     firstSpec: loaded.specs[0]?.file,
     openPrototype: notes.first,
@@ -634,7 +750,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     steps: steps(facts, row),
     counts,
     next: row.next,
-    check: checkInfo(history, stale, lines, testsStale, tests, findings.length, clean),
+    check: checkInfo(history, stale, lines, unsaid, tests.info, findings.length, clean),
     problems: problems.slice(0, MAX_PROBLEMS),
     specs,
     config: { spec_dir: loaded.config.specDir, mode: loaded.config.mode },
@@ -653,11 +769,12 @@ function agentNext(record: RunRecord, waiting: number, clean: Clean): string | u
   return typeof record.next?.action === "string" ? clean(record.next.action, 2_000) : undefined;
 }
 
-function checkInfo(history: History, stale: boolean, lines: ReadonlyArray<StageLine>, testsStale: boolean, tests: ReadonlyArray<TestLine>, waiting: number, clean: Clean): CheckInfo {
+function checkInfo(history: History, stale: boolean, lines: ReadonlyArray<StageLine>, unsaid: "command" | "check" | undefined, tests: CheckInfo["tests"], waiting: number, clean: Clean): CheckInfo {
   const { last, running } = history;
   let finished: CheckInfo["last"];
   if (last) {
     const staged = recordedStages(last).length > 0;
+    const registry = staged ? [] : testLines(last, clean);
     const next = agentNext(last, waiting, clean);
     finished = {
       run: clean(last.run, 64),
@@ -667,7 +784,7 @@ function checkInfo(history: History, stale: boolean, lines: ReadonlyArray<StageL
       status: last.status === "ok" ? "ok" : "error",
       duration_ms: typeof last.duration_ms === "number" && Number.isFinite(last.duration_ms) ? Math.max(0, Math.round(last.duration_ms)) : 0,
       stages: lines,
-      summary: summaryOf((staged ? lines : testLines(last, clean)).map((line) => line.status)),
+      summary: summaryOf((status) => (staged ? lines.filter((line) => line.status === status).length : testCount(last, registry, status)), unsaid),
       skipped: staged ? lines.filter((line) => line.status === "skipped").map((line) => line.title) : [],
       ...(next ? { agent_next: next } : {}),
     };
@@ -677,7 +794,7 @@ function checkInfo(history: History, stale: boolean, lines: ReadonlyArray<StageL
     stale,
     ...(finished ? { last: finished } : {}),
     ...(running ? { running: { run: clean(running.run, 64), at: clean(running.at, 40), source: sourceOf(running) } } : {}),
-    ...(history.tests ? { tests: { at: clean(history.tests.at, 40), stale: testsStale, lines: tests } } : {}),
+    ...(tests ? { tests } : {}),
   };
 }
 
@@ -810,7 +927,7 @@ export const refused = (status: number, message: string): Refused => ({ status, 
 
 /** The checkout a request's repository id names, or the refusal to answer with. */
 export function pickedRepo(id: string | null): { readonly path: string; readonly ref: RepoRef } | Refused {
-  if (id && !/^[A-Za-z0-9._-]{1,120}$/u.test(id)) return refused(400, "A repository id is up to 120 letters, digits, dots, - and _");
+  if (id && !isRepoId(id)) return refused(400, "A repository id is a folder name, with no path separator");
   const path = repoPath(id);
   return path ? { path, ref: repoRef(id, path) } : refused(404, "Pick a repository from the workspace list");
 }
@@ -904,10 +1021,16 @@ export function setupText(setup: SetupStatus, options: TextOptions): string {
   return `${out.join("\n")}\n`;
 }
 
-/** The checkout in a folder, with the console's id for it when the workspace scan lists it. */
+/**
+ * The checkout in a folder, with the console's id for it when the workspace scan lists it. A
+ * symbolic link beside a checkout lists it twice: the entry asked about names it, else the one
+ * with the folder's own name, else any that leads there.
+ */
 export function localRepo(dir: string): { readonly path: string; readonly ref: RepoRef } {
+  const asked = resolve(dir);
   const wanted = canonicalRepo(dir);
-  const listed = workspaceRepos().repos.find((repo) => canonicalRepo(repo.path) === wanted);
+  const same = workspaceRepos().repos.filter((repo) => canonicalRepo(repo.path) === wanted);
+  const listed = same.find((repo) => resolve(repo.path) === asked) ?? same.find((repo) => repo.id === basename(wanted)) ?? same[0];
   const path = listed?.path ?? wanted;
   return { path, ref: repoRef(listed?.id ?? basename(wanted), path) };
 }

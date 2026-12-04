@@ -1088,7 +1088,7 @@ async function simulateOrThrow(repo: string, repoId: string, specId: unknown, hi
   const model = simulationModel(spec);
   const head = { kind: "simulation", repo: repoId, spec: spec.moduleName, title: spec.title || spec.moduleName };
   if (!model.machine) {
-    return { status: 200, body: { status: "ok", ...head, machine: false, message: "This spec has no state machine to simulate: it needs `pure val initial` of a state type and a transition the step can take.", ...modelSummary(model) } };
+    return { status: 200, body: { status: "ok", ...head, machine: false, message: `This spec has no state machine to simulate: ${model.synth.gap ?? "the step takes no transition"}.`, ...modelSummary(model) } };
   }
   const decoded = decodeHistory(typeof history === "string" ? history : undefined, model);
   if (!decoded.ok) return failure(400, decoded.error, decoded.step ? { step: decoded.step } : {});

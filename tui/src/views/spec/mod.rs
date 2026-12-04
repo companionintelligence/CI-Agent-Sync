@@ -210,6 +210,11 @@ impl<'a> Screen<'a> {
         self.entry.and_then(|entry| entry.status).and_then(|status| status.rule(key))
     }
 
+    /// The spec's citation scan left test files unread: no rule is said to have no test.
+    pub fn citations_cut(&self) -> bool {
+        self.entry.and_then(|entry| entry.status).is_some_and(|status| status.stories.citations_cut())
+    }
+
     /// A command to run inside the repository.
     pub fn in_repo(&self, command: &str) -> String {
         in_repo(self.checkout, command)

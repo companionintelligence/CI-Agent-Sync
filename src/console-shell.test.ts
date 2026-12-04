@@ -1092,6 +1092,16 @@ async function runCheckChecks(): Promise<void> {
   assert(page.document.getElementById("toasts")?.textContent.includes("Check finished: nothing failed"), "the finished check was not announced");
 }
 
+/** A terminal run that failed outside its stages is announced as failed, never by its stage counts. */
+async function failedRunToastChecks(): Promise<void> {
+  const page = await openConsole({ repo: "demo-notes" });
+  const stages = [{ stage: "model", status: "ok", reason: "typechecked" }, { stage: "proof", status: "skipped", reason: "lsc not installed" }];
+  page.stream().send("check.finished", { ...finished("demo-notes", "run-9"), stages });
+  await settle();
+  const said = page.document.getElementById("toasts")?.textContent ?? "";
+  assert(said.includes("Check finished in a terminal: demo-notes - a check failed") && !said.includes("No failures"), `a terminal run that failed outside its stages is announced as: ${said}`);
+}
+
 /** The left column: repositories with their dots, the picked one's specs, and repo= once. */
 async function sidebarChecks(): Promise<void> {
   const page = await openConsole({ repo: "demo-notes" });
@@ -1388,6 +1398,7 @@ export async function consoleShellChecks(): Promise<void> {
   await homeStateChecks();
   await checkDetailsChecks();
   await runCheckChecks();
+  await failedRunToastChecks();
   await sidebarChecks();
   await dotRepaintChecks();
   await setupChecks();

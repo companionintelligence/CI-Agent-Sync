@@ -146,7 +146,10 @@ first failing stage's fix, then the first warning's, then a toolchain to
 install. A run with skipped stages says so; only a run where all ten pass points
 to the hardening loop (`bug-review`, `make-it-secure`, `make-it-faster`,
 `make-it-better`, `make-it-complete`). With `--frozen`, for CI, a spec change
-that has not been signed off is an error instead of a warning. The console's Run
+that has not been signed off is an error instead of a warning. A spec whose
+`always*` or `sometimes*` rules cannot run on its whole model, with no
+`pure val initial`, no transition or a transition parameter the step cannot
+pick, warns on that stage and names what is missing. The console's Run
 check button runs the same ten stages in any checkout, shows the `next:` step in
 the Activity drawer, and asks for a first spec when a checkout has none.
 
@@ -196,7 +199,7 @@ demo-notes  ~/devel/ci/demo-notes
 
 Next: Review 9 changes
   Read each change, then sign off.
-  agentctl review
+  cd ~/devel/ci/demo-notes && agentctl review
 ```
 
 Nothing runs. The status comes from the literate specs and their review ledger,
@@ -204,7 +207,16 @@ the run log that checks write (from a terminal or the console), the test files
 that cite the rules, the prototype notes and the registry. A rule counted "by
 definition" holds because its model typechecks, not because a run found it true.
 A skipped stage is not a pass: with one skipped, the best a repository shows is
-"No failures", never "All green".
+"No failures", never "All green". For citations it reads at most 20,000 test
+files, those under `test/` and `tests/` first; when some are left unread it says
+how many it read and asks for no missing citation. A check vouches only for what
+it ran: once a spec's Quint changes, or a spec appears, its rules read unchecked
+until the next check, though a rule it found broken stays a problem from before
+the change. A terminal check of part of the registry (`--only`, `--tool` or
+`--changed-from`) updates the entries it ran: a failure shows until a later check
+of that entry passes, and the other entries keep their last result. A failed
+check that records nothing to fix says that it failed, and never reads as
+passed.
 
 | Command | What it does |
 | --- | --- |
