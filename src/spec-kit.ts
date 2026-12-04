@@ -332,6 +332,21 @@ export function quintTraceStats(output: string): TraceStats | undefined {
 }
 
 /**
+ * What the trace lengths of a passing quint run of up to `steps` steps say it took. "unknown":
+ * it printed no statistics. "none": every run stopped in the initial state, so only that state
+ * was checked. "early": some runs stopped before `steps`. "full": every run took them all.
+ */
+export type StepsTaken = { readonly coverage: "unknown" } | { readonly coverage: "none" | "early" | "full"; readonly taken: TraceStats };
+
+export function stepsTaken(output: string, steps: number): StepsTaken {
+  const stats = quintTraceStats(output);
+  if (stats === undefined) return { coverage: "unknown" };
+  // In steps: a trace of one state took none.
+  const taken = { min: stats.min - 1, max: stats.max - 1, average: Math.round((stats.average - 1) * 100) / 100 };
+  return { coverage: taken.max <= 0 ? "none" : taken.min < steps ? "early" : "full", taken };
+}
+
+/**
  * The execution quint run prints at --verbosity 3 before its result line, one string per
  * state: the counterexample of a violation, the witness of an observation, or an example.
  */
@@ -894,15 +909,15 @@ export async function alwaysChecks(options: RunOptions): Promise<Check[]> {
           checks.push({ id, status: "ok", detail: `holds (${run})`, ...evidence });
           continue;
         }
-        const stats = quintTraceStats(outcome.output);
-        if (stats === undefined) {
+        const stepped = stepsTaken(outcome.output, steps);
+        if (stepped.coverage === "unknown") {
           checks.push({ id, status: "error", detail: `${outcome.line}, but quint printed no trace length statistics, so it is not known whether any step was taken (${run})`, ...evidence });
           continue;
         }
-        const taken = { min: stats.min - 1, max: stats.max - 1, average: Math.round((stats.average - 1) * 100) / 100 };
-        if (stats.max <= 1) {
+        const { coverage, taken } = stepped;
+        if (coverage === "none") {
           checks.push({ id, status: "error", detail: `no step was taken in ${samples} samples: every run stopped in the initial state, so ${rule.name} was checked on the initial state alone. No event is enabled there; check the guards of the event actions (${run})`, trace_steps: taken, ...evidence });
-        } else if (stats.min < steps + 1) {
+        } else if (coverage === "early") {
           checks.push({ id, status: "warn", detail: `holds in ${samples} samples, but some runs stopped early: they took ${taken.min} to ${taken.max} steps (average ${taken.average}) of ${steps}. A run stops in a state where no event is enabled (a deadlock), so what it would have reached next was not checked (${run})`, trace_steps: taken, ...evidence });
         } else {
           checks.push({ id, status: "ok", detail: `holds in ${samples} samples of ${stepCount(steps)} each (${run})`, trace_steps: taken, ...evidence });

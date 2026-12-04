@@ -550,7 +550,7 @@ case "$1" in
     case "$*" in
       *alwaysBounded*) printf '%s\\n' '[violation] Found an issue (5ms at 100 traces/second).' 'Use --seed=${SEED} --backend=rust to reproduce.'; exit 1 ;;
       *sometimesFull*) printf '%s\\n' '[violation] Found an issue (5ms).' 'Use --seed=0x2a --backend=rust to reproduce.'; exit 1 ;;
-      *) printf '%s\\n' '[ok] No violation found (5ms).' 'Use --seed=0x1f --backend=rust to reproduce.' ;;
+      *) printf '%s\\n' '[ok] No violation found (5ms).' 'Trace length statistics: max=11, min=11, average=11.00' 'Use --seed=0x1f --backend=rust to reproduce.' ;;
     esac ;;
 esac
 `;
@@ -1152,7 +1152,7 @@ case "$1" in
   run)
     case "$*" in
       *sometimes*) printf '%s\\n' '[violation] Found an issue (5ms).' 'Use --seed=0x2a --backend=rust to reproduce.'; exit 1 ;;
-      *) printf '%s\\n' '[ok] No violation found (5ms).' 'Use --seed=0x1f --backend=rust to reproduce.' ;;
+      *) printf '%s\\n' '[ok] No violation found (5ms).' 'Trace length statistics: max=11, min=11, average=11.00' 'Use --seed=0x1f --backend=rust to reproduce.' ;;
     esac ;;
 esac
 `;
@@ -1294,6 +1294,29 @@ async function unsteppedChecks(ws: string): Promise<string[]> {
     const reply = await simulate(run.repo, name, "counter", null, { quint: null });
     assert(reply.body.machine === machine && (machine || String(reply.body.message) === `This spec has no state machine to simulate: ${run.status.problems[0].detail.slice("cannot step the model of spec/counter/index.md: ".length)}.`), `the simulator says of ${name}: ${JSON.stringify(reply.body.message)}`);
   }
+
+  // A run that took no step, or said nothing, checked no rule: its stage speaks, none breaks.
+  const idle = (name: string, statistics: string, status: "error" | "warn", opening: string, why: string): void => {
+    const repo = join(home, name);
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    write(join(repo, ".agent-configs", "specs.toml"), `version = 1\nrepo = "${name}"\n`);
+    const rules = [["The state is typed", "type State = { n: int }\npure val initial: State = { n: 0 }\npure def up(s: State): State = { n: s.n + 1 }"], ["The count stays small", "pure def alwaysSmall(s: State): bool = s.n < 3"]] as const;
+    write(join(repo, "spec", "counter", "index.md"), counterSpec(rules));
+    write(join(repo, "test", "counter.test.ts"), rules.map(([heading]) => `// spec/counter/index.md, "${heading}"\n`).join(""));
+    assert(writeLockFile(repo).ok, `the ${name} spec was not signed off`);
+    const fake = join(repo, "node_modules", ".bin", "quint");
+    write(fake, `#!/bin/sh\n[ "$1" = run ] || exit 0\nprintf '%s\\n' ${statistics}\n`);
+    chmodSync(fake, 0o755);
+    const env = { CI_ROOT: home, CI_AGENT_SYNC_STATE: join(ws, "state", `unstepped-${name}`) };
+    const run = agentctl(["spec", "check", "--frozen"], repo, env);
+    const seen = repoStatus(repo, ref(name), { stateDir: env.CI_AGENT_SYNC_STATE });
+    const problem = seen.problems.find((item) => item.id === "stage:always");
+    assert(run.code === (status === "error" ? 1 : 0) && seen.state === "failing" && seen.problems.length === 1 && problem?.detail.startsWith(opening), `${name} exits ${run.code} and reads ${seen.state}: ${JSON.stringify(seen.problems)} ${run.out.slice(-800)}`);
+    assert(rule(seen, "The count stays small")?.outcome === "unchecked" && rule(seen, "The count stays small")?.why === why && seen.counts.rules.broken === 0 && seen.specs[0].state === "attention", `${name} judges ${JSON.stringify(seen.specs[0])}`);
+  };
+  idle("stuck", "'[ok] No violation found (5ms).' 'Trace length statistics: max=1, min=1, average=1.00'", "error", "no step was taken for counter.alwaysSmall", "Not checked: no run took a step, so only the initial state was seen.");
+  idle("mute", "'done'", "warn", "no result from quint for counter.alwaysSmall", "Not checked: Quint ended without saying what it checked.");
+  idle("countless", "'[ok] No violation found (5ms).'", "warn", "no result from quint for counter.alwaysSmall", "Not checked: Quint ended without saying what it checked.");
 
   // Laws, step and liveness rules never run here: alone they ask for no model.
   const laws = checked("laws", [["Counts are ordered", "pure def lawOrdered(n: int): bool = n <= n + 1"]]);

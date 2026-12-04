@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { commandPath, makeWorkFolder, realPathWithin, removeWorkFolder, runCommandAsync, safeDetail } from "./core.ts";
 import { SEED, quintEnv } from "./quint-ir.ts";
+import { quintExecution, quintResultLine, stepsTaken } from "./spec-kit.ts";
 import { loadLiterateSpecs, loadXConfig, sha256Hex, type LiterateRule, type LiterateSpec, type QuintDecl, type XConfig } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile } from "./spec-lock.ts";
 import { hideHome } from "./toolchains.ts";
@@ -85,12 +86,6 @@ function toolPlace(repo: string, bin: string): string {
 }
 
 const EXCLUDED_TRANSITION_RE = /^(?:always|step|sometimes|leadsTo|law|refines|declassify|can)[A-Z0-9_]/u;
-const QUINT_RESULT_RE = /^\[(ok|warning|violation|observed|not observed|error)\]/u;
-
-function quintResultLine(output: string): string | undefined {
-  const line = output.split(/\r?\n/u).map((item) => item.trim()).find((item) => QUINT_RESULT_RE.test(item));
-  return line?.replace(/\s*\([^()]*\)\.?\s*$/u, "");
-}
 
 function parseTypeDefinitions(allCode: string): Map<string, string> {
   const types = new Map<string, string>();
@@ -857,7 +852,8 @@ export type PropertyOutcome = {
   readonly module: string;
   readonly decl: string;
   readonly kind: "always" | "sometimes";
-  readonly status: "holds" | "broken" | "unreached" | "timeout" | "error";
+  /** no-step: every run stopped in the initial state. unknown: quint ended without saying what it checked. */
+  readonly status: "holds" | "broken" | "unreached" | "no-step" | "unknown" | "timeout" | "error";
   /** A broken `always*` only: the seed Quint prints to run the breaking run again. */
   readonly seed?: string;
   readonly detail: string;
@@ -871,6 +867,34 @@ export function reproducingSeed(output: string): string | undefined {
   const printed = /--seed=(\S+)[^\n]*to reproduce/u.exec(output.replace(/\u001b\[[0-9;]*m/gu, ""))?.[1];
   return printed !== undefined && SEED.test(printed) ? printed : undefined;
 }
+
+/** The result lines of a run that broke no invariant, the negated goal of a sometimes run included. */
+const NO_VIOLATION = ["[ok]", "[warning] No violation found"];
+
+/** How one property's run ended. A run that broke nothing counts only with that result line and a step taken. */
+type PropertyRun =
+  | { readonly found: "timeout" }
+  | { readonly found: "violation"; readonly line: string }
+  | { readonly found: "failed"; readonly line?: string }
+  | { readonly found: "unknown"; readonly why: string }
+  | { readonly found: "no-step" }
+  | { readonly found: "passed"; readonly fewest: number };
+
+function readRun(result: { readonly exitCode: number | null; readonly timedOut: boolean }, output: string): PropertyRun {
+  if (result.timedOut) return { found: "timeout" };
+  const line = quintResultLine(output);
+  if (line?.startsWith("[violation]")) return { found: "violation", line };
+  if (result.exitCode !== 0) return { found: "failed", line };
+  if (line === undefined || !NO_VIOLATION.some((accepted) => line.startsWith(accepted))) return { found: "unknown", why: line === undefined ? "quint printed no result line" : `quint printed "${line}"` };
+  const stepped = stepsTaken(output, CHECK_STEPS);
+  if (stepped.coverage === "unknown") return { found: "unknown", why: `${line}, but quint printed no trace length statistics` };
+  return stepped.coverage === "none" ? { found: "no-step" } : { found: "passed", fewest: stepped.taken.min };
+}
+
+/** Openings of stage reasons, which stageFix reads. */
+const NO_STEP = "no step was taken";
+const NO_RESULT = "no result from quint";
+const AT_START = "holds in the initial state";
 
 /** How a stage names the specs whose invariants or goals no run checks on the whole model. */
 const CANNOT_STEP = "cannot step the model of";
@@ -988,6 +1012,10 @@ export async function runSpecPipeline(
         stages.push(alwaysBlocked ? { stage: "always", status: "warn", reason: alwaysBlocked } : { stage: "always", status: "ok", reason: `quint available ${toolPlace(repo, quintBin)}; no runnable state-machine invariants` });
       } else {
         const failedAlways: string[] = [];
+        const unstarted: string[] = [];
+        const silent: string[] = [];
+        /** The fewest steps a run took, when some stopped before CHECK_STEPS. */
+        let fewest = CHECK_STEPS;
         for (const target of alwaysTargets) {
           const res = await runCommandAsync(
             quintBin,
@@ -995,26 +1023,37 @@ export async function runSpecPipeline(
             { cwd: dirname(target.absQnt), timeoutMs: 60_000, env: quintEnv() },
           );
           const output = [res.stdout, res.stderr].filter(Boolean).join("\n");
-          const line = quintResultLine(output);
-          const broken = !res.timedOut && line !== undefined && line.startsWith("[violation]");
-          const status = res.timedOut ? "timeout" : broken ? "broken" : res.exitCode !== 0 ? "error" : "holds";
-          const seed = broken ? reproducingSeed(output) : undefined;
-          properties.push({ spec: target.spec.file, module: target.spec.moduleName, decl: target.name, kind: "always", status, ...(seed ? { seed } : {}), detail: res.timedOut ? "timed out after 60 s" : (line ?? `exit ${res.exitCode}`) });
-          if (status !== "holds") {
-            const label = `${target.spec.moduleName}.${target.name}`;
+          const run = readRun(res, output);
+          const label = `${target.spec.moduleName}.${target.name}`;
+          const seed = run.found === "violation" ? reproducingSeed(output) : undefined;
+          const found = (status: PropertyOutcome["status"], detail: string) => properties.push({ spec: target.spec.file, module: target.spec.moduleName, decl: target.name, kind: "always", status, ...(seed ? { seed } : {}), detail });
+          if (run.found === "passed") {
+            found("holds", "held");
+            fewest = Math.min(fewest, run.fewest);
+          } else if (run.found === "no-step") {
+            found("no-step", NO_STEP);
+            unstarted.push(label);
+            checks.push({ id: `always.${label}`, status: "error", detail: `${NO_STEP}: every run stopped in the initial state, so ${target.name} was checked on that state alone; check the guards of the events` });
+          } else if (run.found === "unknown") {
+            found("unknown", run.why);
+            silent.push(label);
+            checks.push({ id: `always.${label}`, status: "warn", detail: `${run.why}, so it is not known what ${target.name} was checked on` });
+          } else {
+            const line = run.found === "timeout" ? undefined : run.line;
+            found(run.found === "timeout" ? "timeout" : run.found === "violation" ? "broken" : "error", run.found === "timeout" ? "timed out after 60 s" : (line ?? `exit ${res.exitCode}`));
             failedAlways.push(label);
-            const detail = res.timedOut
-              ? `invariant ${target.name} timed out`
-              : `${line ?? `exit ${res.exitCode}`}: ${hideHome(safeDetail(output, 500))}`;
-            checks.push({ id: `always.${label}`, status: "error", detail });
+            checks.push({ id: `always.${label}`, status: "error", detail: run.found === "timeout" ? `invariant ${target.name} timed out` : `${line ?? `exit ${res.exitCode}`}: ${hideHome(safeDetail(output, 500))}` });
           }
         }
+        const errors = [failedAlways.length ? `invariant(s) failed: ${failedAlways.join(", ")}` : undefined, unstarted.length ? `${NO_STEP} for ${unstarted.join(", ")}` : undefined].filter(Boolean);
+        const warnings = [silent.length ? `${NO_RESULT} for ${silent.join(", ")}` : undefined, alwaysBlocked].filter(Boolean);
+        const stopped = fewest < CHECK_STEPS ? `; some runs stopped early, after as few as ${fewest} step(s)` : "";
         stages.push(
-          failedAlways.length > 0
-            ? { stage: "always", status: "error", reason: `invariant(s) failed: ${failedAlways.join(", ")}` }
-            : alwaysBlocked
-              ? { stage: "always", status: "warn", reason: alwaysBlocked }
-              : { stage: "always", status: "ok", reason: `${alwaysTargets.length} always invariant(s) verified (${CHECK_SAMPLES} samples, ${CHECK_STEPS} steps)` },
+          errors.length
+            ? { stage: "always", status: "error", reason: errors.join("; ") }
+            : warnings.length
+              ? { stage: "always", status: "warn", reason: warnings.join("; ") }
+              : { stage: "always", status: "ok", reason: `${alwaysTargets.length} always invariant(s) held (${CHECK_SAMPLES} samples of up to ${CHECK_STEPS} steps)${stopped}` },
         );
       }
 
@@ -1028,50 +1067,64 @@ export async function runSpecPipeline(
       } else {
         const notReached: string[] = [];
         const sometimesErrors: string[] = [];
+        const unstarted: string[] = [];
+        const atStart: string[] = [];
+        const silent: string[] = [];
         for (const target of sometimesTargets) {
           const res = await runCommandAsync(
             quintBin,
-            [...CHECK_RUN, `--invariant=${target.invName}`, target.absQnt],
+            // Verbosity 3 prints the witness, whose length says whether any step reached it.
+            [...CHECK_RUN, "--verbosity=3", `--invariant=${target.invName}`, target.absQnt],
             { cwd: dirname(target.absQnt), timeoutMs: 60_000, env: quintEnv() },
           );
           const output = [res.stdout, res.stderr].filter(Boolean).join("\n");
-          const line = quintResultLine(output);
+          const run = readRun(res, output);
           const label = `${target.spec.moduleName}.${target.name}`;
           const found = (status: PropertyOutcome["status"], detail: string) => properties.push({ spec: target.spec.file, module: target.spec.moduleName, decl: target.name, kind: "sometimes", status, detail });
-          if (res.timedOut) {
-            found("timeout", "timed out after 60 s");
-            sometimesErrors.push(label);
-            checks.push({ id: `sometimes.${label}`, status: "error", detail: `witness ${target.name} timed out` });
-          } else if (res.exitCode !== 0 && line?.startsWith("[violation]")) {
-            // Negated invariant violated => witness reached!
-            found("holds", "reached");
-          } else if (res.exitCode === 0) {
+          const note = (status: "warn" | "error", detail: string) => checks.push({ id: `sometimes.${label}`, status, detail });
+          if (run.found === "violation") {
+            // Negated invariant violated => witness reached. A witness of one state took no step.
+            if (quintExecution(output).length === 1) {
+              found("holds", AT_START);
+              atStart.push(label);
+              note("warn", `witness ${target.name} ${AT_START}, so reaching it takes no step and shows nothing about the events`);
+            } else found("holds", "reached");
+          } else if (run.found === "passed") {
             found("unreached", `not reached in ${CHECK_SAMPLES} samples`);
             notReached.push(target.name);
-            checks.push({
-              id: `sometimes.${label}`,
-              status: "warn",
-              detail: `witness ${target.name} not reached in ${CHECK_SAMPLES} samples`,
-            });
-          } else {
-            found("error", line ?? `exit ${res.exitCode}`);
+            note("warn", `witness ${target.name} not reached in ${CHECK_SAMPLES} samples`);
+          } else if (run.found === "no-step") {
+            found("no-step", NO_STEP);
+            unstarted.push(label);
+            note("error", `${NO_STEP}: every run stopped in the initial state, so ${target.name} was looked for there alone; check the guards of the events`);
+          } else if (run.found === "unknown") {
+            found("unknown", run.why);
+            silent.push(label);
+            note("warn", `${run.why}, so it is not known whether ${target.name} is reached`);
+          } else if (run.found === "timeout") {
+            found("timeout", "timed out after 60 s");
             sometimesErrors.push(label);
-            checks.push({
-              id: `sometimes.${label}`,
-              status: "error",
-              detail: `${line ?? `exit ${res.exitCode}`}: ${hideHome(safeDetail(output, 500))}`,
-            });
+            note("error", `witness ${target.name} timed out`);
+          } else {
+            found("error", run.line ?? `exit ${res.exitCode}`);
+            sometimesErrors.push(label);
+            note("error", `${run.line ?? `exit ${res.exitCode}`}: ${hideHome(safeDetail(output, 500))}`);
           }
         }
-        if (sometimesErrors.length > 0) {
-          stages.push({ stage: "sometimes", status: "error", reason: `sometimes check failed: ${sometimesErrors.join(", ")}` });
-        } else if (notReached.length > 0) {
-          stages.push({ stage: "sometimes", status: "warn", reason: `witness ${notReached.join(", ")} not reached` });
-        } else if (sometimesBlocked) {
-          stages.push({ stage: "sometimes", status: "warn", reason: sometimesBlocked });
-        } else {
-          stages.push({ stage: "sometimes", status: "ok", reason: `${sometimesTargets.length} sometimes witness(es) reached` });
-        }
+        const errors = [sometimesErrors.length ? `sometimes check failed: ${sometimesErrors.join(", ")}` : undefined, unstarted.length ? `${NO_STEP} for ${unstarted.join(", ")}` : undefined].filter(Boolean);
+        const warnings = [
+          notReached.length ? `witness ${notReached.join(", ")} not reached` : undefined,
+          atStart.length ? `${AT_START}: ${atStart.join(", ")}` : undefined,
+          silent.length ? `${NO_RESULT} for ${silent.join(", ")}` : undefined,
+          sometimesBlocked,
+        ].filter(Boolean);
+        stages.push(
+          errors.length
+            ? { stage: "sometimes", status: "error", reason: errors.join("; ") }
+            : warnings.length
+              ? { stage: "sometimes", status: "warn", reason: warnings.join("; ") }
+              : { stage: "sometimes", status: "ok", reason: `${sometimesTargets.length} sometimes witness(es) reached` },
+        );
       }
 
       // 4: replay
@@ -1227,9 +1280,16 @@ export const STAGE_FIXES: Readonly<Record<StageName, { readonly error: string; r
 
 const UNSTEPPED_FIX = "No run checks these invariants or goals on the whole model. Declare `pure val initial: State = ...` and transitions that take the state first, and give every other transition parameter a type the step can pick: int, bool, str, a record or tuple of those, or a sum type without payloads.";
 
+const NO_STEP_FIX = "No run took a step, so only the initial state was checked. Check the guards of the events: at least one has to be enabled in the initial state.";
+const NO_RESULT_FIX = "Quint ended without saying what it checked. Compare its version with the pin (`agentctl spec toolchains`), then run the check again.";
+const AT_START_FIX = "A goal that holds at the start is reached without a step, so it shows nothing about the events. Name a state that only the events reach.";
+
 /** The fix a stage's failure or warning calls for. */
 export function stageFix(stage: StageName, status: StageOutcome["status"], reason: string): string {
   if (status === "warn" && reason.startsWith(CANNOT_STEP)) return UNSTEPPED_FIX;
+  if (status === "error" && reason.startsWith(NO_STEP)) return NO_STEP_FIX;
+  if (status === "warn" && reason.startsWith(NO_RESULT)) return NO_RESULT_FIX;
+  if (status === "warn" && reason.startsWith(AT_START)) return AT_START_FIX;
   const fixes = STAGE_FIXES[stage];
   return status === "warn" ? fixes.warn ?? fixes.error : fixes.error;
 }
@@ -1251,7 +1311,7 @@ const NEVER_RUN: ReadonlySet<StageName> = new Set(["replay", "proof", "explore"]
  */
 export function nextStep(stages: ReadonlyArray<StageOutcome>): { stage?: StageName; action: string } {
   const failed = stages.find((stage) => stage.status === "error");
-  if (failed) return { stage: failed.stage, action: STAGE_FIXES[failed.stage].error };
+  if (failed) return { stage: failed.stage, action: stageFix(failed.stage, "error", failed.reason) };
   const warned = stages.find((stage) => stage.status === "warn");
   if (warned) return { stage: warned.stage, action: stageFix(warned.stage, "warn", warned.reason) };
   const missing = stages.find((stage) => stage.status === "skipped" && !NEVER_RUN.has(stage.stage) && /not installed|not found/u.test(stage.reason));

@@ -382,6 +382,7 @@ pure val initial: BadState = { count: "wrong" }
   });
 
   await withoutQuintChecks();
+  if (commandPath("quint")) await modelRunChecks();
   nextStepChecks();
   await specCheckCliChecks();
 }
@@ -406,6 +407,33 @@ async function withoutQuintChecks(): Promise<void> {
     const next = nextStep(stages.map((stage) => (stage.stage === "review" ? { ...stage, status: "ok" as const } : stage)));
     assert(next.stage === "model" && next.action.startsWith("Install the pinned tool to stop skipping model"), `without Quint the next step reads ${JSON.stringify(next)}`);
   });
+}
+
+/** One spec, `probe`, with these Quint declarations, run through the pipeline. */
+async function pipelineOf(quint: string): Promise<Awaited<ReturnType<typeof runSpecPipeline>>> {
+  let result!: Awaited<ReturnType<typeof runSpecPipeline>>;
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/probe.md", `# Probe\n\n## Story: Count\n\n### Counting\n\n\`\`\`quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\n${quint}\n\`\`\`\n`);
+    result = await runSpecPipeline(repo);
+  });
+  return result;
+}
+
+/** A run counts only when it takes a step, and a goal only when a step reaches it. */
+async function modelRunChecks(): Promise<void> {
+  const stage = (result: Awaited<ReturnType<typeof runSpecPipeline>>, name: string): StageOutcome => result.stages.find((item) => item.stage === name)!;
+  const property = (result: Awaited<ReturnType<typeof runSpecPipeline>>, decl: string) => result.properties.find((item) => item.decl === decl)?.status;
+
+  const stuck = await pipelineOf("pure def canBump(s: State): bool = false\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysAtMostOne(s: State): bool = s.count <= 1\npure def sometimesBumped(s: State): bool = s.count > 0");
+  for (const name of ["always", "sometimes"]) assert(stage(stuck, name).status === "error" && stage(stuck, name).reason.startsWith("no step was taken for probe."), `a model that never steps passes ${name}: ${JSON.stringify(stage(stuck, name))}`);
+  assert(property(stuck, "alwaysAtMostOne") === "no-step" && property(stuck, "sometimesBumped") === "no-step", `a model that never steps records ${JSON.stringify(stuck.properties)}`);
+  const next = nextStep(stuck.stages);
+  assert(next.stage === "always" && next.action.startsWith("No run took a step"), `a model that never steps asks next: ${JSON.stringify(next)}`);
+
+  const atStart = await pipelineOf("pure def canBump(s: State): bool = s.count < 3\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\npure def sometimesZero(s: State): bool = s.count == 0\npure def sometimesTwo(s: State): bool = s.count == 2");
+  assert(stage(atStart, "always").status === "ok" && stage(atStart, "always").reason.endsWith("some runs stopped early, after as few as 3 step(s)"), `runs that stop early read ${JSON.stringify(stage(atStart, "always"))}`);
+  assert(stage(atStart, "sometimes").status === "warn" && stage(atStart, "sometimes").reason === "holds in the initial state: probe.sometimesZero", `a goal that holds at the start reads ${JSON.stringify(stage(atStart, "sometimes"))}`);
+  assert(property(atStart, "sometimesZero") === "holds" && property(atStart, "sometimesTwo") === "holds", `the goals read ${JSON.stringify(atStart.properties)}`);
 }
 
 /** The `next:` step names the one thing to do first, and never calls a run with skipped stages passing. */
