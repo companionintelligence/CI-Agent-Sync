@@ -127,7 +127,7 @@ export function replaceRuleSection(text: string, key: string, base: string, cont
   const sections = specSections(text);
   const matches = sections.filter((item) => item.kind === "rule" && item.key === key);
   if (matches.length === 0) return { ok: false, status: 409, message: `The rule "${key}" is no longer in the file: it was renamed or removed since the editor opened. Reload the spec.` };
-  if (matches.length > 1) return { ok: false, status: 409, message: `Two rules are keyed "${key}"; rename one in the Source lens first.` };
+  if (matches.length > 1) return { ok: false, status: 409, message: `Two rules are keyed "${key}"; rename one in Edit source first.` };
   const rule = matches[0];
   const current = text.slice(rule.start, rule.end);
   if (sectionHash(current) !== base) return { ok: false, status: 409, message: "The rule changed in the file since the editor opened it. Reload the rule to see the new text." };
@@ -147,12 +147,12 @@ export function replaceRuleSection(text: string, key: string, base: string, cont
   const before = counts(sections);
   const after = specSections(next);
   const now = counts(after);
-  if (now.stories !== before.stories) return { ok: false, status: 400, message: "The rule text adds a ## heading. Change stories in the Source lens." };
-  if (now.rules !== before.rules) return { ok: false, status: 400, message: "The rule text adds another ### heading. Add rules in the Source lens." };
+  if (now.stories !== before.stories) return { ok: false, status: 400, message: "The rule text adds a ## heading. Change stories in Edit source." };
+  if (now.rules !== before.rules) return { ok: false, status: 400, message: "The rule text adds another ### heading. Add rules in Edit source." };
   const index = sections.indexOf(rule);
   const edited = after[index];
   // Every other section keeps its key and place; only the edited rule may be renamed.
   const reshaped = after.some((item, at) => at !== index && item.key !== sections[at].key) || edited.kind !== "rule" || edited.story !== rule.story;
-  if (reshaped) return { ok: false, status: 400, message: "The rule text changes the spec's other headings. Make structural changes in the Source lens." };
+  if (reshaped) return { ok: false, status: 400, message: "The rule text changes the spec's other headings. Make structural changes in Edit source." };
   return { ok: true, text: next, key: edited.key, section };
 }
