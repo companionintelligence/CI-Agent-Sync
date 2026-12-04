@@ -866,6 +866,63 @@
     return h("div", { class: "view home" }, head(status.repo.name, metaLine(status)), stepper(status), nextStep(status), countGrid(status), specList(status), lastCheck(status.check, open2), open2 ? checkDetails(status) : null);
   }
 
+  // web/console/src/views/spec-common.ts
+  var TABS = ["problems", "rules", "coverage"];
+  var ORDER = ["spec", "view", "tab", "proto", "rule", "replay", "try", "do"];
+  function specHref(query) {
+    const params = new URLSearchParams();
+    for (const key of ORDER) {
+      const value = query[key];
+      if (value) params.set(key, value);
+    }
+    const text2 = params.toString();
+    return text2 ? `#/spec?${text2}` : "#/spec";
+  }
+  function addressOf(repo, href2) {
+    return `${repo}
+${href2}`;
+  }
+  var visit = {};
+  function followAgain(href2, event) {
+    if (window.location.hash !== href2) return;
+    event?.preventDefault();
+    visit.landed = void 0;
+    visit.replayed = void 0;
+    visit.acted = void 0;
+    emit();
+  }
+  function specStatusOf(status, file) {
+    return status?.specs.find((spec) => spec.file === file);
+  }
+  function ruleStatusOf(status, file, key) {
+    return specStatusOf(status, file)?.rule_status.find((rule) => rule.key === key);
+  }
+  function plural(count, one, many = `${one}s`) {
+    return `${count} ${count === 1 ? one : many}`;
+  }
+  function storyName(title) {
+    return title.replace(/^Story:\s*/iu, "");
+  }
+  function byData(root, name, value) {
+    const attribute = `data-${name}`;
+    return [...root?.querySelectorAll(`[${attribute}]`) ?? []].find((item) => item.getAttribute(attribute) === value);
+  }
+  function disclosure(options, summary2, ...body) {
+    const details = h("details", { class: options.class, open: options.open }, h("summary", { "data-focus": options.focus }, summary2), body);
+    details.addEventListener("toggle", () => options.toggled(details.hasAttribute("open")));
+    return details;
+  }
+  function loadFailure(heading, error, retry, ...more2) {
+    return h(
+      "div",
+      { class: "empty error load-failure", role: "alert" },
+      h("strong", null, heading),
+      h("p", null, error instanceof Error ? error.message : String(error)),
+      more2,
+      h("button", { class: "secondary-button", type: "button", "data-focus": "load-again", onclick: retry }, "Try again")
+    );
+  }
+
   // web/console/src/views/operate.ts
   var results = /* @__PURE__ */ new Map();
   var busy = /* @__PURE__ */ new Set();
@@ -922,8 +979,18 @@
   function runOperation(kind) {
     void (isWrite(kind) ? write(kind) : check(kind));
   }
+  function planFiles(data) {
+    const sources = data?.sources;
+    if (!Array.isArray(sources)) return [];
+    return sources.filter((source) => typeof source?.path === "string" && typeof source?.status === "string");
+  }
   function summarize(data) {
     if (!data || typeof data !== "object") return "";
+    const files = planFiles(data);
+    if (files.length) {
+      const copied = files.filter((file) => file.status === "copy").length;
+      return `${plural(files.length, "file")} in the plan: ${copied} to copy, ${files.length - copied} skipped`;
+    }
     const record = data;
     const summary2 = record.summary;
     if (summary2) return Object.entries(summary2).map(([key, value]) => `${value} ${key}`).join(" \xB7 ");
@@ -932,6 +999,10 @@
     const records = record.records;
     if (Array.isArray(records)) return `${records.length} files in the plan`;
     return "";
+  }
+  function planList(files) {
+    if (!files.length) return null;
+    return h("ul", { class: "op-list plan-files" }, files.map((file) => h("li", null, pill(file.status, file.status === "copy" ? "info" : "muted"), h("code", null, file.path))));
   }
   function checkCard(kind) {
     const { title, body, command } = CHECKS[kind];
@@ -942,6 +1013,7 @@
       h("header", null, h("h3", null, title), result ? pill(result.status, statusTone(result.status)) : pill("read-only", "muted")),
       h("p", { class: "small" }, body),
       result ? h("p", { class: "small mono" }, result.message || summarize(result.data) || `exit ${result.exit_code ?? 0}`) : null,
+      planList(planFiles(result?.data)),
       h("footer", null, h("button", { class: "secondary-button", type: "button", "data-focus": `run:${kind}`, disabled: busy.has(kind), onclick: () => void check(kind) }, busy.has(kind) ? "Running\u2026" : "Run"), commandLine(command))
     );
   }
@@ -966,63 +1038,6 @@
         h("div", { class: "quiet-note" }, h("strong", null, "Not here on purpose. "), "Sync, credential import, fleet changes and deploys stay in the terminal, where each one shows its plan and asks before it writes.", commandLine("./bin/agentctl sync"))
       ]
     };
-  }
-
-  // web/console/src/views/spec-common.ts
-  var TABS = ["problems", "rules", "coverage"];
-  var ORDER = ["spec", "view", "tab", "proto", "rule", "replay", "try", "do"];
-  function specHref(query) {
-    const params = new URLSearchParams();
-    for (const key of ORDER) {
-      const value = query[key];
-      if (value) params.set(key, value);
-    }
-    const text2 = params.toString();
-    return text2 ? `#/spec?${text2}` : "#/spec";
-  }
-  function addressOf(repo, href2) {
-    return `${repo}
-${href2}`;
-  }
-  var visit = {};
-  function followAgain(href2, event) {
-    if (window.location.hash !== href2) return;
-    event?.preventDefault();
-    visit.landed = void 0;
-    visit.replayed = void 0;
-    visit.acted = void 0;
-    emit();
-  }
-  function specStatusOf(status, file) {
-    return status?.specs.find((spec) => spec.file === file);
-  }
-  function ruleStatusOf(status, file, key) {
-    return specStatusOf(status, file)?.rule_status.find((rule) => rule.key === key);
-  }
-  function plural(count, one, many = `${one}s`) {
-    return `${count} ${count === 1 ? one : many}`;
-  }
-  function storyName(title) {
-    return title.replace(/^Story:\s*/iu, "");
-  }
-  function byData(root, name, value) {
-    const attribute = `data-${name}`;
-    return [...root?.querySelectorAll(`[${attribute}]`) ?? []].find((item) => item.getAttribute(attribute) === value);
-  }
-  function disclosure(options, summary2, ...body) {
-    const details = h("details", { class: options.class, open: options.open }, h("summary", { "data-focus": options.focus }, summary2), body);
-    details.addEventListener("toggle", () => options.toggled(details.hasAttribute("open")));
-    return details;
-  }
-  function loadFailure(heading, error, retry, ...more2) {
-    return h(
-      "div",
-      { class: "empty error load-failure", role: "alert" },
-      h("strong", null, heading),
-      h("p", null, error instanceof Error ? error.message : String(error)),
-      more2,
-      h("button", { class: "secondary-button", type: "button", "data-focus": "load-again", onclick: retry }, "Try again")
-    );
   }
 
   // web/console/src/views/toolchains.ts

@@ -1290,6 +1290,18 @@ async function operateCheckChecks(): Promise<void> {
   assert(card?.textContent.includes("1 ok · 0 warn · 2 error"), `the fleet card does not show the findings: ${card?.textContent}`);
 }
 
+/** Preview backup lists each file of the plan and whether a backup would copy or skip it, with a count. */
+async function operatePlanChecks(): Promise<void> {
+  const plan = { kind: "backup-plan", status: "ok", data: { output: "local/backups/20261204000000", sources: [{ path: "hermes/config.yaml", status: "copy" }, { path: "openclaw/openclaw.json", status: "skip" }, { path: "claude/settings.json", status: "copy" }] } };
+  const page = await openConsole({ hash: "#/setup?section=operate", answers: { "/api/check/backup-plan": plan } });
+  await page.click(page.focusKey("run:backup-plan"));
+  const card = page.document.querySelectorAll(".op-card").find((item) => item.querySelector('[data-focus="run:backup-plan"]'));
+  assert(card, "there is no Preview backup card");
+  assert(card.textContent.includes("3 files in the plan: 2 to copy, 1 skipped"), `the backup plan card does not count its files: ${card.textContent}`);
+  const files = (card.querySelector(".plan-files")?.querySelectorAll("li") ?? []).map((item) => [item.querySelector(".pill")?.textContent, item.querySelector("code")?.textContent]);
+  assert(JSON.stringify(files) === JSON.stringify([["copy", "hermes/config.yaml"], ["skip", "openclaw/openclaw.json"], ["copy", "claude/settings.json"]]), `the backup plan card lists ${JSON.stringify(files)}`);
+}
+
 /**
  * proto= lands at the top of the prototype notes. Saving the notes asks the status and the dots
  * again and repaints the counts, but does not draw the Spec screen again: the prototype in its
@@ -1394,6 +1406,7 @@ export async function consoleShellChecks(): Promise<void> {
   await paletteChecks();
   await paletteReplayChecks();
   await operateCheckChecks();
+  await operatePlanChecks();
   await liveScopeChecks();
   await notesSaveChecks();
   await reviewSpecChecks();

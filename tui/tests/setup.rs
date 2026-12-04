@@ -136,3 +136,24 @@ fn a_plan_the_server_refuses_is_shown_and_nothing_is_asked_for_no_agents() {
     assert_eq!(app.overlay_name(), None);
     assert!(console.writes().is_empty());
 }
+
+/// Preview backup lists each file of the plan and whether a backup would copy or skip it,
+/// with a count.
+#[test]
+fn preview_backup_lists_the_files_of_the_plan() {
+    let console = FakeConsole::start();
+    let mut plan: Value = fixture("check-backup-plan.json");
+    plan["data"]["sources"][1]["status"] = json!("skip");
+    console.answer("/api/check/backup-plan", 200, plan.to_string());
+    let (mut app, rx) = connected(&console);
+    app.navigate(Route::parse("#/setup?section=operate"));
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    wait_for(&mut app, &rx, "6 files in the plan: 5 to copy, 1 skipped");
+    shows(&mut app, 120, 60, &["copy  hermes/config.yaml", "skip  openclaw/openclaw.json", "copy  claude/settings.json", "copy  claude-desktop/mcp-servers.json"]);
+    screen(&mut app, 80, 24);
+    key(&mut app, KeyCode::PageDown);
+    shows(&mut app, 80, 24, &["6 files in the plan: 5 to copy, 1 skipped", "copy  hermes/config.yaml", "skip  openclaw/openclaw.json"]);
+}
+

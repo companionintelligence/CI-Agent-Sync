@@ -596,6 +596,8 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .link-plan .op-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .1rem .55rem; align-items: baseline; border-bottom: 1px solid var(--border); padding: .4rem 0; }
 .link-plan .op-list code { overflow-wrap: anywhere; font-size: .76rem; }
 .link-plan .op-list small { grid-column: 2; }
+.plan-files li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .55rem; border-bottom: 1px solid var(--border); padding: .3rem 0; }
+.plan-files code { min-width: 0; overflow-wrap: anywhere; font-size: .76rem; }
 .plain li { border-bottom: 1px solid var(--border); padding: .45rem 0; font-size: .84rem; }
 
 /* ---- dialogs, palette, toasts ---- */

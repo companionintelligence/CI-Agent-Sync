@@ -20,7 +20,7 @@ use crate::store::{JobStatus, Store};
 use crate::text;
 use crate::theme::Tone;
 use crate::views::setup::Section;
-use crate::views::{outcome, Ctx, Handled, Hint, RenderCtx, ViewId};
+use crate::views::{outcome, plural, Ctx, Handled, Hint, RenderCtx, ViewId};
 use crate::widgets::confirm::ConfirmDialog;
 use crate::widgets::{self, ScrollView};
 
@@ -55,8 +55,19 @@ impl Card {
     }
 }
 
+/// The files of a backup plan, each with what a backup would do with it (`copy` or `skip`).
+pub fn plan_files(data: Option<&Value>) -> Vec<(String, String)> {
+    let sources = data.and_then(|data| data.get("sources")).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    sources.iter().filter_map(|source| Some((source.get("path")?.as_str()?.to_string(), source.get("status")?.as_str()?.to_string()))).collect()
+}
+
 /// What a check's data adds up to, as the web console's `summarize`.
 pub fn summarize(data: Option<&Value>) -> String {
+    let files = plan_files(data);
+    if !files.is_empty() {
+        let copied = files.iter().filter(|(_, status)| status == "copy").count();
+        return format!("{} in the plan: {copied} to copy, {} skipped", plural(files.len(), "file", "files"), files.len() - copied);
+    }
     let Some(Value::Object(record)) = data else {
         return String::new();
     };
@@ -77,6 +88,8 @@ pub fn summarize(data: Option<&Value>) -> String {
 struct Outcome {
     status: String,
     message: String,
+    /// The files of a backup plan.
+    files: Vec<(String, String)>,
 }
 
 struct CheckDone(CheckName, ApiResult<CheckResult>);
@@ -162,6 +175,10 @@ impl OperateSection {
                     spans.extend(line.spans);
                     lines.push(Line::from(spans));
                 }
+                for (path, status) in &result.files {
+                    let tone = if status == "copy" { theme.text() } else { theme.muted() };
+                    lines.push(Line::from(vec![Span::styled(format!("    {:<4}  ", text::clean(status)), tone), Span::styled(text::owned(path), tone)]));
+                }
             }
             if let Card::Check(name) = card {
                 lines.push(Line::from(vec![Span::raw("  "), Span::styled("$ ", theme.muted()), Span::styled(name.command(), theme.code())]));
@@ -213,8 +230,8 @@ impl Section for OperateSection {
                 let card = Card::Check(name);
                 self.busy.remove(&card);
                 let outcome = match result {
-                    Ok(result) => Outcome { message: result.message.clone().filter(|message| !message.is_empty()).unwrap_or_else(|| { let summary = summarize(result.data.as_ref()); if summary.is_empty() { format!("exit {}", result.exit_code.unwrap_or(0)) } else { summary } }), status: result.status },
-                    Err(error) => Outcome { status: "error".into(), message: error.message },
+                    Ok(result) => Outcome { message: result.message.clone().filter(|message| !message.is_empty()).unwrap_or_else(|| { let summary = summarize(result.data.as_ref()); if summary.is_empty() { format!("exit {}", result.exit_code.unwrap_or(0)) } else { summary } }), files: plan_files(result.data.as_ref()), status: result.status },
+                    Err(error) => Outcome { status: "error".into(), message: error.message, files: Vec::new() },
                 };
                 self.results.insert(card, outcome);
                 return None;
@@ -229,13 +246,13 @@ impl Section for OperateSection {
                     Ok(result) => {
                         let tone = if JobStatus::from_status(&result.status) == JobStatus::Ok { Tone::Ok } else { Tone::Error };
                         ctx.toast(tone, if result.message.is_empty() { "Done".to_string() } else { result.message.clone() });
-                        self.results.insert(card, Outcome { status: result.status, message: result.message });
+                        self.results.insert(card, Outcome { status: result.status, message: result.message, files: Vec::new() });
                         // The setup checklist and the status may read what was written.
                         ctx.changed(ctx.store.repo.clone(), true);
                     }
                     Err(error) => {
                         ctx.toast(Tone::Error, error.message.clone());
-                        self.results.insert(card, Outcome { status: "error".into(), message: error.message });
+                        self.results.insert(card, Outcome { status: "error".into(), message: error.message, files: Vec::new() });
                     }
                 }
                 None
