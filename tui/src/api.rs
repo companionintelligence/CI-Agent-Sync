@@ -24,6 +24,7 @@ use serde_json::Value;
 use crate::codec::{base64url, query};
 use crate::http::{self, Origin, Response};
 use crate::line_diff::DiffLine;
+use crate::status::{RepoStatus, ReplayPayload, SetupStatus};
 use crate::widgets::confirm::Confirmed;
 
 /// The header that carries the page token on local actions and token reads.
@@ -409,6 +410,10 @@ pub struct Repo {
     pub registry: bool,
     pub x: bool,
     pub lock: bool,
+    /// The left column's dot (`none`, `running`, `failing`, `attention` or `green`) and its
+    /// words; empty from an older server. See [`crate::status::RepoDot`].
+    pub dot: String,
+    pub dot_label: String,
 }
 
 /// `/api/console/repos`.
@@ -746,7 +751,7 @@ pub struct PrototypeNote {
     pub x: f64,
     pub y: f64,
     pub comment: String,
-    /// `open` or `resolved`.
+    /// `open` or `done`.
     pub status: String,
     pub created_at: String,
 }
@@ -889,6 +894,17 @@ impl SimReply {
 pub struct Move {
     pub event: String,
     pub args: Vec<Value>,
+}
+
+impl<'de> Deserialize<'de> for Move {
+    /// From the `[event, ...args]` form a replay answers with.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Move, D::Error> {
+        let mut values = Vec::<Value>::deserialize(deserializer)?.into_iter();
+        match values.next() {
+            Some(Value::String(event)) => Ok(Move { event, args: values.collect() }),
+            _ => Err(serde::de::Error::custom("a move starts with the name of its event")),
+        }
+    }
 }
 
 /// The `history` query value: the moves as JSON, base64url without padding.
@@ -1253,6 +1269,27 @@ impl Client {
 
     pub fn overview(&self) -> ApiResult<Overview> {
         self.get_json("/api/overview")
+    }
+
+    /// A repository's status, as Home, the left column and the Spec screen show it.
+    pub fn status(&self, repo: &str) -> ApiResult<RepoStatus> {
+        self.get_json(&format!("/api/console/status?{}", query(&[("repo", repo)])))
+    }
+
+    /// The Setup checklist for a repository; `fresh` probes this machine's tools again.
+    pub fn setup(&self, repo: &str, fresh: bool) -> ApiResult<SetupStatus> {
+        let mut pairs = vec![("repo", repo)];
+        if fresh {
+            pairs.push(("fresh", "1"));
+        }
+        self.get_json(&format!("/api/console/setup?{}", query(&pairs)))
+    }
+
+    /// The run that broke `property` of the spec with module name `spec`, from its seed (it
+    /// runs Quint, so it carries the token). An older console answers 404.
+    pub fn replay(&self, repo: &str, spec: &str, property: &str, seed: &str) -> ApiResult<ReplayPayload> {
+        let path = format!("/api/console/replay?{}", query(&[("repo", repo), ("spec", spec), ("property", property), ("seed", seed)]));
+        decode(&self.get(&path, true)?)
     }
 
     pub fn specs(&self, repo: &str) -> ApiResult<SpecsPayload> {
