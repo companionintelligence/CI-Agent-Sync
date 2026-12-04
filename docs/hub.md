@@ -209,10 +209,13 @@ the Hub's per-app override. It must be owned by user 1000, or git refuses it,
 and may be read-only. Skills linked into a repository point into the image, so
 those links dangle outside the container.
 
-When the CI Hub (0.3.18) prepares the app, it makes every file in the app's data
-folder readable, writable and executable (`chmod a+rwx`). Git in a repository
-under `/data/repos` then reports each file as changed; running
-`git config core.filemode false` in that repository stops it.
+The CI Hub releases checked, 0.2.77 and 0.3.17 to 0.3.19, make the files in the
+app's data folder readable, writable and executable (`chmod a+rwx`) as they
+prepare the app. Git in a repository under `/data/repos` then reports each file
+as changed, and `agentctl spec accept --only` refuses the tree as not clean,
+unless the repository ignores modes. New app sets that; in a repository you put
+there yourself, run `git config core.filemode false`, or for a new one
+`git init && git config core.filemode false`.
 
 ### What the image leaves out
 
