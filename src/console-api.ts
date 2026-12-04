@@ -286,6 +286,11 @@ export function repoPath(id: string | null | undefined): string | null {
   return found ? found.path : null;
 }
 
+/** A repository as every payload names it: its scan id, its folder name and its path under ~. */
+export function repoRef(id: string | null | undefined, path: string): { id: string; name: string; display: string } {
+  return { id: id || "self", name: path === ROOT ? "CI-Agent-Sync" : basename(path), display: displayHome(path) };
+}
+
 // ── spec payloads (loaded on demand) ────────────────────────────────────────────────
 
 /** Literate specs, state graphs, lock review and the registry of one workspace repo. */
@@ -304,7 +309,7 @@ export async function specsPayload(id: string | null): Promise<{ status: number;
     status: 200,
     body: {
       status: "ok",
-      repo: { id: id || "self", name: path === ROOT ? "CI-Agent-Sync" : basename(path), display: displayHome(path) },
+      repo: repoRef(id, path),
       config: studio.config,
       specs: studio.specs.map(({ raw, ...spec }) => ({ ...spec, lines: raw.split("\n").length })),
       // A file the loader could not read is reported with the error's path: keep it relative.
@@ -315,10 +320,10 @@ export async function specsPayload(id: string | null): Promise<{ status: number;
   };
 }
 
-/** Probe every pinned toolchain (bounded `--version` calls; nothing is installed). */
-export async function toolchainProbe(): Promise<Yaml> {
+/** Probe every pinned toolchain, or those named (bounded `--version` calls; nothing is installed). */
+export async function toolchainProbe(only?: ReadonlyArray<string>): Promise<Yaml> {
   const verification = await import("./verification.ts");
-  const checks = await verification.toolchainsChecks({ repo: ROOT, timeoutMs: 5_000 });
+  const checks = await verification.toolchainsChecks({ repo: ROOT, only, timeoutMs: 5_000 });
   return { status: "ok", checks };
 }
 

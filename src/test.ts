@@ -29,6 +29,7 @@ import { skillsApplyChecks } from "./skills-apply.test.ts";
 import { contrastGateChecks } from "./contrast.test.ts";
 import { docsCheckChecks } from "./docs-check.test.ts";
 import { lineDiffChecks } from "./line-diff.test.ts";
+import { repoStatusChecks } from "./repo-status.test.ts";
 import { specRuleEditChecks } from "./spec-rule-edit.test.ts";
 import { reviewDiffChecks } from "./spec-review-diff.test.ts";
 import { prototypeChecks } from "./prototypes.test.ts";
@@ -1796,6 +1797,7 @@ async function main(): Promise<void> {
   await specLiterateChecks();
   // The Specs view's rule editors, review diffs and Prototypes lens.
   await lineDiffChecks();
+  skipped.push(...(await repoStatusChecks()));
   await specRuleEditChecks();
   await reviewDiffChecks();
   await prototypeChecks();

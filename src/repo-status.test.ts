@@ -1,0 +1,661 @@
+// Checks for the repository status (src/repo-status.ts): every example payload in
+// src/fixtures/status/ derived from a workspace this file builds, the outcome of each kind of
+// rule, what a check writes to the run log, and what `agentctl status` and `agentctl setup`
+// print.
+
+import { spawnSync } from "node:child_process";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { applyScaffold, planScaffold } from "./blueprints.ts";
+import { repoRef } from "./console-api.ts";
+import { ROOT } from "./core.ts";
+import { repoStatus, setupStatus, setupText, statusText } from "./repo-status.ts";
+import { MAX_RECORD_BYTES, appendRun, beginRun, runLogPath, type RunCheck, type RunRecord, type RunRule } from "./run-log.ts";
+import { specFingerprint } from "./spec-fingerprint.ts";
+import { writeLockFile } from "./spec-lock.ts";
+import { nextStep, reproducingSeed, runSpecPipeline, type StageOutcome } from "./spec-pipeline.ts";
+import type { RepoRef, RepoStatus, RuleStatus, SetupStatus } from "./status-contract.ts";
+import type { Check } from "./verification.ts";
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+const NOW = new Date("2026-12-03T21:58:00.000Z");
+const FILE = "spec/notes/index.md";
+const SEED = "0xfc1365de0dbd668d";
+
+const PROTOTYPE = `<!doctype html>
+<html lang="en">
+<head><!-- Is the add button easy to find on the first screen? --><meta charset="utf-8"><title>Notes home</title></head>
+<body><h1>My notes</h1><button class="primary">Add note</button><footer><small>3 of 3 notes used</small></footer></body>
+</html>
+`;
+
+const BROKEN_SPEC = `# Broken
+
+### A rule outside a story
+
+\`\`\`quint
+pure def alwaysY(s: int): bool = true
+\`\`\`
+`;
+
+const CONTRACT = `//@ ensures \\result >= 0
+export function size(n: number): number { return n < 0 ? 0 : n; }
+`;
+
+const REGISTRY = `version = 1
+repo = "CI-Agent-Sync"
+
+[[spec]]
+id = "size"
+title = "Sizes are never negative"
+kind = "data-contract"
+tool = "node-test"
+status = "checked"
+gate = "required"
+artefacts = ["src/size.ts"]
+covers = ["src/size.ts"]
+requires = ["node"]
+check = ["node", "--test"]
+`;
+
+const ROLES = `# Roles
+
+## Story: Every kind of rule
+
+> As a tester, I want a rule of each kind.
+
+### The state is typed
+
+\`\`\`quint
+type State = { n: int }
+pure val initial: State = { n: 0 }
+\`\`\`
+
+### Counting goes up
+
+\`\`\`quint
+pure def canUp(s: State): bool = s.n < 3
+pure def up(s: State): State = { n: s.n + 1 }
+\`\`\`
+
+### The count stays small
+
+\`\`\`quint
+pure def alwaysSmall(s: State): bool = s.n <= 3
+\`\`\`
+
+### The count reaches three
+
+\`\`\`quint
+pure def sometimesThree(s: State): bool = s.n == 3
+\`\`\`
+
+### Every count is eventually three
+
+\`\`\`quint
+pure def leadsToThree(s: State): bool = s.n == 3
+\`\`\`
+
+### Each step goes up
+
+\`\`\`quint
+pure def stepUp(before: State, after: State): bool = after.n >= before.n
+\`\`\`
+
+### Two counts agree
+
+\`\`\`quint
+pure def alwaysAgree(a: State, b: State): bool = a.n == b.n
+\`\`\`
+
+### The count is never negative
+
+\`\`\`quint
+pure def alwaysNatural(s: State): bool = s.n >= 0
+pure def lawOrdered(n: int): bool = n <= n + 1
+\`\`\`
+
+### Words alone
+
+People read the count.
+`;
+
+// ── the workspace ───────────────────────────────────────────────────────────────────
+
+function write(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+
+function edit(path: string, from: string, to: string): void {
+  const text = readFileSync(path, "utf8");
+  assert(text.includes(from), `${path} has no ${JSON.stringify(from)}`);
+  writeFileSync(path, text.replace(from, to));
+}
+
+function notes(dir: string, statuses: ReadonlyArray<"open" | "done">): void {
+  const entries = statuses.map((status, index) => ({ id: `n${index + 1}`, prototype: "home", selector: index ? "footer > small" : "button.primary", text: "Add note", x: 0.1, y: 0.2, comment: "Make the add button larger.", status, created_at: `2026-12-03T12:0${index}:00.000Z` }));
+  write(join(dir, "prototype", "notes.json"), `${JSON.stringify({ schema_version: 1, notes: entries }, null, 2)}\n`);
+}
+
+/** demo-notes: the local-first-app blueprint with a home prototype, one note open and one done. */
+function demoNotes(dir: string): string {
+  const plan = planScaffold("local-first-app", dir);
+  assert(!plan.problem, plan.problem ?? "");
+  applyScaffold(plan);
+  mkdirSync(join(dir, ".git"), { recursive: true });
+  write(join(dir, "prototype", "home.html"), PROTOTYPE);
+  notes(dir, ["open", "done"]);
+  return dir;
+}
+
+/** demo-broken: one rule tightened until it breaks, and one witness no run reaches. */
+function breakRules(dir: string): string {
+  edit(join(dir, FILE), "pure def alwaysBounded(s: State): bool = s.notes.length() <= MAX_NOTES", "pure def alwaysBounded(s: State): bool = s.notes.length() <= 2");
+  edit(join(dir, FILE), "pure def sometimesArchived(s: State): bool = s.notes.indices().exists(i => s.notes[i].archived)", "pure def sometimesArchived(s: State): bool = s.notes.length() > 5");
+  return dir;
+}
+
+/** A folder shaped like this store: a registry, one `//@` contract and no literate spec. */
+function storeShaped(dir: string): string {
+  mkdirSync(join(dir, ".git"), { recursive: true });
+  write(join(dir, ".agent-configs", "specs.toml"), REGISTRY);
+  write(join(dir, "src", "size.ts"), CONTRACT);
+  return dir;
+}
+
+const ref = (name: string): RepoRef => ({ id: name, name, display: `~/devel/ci/${name}` });
+const STORE: RepoRef = { id: "self", name: "CI-Agent-Sync", display: "~/devel/ci/CI-Agent-Sync" };
+
+// ── run records ─────────────────────────────────────────────────────────────────────
+
+type Line = { readonly stage: string; readonly status: string; readonly reason: string };
+
+const STAGES_OK: ReadonlyArray<Line> = [
+  { stage: "model", status: "ok", reason: "1 spec module(s), 6 rule(s) parsed and typechecked" },
+  { stage: "always", status: "ok", reason: "2 always invariant(s) verified (200 samples, 10 steps)" },
+  { stage: "sometimes", status: "ok", reason: "2 sometimes witness(es) reached" },
+  { stage: "replay", status: "ok", reason: "trace replay checks ready" },
+  { stage: "types", status: "ok", reason: "mode=typescript; tsconfig.json present" },
+  { stage: "proof", status: "skipped", reason: "lsc not installed" },
+  { stage: "tests", status: "ok", reason: "1 test file(s) audited (1 citing specs)" },
+  { stage: "traces", status: "skipped", reason: "no test/traces/*.jsonl files" },
+  { stage: "explore", status: "skipped", reason: "no index.html, src/index.html, or bombadil config" },
+  { stage: "review", status: "warn", reason: "9 unaccepted change(s) since spec/lock.json; run `agentctl spec accept --apply`" },
+];
+const REVIEW_OK: Line = { stage: "review", status: "ok", reason: "all stories, rules, and contracts accepted in spec/lock.json" };
+/** What the signed demo check recorded as the next step. */
+const SIGNED_NEXT = "No stage failed; 3 skipped (proof, traces, explore), and a skipped stage never counts as passed. Add what they need, or move on to the hardening loop: bug-review, make-it-secure, make-it-faster, make-it-better, make-it-complete.";
+
+const stagesWith = (...changes: Line[]): Line[] => STAGES_OK.map((line) => changes.find((change) => change.stage === line.stage) ?? line);
+
+const testsPassed = (ms: number): RunCheck[] => [{ id: "spec.notes", status: "ok", detail: `passed in ${ms} ms`, command: "npm test" }];
+
+type Recorded = {
+  readonly run: string;
+  readonly at: string;
+  readonly duration_ms?: number;
+  readonly status?: "ok" | "error" | "stopped";
+  readonly source?: "cli" | "console";
+  readonly stages?: ReadonlyArray<Line>;
+  readonly next?: { stage?: string; action: string };
+  readonly extra?: Partial<RunRecord>;
+};
+
+/** Append a check of `repo`, started and finished, as the CLI or the console writes it. */
+function record(dir: string, repo: string, check: Recorded): void {
+  const stages = [...(check.stages ?? STAGES_OK)];
+  const base = { v: 1 as const, run: check.run, pid: process.pid, repo, source: check.source ?? ("cli" as const), frozen: false };
+  const finished: RunRecord = {
+    ...base,
+    type: "check.finished",
+    at: check.at,
+    status: check.status ?? (stages.some((line) => line.status === "error") ? "error" : "ok"),
+    stages,
+    ...(stages.length ? { next: check.next ?? nextStep(stages as StageOutcome[]), rules: [], typechecked: stages[0].status === "ok", samples: 200, steps: 10 } : {}),
+    duration_ms: check.duration_ms ?? 1000,
+    fingerprint: specFingerprint(repo),
+    ...check.extra,
+  };
+  assert(appendRun({ ...base, type: "check.started", at: check.at }, { dir }) && appendRun(finished, { dir }), "a run record was not written");
+}
+
+const DEMO_CHECK: Recorded = { run: "nbnKfmimjXDX", at: "2026-12-03T21:44:59.049Z", duration_ms: 2195, extra: { checks: testsPassed(237) } };
+
+// ── the fixtures ────────────────────────────────────────────────────────────────────
+
+const fixture = <T>(name: string): T => JSON.parse(readFileSync(join(ROOT, "src", "fixtures", "status", `${name}.json`), "utf8")) as T;
+
+/** A payload without what differs between machines and moments: generated_at, every `at` and the display path. */
+function settled(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(settled);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).flatMap(([key, item]) => (key === "at" || key === "generated_at" || key === "display" ? [] : [[key, settled(item)]])));
+}
+
+function difference(actual: unknown, expected: unknown, path = "$"): string | undefined {
+  if (isDeepStrictEqual(actual, expected)) return undefined;
+  if (actual && expected && typeof actual === "object" && typeof expected === "object" && Array.isArray(actual) === Array.isArray(expected)) {
+    for (const key of new Set([...Object.keys(actual), ...Object.keys(expected)])) {
+      const found = difference((actual as Record<string, unknown>)[key], (expected as Record<string, unknown>)[key], `${path}.${key}`);
+      if (found) return found;
+    }
+  }
+  return `${path} is ${JSON.stringify(actual)}, not ${JSON.stringify(expected)}`;
+}
+
+function same(actual: unknown, name: string): void {
+  const found = difference(settled(JSON.parse(JSON.stringify(actual))), settled(fixture(name)));
+  assert(found === undefined, `${name}: ${found}`);
+}
+
+function fixtureChecks(ws: string): void {
+  const state = (name: string): string => join(ws, "state", name);
+  const derive = (repo: string, name: string, as: RepoRef = ref("demo-notes")): RepoStatus => repoStatus(repo, as, { stateDir: state(name), now: NOW });
+  const notesRepo = demoNotes(join(ws, "demo-notes"));
+  const copy = (name: string): string => {
+    const dir = join(ws, name, "demo-notes");
+    cpSync(notesRepo, dir, { recursive: true });
+    return dir;
+  };
+
+  same(derive(notesRepo, "never"), "status-never-checked");
+
+  record(state("notes"), notesRepo, DEMO_CHECK);
+  same(derive(notesRepo, "notes"), "status-demo-notes");
+
+  record(state("running"), notesRepo, DEMO_CHECK);
+  assert(appendRun({ v: 1, type: "check.started", run: "Q2w8ZrTt0aXn", pid: process.pid, repo: notesRepo, source: "cli", at: "2026-12-03T21:57:40.000Z", frozen: false }, { dir: state("running") }), "the open run was not written");
+  same(derive(notesRepo, "running"), "status-running");
+
+  // Specs that changed since the check: the record's fingerprint no longer matches.
+  record(state("stale"), notesRepo, { ...DEMO_CHECK, extra: { ...DEMO_CHECK.extra, fingerprint: "0000000000000000" } });
+  same(derive(notesRepo, "stale"), "status-stale");
+
+  const untested = copy("untested");
+  record(state("untested"), untested, DEMO_CHECK);
+  edit(join(untested, "test", "notes.test.ts"), `// spec/notes/index.md, "Some run archives a note"\n`, "");
+  same(derive(untested, "untested"), "status-untested");
+
+  const broken = breakRules(copy("broken"));
+  record(state("broken"), broken, {
+    run: "2f6Y37tybpQA",
+    at: "2026-12-03T21:53:05.649Z",
+    duration_ms: 2076,
+    stages: stagesWith({ stage: "always", status: "error", reason: "invariant(s) failed: notes.alwaysBounded" }, { stage: "sometimes", status: "warn", reason: "witness sometimesArchived not reached" }),
+    extra: {
+      rules: [
+        { spec: FILE, decl: "alwaysBounded", kind: "always", status: "broken", seed: SEED, detail: "[violation] Found an issue" },
+        { spec: FILE, decl: "sometimesArchived", kind: "sometimes", status: "unreached", detail: "not reached in 200 samples" },
+      ],
+      checks: testsPassed(220),
+    },
+  });
+  same(derive(broken, "broken", ref("demo-broken")), "status-demo-broken");
+
+  const issue = copy("issue");
+  write(join(issue, "spec", "broken.md"), BROKEN_SPEC);
+  const modelFailed = "model stage failed";
+  record(state("issue"), issue, {
+    run: "Bk3nQ8sVwX2a",
+    at: "2026-12-03T21:55:00.000Z",
+    duration_ms: 912,
+    stages: [
+      { stage: "model", status: "error", reason: `2 spec issue(s): spec/broken.md: rule "### A rule outside a story" must be under a ## story heading` },
+      ...["always", "sometimes", "replay", "types", "proof", "tests", "traces", "explore"].map((stage) => ({ stage, status: "skipped", reason: modelFailed })),
+      { stage: "review", status: "warn", reason: "10 unaccepted change(s) since spec/lock.json; run `agentctl spec accept --apply`" },
+    ],
+    extra: { typechecked: false, checks: testsPassed(192) },
+  });
+  same(derive(issue, "issue"), "status-spec-issue");
+
+  record(state("test-failed"), notesRepo, { run: "Tf7pQz1LmN0d", at: "2026-12-03T21:56:00.000Z", status: "error", duration_ms: 2195, next: { action: "failed with exit 1" }, extra: { checks: [{ id: "spec.notes", status: "error", detail: "failed with exit 1", command: "npm test" }] } });
+  same(derive(notesRepo, "test-failed"), "status-test-failed");
+
+  const signed = copy("signed");
+  assert(writeLockFile(signed).ok, "the demo spec was not signed off");
+  record(state("signed"), signed, { run: "Hc0n3bQpU7aL", at: "2026-12-03T22:05:12.000Z", duration_ms: 2310, stages: stagesWith(REVIEW_OK), next: { action: SIGNED_NEXT }, extra: { checks: testsPassed(231) } });
+  same(derive(signed, "signed"), "status-notes-open");
+  notes(signed, ["done", "done"]);
+  same(derive(signed, "signed"), "status-all-green");
+
+  // Signing off writes no record, so the step that asked for it is taken again.
+  const later = copy("later");
+  record(state("later"), later, DEMO_CHECK);
+  assert(writeLockFile(later).ok, "the demo spec was not signed off");
+  const afterSignoff = derive(later, "later");
+  assert(afterSignoff.check.last?.agent_next === nextStep(stagesWith(REVIEW_OK) as StageOutcome[]).action, `the agent's next step still asks for sign-off: ${afterSignoff.check.last?.agent_next}`);
+  edit(join(later, FILE), "## Story: Archive what is done", "A note about notes.\n\n## Story: Archive what is done");
+  const edited = derive(later, "later");
+  assert(edited.state === "stale" && edited.check.stale && edited.next.detail === "The specs changed since the last check.", `an edited spec did not make the check stale: ${edited.state}`);
+
+  const empty = join(ws, "empty-app");
+  mkdirSync(join(empty, ".git"), { recursive: true });
+  same(derive(empty, "empty", ref("empty-app")), "status-no-specs");
+
+  const self = storeShaped(join(ws, "store", "CI-Agent-Sync"));
+  same(derive(self, "self", STORE), "status-self");
+
+  // No fixture: states a repository reaches without a complete, current, typechecked check.
+  record(state("untyped"), notesRepo, { run: "Untyped0Run0", at: "2026-12-03T21:50:00.000Z", stages: stagesWith({ stage: "model", status: "ok", reason: "1 spec module(s), 6 rule(s) parsed" }), extra: { typechecked: false } });
+  const untyped = derive(notesRepo, "untyped");
+  assert(untyped.state === "never-checked" && untyped.next.label === "Set up tools" && untyped.next.detail === "The last check could not run the model." && untyped.next.route === "#/setup?section=tools" && untyped.next.command === "agentctl spec toolchains" && !untyped.next.action, `a check without Quint reads ${untyped.state}: ${JSON.stringify(untyped.next)}`);
+  assert(untyped.steps[1].state === "todo" && untyped.steps[1].detail === "Model not checked" && untyped.specs[0].state === "unchecked", `a check without Quint shows ${JSON.stringify(untyped.steps[1])}`);
+
+  record(state("threw"), notesRepo, { run: "Threw0Run000", at: "2026-12-03T21:51:00.000Z", source: "console", status: "error", stages: [], extra: { fingerprint: undefined } });
+  const threw = derive(notesRepo, "threw");
+  assert(threw.state === "never-checked" && threw.check.state === "stopped" && threw.next.detail === "The last check stopped before it finished." && threw.steps[1].detail === "The last check stopped" && !threw.check.last, `a console run that threw reads ${threw.state}/${threw.check.state}`);
+  record(state("threw-after"), notesRepo, DEMO_CHECK);
+  record(state("threw-after"), notesRepo, { run: "Threw0Run001", at: "2026-12-03T21:51:00.000Z", source: "console", status: "error", stages: [], extra: { fingerprint: undefined } });
+  const threwAfter = derive(notesRepo, "threw-after");
+  assert(threwAfter.state === "stale" && threwAfter.check.state === "stopped" && threwAfter.check.last?.run === DEMO_CHECK.run, `a run that stopped after a check reads ${threwAfter.state}`);
+
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+  assert(appendRun({ v: 1, type: "check.started", run: "Dead0Run0000", pid: dead, repo: notesRepo, source: "cli", at: "2026-12-03T21:57:00.000Z" }, { dir: state("dead") }), "the dead run was not written");
+  const killed = derive(notesRepo, "dead");
+  assert(killed.check.state === "stopped" && killed.state === "never-checked" && !killed.check.running, `a run whose process ended reads ${killed.check.state}`);
+
+  // A terminal check of a repository without literate specs records only the registry's results.
+  record(state("registry"), self, { run: "Registry0000", at: "2026-12-03T21:52:00.000Z", stages: [], extra: { checks: [{ id: "spec.size", status: "ok", detail: "passed in 12 ms", command: "node --test" }] } });
+  const registry = derive(self, "registry", STORE);
+  assert(registry.check.state === "done" && registry.state === "changes-waiting" && registry.next.label === "Review 1 change" && registry.next.route === "#/spec?view=review", `a registry-only check reads ${registry.state}: ${JSON.stringify(registry.next)}`);
+  assert(registry.check.last?.summary === "1 passed" && registry.check.last.skipped.length === 0 && registry.check.last.stages.length === 10 && registry.check.last.stages.every((line) => line.status === "skipped" && line.reason === "No literate specs"), `a record without stages reads ${JSON.stringify(registry.check.last)}`);
+  assert(writeLockFile(self).ok, "the contract was not signed off");
+  record(state("registry"), self, { run: "Registry0001", at: "2026-12-03T21:53:00.000Z", stages: [], extra: { checks: [{ id: "spec.size", status: "ok", detail: "passed in 11 ms" }] } });
+  const green = derive(self, "registry", STORE);
+  assert(green.state === "all-green" && green.next.label === "No failures" && green.next.detail === "Nothing to do." && green.steps[2].detail === "Signed off", `a signed registry-only repository reads ${green.state}: ${JSON.stringify(green.next)}`);
+}
+
+// ── setup ───────────────────────────────────────────────────────────────────────────
+
+const PROBED: ReadonlyArray<Check> = [
+  { id: "toolchain.node", status: "ok", detail: "", version: "22.22.3", minimum: "22.6.0" },
+  { id: "toolchain.quint", status: "ok", detail: "", version: "0.34.0", pinned: "0.34.0" },
+  { id: "toolchain.dafny", status: "ok", detail: "", version: "4.11.0", pinned: "4.11.0" },
+  { id: "toolchain.bombadil", status: "ok", detail: "", version: "0.8.0", pinned: "0.8.0" },
+];
+
+async function setupChecks(ws: string): Promise<void> {
+  const store = join(homedir(), "devel", "ci", "CI-Agent-Sync");
+  const setup = (repo: string, as: RepoRef, checks: ReadonlyArray<Check> = PROBED): Promise<SetupStatus> => setupStatus(repo, as, { now: NOW, store, probe: async () => checks });
+  same(await setup(join(ws, "demo-notes"), ref("demo-notes")), "setup-demo-notes");
+  same(await setup(join(ws, "store", "CI-Agent-Sync"), STORE), "setup-self");
+
+  const tools = async (change: Check[]): Promise<{ state: string; detail: string }> => (await setup(join(ws, "empty-app"), ref("empty-app"), PROBED.map((check) => change.find((item) => item.id === check.id) ?? check))).steps[0];
+  const missing = await tools([{ id: "toolchain.quint", status: "not-installed", detail: "not installed", pinned: "0.34.0" }, { id: "toolchain.dafny", status: "warn", detail: "", version: "4.9.0", pinned: "4.11.0" }]);
+  assert(missing.state === "error" && missing.detail === "Quint is missing; Dafny 4.9.0 is not the pinned 4.11.0", `a missing tool reads ${JSON.stringify(missing)}`);
+  const old = await tools([{ id: "toolchain.node", status: "warn", detail: "", version: "20.1.0", minimum: "22.6.0" }, { id: "toolchain.bombadil", status: "warn", detail: "timed out", pinned: "0.8.0" }]);
+  assert(old.state === "todo" && old.detail === "Node 20.1.0 is older than 22.6.0; Bombadil printed no version", `an old tool reads ${JSON.stringify(old)}`);
+}
+
+// ── rule outcomes ───────────────────────────────────────────────────────────────────
+
+function outcomeChecks(ws: string): void {
+  const repo = join(ws, "roles");
+  write(join(repo, "spec", "roles.md"), ROLES);
+  const outcomes = (name: string, check?: Recorded): Record<string, RuleStatus> => {
+    const dir = join(ws, "state", `roles-${name}`);
+    if (check) record(dir, repo, check);
+    const status = repoStatus(repo, ref("roles"), { stateDir: dir, now: NOW });
+    return Object.fromEntries(status.specs[0].rule_status.map((rule) => [rule.heading, rule]));
+  };
+  const expect = (rules: Record<string, RuleStatus>, heading: string, outcome: string, why: string, property?: string, seed?: string): void => {
+    const rule = rules[heading];
+    assert(rule && rule.outcome === outcome && rule.why === why && rule.property === property && rule.seed === seed, `${heading}: ${JSON.stringify(rule)}, not ${outcome} "${why}" ${property ?? ""} ${seed ?? ""}`);
+  };
+  const UNRUN = "The check does not run this kind of rule yet.";
+  const always = "The count stays small";
+  const reach = "The count reaches three";
+
+  const never = outcomes("never");
+  expect(never, "The state is typed", "unchecked", "Not checked yet.");
+  expect(never, always, "unchecked", "Not checked yet.");
+  expect(never, reach, "unchecked", "Not checked yet.");
+  for (const heading of ["Every count is eventually three", "Each step goes up", "Two counts agree"]) expect(never, heading, "unchecked", UNRUN);
+  expect(never, "Words alone", "unchecked", "Words only: nothing for the check to run.");
+
+  const failed = (status: "broken" | "timeout" | "error" | "unreached", decl: string, kind: string, seed?: string): RunRule => ({ spec: "spec/roles.md", decl, kind, status, ...(seed ? { seed } : {}), detail: "" });
+  const both = stagesWith({ stage: "always", status: "error", reason: "invariant(s) failed" }, { stage: "sometimes", status: "warn", reason: "witness not reached" });
+  const broke = outcomes("broke", { run: "Roles0Run000", at: "2026-12-03T21:00:00.000Z", stages: both, extra: { rules: [failed("broken", "alwaysSmall", "always", "0x1f"), failed("unreached", "sometimesThree", "sometimes")] } });
+  expect(broke, "The state is typed", "holds", "A definition: it typechecks.");
+  expect(broke, "Counting goes up", "holds", "A definition: it typechecks.");
+  expect(broke, always, "broken", "Broke on a simulated run. Seed 0x1f.", "alwaysSmall", "0x1f");
+  expect(broke, reach, "unreached", "Not reached in 200 simulated runs of up to 10 steps.", "sometimesThree");
+  // A property that held beside a law the check does not run: the rule is not proven.
+  expect(broke, "The count is never negative", "unchecked", UNRUN);
+  const natural = outcomes("natural", { run: "Roles0Run001", at: "2026-12-03T21:00:00.000Z", stages: both, extra: { rules: [failed("broken", "alwaysNatural", "always", "0x2")] } });
+  expect(natural, "The count is never negative", "broken", "Broke on a simulated run. Seed 0x2.", "alwaysNatural", "0x2");
+  expect(natural, always, "holds", "Held on 200 simulated runs of up to 10 steps.");
+  expect(natural, reach, "holds", "Reached on a simulated run.");
+
+  const tool = outcomes("tool", { run: "Roles0Run002", at: "2026-12-03T21:00:00.000Z", stages: both, extra: { rules: [failed("timeout", "alwaysSmall", "always", "0x3"), failed("error", "sometimesThree", "sometimes")] } });
+  expect(tool, always, "broken", "Timed out after 60 s.", "alwaysSmall");
+  expect(tool, reach, "unreached", "The check could not run it.", "sometimesThree");
+
+  const quintless = stagesWith({ stage: "model", status: "ok", reason: "1 spec module(s), 9 rule(s) parsed" }, ...["always", "sometimes"].map((stage) => ({ stage, status: "skipped", reason: "quint is not installed" })));
+  const untyped = outcomes("untyped", { run: "Roles0Run003", at: "2026-12-03T21:00:00.000Z", stages: quintless, extra: { typechecked: false } });
+  expect(untyped, "The state is typed", "unchecked", "Not checked: the model was not typechecked.");
+  expect(untyped, always, "unchecked", "Skipped on the last check.");
+
+  const modelBroke = outcomes("model", { run: "Roles0Run004", at: "2026-12-03T21:00:00.000Z", stages: stagesWith({ stage: "model", status: "error", reason: "quint typecheck failed" }, ...["always", "sometimes"].map((stage) => ({ stage, status: "skipped", reason: "model stage failed" }))), extra: { typechecked: false } });
+  for (const heading of ["The state is typed", always, reach]) expect(modelBroke, heading, "unchecked", "Skipped on the last check.");
+
+  // Records written before the log kept which property failed.
+  const before = { rules: undefined, typechecked: undefined, samples: undefined, steps: undefined };
+  const old = outcomes("old", { run: "Roles0Run005", at: "2026-12-03T21:00:00.000Z", stages: stagesWith({ stage: "sometimes", status: "warn", reason: "witness not reached" }), extra: before });
+  expect(old, "The state is typed", "holds", "A definition: it typechecks.");
+  expect(old, always, "holds", "Held on 200 simulated runs of up to 10 steps.");
+  expect(old, reach, "unchecked", "Run the check again to see which rule broke.");
+  const oldError = outcomes("old-error", { run: "Roles0Run006", at: "2026-12-03T21:00:00.000Z", stages: both, extra: before });
+  expect(oldError, always, "unchecked", "Run the check again to see which rule broke.");
+
+  const cut = outcomes("cut", { run: "Roles0Run007", at: "2026-12-03T21:00:00.000Z", stages: stagesWith({ stage: "always", status: "error", reason: "invariant(s) failed" }), extra: { rules: [], rules_cut: true, samples: 50, steps: 4 } });
+  expect(cut, always, "unchecked", "Run the check again to see which rule broke.");
+  expect(cut, reach, "holds", "Reached on a simulated run.");
+  const bounds = outcomes("bounds", { run: "Roles0Run008", at: "2026-12-03T21:00:00.000Z", extra: { samples: 50, steps: 4 } });
+  expect(bounds, always, "holds", "Held on 50 simulated runs of up to 4 steps.");
+}
+
+// ── the run log ─────────────────────────────────────────────────────────────────────
+
+function recordSizeChecks(ws: string): void {
+  const dir = join(ws, "state", "big");
+  const long = (text: string, n: number): string => text.repeat(n);
+  const run = beginRun(join(ws, "demo-notes"), { source: "cli", dir });
+  run.finish({
+    status: "error",
+    stages: STAGES_OK.map((line) => ({ ...line, reason: long("é", 700) })),
+    next: { stage: "always", action: long("é", 3_000) },
+    rules: Array.from({ length: 60 }, (_, index) => ({ spec: `spec/${long("é", 250)}.md`, decl: `alwaysRule${index}${long("é", 150)}`, kind: "always", status: "broken", seed: "0x1", detail: long("é", 400) })),
+    checks: Array.from({ length: 40 }, (_, index) => ({ id: `spec.entry-${index}-${long("é", 150)}`, status: index % 2 ? "error" : "ok", detail: long("é", 400), command: long("é", 300) })),
+    typechecked: true,
+    fingerprint: "0123456789abcdef",
+    samples: 200,
+    steps: 10,
+  });
+  const lines = readFileSync(runLogPath(dir), "utf8").split("\n").filter(Boolean);
+  assert(lines.length === 2 && lines.every((line) => Buffer.byteLength(`${line}\n`) <= MAX_RECORD_BYTES), `a long record was not kept in one line: ${lines.map((line) => Buffer.byteLength(line)).join(", ")}`);
+  const kept = JSON.parse(lines[1]) as RunRecord;
+  assert(kept.status === "error" && kept.stages?.length === 10 && kept.next?.stage === "always" && kept.typechecked === true && kept.fingerprint === "0123456789abcdef" && kept.samples === 200, "a long record lost its base fields");
+  assert((kept.rules?.length ?? 0) > 0 && (kept.rules?.length ?? 0) <= 30 && kept.rules_cut === true && (kept.checks?.length ?? 0) <= 20, `a long record kept ${kept.rules?.length} rules and ${kept.checks?.length} checks`);
+}
+
+const FAKE_QUINT = `#!/bin/sh
+case "$1" in
+  --version) echo 0.34.0 ;;
+  typecheck) ;;
+  run)
+    case "$*" in
+      *alwaysBounded*) printf '%s\\n' '[violation] Found an issue (5ms at 100 traces/second).' 'Use --seed=${SEED} --backend=rust to reproduce.'; exit 1 ;;
+      *sometimesFull*) printf '%s\\n' '[violation] Found an issue (5ms).' 'Use --seed=0x2a --backend=rust to reproduce.'; exit 1 ;;
+      *) printf '%s\\n' '[ok] No violation found (5ms).' 'Use --seed=0x1f --backend=rust to reproduce.' ;;
+    esac ;;
+esac
+`;
+
+/** A broken invariant keeps the seed Quint prints for it; a run that holds, or a witness, keeps none. */
+async function seedChecks(ws: string): Promise<string[]> {
+  assert(reproducingSeed(`\u001b[31m[violation]\u001b[0m Found an issue\nUse --seed=${SEED} --backend=rust to reproduce.`) === SEED, "the printed seed was not read");
+  assert(reproducingSeed("[violation] Found an issue") === undefined && reproducingSeed("Use --seed=banana --backend=rust to reproduce.") === undefined && reproducingSeed(`--seed=${SEED}`) === undefined, "a seed was read from text that prints none");
+  if (process.platform === "win32") return ["the check of the recorded seed needs a shell script, so it did not run on Windows"];
+  const repo = breakRules(demoNotes(join(ws, "seeded")));
+  const fake = join(repo, "node_modules", ".bin", "quint");
+  write(fake, FAKE_QUINT);
+  chmodSync(fake, 0o755);
+  const result = await runSpecPipeline(repo);
+  const found = Object.fromEntries(result.properties.map((property) => [property.decl, property]));
+  assert(result.typechecked, "a passing typecheck was not recorded");
+  assert(found.alwaysBounded?.status === "broken" && found.alwaysBounded.seed === SEED && found.alwaysBounded.spec === FILE, `the broken invariant reads ${JSON.stringify(found.alwaysBounded)}`);
+  assert(found.alwaysIdsIssued?.status === "holds" && found.alwaysIdsIssued.seed === undefined, `a held invariant kept a seed: ${JSON.stringify(found.alwaysIdsIssued)}`);
+  assert(found.sometimesFull?.status === "holds" && found.sometimesFull.seed === undefined && found.sometimesArchived?.status === "unreached", `the witnesses read ${JSON.stringify([found.sometimesFull, found.sometimesArchived])}`);
+  return [];
+}
+
+// ── the CLI's text ──────────────────────────────────────────────────────────────────
+
+const NOTES_TEXT = `demo-notes  ~/devel/ci/demo-notes
+
+  ✓ Write     1 spec, 6 rules
+  ✓ Check     6 of 6 rules hold
+  ● Sign off  9 changes waiting
+
+  Rules     6 of 6 hold · 2 by definition
+  Stories   2 of 2 tested
+  Sign-off  9 changes waiting · Never signed off
+  Notes     1 open on the prototype · 1 done
+
+  Last check 4 min ago in the console: 6 passed · 1 warning · 3 skipped
+
+Next: Review 9 changes
+  Read each change, then sign off.
+  agentctl review
+`;
+
+const BROKEN_TEXT = `demo-broken  ~/devel/ci/demo-broken
+
+  ✓ Write     1 spec, 6 rules
+  ✗ Check     2 problems
+  ● Sign off  9 changes waiting
+
+  Rules     4 of 6 hold · 2 broken · 2 by definition
+  Stories   2 of 2 tested
+  Sign-off  9 changes waiting · Never signed off
+  Notes     1 open on the prototype · 1 done
+
+  Problems
+  ✗ The notebook never holds more than its limit
+    spec/notes/index.md · Broke on a simulated run. Seed 0xfc1365de0dbd668d.
+  ! Some run archives a note
+    spec/notes/index.md · Not reached in 200 simulated runs of up to 10 steps.
+
+  Last check 2 min ago in a terminal: 4 passed · 1 failed · 2 warnings · 3 skipped
+
+Next: Fix 2 problems
+  The notebook never holds more than its limit
+  cd ~/devel/ci/demo-broken && agentctl spec check
+`;
+
+const EMPTY_TEXT = `empty-app  ~/devel/ci/empty-app
+
+  ○ Write     No specs yet
+  ○ Check     Not checked yet
+  ○ Sign off  Nothing to sign off yet
+
+  Rules     No rules yet
+  Stories   No stories yet
+  Sign-off  Nothing to sign off
+  Notes     No prototypes
+
+  Not checked yet
+
+Next: Write a spec
+  A spec holds the stories and rules the check tests.
+  agentctl spec new --name <area>
+`;
+
+const SETUP_TEXT = `Setup for demo-notes: 2 of 3 done
+
+  ✓ Install the verification tools            this machine
+    Node 22.22.3, Quint 0.34.0, Dafny 4.11.0, Bombadil 0.8.0
+  ○ Connect your agents (optional)            this repository
+    23 skills to link for Claude Code and Codex
+    agentctl skills link --repo . --apply
+  ✓ Add the CI check (optional)               this repository
+    The spec check workflow is up to date.
+
+Nothing here writes. Run a step's command to do it.
+`;
+
+function textChecks(): void {
+  const equal = (actual: string, expected: string, name: string): void => {
+    const lines = actual.split("\n");
+    const at = expected.split("\n").findIndex((line, index) => line !== lines[index]);
+    assert(actual === expected, `${name}: line ${at + 1} is ${JSON.stringify(lines[at])}\n${actual}`);
+  };
+  const after = (status: RepoStatus, minutes: number): Date => new Date(Date.parse(status.check.last!.at) + minutes * 60_000);
+  const notesStatus = fixture<RepoStatus>("status-demo-notes");
+  const inConsole: RepoStatus = { ...notesStatus, check: { ...notesStatus.check, last: { ...notesStatus.check.last!, source: "console" } } };
+  equal(statusText(inConsole, { here: true, now: after(inConsole, 4) }), NOTES_TEXT, "demo-notes");
+  const brokenStatus = fixture<RepoStatus>("status-demo-broken");
+  equal(statusText(brokenStatus, { here: false, now: after(brokenStatus, 2) }), BROKEN_TEXT, "demo-broken");
+  equal(statusText(fixture<RepoStatus>("status-no-specs"), { here: true }), EMPTY_TEXT, "a folder with no specs");
+  equal(setupText(fixture<SetupStatus>("setup-demo-notes"), { here: true }), SETUP_TEXT, "setup");
+
+  const line = (name: string): string => statusText(fixture<RepoStatus>(name), { here: true }).split("\n").find((text) => /^ {2}(?:Last check|Checking|Not checked|The last check)/u.test(text)) ?? "";
+  assert(line("status-running") === "  Checking now, started just now in a terminal", `a running check prints ${line("status-running")}`);
+  assert(line("status-stale") === "  Last check 13 min ago in a terminal: 6 passed · 1 warning · 3 skipped (the specs changed since)", `a stale check prints ${line("status-stale")}`);
+  const stopped = statusText({ ...notesStatus, check: { ...notesStatus.check, state: "stopped", stale: true } }, { here: true });
+  assert(stopped.includes("3 skipped (a newer check stopped)"), "a stopped check is not said so");
+  assert(statusText({ ...fixture<RepoStatus>("status-never-checked"), check: { state: "stopped", stale: false } }, { here: true }).includes("  The last check stopped before it finished\n"), "a run that only stopped is not said so");
+  const away = setupText(fixture<SetupStatus>("setup-demo-notes"), { here: false });
+  assert(away.includes("    cd ~/devel/ci/demo-notes && agentctl skills link --repo . --apply\n"), "a setup command run elsewhere names no folder");
+  const many: RepoStatus = { ...brokenStatus, problems: Array.from({ length: 8 }, (_, index) => ({ ...brokenStatus.problems[0], id: `p${index}`, title: `Problem\u001b[2J ${index}` })) };
+  const capped = statusText(many, { here: true });
+  assert(capped.includes("  and 3 more: agentctl status --json\n") && !capped.includes("\u001b"), "the problem list is not capped, or text from the repository reaches the terminal as it is");
+  assert(statusText(brokenStatus, { here: true, colour: true }).includes("\u001b[31m✗\u001b[0m"), "colour does not colour");
+  const spaced: RepoStatus = { ...brokenStatus, repo: { id: "x", name: "my app", display: "~/devel/ci/my app" } };
+  assert(statusText(spaced, { here: false }).includes(`  cd "$HOME"/'devel/ci/my app' && agentctl spec check\n`), "a folder with a space is not quoted for the shell");
+}
+
+// ── speed ───────────────────────────────────────────────────────────────────────────
+
+/** A repository with 2000 test files answers within 300 ms once their citations are cached. */
+function speedChecks(ws: string): void {
+  const repo = demoNotes(join(ws, "many", "demo-notes"));
+  for (let index = 0; index < 1_999; index += 1) write(join(repo, "test", "zz", `${Math.floor(index / 100)}`, `case-${index}.test.ts`), `// ${FILE}, "Nothing"\nexport const value = ${index};\n`);
+  const options = { stateDir: join(ws, "state", "many"), now: NOW };
+  record(options.stateDir, repo, DEMO_CHECK);
+  repoStatus(repo, ref("demo-notes"), options);
+  let best = Number.POSITIVE_INFINITY;
+  let status: RepoStatus | undefined;
+  for (let round = 0; round < 3; round += 1) {
+    const started = performance.now();
+    status = repoStatus(repo, ref("demo-notes"), options);
+    best = Math.min(best, performance.now() - started);
+  }
+  assert(status?.counts.stories.tested === 2, "the citations of 2000 test files lost the real one");
+  assert(best < 300, `the status of a repository with 2000 test files took ${Math.round(best)} ms`);
+}
+
+export async function repoStatusChecks(): Promise<string[]> {
+  const ws = realpathSync(mkdtempSync(join(tmpdir(), "repo-status-test-")));
+  const skipped: string[] = [];
+  try {
+    fixtureChecks(ws);
+    await setupChecks(ws);
+    outcomeChecks(ws);
+    recordSizeChecks(ws);
+    skipped.push(...(await seedChecks(ws)));
+    textChecks();
+    speedChecks(ws);
+    assert(repoRef(null, ROOT).id === "self" && repoRef("self", ROOT).name === "CI-Agent-Sync", "the store is not named as the console names it");
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+  return skipped;
+}

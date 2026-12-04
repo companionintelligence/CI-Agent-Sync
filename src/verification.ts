@@ -333,7 +333,7 @@ async function mapLimited<T, R>(items: ReadonlyArray<T>, limit: number, task: (i
 }
 
 /** The toolchains scripts/setup-toolchains.sh installs from their checksummed releases. */
-const SETUP_SCRIPT_TOOLCHAINS: ReadonlyArray<string> = ["quint", "dafny", "bombadil"];
+export const SETUP_SCRIPT_TOOLCHAINS: ReadonlyArray<string> = ["quint", "dafny", "bombadil"];
 const SETUP_HINT = "; to install the pinned release with its checksums checked, run ./scripts/setup-toolchains.sh install --apply in CI Agent Sync";
 
 /**
