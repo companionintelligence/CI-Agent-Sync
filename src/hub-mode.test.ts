@@ -5,7 +5,7 @@
 // Every test key is made here, at random.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -810,10 +810,11 @@ async function containerChecks(dir: string): Promise<string[]> {
 
 type WorkflowStep = { name?: string; id?: string; uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
 type WorkflowJob = { outputs?: Record<string, string>; env?: Record<string, string>; steps: WorkflowStep[] };
+type Workflow = { on: { workflow_dispatch: { inputs: Record<string, { type?: string; default?: unknown }> } }; jobs: { verify: WorkflowJob; image: WorkflowJob } };
 
-/** The publish workflow (.github/workflows/publish-image.yml), with its steps' scripts run against a fixture repository. */
+/** The publish workflow (.github/workflows/publish-image.yml), with its steps' scripts run against a fixture repository and stand-ins. */
 function publishChecks(dir: string): string[] {
-  const { jobs: { verify, image } } = readYaml<{ jobs: { verify: WorkflowJob; image: WorkflowJob } }>(join(ROOT, ".github", "workflows", "publish-image.yml"));
+  const { on, jobs: { verify, image } } = readYaml<Workflow>(join(ROOT, ".github", "workflows", "publish-image.yml"));
   const step = (job: WorkflowJob, id: string): WorkflowStep & { run: string } => {
     const found = job.steps.find((each) => each.id === id);
     assert(found?.run, `publish-image.yml has no script step ${id}`);
@@ -881,6 +882,56 @@ function publishChecks(dir: string): string[] {
   git("tag", "--force", "v1.2.3", released);
   git("checkout", "--quiet", "--detach", moved);
   refused("v1.2.3 moved since the verify job");
+
+  // Only a tag the registry says it does not have is built. docker and sleep are stand-ins; docker
+  // answers as buildx does, which reads every platform manifest too unless asked for --raw.
+  const registry = step(image, "registry");
+  const first = on.workflow_dispatch.inputs.first_publish;
+  assert(first?.type === "boolean" && first.default === false && registry.env?.FIRST_PUBLISH === "${{ inputs.first_publish }}", "first_publish is not a boolean input that is off by default");
+  const ref = `${image.env?.IMAGE}:1.2.3`;
+  const manifest = JSON.stringify({ schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json" });
+  const digest = `sha256:${createHash("sha256").update(manifest).digest("hex")}`;
+  const bin = join(dir, "registry-bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "docker"), `#!/bin/sh
+printf '%s\\n' "$*" >> "$CALLS"
+down() { echo "ERROR: unexpected status from HEAD request to https://ghcr.io/v2/x/manifests/1.2.3: 503 Service Unavailable" >&2; exit 1; }
+case "$ANSWER" in
+  missing) echo "ERROR: ${ref}: not found" >&2; exit 1 ;;
+  elsewhere) echo "ERROR: ${ref}@sha256:00: not found" >&2; exit 1 ;;
+  refused) echo 'ERROR: failed to do request: Head "https://ghcr.io/v2/": connect: connection refused' >&2; exit 1 ;;
+  down) down ;;
+  flaky) [ "$(grep -c '' "$CALLS")" -gt 1 ] || down ;;
+esac
+case " $* " in
+  *" --raw "*) printf '%s' '${manifest}' ;;
+  *) [ "$ANSWER" != child ] || { echo "ERROR: ${ref}@sha256:00: not found" >&2; exit 1; }; echo ${digest} ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(join(bin, "sleep"), '#!/bin/sh\necho "$1" >> "$SLEEPS"\n', { mode: 0o755 });
+  if (spawnSync("sha256sum", ["--version"]).status !== 0) writeFileSync(join(bin, "sha256sum"), "#!/bin/sh\nexec shasum -a 256\n", { mode: 0o755 });
+  const held = `publish=false\ndigest=${digest}\n`;
+  // The registry's answer, first_publish, then the exit code, the step's outputs and the lookups.
+  const cases: Array<[string, string, number, string, number]> = [
+    ["found", "false", 0, held, 1],
+    ["child", "false", 0, held, 1],
+    ["missing", "false", 0, "publish=true\n", 1],
+    ["flaky", "false", 0, held, 2],
+    ["down", "false", 1, "", 3],
+    ["refused", "false", 1, "", 3],
+    ["elsewhere", "false", 1, "", 3],
+    ["down", "true", 0, "publish=true\n", 3],
+    ["found", "true", 0, held, 1],
+  ];
+  const [calls, sleeps] = [join(dir, "registry-calls"), join(dir, "registry-sleeps")];
+  const lines = (file: string) => readFileSync(file, "utf8").split("\n").filter(Boolean);
+  for (const [answer, firstPublish, code, outputs, lookups] of cases) {
+    writeFileSync(calls, "");
+    writeFileSync(sleeps, "");
+    const got = run(registry.run, { PATH: `${bin}${delimiter}${env.PATH ?? ""}`, IMAGE: image.env?.IMAGE ?? "", VERSION: "1.2.3", FIRST_PUBLISH: firstPublish, RUNNER_TEMP: dir, ANSWER: answer, CALLS: calls, SLEEPS: sleeps });
+    const waited = lines(sleeps).join();
+    assert(got.code === code && got.outputs === outputs && lines(calls).length === lookups && waited === ["", "10", "10,20"][lookups - 1], `a registry answering ${answer} (first_publish ${firstPublish}) gave exit ${got.code} after ${lines(calls).length} lookups, waiting ${waited}: ${got.outputs}${got.log}`);
+  }
   return [];
 }
 

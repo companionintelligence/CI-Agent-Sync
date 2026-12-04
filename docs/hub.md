@@ -255,7 +255,9 @@ as not yet in the image.
 3. Run `gh workflow run publish-image.yml --ref main -f tag=v<version>` and
    approve the `ghcr` environment. The run's summary gives the digest and the
    image reference for the marketplace listing. A version that is already
-   published is not built again.
+   published is not built again, and the run stops when GHCR cannot say whether
+   it is. Should that happen at the package's very first publish, and only then,
+   add `-f first_publish=true`.
 4. A new GHCR package is private, and Hubs pull anonymously: an organization
    owner must make the package public, which cannot be undone. The run warns
    while it is not.

@@ -15,7 +15,9 @@ name: Publish container image
 #      linux/amd64 and linux/arm64 and pushes ghcr.io/companionintelligence/ci-agent-sync:<version>
 #      and :sha-<12 hex digits of the commit>. The run summary holds the digest and the
 #      reference for the marketplace listing. A version that is already published is not
-#      built or pushed again.
+#      built or pushed again, and when ghcr.io cannot say whether it is (anything but "not
+#      found", three times over) the run stops. Should that happen at the package's very
+#      first publish, which is the only time to use it, add -f first_publish=true.
 #
 # ── ONE-TIME SETUP ───────────────────────────────────────────────────────────────
 #
@@ -36,6 +38,11 @@ on:
         description: "Existing release tag on main to publish (for example v0.3.0)"
         required: true
         type: string
+      first_publish:
+        description: "The package's first publish only: build even if ghcr.io cannot say whether the version exists"
+        required: false
+        default: false
+        type: boolean
 
 # One publish in flight per release, and never cancel-in-progress.
 concurrency:
@@ -154,16 +161,37 @@ jobs:
         id: registry
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          FIRST_PUBLISH: ${{ inputs.first_publish }}
         run: |
           set -euo pipefail
-          # Only a manifest that is there stops the build; any failure to read one goes on.
-          if digest="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{.Manifest.Digest}}' 2>/dev/null)"; then
-            echo "publish=false" >> "${GITHUB_OUTPUT}"
-            echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
-            echo "::notice::${IMAGE}:${VERSION} is already published; nothing is built."
-          else
+          ref="${IMAGE}:${VERSION}"
+          manifest="${RUNNER_TEMP}/published.manifest"
+          errors="${RUNNER_TEMP}/published.err"
+          # A release tag is pushed once: only the registry saying it has no such tag starts a
+          # build, since a registry that cannot answer may well hold it.
+          for attempt in 1 2 3; do
+            # --raw reads the tag's own manifest alone, whose sha256 is the tag's digest.
+            if docker buildx imagetools inspect --raw "${ref}" >"${manifest}" 2>"${errors}"; then
+              digest="sha256:$(sha256sum <"${manifest}" | cut -d' ' -f1)"
+              echo "publish=false" >> "${GITHUB_OUTPUT}"
+              echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+              echo "::notice::${ref} is already published; nothing is built."
+              exit 0
+            fi
+            if grep -qxF "ERROR: ${ref}: not found" "${errors}"; then
+              echo "publish=true" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            cat "${errors}" >&2
+            [[ "${attempt}" == 3 ]] || sleep "$((attempt * 10))"
+          done
+          if [[ "${FIRST_PUBLISH}" == "true" ]]; then
+            echo "::warning::${ref} could not be looked up; building it because first_publish is set."
             echo "publish=true" >> "${GITHUB_OUTPUT}"
+            exit 0
           fi
+          echo "::error::cannot tell whether ${ref} is published, so nothing is built. Only for the package's first publish, dispatch again with first_publish=true."
+          exit 1
 
       - name: Build and push
         id: build
