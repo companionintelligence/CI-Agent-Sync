@@ -161,7 +161,7 @@ toolchains:
       - name: QUINT_HOME
         purpose: Shared cache for the evaluator and Apalache (about 196 MB). Key it on the Quint and Apalache versions.
     prerequisites: [node, java]
-    licence: Apache-2.0 (the npm packages say "Apache 2.0" and ship no LICENSE file). Apalache is Apache-2.0 and bundles Z3 and TLC (MIT). A repository that uses it ships none of it; this repository's container image redistributes it, as NOTICE.md lists.
+    licence: Apache-2.0 (the npm packages say "Apache 2.0" and ship no LICENSE file). Apalache is Apache-2.0 and bundles Z3 and TLC (MIT). A repository that uses it ships none of it; this repository's container image redistributes it, as the repository's NOTICE.md lists.
     upstream:
       docs: https://quint.sh/docs/quint
       ai_docs: https://quint.sh/llms.txt

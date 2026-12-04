@@ -893,6 +893,9 @@ async function containerChecks(dir: string): Promise<string[]> {
   const shipped = toolchains.filter((tool) => ["quint", "dafny", "bombadil"].includes(tool.id));
   // The image ships all three, so the pins file does not say that nothing of them is shipped.
   assert(shipped.every((tool) => !/nothing ships/iu.test(tool.licence ?? "")) && shipped.find((tool) => tool.id === "quint")?.licence?.includes("container image redistributes it"), "toolchains.yaml does not say that the image redistributes Quint");
+  // The pins ship in the npm package and show in the console; NOTICE.md does not ship with them.
+  const bare = toolchains.filter((tool) => /(?<!the repository's )NOTICE\.md/u.test(tool.licence ?? "")).map((tool) => tool.id);
+  assert(bare.length === 0, `toolchains.yaml names NOTICE.md as if it came with it, for ${bare.join(", ")}`);
   const installed = shipped.flatMap((tool) => [`${tool.id[0].toUpperCase()}${tool.id.slice(1)} ${tool.version}`, ...(tool.components ?? []).map((part) => `${part.name.replace(/^Quint R/u, "r")} ${part.version}`)]);
   const unnamed = installed.filter((program) => !notice.toLowerCase().includes(program.toLowerCase()));
   assert(installed.length === 5 && unnamed.length === 0, `NOTICE.md does not name what the image redistributes: ${unnamed.join(", ")}`);
