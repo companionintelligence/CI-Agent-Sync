@@ -1155,6 +1155,13 @@ async function cliChecks(dir: string): Promise<string[]> {
     ["with a bad port", ["--hub", "--port", "70000"], { ...HUB_ENV, CI_AGENT_SYNC_KEY: key }, "Invalid port"],
     ["with a second port", ["--hub", "--port", "0", "--port", "9000"], { ...HUB_ENV, CI_AGENT_SYNC_KEY: key }, "--port is given more than once"],
     ["with a second bind", ["--hub", "--bind", "0.0.0.0", "--port", "0", "--bind", "127.0.0.1"], { ...HUB_ENV, CI_AGENT_SYNC_KEY: key }, "--bind is given more than once"],
+    // "--flag=value" is a second one too, and alone it would be ignored as well.
+    ["with a second port in one argument", ["--hub", "--port", "0", "--port=9000"], { ...HUB_ENV, CI_AGENT_SYNC_KEY: key }, "--port is given more than once"],
+    ["with a second bind in one argument", ["--hub", "--bind", "0.0.0.0", "--port", "0", "--bind=127.0.0.1"], { ...HUB_ENV, CI_AGENT_SYNC_KEY: key }, "--bind is given more than once"],
+    ["with a second key descriptor in one argument", ["--hub", "--port", "0", "--key-fd", "3", "--key-fd=4"], HUB_ENV, "--key-fd is given more than once"],
+    ["with the bind joined to its flag", ["--hub", "--port", "0", "--bind=127.0.0.1"], { ...HUB_ENV, CI_AGENT_SYNC_KEY: key }, "--bind=... is not read"],
+    ["with the port joined to its flag", ["--hub", "--bind", "127.0.0.1", "--port=0"], { ...HUB_ENV, CI_AGENT_SYNC_KEY: key }, "--port=... is not read"],
+    ["with the key descriptor joined to its flag", ["--hub", "--port", "0", "--key-fd=3"], HUB_ENV, "--key-fd=... is not read"],
   ];
   for (const [label, args, env, message] of refusals) {
     const result = run(args, env);

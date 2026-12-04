@@ -61,7 +61,7 @@ the host names and proxy addresses below into the app's environment itself.
 | `--hub`, or `CI_AGENT_SYNC_HUB=1` | Turns Hub mode on |
 | `CI_AGENT_SYNC_KEY` | The sign-in key, 24 to 256 characters. Read once, then removed from the console's environment |
 | `--key-fd N` | Reads the key from file descriptor `N` (3 or more) instead. The image's entry point uses it |
-| `--bind`, `--port` | Default `0.0.0.0` and 8787; each at most once. The image listens on `CI_AGENT_SYNC_PORT`, 18802 by default |
+| `--bind`, `--port` | Default `0.0.0.0` and 8787; each at most once, its value the next argument. The image listens on `CI_AGENT_SYNC_PORT`, 18802 by default |
 | `--quiet` | No line when the console starts listening |
 | `APP_PUBLIC_HOSTNAME`, `APP_PUBLIC_URL`, `APP_URL`, `APP_BASE_URL`, `APP_INTERNAL_AUTHORITY`, `APP_DOMAIN`, `APP_LOCAL_DOMAIN` | The names the console answers to, as the Hub writes them |
 | `HUB_GATEWAY_ALLOWED_HOSTS` | More names, separated by commas. A leading dot is a suffix (`.ts.net`); a name without a port allows any port. The CI Hub sets it from 0.3.17 |
@@ -189,9 +189,9 @@ writes only under `/data`:
 It listens on port 18802 (`CI_AGENT_SYNC_PORT`), and its health check is
 `node /opt/ci-agent-sync/docker/healthcheck.mjs`. Extra container arguments go
 to the console, such as `--quiet`. The entry point already sets `--bind`,
-`--port` and `--key-fd`, so giving one of them again stops the console with
-status 2: change the port with `CI_AGENT_SYNC_PORT`, which the health check
-reads too.
+`--port` and `--key-fd`, so giving one of them again, as `--port 9000` or
+`--port=9000`, stops the console with status 2: change the port with
+`CI_AGENT_SYNC_PORT`, which the health check reads too.
 
 ### The workspace starts empty
 

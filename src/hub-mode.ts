@@ -724,15 +724,27 @@ export function createHubServer(atlas: ConsoleServer, options: HubOptions): HubS
   };
 }
 
+/**
+ * What is wrong with how --bind, --port or --key-fd is given, else undefined. Only "--flag value"
+ * is read, and only the first: a second one, or "--flag=value", would be ignored without a word.
+ * The container's extra arguments come after the entry point's own.
+ */
+function flagProblem(args: readonly string[]): string | undefined {
+  for (const flag of ["--bind", "--port", "--key-fd"]) {
+    const given = args.filter((argument) => argument === flag || argument.startsWith(`${flag}=`));
+    if (given.length > 1) return `${flag} is given more than once.`;
+    if (given.length === 1 && given[0] !== flag) return `${flag}=... is not read: give the value as the next argument.`;
+  }
+  return undefined;
+}
+
 /** `agent-atlas --hub`: run the console as a CI Hub app until a signal stops it. */
 export async function startHubAtlas(args: readonly string[], atlas: ConsoleServer, env: Env = process.env): Promise<number> {
   const value = (flag: string): string | undefined => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
-  // The first would win and the later one be ignored without a word: the container's extra
-  // arguments come after the entry point's --bind and --port.
-  const repeated = ["--bind", "--port", "--key-fd"].find((flag) => args.indexOf(flag) !== args.lastIndexOf(flag));
-  if (repeated) {
+  const misread = flagProblem(args);
+  if (misread) {
     delete env[KEY_VARIABLE];
-    console.error(`${repeated} is given more than once. In the container the entry point sets --bind, --port and --key-fd; set CI_AGENT_SYNC_PORT to change the port, which the health check follows too.`);
+    console.error(`${misread} In the container the entry point sets --bind, --port and --key-fd; set CI_AGENT_SYNC_PORT to change the port, which the health check follows too.`);
     return 2;
   }
   const descriptor = args.includes("--key-fd") ? Number(value("--key-fd")) : undefined;
