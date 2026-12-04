@@ -11,7 +11,7 @@ CI Agent Sync checkout on 127.0.0.1 (a free port) and stops it on exit.
 Options:
   --root PATH   the CI Agent Sync checkout to start the console from
   --url URL     attach to a console that already runs on this machine, such as
-                http://127.0.0.1:8799 (loopback addresses only; it keeps running)
+                http://127.0.0.1:8787 (loopback addresses only; it keeps running)
   -h, --help    show this help
   -V, --version show the version
 
@@ -92,7 +92,7 @@ mod tests {
     #[test]
     fn reads_options_in_both_forms() {
         assert_eq!(parse_all(&[]), Ok(Command::Run(Options::default())));
-        assert_eq!(parse_all(&["--url", "http://127.0.0.1:8799"]), Ok(Command::Run(Options { url: Some("http://127.0.0.1:8799".into()), root: None })));
+        assert_eq!(parse_all(&["--url", "http://127.0.0.1:8787"]), Ok(Command::Run(Options { url: Some("http://127.0.0.1:8787".into()), root: None })));
         assert_eq!(parse_all(&["--root=/tmp/store"]), Ok(Command::Run(Options { url: None, root: Some(PathBuf::from("/tmp/store")) })));
         assert_eq!(parse_all(&["--help", "--nonsense"]), Ok(Command::Help));
         assert_eq!(parse_all(&["-V"]), Ok(Command::Version));

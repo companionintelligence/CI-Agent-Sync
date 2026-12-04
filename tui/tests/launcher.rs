@@ -31,8 +31,8 @@ fn the_launcher_names_its_checkout_only_when_nothing_else_does() {
     let own = handed(&[]);
     assert_eq!(own.first().map(String::as_str), Some("--root"));
     assert_eq!(Path::new(&own[1]).canonicalize().expect("a path"), checkout());
-    assert_eq!(handed(&["--url", "http://127.0.0.1:8799"]), ["--url", "http://127.0.0.1:8799"]);
-    assert_eq!(handed(&["--url=http://127.0.0.1:8799"]), ["--url=http://127.0.0.1:8799"]);
+    assert_eq!(handed(&["--url", "http://127.0.0.1:8787"]), ["--url", "http://127.0.0.1:8787"]);
+    assert_eq!(handed(&["--url=http://127.0.0.1:8787"]), ["--url=http://127.0.0.1:8787"]);
     assert_eq!(handed(&["--root", "elsewhere"]), ["--root", "elsewhere"]);
     assert_eq!(handed(&["--version"]).len(), 3);
 }
