@@ -26,6 +26,12 @@ serde_json = "=1.0.154"
 unicode-width = "=0.2.3"
 unicode-segmentation = "=1.13.3"
 
+# The console it starts gets a session of its own (setsid), and SIGTERM and SIGHUP are
+# caught so that the terminal is given back. signal-hook is crossterm's own dependency.
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+signal-hook = "=0.3.18"
+
 [profile.release]
 codegen-units = 1
 lto = true

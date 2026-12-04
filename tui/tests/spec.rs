@@ -3,10 +3,7 @@
 
 mod common;
 
-use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
-
-use agent_atlas_tui::api::{ApiError, SpecsPayload};
+use agent_atlas_tui::api::{ApiError, SpecIssue, SpecsPayload};
 use agent_atlas_tui::app::{App, Msg, Route, ShellMsg, ViewId};
 use agent_atlas_tui::live::{CheckEvent, LiveEvent};
 use agent_atlas_tui::status::{RepoStatus, SetupStatus};
@@ -46,16 +43,6 @@ fn down_to(app: &mut App, hint: &str) {
         screen(app, 120, 36);
     }
     panic!("no row offers {hint:?}\n{}", text(app, 120, 36));
-}
-
-/// Hand the app what arrives for a moment.
-fn drain(app: &mut App, rx: &Receiver<Msg>) {
-    let until = Instant::now() + Duration::from_millis(300);
-    while Instant::now() < until {
-        if let Ok(message) = rx.recv_timeout(Duration::from_millis(20)) {
-            app.update(message);
-        }
-    }
 }
 
 #[test]
@@ -105,6 +92,41 @@ fn a_broken_spec_opens_on_its_problems() {
     shows(&mut app, 80, 24, &["▶ new  Story: Archive what is done / Some run archives a…"]);
 }
 
+/// With nothing to fix, Problems says what the last check found: never run, run, run before
+/// the specs changed, or running now. A problem from such an old check says so on its card.
+#[test]
+fn problems_says_what_the_last_check_found() {
+    const STALE: &str = "From a check before the specs changed.";
+    let cases: [(&str, &[&str], &[&str]); 4] = [
+        ("status-never-checked.json", &["Nothing to fix in this spec.", "Not checked yet.", "Run check"], &[STALE, "Checked "]),
+        ("status-all-green.json", &["Nothing to fix in this spec.", ": 6 of 6 rules hold."], &[STALE, "Not checked yet.", "Run check"]),
+        ("status-stale.json", &[": 6 of 6 rules hold. From a check before the specs changed."], &["Not checked yet."]),
+        ("status-running.json", &["Nothing to fix in this spec.", "Checking…"], &["Not checked yet.", "Checked ", "Run check"]),
+    ];
+    for (fixture, wanted, unwanted) in cases {
+        let (mut app, _rx) = app_with(fixture);
+        app.navigate(Route::parse("#/spec?tab=problems"));
+        for (width, height) in SIZES {
+            let main = main_text(&mut app, width, height);
+            for words in wanted {
+                assert!(main.contains(words), "{fixture} {width}x{height}: {words:?}\n{}", text(&mut app, width, height));
+            }
+            for words in unwanted {
+                assert!(!main.contains(words), "{fixture} {width}x{height}: {words:?} should not show\n{}", text(&mut app, width, height));
+            }
+        }
+    }
+    let (mut app, _rx) = app_with("status-demo-broken.json");
+    let mut status: RepoStatus = shared("status-demo-broken.json");
+    status.problems[0].stale = true;
+    shell(&mut app, ShellMsg::Status { repo: "demo-notes".into(), serial: 0, result: Ok(status) });
+    app.navigate(Route::parse("#/spec?tab=problems"));
+    for (width, height) in SIZES {
+        // Once, on the first card.
+        assert_eq!(main_text(&mut app, width, height).matches(STALE).count(), 1, "{width}x{height}\n{}", text(&mut app, width, height));
+    }
+}
+
 #[test]
 fn e_and_q_reach_the_rules_from_a_problem() {
     let console = FakeConsole::start();
@@ -130,6 +152,37 @@ fn e_and_q_reach_the_rules_from_a_problem() {
     assert_eq!(app.route().param("tab"), Some("rules"));
     settle(&mut app, &rx, |app| footer(app, 120, 36).contains("Q hide Quint"));
     assert!(console.writes().is_empty(), "{:?}", console.writes());
+}
+
+/// A rule's heading may hold anything. The comment that cites it is copied as one line with
+/// control characters, line breaks and bidi overrides replaced; tabs stay, as a citation is
+/// matched against the heading as written.
+#[test]
+fn a_copied_citation_carries_no_control_characters() {
+    let (mut app, _rx) = app_with("status-untested.json");
+    let mut specs: SpecsPayload = fixture("specs.json");
+    let spec = &mut specs.specs[0];
+    for rule in spec.rules.iter_mut().chain(spec.stories.iter_mut().flat_map(|story| story.rules.iter_mut())) {
+        rule.heading.push_str(" \u{1b}[2J\r\u{2028}\u{9b}\u{202e}\tend");
+    }
+    shell(&mut app, ShellMsg::Specs { repo: "demo-notes".into(), serial: 0, result: Ok(specs) });
+    press(&mut app, '2');
+    assert_eq!(app.route().param("tab"), Some("rules"));
+    let copied = |app: &mut App| {
+        screen(app, 120, 36);
+        press(app, 'y');
+        let copied = app.take_clipboard();
+        assert_eq!(copied.len(), 1, "{copied:?}");
+        copied[0].clone()
+    };
+    let safe = " \u{fffd}[2J\u{fffd}\u{fffd}\u{fffd}\u{fffd}\tend\"";
+    let rule = copied(&mut app);
+    assert!(rule.starts_with("// spec/notes/index.md, \"A note can be added") && rule.ends_with(safe), "{rule:?}");
+    press(&mut app, ']');
+    assert_eq!(app.route().param("tab"), Some("coverage"));
+    shows(&mut app, 120, 36, &["To cite a rule, put this comment"]);
+    let uncited = copied(&mut app);
+    assert!(uncited.starts_with("// spec/notes/index.md, \"") && uncited.ends_with(safe), "{uncited:?}");
 }
 
 #[test]
@@ -258,6 +311,31 @@ fn a_status_that_does_not_load_still_shows_the_spec() {
     for (width, height) in SIZES {
         shows(&mut app, width, height, &["✗ The status of this repository did not load.", "No such route", "Restart the console: `./bin/agent-atlas --open`.", "r tries again.", "Notes", "Rules", "v review 9"]);
     }
+}
+
+/// Without a status the problems are unknown: the specs' load issues still show, and nothing
+/// claims there is nothing to fix.
+#[test]
+fn problems_are_unknown_while_the_status_does_not_load() {
+    let failed = || ShellMsg::Status { repo: "demo-notes".into(), serial: 0, result: Err(ApiError { status: 500, message: "The status could not be read.".into(), body: None }) };
+    let (mut app, _rx) = ready_app();
+    shell(&mut app, failed());
+    press(&mut app, '2');
+    press(&mut app, '[');
+    assert_eq!(app.route().param("tab"), Some("problems"));
+    for (width, height) in SIZES {
+        let all = shows(&mut app, width, height, &["✗ The status of this repository did not load.", "Problems are unknown until the status loads."]);
+        assert!(!all.contains("Nothing to fix"), "{all}");
+    }
+    let (mut app, _rx) = ready_app();
+    let mut specs: SpecsPayload = fixture("specs.json");
+    specs.issues.push(SpecIssue { file: "spec/notes/index.md".into(), path: String::new(), message: "A rule has no Quint block.".into(), line: Some(31) });
+    shell(&mut app, ShellMsg::Specs { repo: "demo-notes".into(), serial: 0, result: Ok(specs) });
+    shell(&mut app, failed());
+    press(&mut app, '2');
+    assert_eq!(app.route().param("tab"), Some("problems"));
+    let all = shows(&mut app, 120, 36, &["Other problems are unknown until the status loads.", "A rule has no Quint block.", "Line 31."]);
+    assert!(!all.contains("Nothing to fix"), "{all}");
 }
 
 #[test]

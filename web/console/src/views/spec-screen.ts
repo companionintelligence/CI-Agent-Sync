@@ -393,6 +393,7 @@ export async function specView(params: URLSearchParams): Promise<Child> {
   if (store.repo !== repo) return loading();
 
   const repaint = (status: RepoStatus): void => {
+    const first = !current;
     current = status;
     keepFocus(root, () => {
       failed?.remove();
@@ -400,6 +401,9 @@ export async function specView(params: URLSearchParams): Promise<Child> {
     });
     if (entry?.spec) paintRules(root, status, entry.file);
     paintCoverage(root, status, entry?.spec);
+    // Problems drawn without a status could not name them: draw them now there is one.
+    const panel = first && tab === "problems" ? root.querySelector<HTMLElement>("#spec-panel") : null;
+    if (panel) keepFocus(panel, () => mount(panel, problemsTab(screen)));
   };
   listen(root, repo, repaint);
   // A status that arrived while the screen was being built.

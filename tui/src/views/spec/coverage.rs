@@ -18,7 +18,7 @@ use crate::store::Remote;
 use crate::text;
 use crate::theme::Tone;
 use crate::views::spec::notes::{Notes, Place, NOTES_FILE};
-use crate::views::spec::{Pane, Screen};
+use crate::views::spec::{citation, Pane, Screen};
 use crate::views::{plural, Ctx, Handled, Hint, RenderCtx, ViewId};
 use crate::widgets::page::{hanging, with_right, Page, PageBuilder, Selector};
 use crate::widgets;
@@ -65,7 +65,7 @@ fn cite(screen: &Screen<'_>) -> Option<String> {
     }
     let spec = screen.spec()?;
     let rule = spec.stories.iter().flat_map(|story| story.rules.iter()).find(|rule| screen.rule_status(&rule.key).is_some_and(|status| status.cited_by.is_empty()))?;
-    Some(format!("// {}, \"{}\"", spec.file, rule.heading))
+    Some(citation(&spec.file, &rule.heading))
 }
 
 fn registry_missing(screen: &Screen<'_>) -> bool {

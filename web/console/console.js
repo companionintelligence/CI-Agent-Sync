@@ -890,108 +890,6 @@
     return h("div", { class: "view home" }, head(status.repo.name, metaLine(status)), stepper(status), nextStep(status), countGrid(status), specList(status), lastCheck(status.check, open2), open2 ? checkDetails(status) : null);
   }
 
-  // web/console/src/views/operate.ts
-  var results = /* @__PURE__ */ new Map();
-  var busy = /* @__PURE__ */ new Set();
-  var WRITES = {
-    render: {
-      title: "Generate portable config",
-      body: "Renders every harness's portable artifacts under local/rendered/. Native app state is not touched.",
-      confirm: "Writes portable artifacts under local/rendered/ in this store. No harness configuration or credential is changed."
-    },
-    backup: {
-      title: "Create redacted backup",
-      body: "Snapshots the agent configs found on this machine under local/backups/, with credential values redacted.",
-      confirm: "Copies the agent configs on this machine into local/backups/, redacting credential values. Sessions, OAuth stores and databases are skipped."
-    }
-  };
-  var CHECKS = {
-    "backup-plan": { title: "Preview backup", body: "Lists the files a backup would include, and skips missing ones.", command: "./bin/agentctl backup --dry-run" },
-    doctor: { title: "Doctor", body: "Commands, configs, endpoints and the credential backend on this machine.", command: "./bin/agentctl doctor --json" },
-    fleet: { title: "Fleet smoke", body: "Tailscale and Hub liveness for the named targets.", command: "./bin/agentctl fleet smoke --json" },
-    marketplace: { title: "Marketplace audit", body: "Release tags, Hub and Memory wiring, and image pins.", command: "./bin/agentctl marketplace audit --strict" }
-  };
-  function isWrite(kind) {
-    return kind in WRITES;
-  }
-  async function write(kind) {
-    const { title, confirm } = WRITES[kind];
-    if (!await confirmDialog(title, h("p", null, confirm), title)) return;
-    const repo = store.repo;
-    try {
-      const value = await track(title, () => kind === "render" ? api.render() : api.backup());
-      results.set(kind, value);
-      toast(value.message ?? "Done", "ok");
-    } catch (error) {
-      results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
-    }
-    forgetSetup();
-    forgetStatus(repo);
-    emit();
-  }
-  async function check(kind) {
-    if (busy.has(kind)) return;
-    const { title } = CHECKS[kind];
-    busy.add(kind);
-    emit();
-    try {
-      results.set(kind, await track(title, () => api.check(kind), (value) => value.message || summarize(value.data) || value.status));
-    } catch (error) {
-      results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
-    } finally {
-      busy.delete(kind);
-      emit();
-    }
-  }
-  function runOperation(kind) {
-    void (isWrite(kind) ? write(kind) : check(kind));
-  }
-  function summarize(data) {
-    if (!data || typeof data !== "object") return "";
-    const record = data;
-    const summary2 = record.summary;
-    if (summary2) return Object.entries(summary2).map(([key, value]) => `${value} ${key}`).join(" \xB7 ");
-    const checks = record.checks;
-    if (Array.isArray(checks)) return `${checks.length} checks`;
-    const records = record.records;
-    if (Array.isArray(records)) return `${records.length} files in the plan`;
-    return "";
-  }
-  function checkCard(kind) {
-    const { title, body, command } = CHECKS[kind];
-    const result = results.get(kind);
-    return h(
-      "article",
-      { class: "op-card" },
-      h("header", null, h("h3", null, title), result ? pill(result.status, statusTone(result.status)) : pill("read-only", "muted")),
-      h("p", { class: "small" }, body),
-      result ? h("p", { class: "small mono" }, result.message || summarize(result.data) || `exit ${result.exit_code ?? 0}`) : null,
-      h("footer", null, h("button", { class: "secondary-button", type: "button", "data-focus": `run:${kind}`, disabled: busy.has(kind), onclick: () => void check(kind) }, busy.has(kind) ? "Running\u2026" : "Run"), commandLine(command))
-    );
-  }
-  function writeCard(kind) {
-    const { title, body } = WRITES[kind];
-    const result = results.get(kind);
-    return h(
-      "article",
-      { class: "op-card" },
-      h("header", null, h("h3", null, title), result ? pill(result.status, statusTone(result.status)) : pill("local write", "warn")),
-      h("p", { class: "small" }, body),
-      result?.message ? h("p", { class: "small mono" }, result.message) : null,
-      h("footer", null, h("button", { class: "primary-button", type: "button", "data-focus": `run:${kind}`, onclick: () => void write(kind) }, title))
-    );
-  }
-  function operateSection() {
-    return {
-      title: "Operate",
-      lede: "Read-only checks report evidence. The two local actions write only under the ignored local/ folder, and only after you confirm.",
-      body: [
-        h("div", { class: "op-grid" }, writeCard("render"), writeCard("backup"), checkCard("backup-plan"), checkCard("doctor"), checkCard("fleet"), checkCard("marketplace")),
-        h("div", { class: "quiet-note" }, h("strong", null, "Not here on purpose. "), "Sync, credential import, fleet changes and deploys stay in the terminal, where each one shows its plan and asks before it writes.", commandLine("./bin/agentctl sync"))
-      ]
-    };
-  }
-
   // web/console/src/views/spec-common.ts
   var TABS = ["problems", "rules", "coverage"];
   var ORDER = ["spec", "view", "tab", "proto", "rule", "replay", "try", "do"];
@@ -1050,6 +948,123 @@ ${href2}`;
       more2,
       h("button", { class: "secondary-button", type: "button", "data-focus": "load-again", onclick: retry }, "Try again")
     );
+  }
+
+  // web/console/src/views/operate.ts
+  var results = /* @__PURE__ */ new Map();
+  var busy = /* @__PURE__ */ new Set();
+  var WRITES = {
+    render: {
+      title: "Generate portable config",
+      body: "Renders every harness's portable artifacts under local/rendered/. Native app state is not touched.",
+      confirm: "Writes portable artifacts under local/rendered/ in this store. No harness configuration or credential is changed."
+    },
+    backup: {
+      title: "Create redacted backup",
+      body: "Snapshots the agent configs found on this machine under local/backups/, with credential values redacted.",
+      confirm: "Copies the agent configs on this machine into local/backups/, redacting credential values. Sessions, OAuth stores and databases are skipped."
+    }
+  };
+  var CHECKS = {
+    "backup-plan": { title: "Preview backup", body: "Lists the files a backup would include, and skips missing ones.", command: "./bin/agentctl backup --dry-run" },
+    doctor: { title: "Doctor", body: "Commands, configs, endpoints and the credential backend on this machine.", command: "./bin/agentctl doctor --json" },
+    fleet: { title: "Fleet smoke", body: "Tailscale and Hub liveness for the named targets.", command: "./bin/agentctl fleet smoke --json" },
+    marketplace: { title: "Marketplace audit", body: "Release tags, Hub and Memory wiring, and image pins.", command: "./bin/agentctl marketplace audit --strict" }
+  };
+  function isWrite(kind) {
+    return kind in WRITES;
+  }
+  async function write(kind) {
+    const { title, confirm } = WRITES[kind];
+    if (!await confirmDialog(title, h("p", null, confirm), title)) return;
+    const repo = store.repo;
+    try {
+      const value = await track(title, () => kind === "render" ? api.render() : api.backup());
+      results.set(kind, value);
+      toast(value.message ?? "Done", "ok");
+    } catch (error) {
+      results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
+    }
+    forgetSetup();
+    forgetStatus(repo);
+    emit();
+  }
+  async function check(kind) {
+    if (busy.has(kind)) return;
+    const { title } = CHECKS[kind];
+    busy.add(kind);
+    emit();
+    try {
+      results.set(kind, await track(title, () => api.check(kind), (value) => value.message || summarize(value.data) || value.status));
+    } catch (error) {
+      results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      busy.delete(kind);
+      emit();
+    }
+  }
+  function runOperation(kind) {
+    void (isWrite(kind) ? write(kind) : check(kind));
+  }
+  function planFiles(data) {
+    const sources = data?.sources;
+    if (!Array.isArray(sources)) return [];
+    return sources.filter((source) => typeof source?.path === "string" && typeof source?.status === "string");
+  }
+  function summarize(data) {
+    if (!data || typeof data !== "object") return "";
+    const files = planFiles(data);
+    if (files.length) {
+      const copied = files.filter((file) => file.status === "copy").length;
+      return `${plural(files.length, "file")} in the plan: ${copied} to copy, ${files.length - copied} skipped`;
+    }
+    const record = data;
+    const summary2 = record.summary;
+    if (summary2) return Object.entries(summary2).map(([key, value]) => `${value} ${key}`).join(" \xB7 ");
+    const checks = record.checks;
+    if (Array.isArray(checks)) return `${checks.length} checks`;
+    const records = record.records;
+    if (Array.isArray(records)) return `${records.length} files in the plan`;
+    return "";
+  }
+  function planList(files) {
+    if (!files.length) return null;
+    return h("ul", { class: "op-list plan-files" }, files.map((file) => h("li", null, pill(file.status, file.status === "copy" ? "info" : "muted"), h("code", null, file.path))));
+  }
+  function checkCard(kind) {
+    const { title, body, command } = CHECKS[kind];
+    const result = results.get(kind);
+    return h(
+      "article",
+      { class: "op-card" },
+      h("header", null, h("h3", null, title), result ? pill(result.status, statusTone(result.status)) : pill("read-only", "muted")),
+      h("p", { class: "small" }, body),
+      result ? h("p", { class: "small mono" }, result.message || summarize(result.data) || `exit ${result.exit_code ?? 0}`) : null,
+      planList(planFiles(result?.data)),
+      h("footer", null, h("button", { class: "secondary-button", type: "button", "data-focus": `run:${kind}`, disabled: busy.has(kind), onclick: () => void check(kind) }, busy.has(kind) ? "Running\u2026" : "Run"), commandLine(command))
+    );
+  }
+  function writeCard(kind) {
+    const { title, body } = WRITES[kind];
+    const result = results.get(kind);
+    return h(
+      "article",
+      { class: "op-card" },
+      h("header", null, h("h3", null, title), result ? pill(result.status, statusTone(result.status)) : pill("local write", "warn")),
+      h("p", { class: "small" }, body),
+      result?.message ? h("p", { class: "small mono" }, result.message) : null,
+      h("footer", null, h("button", { class: "primary-button", type: "button", "data-focus": `run:${kind}`, onclick: () => void write(kind) }, title))
+    );
+  }
+  function operateSection() {
+    return {
+      title: "Operate",
+      lede: "Read-only checks report evidence. The two local actions write only under the ignored local/ folder, and only after you confirm.",
+      body: [
+        h("div", { class: "op-grid" }, writeCard("render"), writeCard("backup"), checkCard("backup-plan"), checkCard("doctor"), checkCard("fleet"), checkCard("marketplace")),
+        h("div", { class: "quiet-note" }, h("strong", null, "Not here on purpose. "), "Sync, credential import, fleet changes and deploys stay in the terminal, where each one shows its plan and asks before it writes.", commandLine("./bin/agentctl sync"))
+      ]
+    };
   }
 
   // web/console/src/views/toolchains.ts
@@ -3125,7 +3140,8 @@ ${problem.id}`;
     const { mine, shared } = problemsOf(screen);
     const status = screen.status();
     const parts = [];
-    if (screen.entry ? !mine.length : !shared.length) parts.push(h("p", { class: "problems-none" }, screen.entry ? "Nothing to fix in this spec." : "Nothing to fix in this repository."));
+    if (!status) parts.push(h("p", { class: "muted problems-unknown" }, `${mine.length || shared.length ? "Other problems" : "Problems"} are unknown until the status loads.`));
+    else if (screen.entry ? !mine.length : !shared.length) parts.push(h("p", { class: "problems-none" }, screen.entry ? "Nothing to fix in this spec." : "Nothing to fix in this repository."));
     if (!mine.length && !shared.length && status) parts.push(lastCheck2(screen, status));
     parts.push(mine.map((problem) => problemCard(screen, problem)));
     if (shared.length) {
@@ -4400,6 +4416,9 @@ ${rule.key}`;
   }
 
   // web/console/src/views/spec-coverage.ts
+  function citation(file, heading) {
+    return `// ${file}, "${heading}"`.replace(/[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu, "\uFFFD");
+  }
   function paintStories(section, status, spec) {
     const listed = specStatusOf(status, spec.file);
     const cut = citationsCut(status, spec.file);
@@ -4427,7 +4446,7 @@ ${rule.key}`;
     if (cite && cite.dataset.drawn !== drawn) {
       cite.dataset.drawn = drawn;
       cite.hidden = !drawn;
-      mount(cite, unread ? h("p", { class: "muted small" }, unread) : uncited ? [h("p", { class: "muted small" }, "To cite a rule, put this comment in the test that checks it:"), commandLine(`// ${spec.file}, "${uncited.heading}"`)] : null);
+      mount(cite, unread ? h("p", { class: "muted small" }, unread) : uncited ? [h("p", { class: "muted small" }, "To cite a rule, put this comment in the test that checks it:"), commandLine(citation(spec.file, uncited.heading))] : null);
     }
   }
   function stories(screen, spec) {
@@ -4796,6 +4815,7 @@ ${spec.file}`, spec.intro) : null)
     }
     if (store.repo !== repo) return loading();
     const repaint = (status) => {
+      const first = !current;
       current = status;
       keepFocus(root, () => {
         failed2?.remove();
@@ -4803,6 +4823,8 @@ ${spec.file}`, spec.intro) : null)
       });
       if (entry?.spec) paintRules(root, status, entry.file);
       paintCoverage(root, status, entry?.spec);
+      const panel = first && tab === "problems" ? root.querySelector("#spec-panel") : null;
+      if (panel) keepFocus(panel, () => mount(panel, problemsTab(screen)));
     };
     listen(root, repo, repaint);
     const latest = current && peekStatus(repo);

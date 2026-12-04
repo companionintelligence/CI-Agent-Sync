@@ -120,12 +120,18 @@ function legacy(script: string, args: string[]): number {
   return outputResult(legacyScript(script, args));
 }
 
+// A person at this keyboard can answer what a secret store's command line asks. Anything
+// else that runs a doctor (the console, a backup) gets probes with no terminal at all.
+async function runDoctor(args: string[]): Promise<number> {
+  return (await doctor({ json: args.includes("--json"), strict: args.includes("--strict"), terminal: process.stdin.isTTY === true })).exitCode;
+}
+
 async function storeCommand(args: string[]): Promise<number> {
   const target = args[0];
   if (!target || target === "help" || target === "--help") { usage(); return target ? 0 : 2; }
   if (target === "render") return parseRender(args.slice(1));
   if (target === "backup") return parseBackup(args.slice(1));
-  if (target === "doctor") return (await doctor({ json: args.includes("--json"), strict: args.includes("--strict") })).exitCode;
+  if (target === "doctor") return runDoctor(args);
   return runStore(args);
 }
 
@@ -135,7 +141,7 @@ async function agentctlCommand(args: string[]): Promise<number> {
   switch (target) {
     case "atlas": return startAtlas(args);
     case "open": return startAtlas(["--open", ...args]);
-    case "doctor": return (await doctor({ json: args.includes("--json"), strict: args.includes("--strict") })).exitCode;
+    case "doctor": return runDoctor(args);
     case "validate": return (await validateStore({ json: args.includes("--json") })).exitCode;
     case "contrast": return contrastCommand(args);
     case "docs": return docsCommand(args);
@@ -187,7 +193,7 @@ async function agentctlCommand(args: string[]): Promise<number> {
     case "vscode":
     case "repos":
       return runStore([target, ...args]);
-    case "health": return (await doctor({ json: args.includes("--json"), strict: args.includes("--strict") })).exitCode;
+    case "health": return runDoctor(args);
     case "test": {
       const result = runCommand("npm", ["test", "--", ...args], { cwd: ROOT, timeoutMs: 120_000 });
       return outputResult(result);

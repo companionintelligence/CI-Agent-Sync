@@ -15,6 +15,8 @@ use ratatui::crossterm::event;
 
 /// How often the screen refreshes on its own (spinners, toasts, the console's health).
 const TICK: Duration = Duration::from_millis(250);
+/// The most input events handed over at once.
+const MAX_WAITING: usize = 4096;
 
 fn main() -> ExitCode {
     match args::parse(std::env::args().skip(1)) {
@@ -47,22 +49,36 @@ fn run(options: Options) -> Result<(), String> {
     };
     let config = Config { target, theme: Theme::from_env(&launch::process_env), console_env: Vec::new(), node: None };
 
+    let (tx, rx) = mpsc::channel::<Msg>();
+    // Caught before the terminal changes, so no signal can leave it that way.
+    let stop = tx.clone();
+    let signals = terminal::StopSignals::catch(move || {
+        let _ = stop.send(Msg::Stop);
+    })
+    .map_err(|error| format!("Could not watch for signals: {error}"))?;
     terminal::install_panic_hook();
     let mut guard = terminal::enter().map_err(|error| format!("Could not set up the terminal: {error}"))?;
-    let (tx, rx) = mpsc::channel::<Msg>();
 
-    // Keys, mouse, paste and resizes.
+    // Keys, mouse, paste and resizes, as many as are waiting in one message, so that keys
+    // typed ahead are all handled before the next draw.
     let input = tx.clone();
     thread::spawn(move || loop {
         match event::poll(TICK) {
-            Ok(true) => match event::read() {
-                Ok(event) => {
-                    if input.send(Msg::Input(event)).is_err() {
+            Ok(true) => {
+                let mut waiting = Vec::new();
+                while waiting.len() < MAX_WAITING {
+                    match event::read() {
+                        Ok(event) => waiting.push(event),
+                        Err(_) => return,
+                    }
+                    if !matches!(event::poll(Duration::ZERO), Ok(true)) {
                         break;
                     }
                 }
-                Err(_) => break,
-            },
+                if input.send(Msg::Inputs(waiting)).is_err() {
+                    break;
+                }
+            }
             Ok(false) => {}
             Err(_) => break,
         }
@@ -79,7 +95,7 @@ fn run(options: Options) -> Result<(), String> {
     app.start();
     let result = (|| -> Result<(), String> {
         loop {
-            guard.terminal.draw(|frame| app.draw(frame)).map_err(|error| format!("Could not draw: {error}"))?;
+            app.paint(&mut guard.terminal).map_err(|error| format!("Could not draw: {error}"))?;
             let Ok(message) = rx.recv() else {
                 return Ok(());
             };
@@ -99,7 +115,12 @@ fn run(options: Options) -> Result<(), String> {
             }
         }
     })();
+    // Stopping a console this app started can take a moment: say so rather than freeze.
+    if app.announce_stop() {
+        let _ = app.paint(&mut guard.terminal);
+    }
     app.shutdown();
     drop(guard);
+    signals.end();
     result
 }

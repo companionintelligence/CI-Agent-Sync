@@ -57,6 +57,13 @@ pub fn clean(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// `text` as one line that is safe to paste into a file or a shell: control characters but
+/// tabs (line breaks included), line and paragraph separators and bidi overrides become
+/// U+FFFD.
+pub fn one_line(text: &str) -> String {
+    text.chars().map(|c| if c == '\n' || matches!(c, '\u{2028}' | '\u{2029}') || unsafe_char(c) { '\u{FFFD}' } else { c }).collect()
+}
+
 /// [`clean`], owned: for building `Span`s and `Line`s that outlive the payload.
 pub fn owned(text: &str) -> String {
     clean(text).into_owned()
@@ -106,6 +113,22 @@ pub fn truncate_start(text: &str, max: usize) -> String {
         used += width(graphemes[start]);
     }
     format!("…{}", graphemes[start..].concat())
+}
+
+/// A command line cut to `max` columns where it tells least: `cd <path> && <command>` loses
+/// the start of its path, so the folder and the command stay; any other line loses its end.
+pub fn truncate_command(line: &str, max: usize) -> String {
+    if width(line) <= max {
+        return line.to_string();
+    }
+    match line.strip_prefix("cd ").and_then(|rest| rest.split_once(" && ")) {
+        Some((path, command)) => {
+            let tail = format!(" && {command}");
+            let room = max.saturating_sub(3 + width(&tail)).max(6);
+            truncate(&format!("cd {}{tail}", truncate_start(path, room)), max)
+        }
+        None => truncate(line, max),
+    }
 }
 
 /// Plain text split into lines and word-wrapped to `width` columns.
@@ -255,6 +278,14 @@ mod tests {
         assert_eq!(clean("crlf\r\nline"), "crlf\nline");
         assert_eq!(clean("lone\rreturn"), "lone\u{FFFD}return");
         assert_eq!(clean("a\tb\n\tc"), "a   b\n    c");
+    }
+
+    #[test]
+    fn cuts_a_command_where_it_tells_least() {
+        assert_eq!(truncate_command("cd ~/a/long/path/demo && agentctl status", 40), "cd ~/a/long/path/demo && agentctl status");
+        assert_eq!(truncate_command("cd ~/a/long/path/demo && agentctl status", 30), "cd …th/demo && agentctl status");
+        assert_eq!(truncate_command("cd ~/a/long/path/demo && agentctl status", 20), truncate("cd …/demo && agentctl status", 20));
+        assert_eq!(truncate_command("./bin/agentctl platform preflight --json", 20), truncate("./bin/agentctl platform preflight --json", 20));
     }
 
     #[test]

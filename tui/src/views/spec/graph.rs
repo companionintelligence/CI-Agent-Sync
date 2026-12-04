@@ -31,7 +31,7 @@ pub fn state_lines(theme: &Theme, spec: &LiterateSpec, highlight: Option<&str>) 
     };
     if !graph.nodes.is_empty() {
         lines.push(Line::default());
-        lines.push(Line::styled(format!("STATES ({})", graph.nodes.len()), theme.kicker()));
+        lines.push(Line::styled(format!("States ({})", graph.nodes.len()), theme.kicker()));
         for node in &graph.nodes {
             let (marker, style) = mark(node.rule_key.as_deref());
             let label = if node.label.is_empty() { node.id.as_str() } else { node.label.as_str() };
@@ -40,7 +40,7 @@ pub fn state_lines(theme: &Theme, spec: &LiterateSpec, highlight: Option<&str>) 
     }
     if !graph.edges.is_empty() {
         lines.push(Line::default());
-        lines.push(Line::styled(format!("TRANSITIONS ({})", graph.edges.len()), theme.kicker()));
+        lines.push(Line::styled(format!("Transitions ({})", graph.edges.len()), theme.kicker()));
         for edge in &graph.edges {
             let (marker, style) = mark(Some(edge.rule_key.as_str()));
             let mut detail = Vec::new();
@@ -60,7 +60,7 @@ pub fn state_lines(theme: &Theme, spec: &LiterateSpec, highlight: Option<&str>) 
             }
         }
     }
-    for (title, properties) in [("INVARIANTS", &graph.invariants), ("GOALS", &graph.goals)] {
+    for (title, properties) in [("Invariants", &graph.invariants), ("Goals", &graph.goals)] {
         if properties.is_empty() {
             continue;
         }

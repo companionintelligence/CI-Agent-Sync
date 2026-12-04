@@ -1,6 +1,7 @@
 //! The Problems tab: a card for each of the spec's problems, then one for each problem no spec
 //! holds, then the changes waiting for sign-off, which are not problems. The problems come from
-//! the repository status; without it, the specs payload's load issues stand in for them.
+//! the repository status; without it, the specs payload's load issues show and the rest reads
+//! as unknown.
 
 use std::collections::HashSet;
 
@@ -209,7 +210,11 @@ fn waiting(page: &mut PageBuilder<Item>, cx: &RenderCtx<'_>, screen: &Screen<'_>
 fn build(cx: &RenderCtx<'_>, screen: &Screen<'_>, content: &Content, selected: Option<&Item>, area_width: u16) -> Page<Item> {
     let mut page = PageBuilder::new(area_width);
     let empty = if screen.entry.is_some() { content.mine.is_empty() } else { content.shared.is_empty() };
-    if empty {
+    if screen.status.is_none() {
+        let which = if content.mine.is_empty() && content.shared.is_empty() { "Problems" } else { "Other problems" };
+        page.indented(2, Line::styled(format!("{which} are unknown until the status loads."), cx.theme.muted()));
+        page.blank();
+    } else if empty {
         nothing(&mut page, cx, screen, content, selected == Some(&Item::RunCheck));
         page.blank();
     }

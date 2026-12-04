@@ -3,9 +3,10 @@
 //! Without `--url` the terminal console starts its own: it finds a CI Agent Sync checkout
 //! ([`store_candidates`]) and a Node of 22.6 or later ([`find_node`]), then runs
 //! `node --experimental-strip-types --no-warnings <root>/src/cli.ts atlas --bind 127.0.0.1
-//! --port 0` with `CI_AGENT_SYNC_TUI=1` and a pipe on its stdin that is never written. The
-//! console prints `CI Agent Sync listening at http://127.0.0.1:PORT/`; only that line, on
-//! that host, is believed ([`listening_url`]). Its output is drained for its whole life into a
+//! --port 0` with `CI_AGENT_SYNC_TUI=1`, a pipe on its stdin that is never written and, on
+//! Unix, a session of its own without this terminal. The console prints
+//! `CI Agent Sync listening at http://127.0.0.1:PORT/`; only that line, on that host, is
+//! believed ([`listening_url`]). Its output is drained for its whole life into a
 //! bounded buffer and never reaches the terminal. When the pipe closes (a normal exit, an
 //! error, a panic, even a kill) the console stops; [`Console::stop`] also waits for it and
 //! kills it if it lingers.
@@ -186,6 +187,21 @@ pub struct StartOptions {
     pub timeout: Duration,
 }
 
+/// Start the console in a session of its own, which has no controlling terminal: nothing it
+/// runs can paint a question over this one or take its keys. A new process group would not do,
+/// since its tools could still open the terminal, and be stopped when they read from it.
+#[cfg(unix)]
+fn own_session(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: setsid is async-signal-safe and the closure touches no memory.
+    unsafe {
+        command.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+    }
+}
+
+#[cfg(not(unix))]
+fn own_session(_: &mut Command) {}
+
 /// A console this process started. Dropping it stops the console.
 pub struct Console {
     child: Option<Child>,
@@ -246,6 +262,7 @@ impl Console {
         for (name, value) in &options.env {
             command.env(name, value);
         }
+        own_session(&mut command);
         let mut child = command.spawn().map_err(|error| format!("Could not start {}: {error}", options.node.display()))?;
         let stdin = child.stdin.take();
         let tail = Tail::default();
@@ -393,6 +410,27 @@ mod tests {
         if let Err(message) = find_node(&lookup) {
             assert!(message.contains("22.6") && message.contains("NODE"), "{message}");
         }
+    }
+
+    /// A console in this terminal's session could paint its tools' questions over the screen
+    /// and take the keys.
+    #[cfg(unix)]
+    #[test]
+    fn the_console_gets_a_session_of_its_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("agent-atlas-tui-session-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        // A stand-in Node: it says where it listens, then waits for its stdin to close.
+        let node = folder.join("node");
+        std::fs::write(&node, "#!/bin/sh\necho 'CI Agent Sync listening at http://127.0.0.1:9/'\nexec cat > /dev/null\n").expect("a stand-in");
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).expect("executable");
+        let mut console = Console::start(&StartOptions { root: folder.clone(), node, env: Vec::new(), timeout: START_TIMEOUT }).expect("the stand-in starts");
+        let pid = console.pid().expect("running") as libc::pid_t;
+        // SAFETY: getsid only reads.
+        let session = unsafe { libc::getsid(pid) };
+        console.stop();
+        std::fs::remove_dir_all(&folder).expect("removed");
+        assert_eq!(session, pid, "the console leads a session of its own");
     }
 
     #[test]

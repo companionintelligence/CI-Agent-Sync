@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
@@ -37,6 +38,10 @@ const READ_TIMEOUT: Duration = Duration::from_secs(120);
 /// The 10-stage check and the sign-off run every pinned tool.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// What a refused token request reads as when the console restarted since the token was read.
+/// The server's own words ask to reload a page.
+const RESTARTED: &str = "The console restarted. Try again.";
 
 // ---- errors ------------------------------------------------------------------------------
 
@@ -1162,6 +1167,8 @@ pub struct ActionResult {
 pub struct Client {
     origin: Origin,
     token: Token,
+    /// A refused request showed that the console restarted ([`Client::take_stale`]).
+    stale: AtomicBool,
 }
 
 impl fmt::Debug for Client {
@@ -1178,7 +1185,7 @@ impl Client {
             return Err(ApiError::new(page.status, format!("The console page answered {}", page.status)));
         }
         let token = parse_token(&page.text()).ok_or_else(|| ApiError::new(page.status, "The console page carries no token; is this a CI Agent Sync console?"))?;
-        Ok(Client { origin, token })
+        Ok(Client { origin, token, stale: AtomicBool::new(false) })
     }
 
     pub fn origin(&self) -> &Origin {
@@ -1220,7 +1227,31 @@ impl Client {
         let path = format!("/api/action/{name}");
         let headers = [("Accept", "application/json"), ("Content-Type", "application/json"), (TOKEN_HEADER, self.token.0.as_str())];
         let response = http::send(&self.origin, "POST", &path, &headers, Some(&bytes), timeout).map_err(transport)?;
-        decode(&response)
+        decode(&response).map_err(|error| self.explain(error))
+    }
+
+    /// Whether the console's page now carries another token: it restarted since this client
+    /// read it. Noted for [`Client::take_stale`].
+    fn restarted(&self) -> bool {
+        let restarted = matches!(self.console_page_ok(), Ok(false));
+        if restarted {
+            self.stale.store(true, Ordering::SeqCst);
+        }
+        restarted
+    }
+
+    /// A refused token request, said for a terminal when the console restarted.
+    fn explain(&self, error: ApiError) -> ApiError {
+        if error.status == 403 && self.restarted() {
+            return ApiError { message: RESTARTED.into(), ..error };
+        }
+        error
+    }
+
+    /// Whether a refused request has shown that the console restarted, reported once. The
+    /// request is not sent again: a new client sends only what is asked of it.
+    pub fn take_stale(&self) -> bool {
+        self.stale.swap(false, Ordering::SeqCst)
     }
 
     // -- pages and documents --
@@ -1289,7 +1320,7 @@ impl Client {
     /// runs Quint, so it carries the token). An older console answers 404.
     pub fn replay(&self, repo: &str, spec: &str, property: &str, seed: &str) -> ApiResult<ReplayPayload> {
         let path = format!("/api/console/replay?{}", query(&[("repo", repo), ("spec", spec), ("property", property), ("seed", seed)]));
-        decode(&self.get(&path, true)?)
+        decode(&self.get(&path, true)?).map_err(|error| self.explain(error))
     }
 
     pub fn specs(&self, repo: &str) -> ApiResult<SpecsPayload> {
@@ -1331,6 +1362,9 @@ impl Client {
             pairs.push(("history", encoded.as_str()));
         }
         let response = self.get(&format!("/api/console/simulate?{}", query(&pairs)), true)?;
+        if response.status == 403 && self.restarted() {
+            return Ok(SimReply { http_status: response.status, body: Simulation { status: "error".into(), message: Some(RESTARTED.into()), ..Simulation::default() } });
+        }
         match serde_json::from_slice::<Simulation>(&response.body) {
             Ok(body) => Ok(SimReply { http_status: response.status, body }),
             Err(_) => {
@@ -1445,7 +1479,7 @@ mod tests {
     fn hides_the_token_in_debug_output() {
         let token = Token("AbC_def-0123456789xyzXYZ".into());
         assert_eq!(format!("{token:?}"), "Token(hidden)");
-        let client = Client { origin: Origin::parse("http://127.0.0.1:5000").expect("origin"), token };
+        let client = Client { origin: Origin::parse("http://127.0.0.1:5000").expect("origin"), token, stale: AtomicBool::new(false) };
         assert!(!format!("{client:?}").contains("AbC_def"));
     }
 

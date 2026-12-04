@@ -1,7 +1,7 @@
 // The Spec screen's Problems tab: a card for each of the spec's problems, then one for each
 // problem no spec holds, then the changes waiting for sign-off, which are not problems. The
-// problems come from the repository status; without it, the specs payload's load issues stand
-// in for them.
+// problems come from the repository status; without it, the specs payload's load issues show
+// and the rest reads as unknown.
 
 import { commandLine, h, pill, prose, type Child } from "../dom.ts";
 import { ago, inRepo, type RepoStatus } from "../status.ts";
@@ -119,7 +119,8 @@ export function problemsTab(screen: Screen): HTMLElement {
   const { mine, shared } = problemsOf(screen);
   const status = screen.status();
   const parts: Child[] = [];
-  if (screen.entry ? !mine.length : !shared.length) parts.push(h("p", { class: "problems-none" }, screen.entry ? "Nothing to fix in this spec." : "Nothing to fix in this repository."));
+  if (!status) parts.push(h("p", { class: "muted problems-unknown" }, `${mine.length || shared.length ? "Other problems" : "Problems"} are unknown until the status loads.`));
+  else if (screen.entry ? !mine.length : !shared.length) parts.push(h("p", { class: "problems-none" }, screen.entry ? "Nothing to fix in this spec." : "Nothing to fix in this repository."));
   if (!mine.length && !shared.length && status) parts.push(lastCheck(screen, status));
   parts.push(mine.map((problem) => problemCard(screen, problem)));
   if (shared.length) {

@@ -150,6 +150,12 @@ pub fn rule_params(file: &str, key: &str) -> Params {
     Params { spec: Some(file.to_string()), tab: Some(Tab::Rules), rule: Some(key.to_string()), ..Params::default() }
 }
 
+/// The comment that cites a rule in a test, one line safe to paste. A tab in the heading
+/// stays, as a citation is matched against the heading as written.
+pub(crate) fn citation(file: &str, heading: &str) -> String {
+    text::one_line(&format!("// {file}, \"{heading}\""))
+}
+
 /// A view of its own on `file`, at the section `rule`.
 pub fn full_route(file: Option<&str>, view: Full, rule: Option<&str>) -> Route {
     Params { spec: file.map(str::to_string), view: Some(view), rule: rule.map(str::to_string), ..Params::default() }.route()

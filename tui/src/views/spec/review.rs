@@ -17,6 +17,7 @@ use ratatui::Frame;
 use crate::api::{ActionResult, ApiResult, FindingDiff, ReviewDiff, ReviewFinding};
 use crate::review::{diff_summary, group_findings, section_title, FindingGroup, Grouped};
 use crate::store::{JobStatus, Remote, Store};
+use crate::store::SIGN_OFF_JOB as SIGN_OFF;
 use crate::text;
 use crate::theme::{Theme, Tone};
 use crate::views::spec::{full_route, Full, Pane, Screen};
@@ -25,9 +26,6 @@ use crate::widgets::confirm::ConfirmDialog;
 use crate::widgets::diff::{diff_lines, DiffLabels, DiffOptions};
 use crate::widgets::page::{hanging, with_right, Page, PageBuilder, Selector};
 use crate::widgets;
-
-/// The job a sign-off is, in the Activity panel.
-const SIGN_OFF: &str = "Sign off";
 
 /// The findings the sign-off confirm lists before it counts the rest.
 const LISTED: usize = 12;

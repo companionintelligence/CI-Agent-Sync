@@ -15,7 +15,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use ratatui::Frame;
 
 use crate::api::Repo;
-use crate::app::{App, Failure, Focus, Hit, Overlay, Phase, ViewId};
+use crate::app::{stopping_name, App, Failure, Focus, Hit, Overlay, Phase, QuitAsk, ViewId};
 use crate::handoff::{claude_command, codex_command, sync_prompt};
 use crate::live::LiveState;
 use crate::sidebar;
@@ -41,9 +41,13 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let area = frame.area();
     app.hits.clear();
     frame.render_widget(Block::new().style(app.theme.base()), area);
-    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
-        let lines = vec![Line::styled(format!("Make the terminal at least {MIN_WIDTH} columns by {MIN_HEIGHT} rows; it is {} by {}.", area.width, area.height), app.theme.text()), Line::styled("q quits.", app.theme.muted())];
-        frame.render_widget(Paragraph::new(wrap_all(&lines, area.width as usize)), area);
+    if app.stopping {
+        stopping_screen(app, frame, area);
+        return;
+    }
+    app.sized(area.width, area.height);
+    if app.too_small {
+        size_notice(app, frame, area);
         return;
     }
     let phase = app.phase.clone();
@@ -52,6 +56,49 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) {
         Phase::Failed(failure) => failed_screen(app, frame, area, &failure),
         Phase::Ready => ready_screen(app, frame, area),
     }
+}
+
+/// Whether a terminal of this size is too small for the screens.
+pub(crate) fn too_small(width: u16, height: u16) -> bool {
+    width < MIN_WIDTH || height < MIN_HEIGHT
+}
+
+/// Below the smallest size: the size it needs and how to leave, or, once `q` asked it, the
+/// question about unsaved edits or a running check.
+fn size_notice(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
+    let theme = app.theme;
+    let size = format!("Make the terminal at least {MIN_WIDTH} columns by {MIN_HEIGHT} rows; it is {} by {}.", area.width, area.height);
+    let unsaved = !app.unsaved().is_empty();
+    let running = stopping_name(&app.stopped_by_quitting());
+    if !unsaved && running.is_none() {
+        // Nothing left to ask about: the check ended, say.
+        app.quit_ask = QuitAsk::No;
+    }
+    let lines = if app.quit_ask != QuitAsk::No {
+        let mut lines = Vec::new();
+        if let Some(name) = running {
+            lines.push(Line::styled(format!("Quitting stops {name}."), theme.tone(Tone::Warn)));
+        }
+        if unsaved {
+            lines.push(Line::styled("Unsaved edits would be lost.", theme.tone(Tone::Error)));
+        }
+        lines.push(Line::styled(if unsaved { "y quits and discards them; n stays." } else { "y quits; n stays." }, theme.text()));
+        // A yes counts only once the whole question is on screen.
+        if wrap_all(&lines, area.width as usize).len() <= usize::from(area.height) {
+            app.quit_ask = QuitAsk::Shown;
+        }
+        lines.extend([Line::default(), Line::styled(size, theme.muted())]);
+        lines
+    } else {
+        let keys = match (unsaved, running) {
+            (true, Some(_)) => "q quits; it asks first.".to_string(),
+            (true, None) => "q quits; it asks about unsaved edits.".to_string(),
+            (false, Some(name)) => format!("q quits; it asks about {name}."),
+            (false, None) => "q quits.".to_string(),
+        };
+        vec![Line::styled(size, theme.text()), Line::styled(keys, theme.muted())]
+    };
+    frame.render_widget(Paragraph::new(wrap_all(&lines, area.width as usize)), area);
 }
 
 /// Lines wrapped to `width` (styles kept).
@@ -87,14 +134,20 @@ pub fn repo_order(store: &Store) -> Vec<&Repo> {
 
 fn starting_screen(app: &App, frame: &mut Frame<'_>, area: Rect, message: &str) {
     let theme = &app.theme;
-    let lines = vec![
-        Line::styled("CI Agent Sync", theme.heading()),
-        Line::styled("The agent-atlas console, in a terminal", theme.muted()),
-        Line::default(),
-        Line::from(vec![Span::styled(format!("{} ", spinner(app.ticks)), theme.tone(Tone::Info)), Span::styled(text::owned(message), theme.text())]),
-        Line::default(),
-        widgets::hint_line(theme, &[("q", "quit")]),
-    ];
+    let status = Line::from(vec![Span::styled(format!("{} ", spinner(app.ticks)), theme.tone(Tone::Info)), Span::styled(text::owned(message), theme.text())]);
+    title_box(app, frame, area, vec![status, Line::default(), widgets::hint_line(theme, &[("q", "quit")])]);
+}
+
+/// Leaving: drawn once, before the console this app started is waited for. No key is heard.
+fn stopping_screen(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    title_box(app, frame, area, vec![Line::styled("Stopping the console…", app.theme.text())]);
+}
+
+/// The app's name above `body`, boxed in the middle of the screen.
+fn title_box(app: &App, frame: &mut Frame<'_>, area: Rect, body: Vec<Line<'static>>) {
+    let theme = &app.theme;
+    let mut lines = vec![Line::styled("CI Agent Sync", theme.heading()), Line::styled("The agent-atlas console, in a terminal", theme.muted()), Line::default()];
+    lines.extend(body);
     let width = area.width.saturating_sub(4).min(64);
     let lines = wrap_all(&lines, width.saturating_sub(4) as usize);
     let rect = widgets::centered(area, width, lines.len() as u16 + 2);
@@ -267,7 +320,7 @@ pub fn footer_hints(app: &App) -> Vec<Hint> {
             Overlay::Palette(_) => vec![("Enter", "go, do or copy"), ("↑↓", "choose"), ("Esc", "close")],
             Overlay::Help(_) => vec![("↑↓", "scroll"), ("Esc", "close")],
             Overlay::Activity(_) => vec![("p", "copy prompt"), ("l", "Claude"), ("x", "Codex"), ("C", "clear"), ("Esc", "close")],
-            Overlay::Repos(_) => vec![("↑↓", "choose"), ("Enter", "switch"), ("Esc", "close")],
+            Overlay::Repos { .. } => vec![("↑↓", "choose"), ("Enter", "switch"), ("Esc", "close")],
         };
     }
     let end: [Hint; 2] = [("?", "help"), ("q", "quit")];
@@ -305,6 +358,7 @@ fn overlays(app: &mut App, frame: &mut Frame<'_>, area: Rect, body: Rect) {
             Overlay::Confirm(dialog) => {
                 let (cancel, confirm) = dialog.render(frame, area, &theme);
                 if top {
+                    dialog.mark_shown();
                     app.hits.push((cancel, Hit::ConfirmCancel));
                     app.hits.push((confirm, Hit::ConfirmYes));
                 }
@@ -323,7 +377,7 @@ fn overlays(app: &mut App, frame: &mut Frame<'_>, area: Rect, body: Rect) {
                 let lines = activity_lines(&theme, &app.store, &app.messages, spin);
                 panel(frame, rect, &theme, &format!(" Activity · {name} "), &lines, scroll, &[("p", "prompt"), ("l", "Claude"), ("x", "Codex"), ("C", "clear"), ("Esc", "close")]);
             }
-            Overlay::Repos(selected) => repos_overlay(frame, area, &theme, &app.store, *selected, spin),
+            Overlay::Repos { selected, rows } => *rows = repos_overlay(frame, area, &theme, &app.store, *selected, spin),
         }
     }
 }
@@ -351,6 +405,7 @@ pub fn help_lines(theme: &Theme, store: &Store, screen: &str, keys: &[Hint], wid
         ("a", "activity: this session's jobs, the next step and agent commands"),
         ("w", "pick a repository"),
         ("r", "refresh this screen"),
+        ("Ctrl-L", "draw the whole screen again"),
         ("y", "copy the selected command"),
         ("Tab, Shift-Tab", "move between the left column and the screen"),
         ("↑ ↓  j k", "move or scroll"),
@@ -358,7 +413,7 @@ pub fn help_lines(theme: &Theme, store: &Store, screen: &str, keys: &[Hint], wid
         ("PgUp PgDn", "a page"),
         ("Home End  g G", "first and last"),
         ("Esc", "close, or go back"),
-        ("q", "quit (asks when there is unsaved text); a console this started stops too"),
+        ("q", "quit (asks about unsaved text or a running check); a console this started stops too"),
         ("Ctrl-C", "quit"),
         ("y  n  Esc  Tab", "in a dialog: confirm, cancel, cancel, switch button"),
         ("Mouse", "click the left column or a row; the wheel scrolls"),
@@ -417,10 +472,10 @@ pub fn activity_lines(theme: &Theme, store: &Store, messages: &VecDeque<(Tone, S
     lines.extend(widgets::paragraph(&prompt, theme.code()));
     lines.push(Line::default());
     lines.push(Line::from(vec![Span::styled("Claude Code ", theme.heading()), Span::styled("(l copies it)", theme.muted())]));
-    lines.push(widgets::command(theme, &claude_command(store.current_repo(), &prompt)));
+    lines.extend(widgets::command_lines(theme, &claude_command(store.current_repo(), &prompt)));
     lines.push(Line::default());
     lines.push(Line::from(vec![Span::styled("Codex ", theme.heading()), Span::styled("(x copies it)", theme.muted())]));
-    lines.push(widgets::command(theme, &codex_command(store.current_repo(), &prompt)));
+    lines.extend(widgets::command_lines(theme, &codex_command(store.current_repo(), &prompt)));
     lines.push(Line::default());
     let clear = if store.jobs.iter().any(|job| job.status != JobStatus::Running) { "  (C clears the finished)" } else { "" };
     lines.push(Line::from(vec![Span::styled("This session", theme.kicker()), Span::styled(clear, theme.muted())]));
@@ -458,7 +513,8 @@ pub fn activity_lines(theme: &Theme, store: &Store, messages: &VecDeque<(Tone, S
     lines
 }
 
-fn repos_overlay(frame: &mut Frame<'_>, area: Rect, theme: &Theme, store: &Store, selected: usize, spin: &'static str) {
+/// Draw the repository picker; returns the rows its list shows.
+fn repos_overlay(frame: &mut Frame<'_>, area: Rect, theme: &Theme, store: &Store, selected: usize, spin: &'static str) -> usize {
     let repos = repo_order(store);
     let above = repos.iter().filter(|repo| listed(repo)).count();
     let width = area.width.saturating_sub(4).min(76);
@@ -508,6 +564,7 @@ fn repos_overlay(frame: &mut Frame<'_>, area: Rect, theme: &Theme, store: &Store
         key_line.spans.push(Span::styled(format!("   ↑ {offset} more · ↓ {below} more"), theme.muted()));
     }
     frame.render_widget(Paragraph::new(key_line), keys);
+    rows
 }
 
 #[cfg(test)]

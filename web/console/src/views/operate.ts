@@ -6,6 +6,7 @@ import { api, type CheckResult } from "../api.ts";
 import { forgetSetup, forgetStatus } from "../status.ts";
 import { emit, store, track } from "../store.ts";
 import type { SectionParts } from "./setup.ts";
+import { plural } from "./spec-common.ts";
 
 /** What a card shows: a check's outcome, or the answer of a local write. */
 type Outcome = Partial<CheckResult> & { status: string };
@@ -76,8 +77,22 @@ export function runOperation(kind: Operation): void {
   void (isWrite(kind) ? write(kind) : check(kind));
 }
 
+type PlanFile = { path: string; status: string };
+
+/** The files of a backup plan, each with what a backup would do with it (`copy` or `skip`). */
+function planFiles(data: unknown): PlanFile[] {
+  const sources = (data as { sources?: unknown } | null | undefined)?.sources;
+  if (!Array.isArray(sources)) return [];
+  return sources.filter((source): source is PlanFile => typeof source?.path === "string" && typeof source?.status === "string");
+}
+
 function summarize(data: unknown): string {
   if (!data || typeof data !== "object") return "";
+  const files = planFiles(data);
+  if (files.length) {
+    const copied = files.filter((file) => file.status === "copy").length;
+    return `${plural(files.length, "file")} in the plan: ${copied} to copy, ${files.length - copied} skipped`;
+  }
   const record = data as Record<string, unknown>;
   const summary = record.summary as Record<string, number> | undefined;
   if (summary) return Object.entries(summary).map(([key, value]) => `${value} ${key}`).join(" · ");
@@ -86,6 +101,11 @@ function summarize(data: unknown): string {
   const records = record.records as unknown[] | undefined;
   if (Array.isArray(records)) return `${records.length} files in the plan`;
   return "";
+}
+
+function planList(files: PlanFile[]): HTMLElement | null {
+  if (!files.length) return null;
+  return h("ul", { class: "op-list plan-files" }, files.map((file) => h("li", null, pill(file.status, file.status === "copy" ? "info" : "muted"), h("code", null, file.path))));
 }
 
 function checkCard(kind: Check): HTMLElement {
@@ -97,6 +117,7 @@ function checkCard(kind: Check): HTMLElement {
     h("header", null, h("h3", null, title), result ? pill(result.status, statusTone(result.status)) : pill("read-only", "muted")),
     h("p", { class: "small" }, body),
     result ? h("p", { class: "small mono" }, result.message || summarize(result.data) || `exit ${result.exit_code ?? 0}`) : null,
+    planList(planFiles(result?.data)),
     h("footer", null, h("button", { class: "secondary-button", type: "button", "data-focus": `run:${kind}`, disabled: busy.has(kind), onclick: () => void check(kind) }, busy.has(kind) ? "Running…" : "Run"), commandLine(command)),
   );
 }

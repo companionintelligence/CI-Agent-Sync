@@ -130,6 +130,11 @@ pub struct Job {
 
 pub const MAX_JOBS: usize = 50;
 
+/// The kinds of the jobs this app starts that run the verification stages, which take a
+/// while: a check and a sign-off.
+pub const CHECK_JOB: &str = "Check";
+pub const SIGN_OFF_JOB: &str = "Sign off";
+
 /// Everything the chrome and the views read.
 #[derive(Debug)]
 pub struct Store {

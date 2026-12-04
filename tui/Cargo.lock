@@ -6,9 +6,11 @@ version = 4
 name = "agent-atlas-tui"
 version = "0.2.1"
 dependencies = [
+ "libc",
  "ratatui",
  "serde",
  "serde_json",
+ "signal-hook",
  "unicode-segmentation",
  "unicode-width",
 ]

@@ -4,10 +4,10 @@
 // `.spec-cache/` fingerprinting.
 
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, posix } from "node:path";
-import { commandPath, realPathWithin, runCommandAsync, safeDetail } from "./core.ts";
+import { commandPath, makeWorkFolder, realPathWithin, removeWorkFolder, runCommandAsync, safeDetail } from "./core.ts";
 import { SEED, quintEnv } from "./quint-ir.ts";
 import { loadLiterateSpecs, loadXConfig, sha256Hex, type LiterateRule, type LiterateSpec, type QuintDecl, type XConfig } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile } from "./spec-lock.ts";
@@ -927,7 +927,7 @@ export async function runSpecPipeline(
     } else if (!hasSpecs) {
       stages.push({ stage: "model", status: "skipped", reason: `no literate specs in ${loaded.config.specDir}/` });
     } else if (quintBin && specsWithQuint.length > 0) {
-      quintTmpDir = mkdtempSync(join(tmpdir(), "agent-sync-pipeline-"));
+      quintTmpDir = makeWorkFolder("agent-sync-pipeline-");
       // Traceable, so a seed recorded for a broken property replays on the same module.
       synthesizedEntries.push(...layOutModules(loaded.config.specDir, specsWithQuint, quintTmpDir));
 
@@ -1081,9 +1081,7 @@ export async function runSpecPipeline(
       stages.push({ stage: "replay", status: "ok", reason: `trace replay checks ready` });
     }
   } finally {
-    if (quintTmpDir !== undefined) {
-      rmSync(quintTmpDir, { recursive: true, force: true });
-    }
+    if (quintTmpDir !== undefined) removeWorkFolder(quintTmpDir);
   }
 
   // 5: types

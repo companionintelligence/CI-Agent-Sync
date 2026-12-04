@@ -5,7 +5,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -55,7 +55,15 @@ pub fn shared<T: DeserializeOwned>(name: &str) -> T {
     read(&format!("../src/fixtures/status/{name}"))
 }
 
+/// As the main loop, which draws between keystrokes: a dialog is on screen before a yes.
+fn seen(app: &mut App, code: KeyCode) {
+    if app.overlay_name() == Some("confirm") && matches!(code, KeyCode::Char('y' | 'Y') | KeyCode::Enter) {
+        screen(app, 120, 36);
+    }
+}
+
 pub fn key(app: &mut App, code: KeyCode) {
+    seen(app, code);
     app.update(Msg::Input(Event::Key(KeyEvent::from(code))));
 }
 
@@ -143,6 +151,16 @@ pub fn settle(app: &mut App, rx: &Receiver<Msg>, mut done: impl FnMut(&mut App) 
     }
 }
 
+/// Hand the app what arrives for a moment.
+pub fn drain(app: &mut App, rx: &Receiver<Msg>) {
+    let until = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < until {
+        if let Ok(message) = rx.recv_timeout(Duration::from_millis(20)) {
+            app.update(message);
+        }
+    }
+}
+
 /// [`settle`] until the screen at 120x36 holds `wanted`.
 pub fn wait_for(app: &mut App, rx: &Receiver<Msg>, wanted: &str) {
     settle(app, rx, |app| text(app, 120, 36).contains(wanted));
@@ -181,6 +199,20 @@ pub fn shows(app: &mut App, width: u16, height: u16, texts: &[&str]) -> String {
         assert!(all.contains(wanted), "{wanted:?} at {width}x{height}\n{all}");
     }
     all
+}
+
+/// The screen right of the left column, its rows joined and its spaces collapsed, so wrapped
+/// text reads as one line.
+pub fn main_text(app: &mut App, width: u16, height: u16) -> String {
+    let rows = screen(app, width, height);
+    let body = &rows[1..rows.len() - 1];
+    let main: Vec<&str> = body.iter().map(|row| row.split_once('│').map_or("", |(_, main)| main).trim_end_matches(['▲', '▼', '█', '│', ' '])).collect();
+    words(&main.join(" "))
+}
+
+/// `text` with its runs of spaces collapsed to one.
+pub fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub fn footer(app: &mut App, width: u16, height: u16) -> String {
@@ -231,6 +263,19 @@ struct State {
     answers: HashMap<String, (u16, String)>,
     /// The status fixture a repository answers with, when not `status-<repo>.json`.
     status: HashMap<String, String>,
+    /// Paths that are asked and never answered.
+    held: HashSet<String>,
+    /// How many times the console has restarted, which gives it a new page token.
+    restarts: u32,
+}
+
+impl State {
+    fn token(&self) -> String {
+        match self.restarts {
+            0 => PAGE_TOKEN.to_string(),
+            restarts => format!("{PAGE_TOKEN}-{restarts}"),
+        }
+    }
 }
 
 /// A console on an ephemeral loopback port. Its threads end with the test process.
@@ -266,6 +311,17 @@ impl FakeConsole {
     /// Answer `path` with `status` and `body` from now on.
     pub fn answer(&self, path: &str, status: u16, body: impl Into<String>) {
         self.lock().answers.insert(path.to_string(), (status, body.into()));
+    }
+
+    /// As if the console stopped and started again: it has a new page token, and refuses a
+    /// request that carries an old one.
+    pub fn restart(&self) {
+        self.lock().restarts += 1;
+    }
+
+    /// Take requests to `path` from now on and never answer them, as for work still running.
+    pub fn hold(&self, path: &str) {
+        self.lock().held.insert(path.to_string());
     }
 
     /// Answer `path` as usual again.
@@ -315,7 +371,7 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
                 length = value.parse().unwrap_or(0);
             }
             if name.eq_ignore_ascii_case(TOKEN_HEADER) {
-                token = value == PAGE_TOKEN;
+                token = value == state.lock().expect("the fake console").token();
             }
         }
     }
@@ -332,12 +388,19 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
         }
         return;
     }
-    let (status, kind, text) = {
+    let (held, (status, kind, text)) = {
         let mut state = state.lock().expect("the fake console");
+        let held = state.held.contains(request.path());
         let answer = answer(&request, &state);
         state.requests.push(request);
-        answer
+        (held, answer)
     };
+    if held {
+        // Open until the app gives up on it.
+        let mut rest = [0; 64];
+        while matches!(reader.read(&mut rest), Ok(count) if count > 0) {}
+        return;
+    }
     let head = format!("HTTP/1.1 {status} Fake\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", text.len());
     let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(text.as_bytes()));
 }
@@ -347,8 +410,14 @@ fn answer(request: &Request, state: &State) -> (u16, &'static str, String) {
     if let Some((status, body)) = state.answers.get(path) {
         return (*status, "application/json", body.clone());
     }
+    // As the server: a local action and a read that runs a tool need the page's token.
+    let reads_with_token = matches!(path, "/api/console/simulate" | "/api/console/replay");
+    if !request.token && (reads_with_token || (request.method == "POST" && path.starts_with("/api/action/"))) {
+        let words = if reads_with_token { "Reload the console page and try again" } else { "Reload the wizard page and try again" };
+        return (403, "application/json", format!(r#"{{"status":"error","message":"{words}"}}"#));
+    }
     if path == "/" {
-        let page = format!("<!doctype html><html><head><meta name=\"agent-atlas-token\" content=\"{PAGE_TOKEN}\"></head><body></body></html>");
+        let page = format!("<!doctype html><html><head><meta name=\"agent-atlas-token\" content=\"{}\"></head><body></body></html>", state.token());
         return (200, "text/html", page);
     }
     let repo = request.query("repo").unwrap_or_default();

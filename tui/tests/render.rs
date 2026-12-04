@@ -6,12 +6,17 @@
 
 mod common;
 
-use agent_atlas_tui::app::{Failure, Focus, Msg, Route, ShellMsg, ViewId};
+use agent_atlas_tui::api::{Repo, Repos};
+use agent_atlas_tui::app::{App, Failure, Focus, Msg, Route, ShellMsg, ViewId};
 use agent_atlas_tui::live::{CheckEvent, LiveEvent};
 use agent_atlas_tui::store::JobStatus;
+use agent_atlas_tui::ui::repo_order;
 use common::*;
+use ratatui::backend::{Backend, TestBackend};
+use ratatui::buffer::Cell;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::Color;
+use ratatui::Terminal;
 use serde_json::json;
 
 #[test]
@@ -123,6 +128,25 @@ fn the_check_asks_first_and_says_what_it_writes() {
     assert!(app.store.jobs.is_empty());
 }
 
+/// The backstop when something else wrote on the screen: the console only writes the cells it
+/// changed, so a stray one stays until every cell is drawn again.
+#[test]
+fn ctrl_l_draws_every_cell_again() {
+    let (mut app, _rx) = ready_app();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    press(&mut app, 'c');
+    app.paint(&mut terminal).expect("drawn");
+    let clean = terminal.backend().buffer().clone();
+    let stray = Cell::new("#");
+    terminal.backend_mut().draw([(1u16, 1u16, &stray)].into_iter()).expect("written");
+    app.paint(&mut terminal).expect("drawn");
+    assert_ne!(terminal.backend().buffer(), &clean, "an unchanged cell is not written again on its own");
+    ctrl(&mut app, 'l');
+    assert_eq!(app.overlay_name(), Some("confirm"), "the question stays");
+    app.paint(&mut terminal).expect("drawn");
+    assert_eq!(terminal.backend().buffer(), &clean);
+}
+
 #[test]
 fn help_lists_the_keys_and_where_the_console_runs() {
     let (mut app, _rx) = ready_app();
@@ -210,6 +234,67 @@ fn activity_gives_the_next_step_and_the_agent_commands() {
     assert!(copied[0].starts_with("cd ~/devel/ci/demo-notes && claude -p 'Bring the code"), "{}", copied[0]);
     key(&mut app, KeyCode::Esc);
     assert_eq!(app.overlay_name(), None);
+}
+
+/// The agent commands carry the sync prompt: each of its lines starts a row of its own.
+#[test]
+fn activity_keeps_the_line_breaks_of_the_agent_commands() {
+    let (mut app, _rx) = ready_app();
+    press(&mut app, 'a');
+    let rows = screen(&mut app, 120, 200);
+    let (column, claude) = find(&rows, "Claude Code (l copies it)");
+    let (_, codex) = find(&rows, "Codex (x copies it)");
+    let (_, session) = find(&rows, "This session");
+    for (from, to, first) in [(claude, codex, "$ cd ~/devel/ci/demo-notes && claude -p"), (codex, session, "$ codex exec -C ~/devel/ci/demo-notes")] {
+        let under: Vec<String> = rows[usize::from(from) + 1..usize::from(to)].iter().map(|row| row.chars().skip(usize::from(column)).collect()).collect();
+        assert!(under[0].starts_with(first), "{}", under.join("\n"));
+        for line in ["  1. Run `agentctl spec check", "  3. ", "  4. When behaviour changes", "  5. Repeat until"] {
+            assert!(under.iter().any(|row| row.starts_with(line)), "{line:?}\n{}", under.join("\n"));
+        }
+    }
+}
+
+/// PgUp and PgDn move the repository picker by a page of the rows it shows.
+#[test]
+fn the_repository_picker_pages() {
+    let (mut app, _rx) = ready_app();
+    let mut repos: Repos = shared("repos-dots.json");
+    let demo = repos.repos.iter().find(|repo| repo.id == "demo-notes").cloned().expect("demo-notes");
+    repos.repos.extend((0..40).map(|index| Repo { id: format!("extra-{index:02}"), name: format!("extra-{index:02}"), ..demo.clone() }));
+    shell(&mut app, ShellMsg::Repos { serial: 0, result: Ok(repos) });
+    let order: Vec<String> = repo_order(&app.store).into_iter().map(|repo| repo.id.clone()).collect();
+    let pick = |app: &mut App, keys: &[KeyCode], width: u16, height: u16| {
+        press(app, 'w');
+        assert_eq!(app.overlay_name(), Some("repos"));
+        screen(app, width, height);
+        for code in keys {
+            key(app, *code);
+        }
+        key(app, KeyCode::Enter);
+        app.store.repo.clone()
+    };
+    for (width, height, page) in [(80, 24, 18), (120, 36, 30)] {
+        assert_eq!(pick(&mut app, &[KeyCode::Home, KeyCode::PageDown], width, height), order[page]);
+        assert_eq!(pick(&mut app, &[KeyCode::PageUp], width, height), order[0]);
+        assert_eq!(pick(&mut app, &[KeyCode::PageDown, KeyCode::PageDown, KeyCode::PageDown], width, height), order[order.len() - 1]);
+    }
+}
+
+/// In a repository with a long path the palette's copy entries still tell their commands apart,
+/// and say what each does.
+#[test]
+fn palette_copy_entries_stay_apart_with_a_long_path() {
+    let (mut app, _rx) = ready_app();
+    let mut repos: Repos = shared("repos-dots.json");
+    for repo in repos.repos.iter_mut().filter(|repo| repo.id == "demo-notes") {
+        repo.display = "~/work/clients/an-organisation-with-a-long-name/projects/demo-notes".into();
+    }
+    shell(&mut app, ShellMsg::Repos { serial: 0, result: Ok(repos) });
+    press(&mut app, '/');
+    typed(&mut app, "agentctl cd");
+    for (width, height) in SIZES {
+        shows(&mut app, width, height, &["demo-notes && agentctl status", "demo-notes && agentctl spec check", "demo-notes && agentctl review", "Where this", "Check this", "Read each"]);
+    }
 }
 
 #[test]
@@ -362,7 +447,8 @@ fn the_spec_screen_moves_between_its_tabs_and_views() {
     shows(&mut app, 120, 36, &["← Notes", "Source", "Side by side", "Tab side by side"]);
     key(&mut app, KeyCode::Tab);
     assert_eq!(app.route().param("view"), Some("split"));
-    shows(&mut app, 80, 24, &["Side by side", "Rules", "State graph", "STATES"]);
+    shows(&mut app, 80, 24, &["Side by side", "Rules", "State graph", "States (4)"]);
+    shows(&mut app, 120, 200, &["States (4)", "Transitions (3)", "Invariants (2)", "Goals (2)"]);
     // Esc goes back the way it came.
     key(&mut app, KeyCode::Esc);
     assert_eq!(app.route().param("view"), Some("source"));

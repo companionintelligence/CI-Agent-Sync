@@ -286,7 +286,9 @@ machine, and navigates to it:
 - The console binds to 127.0.0.1 on a free port. The page it serves gets no
   Tauri IPC; only the start page can ask the app to retry.
 - Quitting the app stops the console. The console also stops when the app's
-  pipe to it closes, so a crash or a force quit leaves no server behind.
+  pipe to it closes, so a crash or a force quit leaves no server behind. A
+  check still running then stops with it, tools and all, and the run log shows
+  it as stopped.
 
 ```sh
 cargo install tauri-cli --version "^2" --locked   # once
@@ -304,23 +306,32 @@ npm run desktop:build    # build the app bundle under desktop/src-tauri/target/
 The console in a terminal, written in Rust (`tui/`). It needs Rust 1.88 or newer and builds on
 the first run. Without `--url` it starts this checkout's console on a free port on `127.0.0.1`
 and stops it when you quit; `--root PATH` starts another CI Agent Sync checkout's console
-instead. `--url` attaches to a console that already runs on this machine (loopback addresses
-only) and leaves it running. It reads the page's token into memory, sends it only with writes and
-the reads that need it, and never prints or stores it.
+instead. That console runs in a session of its own, so nothing it runs (1Password's command line,
+say) can ask a question on this screen or read your keys; `Ctrl-L` draws the screen again if
+something else writes on it. `--url` attaches to a console that already runs on this machine
+(loopback addresses only) and leaves it running. It reads the page's token into memory, sends it
+only with writes and the reads that need it, and never prints or stores it. When that console
+restarts, it reads the new token once the live updates return or a request is refused, and never
+sends a refused write again; a console that came back with another workspace is taken up only
+when nothing unsaved is held.
 
 It has the browser console's screens, Home, Spec (Problems, Rules, Coverage), Setup and New app,
 with the repositories on the left, and shows the same status as the web console and
 `agentctl status`. `1` to `4` pick a screen, `/` opens the command palette and `?` lists every
 key. Every write asks first, with Cancel focused. A terminal cannot show a prototype page: Coverage gives its address to open in a
 browser. Narrower than 60 columns the left column hides and `w` picks the repository; the console
-needs at least 40 columns. `NO_COLOR` keeps every mark, so no meaning rests on colour.
+needs at least 40 columns by 12 rows, and below that it only quits. `NO_COLOR` keeps every mark,
+so no meaning rests on colour.
 
 On a spec's Rules tab, `e` edits the selected rule, `t` opens Try it to step through the state
 machine, and Enter on a broken rule replays it. `s` edits the whole file, `v` reads the changes
 waiting for sign-off and `S` signs them off. Prototype notes on Coverage can be reworded, marked
 done or deleted, then saved to `prototype/notes.json`; new notes are added in the web console.
 On Setup, `l` links the store's skills into the repository; on New app, Enter creates a folder
-from a blueprint. Unsaved text is kept while you move around, and quitting asks first.
+from a blueprint. Unsaved text is kept while you move around. Quitting asks first when there is
+some, or when a check or sign-off you started is still running on a console it started, which
+quitting stops: that check shows as stopped, and nothing is signed off. `SIGTERM` and `SIGHUP`
+(closing the window, say) end it the same way without asking, and give the terminal back.
 
 ## Wizard flow
 

@@ -13,6 +13,8 @@ import {
   readJson,
   readYaml,
   runCommand,
+  runCommandAsync,
+  type CommandResult,
 } from "./core.ts";
 
 type Check = { id: string; status: "ok" | "warn" | "error" | "info"; detail: string; [key: string]: unknown };
@@ -87,35 +89,46 @@ async function httpStatus(base: string, paths: string | string[], headers: Recor
   return last;
 }
 
-let cachedOnePasswordItems: Set<string> | null | undefined;
-
-function onePasswordItems(): Set<string> | null {
-  if (cachedOnePasswordItems !== undefined) return cachedOnePasswordItems;
-  cachedOnePasswordItems = null;
-  if (process.env.AGENT_CONFIGS_SECRET_BACKEND === "native") return cachedOnePasswordItems;
-  const binary = process.env.AGENT_CONFIGS_OP_BINARY || "op";
-  if (!commandPath(binary)) return cachedOnePasswordItems;
-  const vault = process.env.AGENT_CONFIGS_OP_VAULT || "Agent Configs";
-  const items = runCommand(binary, ["item", "list", "--vault", vault, "--format=json"], { timeoutMs: 3_000 });
-  if (items.exitCode !== 0) return cachedOnePasswordItems;
-  try {
-    const parsed = JSON.parse(items.stdout);
-    if (!Array.isArray(parsed)) return cachedOnePasswordItems;
-    cachedOnePasswordItems = new Set(parsed.flatMap((item) => [item.title, item.id].filter(Boolean)));
-  } catch {
-    cachedOnePasswordItems = null;
-  }
-  return cachedOnePasswordItems;
+/**
+ * Run a secret store's command line. 1Password's asks questions on the controlling terminal:
+ * with no account added it paints "Do you want to add an account manually now?" there and
+ * waits for the answer, over whatever else that terminal shows. A person at the keyboard keeps
+ * their terminal, which unlocking 1Password may be tied to. Anyone else (the console, a
+ * backup) gets a child in a session of its own, with no terminal to write on or read from.
+ */
+async function probe(terminal: boolean, command: string, args: string[], timeoutMs: number): Promise<CommandResult> {
+  return terminal ? runCommand(command, args, { timeoutMs }) : runCommandAsync(command, args, { timeoutMs });
 }
 
-function secretPresence(provider: string): "1Password" | "native migration store" | "not set" {
-  if (onePasswordItems()?.has(`agent-configs-${provider}`)) return "1Password";
+let cachedOnePasswordItems: Promise<Set<string> | null> | undefined;
+
+function onePasswordItems(terminal: boolean): Promise<Set<string> | null> {
+  return cachedOnePasswordItems ??= listOnePasswordItems(terminal);
+}
+
+async function listOnePasswordItems(terminal: boolean): Promise<Set<string> | null> {
+  if (process.env.AGENT_CONFIGS_SECRET_BACKEND === "native") return null;
+  const binary = process.env.AGENT_CONFIGS_OP_BINARY || "op";
+  if (!commandPath(binary)) return null;
+  const vault = process.env.AGENT_CONFIGS_OP_VAULT || "Agent Configs";
+  const items = await probe(terminal, binary, ["item", "list", "--vault", vault, "--format=json"], 3_000);
+  if (items.exitCode !== 0) return null;
+  try {
+    const parsed = JSON.parse(items.stdout);
+    return Array.isArray(parsed) ? new Set(parsed.flatMap((item) => [item.title, item.id].filter(Boolean))) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function secretPresence(provider: string, terminal: boolean): Promise<"1Password" | "native migration store" | "not set"> {
+  if ((await onePasswordItems(terminal))?.has(`agent-configs-${provider}`)) return "1Password";
   if (platformName() === "macos" && commandPath("security")) {
-    const result = runCommand("security", ["find-generic-password", "-a", process.env.USER || "", "-s", `agent-configs/${provider}`], { timeoutMs: 2_500 });
+    const result = await probe(terminal, "security", ["find-generic-password", "-a", process.env.USER || "", "-s", `agent-configs/${provider}`], 2_500);
     if (result.exitCode === 0) return "native migration store";
   }
   if (platformName() === "linux" && commandPath("secret-tool")) {
-    const result = runCommand("secret-tool", ["lookup", "service", `agent-configs/${provider}`, "account", process.env.USER || ""], { timeoutMs: 2_500 });
+    const result = await probe(terminal, "secret-tool", ["lookup", "service", `agent-configs/${provider}`, "account", process.env.USER || ""], 2_500);
     if (result.exitCode === 0) return "native migration store";
   }
   return "not set";
@@ -167,8 +180,10 @@ function workspaceCheck(checks: Check[]): void {
   }
 }
 
-export async function doctor(options: { json?: boolean; strict?: boolean } = {}): Promise<{ exitCode: number; result: any }> {
+/** `terminal`: a person is at this process's keyboard to answer what a secret store asks. */
+export async function doctor(options: { json?: boolean; strict?: boolean; terminal?: boolean } = {}): Promise<{ exitCode: number; result: any }> {
   const checks: Check[] = [];
+  const terminal = options.terminal === true;
   const required = ["node", "npm", "git", "rg"];
   for (const command of required) {
     const path = commandPath(command);
@@ -192,12 +207,12 @@ export async function doctor(options: { json?: boolean; strict?: boolean } = {})
 
   const op = commandPath(process.env.AGENT_CONFIGS_OP_BINARY || "op");
   if (op) {
-    const vault = runCommand(op, ["vault", "list", "--format=json"], { timeoutMs: 3_000 });
+    const vault = await probe(terminal, op, ["vault", "list", "--format=json"], 3_000);
     add(checks, "credential-backend.onepassword", vault.exitCode === 0 ? "ok" : "warn", vault.exitCode === 0 ? "1Password CLI authenticated; values are never printed" : "1Password CLI installed but not authenticated");
   } else add(checks, "credential-backend.onepassword", "warn", "1Password CLI is not installed");
 
   for (const provider of ["anthropic", "openai", "openrouter", "ollama", "omlx", "companion-hub", "companion-memory", "companion-memory-cli", "cloudflare"]) {
-    const source = secretPresence(provider);
+    const source = await secretPresence(provider, terminal);
     add(checks, `credential.${provider}`, source === "1Password" ? "ok" : "warn", source === "not set" ? "not set; values are never printed" : `present in ${source}`);
   }
 

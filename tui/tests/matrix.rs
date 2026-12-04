@@ -6,8 +6,9 @@ mod common;
 
 use std::fs;
 
-use agent_atlas_tui::app::{App, Route};
-use agent_atlas_tui::status::{NextId, RepoStatus, StepState};
+use agent_atlas_tui::api::SpecsPayload;
+use agent_atlas_tui::app::Route;
+use agent_atlas_tui::status::{CheckState, NextId, RepoStatus, StepState};
 use common::*;
 
 fn fixtures() -> Vec<String> {
@@ -20,19 +21,6 @@ fn fixtures() -> Vec<String> {
     names.sort();
     assert!(names.len() >= 12, "{names:?}");
     names
-}
-
-/// The screen right of the left column, its rows joined and its spaces collapsed, so wrapped
-/// text reads as one line.
-fn main_text(app: &mut App, width: u16, height: u16) -> String {
-    let rows = screen(app, width, height);
-    let body = &rows[1..rows.len() - 1];
-    let main: Vec<&str> = body.iter().map(|row| row.split_once('│').map_or("", |(_, main)| main).trim_end_matches(['▲', '▼', '█', '│', ' '])).collect();
-    main.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn words(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn glyph(state: StepState) -> &'static str {
@@ -72,8 +60,50 @@ fn every_status_draws_home_in_full_at_both_sizes() {
     }
 }
 
+/// What a Spec tab of the spec on screen must say, and must not, for this status shown with
+/// the specs of demo-notes.
+fn expected(status: &RepoStatus, specs: &SpecsPayload, tab: &str) -> (Vec<String>, Vec<String>) {
+    // The spec on screen: the first the status lists, else the first loaded.
+    let file = status.specs.first().map_or_else(|| specs.specs[0].file.clone(), |spec| spec.file.clone());
+    let spec = specs.specs.iter().find(|spec| spec.file == file);
+    let (mut wanted, mut unwanted) = (Vec::new(), Vec::new());
+    match tab {
+        "problems" => {
+            let mine: Vec<_> = status.spec_problems(&file).collect();
+            let shared = status.repository_problems();
+            if mine.is_empty() {
+                wanted.push("Nothing to fix in this spec.".to_string());
+            }
+            if mine.is_empty() && shared.is_empty() {
+                match (status.check.state, &status.check.last) {
+                    (CheckState::Running, _) => wanted.push("Checking…".into()),
+                    (_, None) => wanted.extend(["Not checked yet.".into(), "Run check".into()]),
+                    (_, Some(_)) => {
+                        wanted.push("Checked ".into());
+                        let stale = "From a check before the specs changed.".to_string();
+                        if status.check.stale { wanted.push(stale) } else { unwanted.push(stale) }
+                    }
+                }
+                if status.check.state != CheckState::Running && status.check.last.is_some() {
+                    unwanted.push("Not checked yet.".into());
+                }
+            }
+            for problem in mine.into_iter().chain(shared) {
+                wanted.push(words(&problem.title));
+                if problem.stale {
+                    wanted.push("From a check before the specs changed.".into());
+                }
+            }
+        }
+        "rules" => wanted.extend(spec.into_iter().flat_map(|spec| spec.stories.iter().flat_map(|story| story.rules.iter()).map(|rule| words(&rule.heading)))),
+        _ => wanted.extend(spec.into_iter().flat_map(|spec| spec.stories.iter()).map(|story| words(story.title.trim_start_matches("Story:")))),
+    }
+    (wanted, unwanted)
+}
+
 #[test]
 fn every_status_draws_check_details_the_spec_tabs_and_setup() {
+    let specs: SpecsPayload = fixture("specs.json");
     for name in fixtures() {
         let (mut app, _rx) = app_with(&name);
         app.navigate(Route::parse("#/home?details=check"));
@@ -85,6 +115,15 @@ fn every_status_draws_check_details_the_spec_tabs_and_setup() {
             for (width, height) in SIZES {
                 let main = main_text(&mut app, width, height);
                 assert!(!main.is_empty(), "{name} {tab} {width}x{height}\n{}", text(&mut app, width, height));
+                // Tall enough to hold the whole tab: what the fixture and the specs say is all there.
+                let whole = main_text(&mut app, width, 200);
+                let (wanted, unwanted) = expected(&shared(&name), &specs, tab);
+                for words in wanted {
+                    assert!(whole.contains(&words), "{name} {tab} at {width} columns: {words:?}\n{}", text(&mut app, width, 200));
+                }
+                for words in unwanted {
+                    assert!(!whole.contains(&words), "{name} {tab} at {width} columns: {words:?} should not show\n{}", text(&mut app, width, 200));
+                }
             }
         }
         app.navigate(Route::parse("#/setup"));

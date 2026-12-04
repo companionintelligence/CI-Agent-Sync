@@ -17,10 +17,11 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ratatui::backend::Backend;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use ratatui::text::Line;
-use ratatui::Frame;
+use ratatui::{Frame, Terminal};
 
 use crate::api::{ActionResult, ApiResult, Catalog, Client, Repos, Runtime, SpecsPayload, StageRun};
 use crate::codec::percent_encode;
@@ -30,7 +31,7 @@ use crate::launch::{self, Console, StartOptions};
 use crate::live::{self, CheckEvent, Live, LiveEvent};
 use crate::sidebar::{self, Side, SideEntry};
 use crate::status::{RepoStatus, SetupStatus};
-use crate::store::{Job, JobStatus, Remote, Store, MAX_JOBS};
+use crate::store::{Job, JobStatus, Remote, Store, CHECK_JOB, MAX_JOBS, SIGN_OFF_JOB};
 use crate::theme::{ColorMode, Scheme, Theme, Tone};
 use crate::views::{self, Action, AppEvent, Handled, View};
 use crate::widgets::confirm::{ConfirmDialog, Confirmed, DialogOutcome, Prompt};
@@ -247,23 +248,30 @@ pub enum Command {
 /// Everything that reaches the app, on one channel.
 pub enum Msg {
     Input(Event),
+    /// Everything the terminal had waiting, handled before the next draw: keys typed ahead
+    /// cannot answer a question they opened.
+    Inputs(Vec<Event>),
     Tick,
     Live(Box<LiveEvent>),
     Shell(Box<ShellMsg>),
     /// A result for one view, from `Ctx::spawn` or `Ctx::track`.
     View(ViewId, Box<dyn Any + Send>),
     JobDone { id: u64, status: JobStatus, message: String },
+    /// The process was told to stop (SIGTERM or SIGHUP): quit, without asking.
+    Stop,
 }
 
 impl fmt::Debug for Msg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Msg::Input(event) => write!(f, "Input({event:?})"),
+            Msg::Inputs(events) => write!(f, "Inputs({events:?})"),
             Msg::Tick => f.write_str("Tick"),
             Msg::Live(event) => write!(f, "Live({event:?})"),
             Msg::Shell(message) => write!(f, "Shell({})", message.name()),
             Msg::View(view, _) => write!(f, "View({view:?})"),
             Msg::JobDone { id, status, .. } => write!(f, "JobDone({id}, {status:?})"),
+            Msg::Stop => f.write_str("Stop"),
         }
     }
 }
@@ -282,6 +290,9 @@ pub enum ShellMsg {
     Repos { serial: u64, result: ApiResult<Repos> },
     Checked { repo: String, job: u64, result: ApiResult<StageRun> },
     SpecCreated { repo: String, job: u64, result: ApiResult<ActionResult> },
+    /// The console page read again: None while it carries the same token; else a client for
+    /// the restarted console, and what it serves.
+    Reread(ApiResult<Option<(Arc<Client>, Boot)>>),
 }
 
 impl ShellMsg {
@@ -295,6 +306,7 @@ impl ShellMsg {
             ShellMsg::Repos { .. } => "Repos",
             ShellMsg::Checked { .. } => "Checked",
             ShellMsg::SpecCreated { .. } => "SpecCreated",
+            ShellMsg::Reread(_) => "Reread",
         }
     }
 }
@@ -581,7 +593,18 @@ pub(crate) enum Overlay {
     Palette(Box<Palette>),
     Help(ScrollView),
     Activity(ScrollView),
-    Repos(usize),
+    /// The repository picker: the chosen repository, and the rows its list showed.
+    Repos { selected: usize, rows: usize },
+}
+
+/// The question about unsaved edits in the notice a too small terminal shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuitAsk {
+    No,
+    /// `q` asked it; it is not on screen yet.
+    Asked,
+    /// On screen: `y` answers it.
+    Shown,
 }
 
 /// Things on screen a click can hit.
@@ -593,6 +616,45 @@ pub(crate) enum Hit {
     Activity,
     ConfirmCancel,
     ConfirmYes,
+}
+
+/// Where the console serves the workspace and each repository from: drafts are kept by
+/// repository id, and belong to these folders.
+#[derive(Default)]
+struct Served {
+    root: String,
+    /// Repository id to the folder shown for it.
+    folders: HashMap<String, String>,
+}
+
+impl Served {
+    fn of(list: &Repos) -> Served {
+        let mut served = Served { root: list.root.clone(), folders: HashMap::new() };
+        served.add(list);
+        served
+    }
+
+    /// Keep the folder of each repository first seen now.
+    fn add(&mut self, list: &Repos) {
+        for repo in &list.repos {
+            self.folders.entry(repo.id.clone()).or_insert_with(|| repo.display.clone());
+        }
+    }
+
+    /// Whether `list` is of another workspace, or serves a known id from another folder.
+    fn moved(&self, list: &Repos) -> bool {
+        list.root != self.root || list.repos.iter().any(|repo| self.folders.get(&repo.id).is_some_and(|folder| *folder != repo.display))
+    }
+}
+
+/// What quitting would stop, as the questions about it name it.
+pub(crate) fn stopping_name(jobs: &[&Job]) -> Option<&'static str> {
+    match jobs {
+        [] => None,
+        [job] if job.kind == SIGN_OFF_JOB => Some("the sign-off"),
+        [_] => Some("the check"),
+        _ => Some("what is running"),
+    }
 }
 
 /// A random-enough id for this console on the live stream, without a dependency.
@@ -645,7 +707,17 @@ pub struct App {
     dots_in_flight: bool,
     /// The live stream has been ready once: when it is again, events may have been missed.
     live_seen: bool,
+    /// The console page is being read again, to see whether the console restarted.
+    rereading: bool,
+    served: Served,
     clipboard: Vec<String>,
+    /// Ctrl-L asked for every cell of the next frame.
+    repaint: bool,
+    /// The terminal is below the smallest size: only the size notice shows.
+    pub(crate) too_small: bool,
+    pub(crate) quit_ask: QuitAsk,
+    /// Leaving: only that the console is stopping shows.
+    pub(crate) stopping: bool,
     quit: bool,
     last_health: Instant,
 }
@@ -683,7 +755,13 @@ impl App {
             dots_due: false,
             dots_in_flight: false,
             live_seen: false,
+            rereading: false,
+            served: Served::default(),
             clipboard: Vec::new(),
+            repaint: false,
+            too_small: false,
+            quit_ask: QuitAsk::No,
+            stopping: false,
             quit: false,
             last_health: Instant::now(),
         }
@@ -723,7 +801,7 @@ impl App {
             Overlay::Palette(_) => "palette",
             Overlay::Help(_) => "help",
             Overlay::Activity(_) => "activity",
-            Overlay::Repos(_) => "repos",
+            Overlay::Repos { .. } => "repos",
         })
     }
 
@@ -745,6 +823,13 @@ impl App {
             // If the app is gone, the connection drops here and its console stops.
             let _ = tx.send(Msg::Shell(Box::new(ShellMsg::Connected(result))));
         });
+    }
+
+    /// Before [`App::shutdown`] waits for a console this app started: the next frame says it
+    /// is stopping. False when there is none to wait for.
+    pub fn announce_stop(&mut self) -> bool {
+        self.stopping = self.console.is_some();
+        self.stopping
     }
 
     /// Stop following events and stop a console this app started.
@@ -789,6 +874,14 @@ impl App {
     pub fn update(&mut self, msg: Msg) {
         match msg {
             Msg::Input(event) => self.on_input(event),
+            Msg::Inputs(events) => {
+                for event in events {
+                    if self.quit {
+                        break;
+                    }
+                    self.on_input(event);
+                }
+            }
             Msg::Tick => self.on_tick(),
             Msg::Live(event) => self.on_live(*event),
             Msg::Shell(message) => self.on_shell(*message),
@@ -796,6 +889,10 @@ impl App {
                 self.ctx_effects(view, |view, ctx| view.handle_message(payload, ctx));
             }
             Msg::JobDone { id, status, message } => self.finish_job(id, status, message),
+            Msg::Stop => self.quit = true,
+        }
+        if self.tasks.client.as_ref().is_some_and(|client| client.take_stale()) {
+            self.reread_console();
         }
     }
 
@@ -842,6 +939,7 @@ impl App {
             }
             ShellMsg::Connected(Err(failure)) => self.phase = Phase::Failed(failure),
             ShellMsg::Booted(Ok(boot)) => {
+                self.served = Served::of(&boot.repos);
                 self.store.catalog = Some(boot.catalog);
                 self.store.workspace_root = boot.repos.root;
                 self.store.repos = boot.repos.repos;
@@ -892,7 +990,81 @@ impl App {
             }
             ShellMsg::Checked { repo, job, result } => self.check_done(repo, job, result),
             ShellMsg::SpecCreated { repo, job, result } => self.spec_created(repo, job, result),
+            ShellMsg::Reread(result) => {
+                self.rereading = false;
+                if let Ok(Some((client, boot))) = result {
+                    self.take_up(client, boot);
+                }
+            }
         }
+    }
+
+    // -- a console that restarted --
+
+    /// Read the console page again, off this thread: a console that restarted at this address
+    /// has a new token, and refuses every write sent with the old one.
+    fn reread_console(&mut self) {
+        if self.rereading || self.phase != Phase::Ready {
+            return;
+        }
+        let Some(client) = self.tasks.client.clone() else {
+            return;
+        };
+        self.rereading = true;
+        let tx = self.tasks.tx.clone();
+        thread::spawn(move || {
+            let result = (|| -> ApiResult<Option<(Arc<Client>, Boot)>> {
+                if client.console_page_ok()? {
+                    return Ok(None);
+                }
+                let client = Client::connect(client.origin().clone())?;
+                let boot = Boot { catalog: client.catalog()?, repos: client.repos()?, runtime: client.runtime().ok() };
+                Ok(Some((Arc::new(client), boot)))
+            })();
+            let _ = tx.send(Msg::Shell(Box::new(ShellMsg::Reread(result))));
+        });
+    }
+
+    /// Use the restarted console from now on. Nothing it refused is sent again, and an open
+    /// question about a write is dropped, to be asked again. While there are drafts, a console
+    /// that serves their repository ids from other folders is not taken up: they would be
+    /// saved there.
+    fn take_up(&mut self, client: Arc<Client>, boot: Boot) {
+        let moved = self.served.moved(&boot.repos);
+        if moved && !self.unsaved().is_empty() {
+            self.toast(Tone::Warn, "The console now serves another workspace. Copy or discard your unsaved text, then try again.");
+            return;
+        }
+        self.tasks.client = Some(client);
+        if moved {
+            // Nothing shown is about these folders: start again, at Home.
+            self.overlays.clear();
+            self.views = views::all();
+            self.history.clear();
+            self.route = Route::new(ViewId::Home);
+            self.focus = Focus::Main;
+            self.side = Side::default();
+            self.toast(Tone::Warn, "The console now serves another workspace.");
+            self.on_shell(ShellMsg::Booted(Ok(boot)));
+            return;
+        }
+        let asked = self.overlays.len();
+        self.overlays.retain(|overlay| !matches!(overlay, Overlay::Confirm(dialog) if dialog.writes_on_yes()));
+        let words = if self.overlays.len() < asked { "The console restarted. Ask again." } else { "Reconnected to the restarted console." };
+        self.store.catalog = Some(boot.catalog);
+        self.store.runtime = boot.runtime;
+        self.repos_loaded(Ok(boot.repos));
+        // What was loaded before may have changed; other repositories load when chosen.
+        let repo = self.store.repo.clone();
+        self.store.specs.retain(|id, _| *id == repo);
+        self.store.statuses.retain(|id, _| *id == repo);
+        self.specs_serials.retain(|id, _| *id == repo);
+        self.status_serials.retain(|id, _| *id == repo);
+        self.store.probing = false;
+        self.load_specs(&repo, true);
+        self.load_status(&repo, true);
+        self.load_setup(true, false);
+        self.toast(Tone::Info, words);
     }
 
     // -- loading --
@@ -969,6 +1141,7 @@ impl App {
     fn repos_loaded(&mut self, result: ApiResult<Repos>) {
         self.dots_in_flight = false;
         if let Ok(list) = result {
+            self.served.add(&list);
             let picked = self.store.current_repo().cloned();
             self.store.workspace_root = list.root;
             self.store.repos = list.repos;
@@ -1063,7 +1236,7 @@ impl App {
         let Some(client) = self.tasks.client.clone() else {
             return;
         };
-        let job = self.add_job("Check".into(), &repo);
+        let job = self.add_job(CHECK_JOB.into(), &repo);
         self.store.running.add(&repo);
         self.broadcast(AppEvent::RunStarted(repo.clone()));
         let tx = self.tasks.tx.clone();
@@ -1222,6 +1395,8 @@ impl App {
             self.load_status(&repo, true);
             self.load_specs(&repo, true);
             self.dots_due = true;
+            // The stream was down: the console may have restarted.
+            self.reread_console();
         }
         self.live_seen = true;
     }
@@ -1299,7 +1474,7 @@ impl App {
         }
     }
 
-    fn unsaved(&self) -> Vec<String> {
+    pub(crate) fn unsaved(&self) -> Vec<String> {
         self.views.iter().filter_map(|view| view.unsaved().map(|what| format!("{}: {what}", view.id().title()))).collect()
     }
 
@@ -1343,18 +1518,48 @@ impl App {
         }
     }
 
+    /// The checks and sign-offs quitting would stop: those this app started, on a console it
+    /// started too. An attached console carries on without it.
+    pub(crate) fn stopped_by_quitting(&self) -> Vec<&Job> {
+        if !self.store.own_console {
+            return Vec::new();
+        }
+        self.store.jobs.iter().filter(|job| job.status == JobStatus::Running && matches!(job.kind.as_str(), CHECK_JOB | SIGN_OFF_JOB)).collect()
+    }
+
+    /// Quit, after asking when edits would be lost or a running check or sign-off stopped.
     fn request_quit(&mut self) {
         let unsaved = self.unsaved();
-        if unsaved.is_empty() {
+        let running = self.stopped_by_quitting();
+        let name = stopping_name(&running);
+        let stops: Vec<String> = running
+            .iter()
+            .map(|job| {
+                let repo = self.store.repo_name(&job.repo);
+                if job.kind == SIGN_OFF_JOB {
+                    format!("The sign-off in {repo} is still running. Quitting stops it, and nothing is signed off.")
+                } else {
+                    format!("The check in {repo} is still running. Quitting stops it, and the run log shows it as stopped.")
+                }
+            })
+            .collect();
+        if unsaved.is_empty() && stops.is_empty() {
             self.quit = true;
             return;
         }
-        let dialog = ConfirmDialog::ask("Quit with unsaved edits?", |ctx| ctx.quit_now())
-            .text("Edits that are not saved yet will be lost:")
-            .lines(unsaved.iter().map(|what| Line::from(format!("  - {what}"))).collect())
-            .confirm_label("Quit and discard")
-            .tone(Tone::Error);
-        self.overlays.push(Overlay::Confirm(Box::new(dialog)));
+        let title = match name {
+            Some(name) if unsaved.is_empty() => format!("Quit and stop {name}?"),
+            _ => "Quit with unsaved edits?".to_string(),
+        };
+        let mut dialog = ConfirmDialog::ask(title, |ctx| ctx.quit_now());
+        if !unsaved.is_empty() {
+            dialog = dialog.text("Edits that are not saved yet will be lost:").lines(unsaved.iter().map(|what| Line::from(format!("  - {what}"))).collect());
+        }
+        for sentence in stops {
+            dialog = dialog.text(sentence);
+        }
+        let (label, tone) = if unsaved.is_empty() { ("Quit and stop", Tone::Warn) } else { ("Quit and discard", Tone::Error) };
+        self.overlays.push(Overlay::Confirm(Box::new(dialog.confirm_label(label).tone(tone))));
     }
 
     fn command(&mut self, command: Command) {
@@ -1371,7 +1576,7 @@ impl App {
             Command::Help => self.toggle(Overlay::Help(ScrollView::new())),
             Command::PickRepo => {
                 let index = crate::ui::repo_order(&self.store).iter().position(|repo| repo.id == self.store.repo).unwrap_or(0);
-                self.overlays.push(Overlay::Repos(index));
+                self.overlays.push(Overlay::Repos { selected: index, rows: 0 });
             }
             Command::ClearJobs => self.store.jobs.retain(|job| job.status == JobStatus::Running),
             Command::Theme => {
@@ -1470,9 +1675,40 @@ impl App {
     fn on_input(&mut self, event: Event) {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key),
-            Event::Mouse(mouse) => self.on_mouse(mouse),
-            Event::Paste(text) => self.on_paste(&text),
+            Event::Mouse(mouse) if !self.too_small => self.on_mouse(mouse),
+            Event::Paste(text) if !self.too_small => self.on_paste(&text),
+            Event::Resize(width, height) => self.sized(width, height),
             _ => {}
+        }
+    }
+
+    /// The terminal is this size now.
+    pub(crate) fn sized(&mut self, width: u16, height: u16) {
+        self.too_small = crate::ui::too_small(width, height);
+        if !self.too_small {
+            self.quit_ask = QuitAsk::No;
+        }
+    }
+
+    /// Below the smallest size only the size notice is on screen, so only quitting is heard.
+    /// What quitting would lose or stop is asked about in that notice, never in a dialog
+    /// nobody can see, and only a `y` after the question has been drawn quits.
+    fn on_small_key(&mut self, key: KeyEvent) {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('q') if !control => self.small_quit(),
+            KeyCode::Char('c') if control => self.small_quit(),
+            KeyCode::Char('y' | 'Y') if !control && self.quit_ask == QuitAsk::Shown => self.quit = true,
+            KeyCode::Char('n' | 'N') | KeyCode::Esc => self.quit_ask = QuitAsk::No,
+            _ => {}
+        }
+    }
+
+    fn small_quit(&mut self) {
+        if self.unsaved().is_empty() && self.stopped_by_quitting().is_empty() {
+            self.quit = true;
+        } else if self.quit_ask == QuitAsk::No {
+            self.quit_ask = QuitAsk::Asked;
         }
     }
 
@@ -1491,7 +1727,16 @@ impl App {
     }
 
     fn on_key(&mut self, key: KeyEvent) {
+        if self.too_small {
+            self.on_small_key(key);
+            return;
+        }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        // A way back when something else wrote over the screen.
+        if control && key.code == KeyCode::Char('l') {
+            self.repaint = true;
+            return;
+        }
         match &self.phase {
             Phase::Starting(_) => {
                 if matches!(key.code, KeyCode::Char('q')) || (control && key.code == KeyCode::Char('c')) {
@@ -1621,7 +1866,7 @@ impl App {
     fn overlay_key(&mut self, key: KeyEvent) {
         // Ctrl+C quits from the overlays that only show things; a dialog or the palette takes it
         // as Cancel.
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') && matches!(self.overlays.last(), Some(Overlay::Help(_) | Overlay::Activity(_) | Overlay::Repos(_))) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') && matches!(self.overlays.last(), Some(Overlay::Help(_) | Overlay::Activity(_) | Overlay::Repos { .. })) {
             self.overlays.pop();
             self.request_quit();
             return;
@@ -1691,14 +1936,18 @@ impl App {
                     _ => {}
                 }
             }
-            Overlay::Repos(selected) => {
+            Overlay::Repos { selected, rows } => {
                 let repos = crate::ui::repo_order(&self.store);
+                // A page keeps one of the rows shown in view.
+                let page = rows.saturating_sub(1).max(1);
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => {
                         self.overlays.pop();
                     }
                     KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
                     KeyCode::Down | KeyCode::Char('j') => *selected = (*selected + 1).min(repos.len().saturating_sub(1)),
+                    KeyCode::PageUp => *selected = selected.saturating_sub(page),
+                    KeyCode::PageDown => *selected = (*selected + page).min(repos.len().saturating_sub(1)),
                     KeyCode::Home => *selected = 0,
                     KeyCode::End => *selected = repos.len().saturating_sub(1),
                     KeyCode::Enter => {
@@ -1772,6 +2021,18 @@ impl App {
     /// Draw everything.
     pub fn draw(&mut self, frame: &mut Frame<'_>) {
         crate::ui::draw(self, frame);
+    }
+
+    /// Draw onto `terminal`; after Ctrl-L onto a cleared screen, every cell again. (Not with
+    /// `Terminal::clear`, which asks the terminal where the cursor is and so races the thread
+    /// that reads the keys.)
+    pub fn paint<B: Backend>(&mut self, terminal: &mut Terminal<B>) -> Result<(), B::Error> {
+        if std::mem::take(&mut self.repaint) {
+            let size = terminal.size()?;
+            terminal.resize(Rect::new(0, 0, size.width, size.height))?;
+        }
+        terminal.draw(|frame| self.draw(frame))?;
+        Ok(())
     }
 }
 

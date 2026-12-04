@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { ROOT, commandPath, hermesMetadataCommand } from "./core.ts";
 import { renderArtifacts } from "./operations.ts";
 
@@ -56,6 +56,28 @@ function shellChecks(folder: string): void {
   const bare = { ...env, LANG: "", LC_ALL: "", LC_CTYPE: "", CI_ROOT: join(folder, "ci") };
   const inventory = run("agent-store", ["repos", "inventory"], { env: bare });
   assert(inventory.status === 0 && inventory.stdout.includes("missing"), `repos inventory failed without a locale: ${inventory.stderr.slice(0, 300)}`);
+}
+
+// 1Password's command line asks its questions on the controlling terminal. A doctor that no one
+// at a keyboard runs (the console's, a backup's) gives the secret stores a session of their own,
+// where there is no terminal to paint over or to read keys from.
+function probeSessionChecks(folder: string): void {
+  const shim = join(folder, "probes");
+  const log = join(folder, "probes.log");
+  mkdirSync(shim);
+  // Each stand-in writes its name, its process and its process group.
+  const record = `echo "$(basename "$0") $$ $(ps -o pgid= -p $$)" >> '${log}'`;
+  script(join(shim, "op"), ["#!/bin/sh", record, "echo '[]'"]);
+  script(join(shim, "security"), ["#!/bin/sh", record, "exit 44"]);
+  script(join(shim, "secret-tool"), ["#!/bin/sh", record, "exit 1"]);
+  const closed = "http://127.0.0.1:9";
+  const env = { ...process.env, HOME: join(folder, "probe-home"), USER: "tester", CI_ROOT: join(folder, "probe-ci"), PATH: [shim, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter), AGENT_CONFIGS_SECRET_BACKEND: "", AGENT_CONFIGS_OP_BINARY: join(shim, "op"), OLLAMA_HOST: closed, OMLX_BASE_URL: closed, OMNIROUTE_BASE_URL: closed, COMPANION_HUB_BASE_URL: closed, COMPANION_MEMORY_BASE_URL: closed };
+  const checked = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "doctor", "--json"], { env, input: "", encoding: "utf8", timeout: 60_000 });
+  assert(JSON.parse(checked.stdout || "{}").checks?.some((check: { id: string }) => check.id === "credential-backend.onepassword"), `doctor did not report: ${checked.stderr}`);
+  const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => line.trim().split(/\s+/));
+  assert(calls.filter(([name]) => name === "op").length === 2 && calls.some(([name]) => name !== "op"), `doctor did not probe the secret stores: ${JSON.stringify(calls)}`);
+  const attached = calls.filter(([, pid, group]) => pid !== group);
+  assert(attached.length === 0, `a doctor with no one at the keyboard ran a secret store in its own terminal session: ${JSON.stringify(attached)}`);
 }
 
 function hermesChecks(folder: string): void {
@@ -124,6 +146,8 @@ export function storeCommandChecks(): void {
   try {
     if (process.platform !== "win32" && commandPath("zsh")) shellChecks(folder);
     else console.log("store command checks: skipped the shell commands, which need zsh");
+    if (process.platform !== "win32") probeSessionChecks(folder);
+    else console.log("store command checks: skipped the secret-store probes, which need a POSIX shell");
     if (process.platform !== "win32") hermesChecks(folder);
     renderChecks(folder);
     auditCheck();

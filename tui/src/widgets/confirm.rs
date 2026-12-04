@@ -5,7 +5,8 @@
 //! `Copy`, and each action method of `api::Client` takes it by value, so one yes sends one
 //! write. The dialog says what will be written and where, like the web console's confirm
 //! dialogs, and starts with Cancel focused: `y` (or Enter on the confirm button) confirms,
-//! `n` or Esc cancels.
+//! `n` or Esc cancels. Until it has been drawn only `n` and Esc are heard, so keys typed
+//! ahead cannot answer a question nobody has seen.
 //!
 //! [`ConfirmDialog::ask`] is the same dialog for a choice that writes nothing (quit with
 //! unsaved edits, say): its callback gets no `Confirmed`.
@@ -64,13 +65,15 @@ pub struct ConfirmDialog {
     pub tone: Tone,
     then: Option<Then>,
     confirm_focused: bool,
+    /// Drawn on top of the screen at least once: only then can it be answered with a yes.
+    shown: bool,
     scroll: ScrollView,
 }
 
 impl ConfirmDialog {
     /// A dialog before a write; set the callback with [`ConfirmDialog::on_confirm`].
     pub fn new(title: impl Into<String>) -> ConfirmDialog {
-        ConfirmDialog { title: title.into(), body: Vec::new(), writes: Vec::new(), confirm_label: "Confirm".into(), cancel_label: "Cancel".into(), words: ("confirm", "cancel"), tone: Tone::Accent, then: None, confirm_focused: false, scroll: ScrollView::default() }
+        ConfirmDialog { title: title.into(), body: Vec::new(), writes: Vec::new(), confirm_label: "Confirm".into(), cancel_label: "Cancel".into(), words: ("confirm", "cancel"), tone: Tone::Accent, then: None, confirm_focused: false, shown: false, scroll: ScrollView::default() }
     }
 
     /// A yes/no question that writes nothing.
@@ -141,10 +144,17 @@ impl ConfirmDialog {
         self
     }
 
+    /// The dialog has been drawn on top of the screen.
+    pub(crate) fn mark_shown(&mut self) {
+        self.shown = true;
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> DialogOutcome {
         match key.code {
             KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => DialogOutcome::Cancelled,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => DialogOutcome::Cancelled,
+            // Not on screen yet: nothing to agree to, and Cancel stays focused.
+            _ if !self.shown => DialogOutcome::Open,
             KeyCode::Char('y') | KeyCode::Char('Y') => DialogOutcome::Accepted,
             KeyCode::Enter => {
                 if self.confirm_focused {
