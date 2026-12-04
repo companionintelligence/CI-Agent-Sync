@@ -1,17 +1,19 @@
 // Checks for the repository status (src/repo-status.ts): every example payload in
 // src/fixtures/status/ derived from a workspace this file builds, the outcome of each kind of
-// rule, what a check writes to the run log, and what `agentctl status` and `agentctl setup`
-// print.
+// rule, what a check writes to the run log, the routes that serve it, and the CLI: what
+// `agentctl status` and `agentctl setup` print and the other commands the redesign added.
 
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { applyScaffold, planScaffold } from "./blueprints.ts";
 import { repoRef } from "./console-api.ts";
-import { ROOT } from "./core.ts";
+import { ROOT, commandPath } from "./core.ts";
+import { cliCommands } from "./docs-check.ts";
 import { QUINT_PINNED, quintVersion } from "./quint-ir.ts";
 import { repoStatus, setupStatus, setupText, statusText } from "./repo-status.ts";
 import { MAX_RECORD_BYTES, appendRun, beginRun, runLogPath, type RunCheck, type RunRecord, type RunRule } from "./run-log.ts";
@@ -564,6 +566,8 @@ async function replayChecks(ws: string): Promise<string[]> {
 
 // ── the routes ──────────────────────────────────────────────────────────────────────
 
+const STRIP = ["--experimental-strip-types", "--no-warnings"];
+
 type Answer = { readonly status: number; readonly text: string; readonly body: any };
 
 // node:http, not fetch: a test must be able to send any Host, Origin and Sec-Fetch-Site.
@@ -589,8 +593,8 @@ function get(port: number, path: string, headers: Record<string, string> = {}): 
   });
 }
 
-function startConsole(env: Record<string, string>): Promise<{ port: number; stop: () => void }> {
-  const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "atlas", "--bind", "127.0.0.1", "--port", "0"], { cwd: ROOT, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+function startConsole(env: Record<string, string>, command: ReadonlyArray<string> = ["atlas", "--bind", "127.0.0.1", "--port", "0"]): Promise<{ port: number; stop: () => void }> {
+  const child = spawn(process.execPath, [...STRIP, join(ROOT, "src", "cli.ts"), ...command], { cwd: ROOT, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
   const stop = (): void => {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
   };
@@ -696,6 +700,7 @@ async function routeChecks(ws: string, workspace: { readonly root: string; reado
       const replayed = await get(port, replayPath, own);
       assert(replayed.status === 200 && (replayed.body as ReplayPayload).reproduced, `the replay route answers ${replayed.status} ${replayed.text.slice(0, 300)}`);
     }
+    await jsonChecks(port, workspace);
   } finally {
     server.stop();
   }
@@ -807,6 +812,136 @@ function textChecks(): void {
   assert(statusText(spaced, { here: false }).includes(`  cd "$HOME"/'devel/ci/my app' && agentctl spec check\n`), "a folder with a space is not quoted for the shell");
 }
 
+// ── the CLI ─────────────────────────────────────────────────────────────────────────
+
+type Ran = { readonly code: number | null; readonly out: string; readonly err: string };
+
+/** A command run as a person runs it, from `cwd`. */
+function ran(command: string, args: ReadonlyArray<string>, cwd: string, env: Record<string, string>): Ran {
+  const done = spawnSync(command, args, { cwd, env: { ...process.env, ...env }, encoding: "utf8", timeout: 60_000 });
+  return { code: done.status, out: done.stdout ?? "", err: done.stderr ?? "" };
+}
+
+/** `agentctl`, as bin/agentctl starts it. */
+const agentctl = (args: ReadonlyArray<string>, cwd: string, env: Record<string, string>): Ran => ran(process.execPath, [...STRIP, join(ROOT, "src", "cli.ts"), "agentctl", ...args], cwd, env);
+
+/** `agent-sync`, as the npm package starts it. */
+const agentSync = (args: ReadonlyArray<string>, cwd: string, env: Record<string, string>): Ran => ran(process.execPath, [...STRIP, join(ROOT, "src", "agent-sync-bin.ts"), ...args], cwd, env);
+
+const consoleEnv = (workspace: { readonly root: string; readonly state: string }): Record<string, string> => ({ CI_ROOT: workspace.root, CI_AGENT_SYNC_STATE: workspace.state });
+
+/** `--json` prints what the route answers, indented by 2. */
+async function jsonChecks(port: number, workspace: { readonly root: string; readonly state: string }): Promise<void> {
+  const unstamped = ({ generated_at: _generated, probed_at: _probed, ...rest }: Record<string, unknown>): unknown => rest;
+  for (const [command, repo] of [["status", "demo-notes"], ["status", "demo-broken"], ["setup", "demo-notes"]] as const) {
+    const printed = agentctl([command, "--repo", join(workspace.root, repo), "--json"], workspace.root, consoleEnv(workspace));
+    assert(printed.code === 0, `agentctl ${command} --json exits ${printed.code}: ${printed.err}`);
+    const value = JSON.parse(printed.out) as Record<string, unknown>;
+    assert(printed.out === `${JSON.stringify(value, null, 2)}\n`, `agentctl ${command} --json is not indented by 2 with a final newline`);
+    const served = (await get(port, `/api/console/${command}?repo=${repo}`)).body as Record<string, unknown>;
+    const found = difference(unstamped(value), unstamped(served));
+    assert(found === undefined, `agentctl ${command} --json and the route differ for ${repo}: ${found}`);
+  }
+}
+
+const USAGE = `Usage:
+  agentctl status [--repo DIR] [--json]           where the repository stands, and the next step
+  agentctl setup [--repo DIR] [--json]            the setup checklist (read-only)
+  agentctl review [--repo DIR] [--only IDS] [--json]
+  agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]
+  agentctl open [--bind ADDRESS] [--port PORT]    the console in a browser
+`;
+
+/** The verbs, their exit codes, `agent-sync` and sign-off from the CLI. */
+function cliChecks(ws: string, workspace: { readonly root: string; readonly state: string }): string[] {
+  const env = consoleEnv(workspace);
+  const notesRepo = join(workspace.root, "demo-notes");
+
+  const known = cliCommands(readFileSync(join(ROOT, "src", "cli.ts"), "utf8"));
+  const unknown = ["status", "setup", "review", "accept", "open"].filter((command) => !known.has(command));
+  assert(unknown.length === 0, `the docs check does not know ${unknown.join(", ")}`);
+
+  const bare = agentctl([], notesRepo, env);
+  assert(bare.code === 0 && bare.out.includes(USAGE), `agentctl without arguments exits ${bare.code} and prints ${bare.out.slice(0, 600)}`);
+
+  // agent-sync alone shows where this folder stands; with arguments it is agentctl.
+  const shows = (what: string, result: Ran): void => assert(result.code === 0 && result.out.startsWith("demo-notes  ") && result.out.includes("\nNext: Review 9 changes\n"), `${what} exits ${result.code}: ${result.out}${result.err}`);
+  shows("agent-sync", agentSync([], notesRepo, env));
+  shows("agentctl status", agentctl(["status"], notesRepo, env));
+  assert(agentSync(["help"], notesRepo, env).out.includes(USAGE), "agent-sync help does not print the usage");
+  const bins = (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { bin: Record<string, string> }).bin;
+  assert(bins["agent-sync"] === "dist/agent-sync-bin.js" && bins.agentctl === "dist/cli.js" && bins["agent-atlas"] === "dist/atlas-bin.js", `package.json bins are ${JSON.stringify(bins)}`);
+
+  // Exit codes: 0 whatever the state is, 1 without the folder, 2 for a bad argument.
+  assert(agentctl(["status", "--repo", join(workspace.root, "demo-broken")], ws, env).code === 0, "a failing repository does not exit 0");
+  for (const folder of [join(ws, "nowhere"), join(notesRepo, FILE)]) {
+    const missing = agentctl(["status", "--repo", folder], ws, env);
+    assert(missing.code === 1 && missing.err === `agentctl status: no such folder: ${folder}\n` && missing.out === "", `status of ${folder} exits ${missing.code}: ${missing.out}${missing.err}`);
+  }
+  for (const [command, ...args] of [["status", "--bogus"], ["status", "--repo"], ["setup", "extra"], ["setup", "--only", "tools"]]) {
+    const refused = agentctl([command, ...args], notesRepo, env);
+    assert(refused.code === 2 && refused.err === `Usage: agentctl ${command} [--repo DIR] [--json]\n`, `agentctl ${command} ${args.join(" ")} exits ${refused.code}: ${refused.err}`);
+  }
+
+  // open starts the loopback console and asks to open it; the loopback rule holds.
+  const exposed = agentctl(["open", "--bind", "0.0.0.0", "--port", "0"], ws, env);
+  assert(exposed.code === 2 && exposed.err.includes("Refusing non-loopback bind"), `agentctl open binds beyond loopback: ${exposed.code} ${exposed.out}${exposed.err}`);
+
+  // A repository with only a //@ contract is reviewed and signed off, as in the console.
+  const contracts = storeShaped(join(ws, "cli", "store"));
+  const lock = join(contracts, "spec", "lock.json");
+  const cliEnv = { CI_ROOT: join(ws, "cli"), CI_AGENT_SYNC_STATE: join(ws, "state", "cli") };
+  const sign = (...args: string[]): Ran => agentctl([...args, "--repo", contracts], ws, cliEnv);
+  const reviewed = sign("review");
+  assert(reviewed.code === 0 && reviewed.out.includes("review.lock.contract-changed: contract src/size.ts is new"), `review of a contract-only repository: ${reviewed.code} ${reviewed.out}${reviewed.err}`);
+  const planned = sign("accept");
+  assert(planned.code === 0 && planned.out.includes("would record the repository's contracts and removals into spec/lock.json (1 pending item(s)); pass --apply to write") && !existsSync(lock), `accept without --apply: ${planned.code} ${planned.out}${planned.err}`);
+  const accepted = sign("accept", "--apply");
+  assert(accepted.code === 0 && existsSync(lock), `accept --apply: ${accepted.code} ${accepted.out}${accepted.err}`);
+  assert(sign("review").out.includes("spec/lock.json matches all literate specs and contracts"), "the signed contract still waits");
+  write(join(contracts, "src", "size.ts"), CONTRACT.slice(CONTRACT.indexOf("export")));
+  assert(sign("review").out.includes("review.lock.removed: contract src/size.ts removed"), "a removed contract is not reported");
+  const removal = sign("accept", "--apply");
+  assert(removal.code === 0 && sign("review").out.includes("spec/lock.json matches"), `a removed contract is not signed off: ${removal.code} ${removal.out}${removal.err}`);
+
+  // A repository with frontmatter specs still names the spec to accept.
+  const framed = join(ws, "cli", "framed");
+  write(join(framed, "spec", "later.md"), "---\nid: later\ntitle: Later\nkind: protocol\nstatus: planned\n---\n## Stories\n- **S1** Some day.\n");
+  write(join(framed, "src", "size.ts"), CONTRACT);
+  const unnamed = agentctl(["accept", "--repo", framed, "--apply"], ws, cliEnv);
+  assert(unnamed.code === 1 && unnamed.out.includes("name the spec to accept with --only ID") && !existsSync(join(framed, "spec", "lock.json")), `accept without --only on frontmatter specs: ${unnamed.code} ${unnamed.out}${unnamed.err}`);
+
+  // The checkout's own bin/agent-sync, and the store behind both.
+  if (process.platform === "win32" || !commandPath("zsh")) return ["bin/agent-sync and `agent-sync store` (they need zsh)"];
+  const onPath = { ...env, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ""}` };
+  shows("bin/agent-sync", ran(join(ROOT, "bin", "agent-sync"), [], notesRepo, onPath));
+  for (const [what, result] of [["agent-sync", agentSync(["store", "list"], notesRepo, env)], ["bin/agent-sync", ran(join(ROOT, "bin", "agent-sync"), ["store", "list"], notesRepo, onPath)]] as const) {
+    assert(result.out.includes("agent-store — local agent config and credential helper") && !result.out.includes("agentctl status"), `${what} store list does not reach the store: ${result.code} ${result.out}${result.err}`);
+  }
+  return [];
+}
+
+/** `agentctl open` hands the console's address to the system's opener, here a stand-in. */
+async function openChecks(ws: string, workspace: { readonly root: string; readonly state: string }): Promise<string[]> {
+  if (process.platform === "win32") return ["`agentctl open` against a stand-in browser opener (Windows opens through cmd.exe)"];
+  const bin = join(ws, "opener");
+  const opened = join(ws, "opened.txt");
+  for (const name of ["open", "xdg-open"]) {
+    write(join(bin, name), `#!/bin/sh\nprintf '%s' "$1" > '${opened}'\n`);
+    chmodSync(join(bin, name), 0o755);
+  }
+  const server = await startConsole({ ...consoleEnv(workspace), PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` }, ["agentctl", "open", "--port", "0"]);
+  try {
+    const wanted = `http://127.0.0.1:${server.port}/`;
+    const read = (): string => (existsSync(opened) ? readFileSync(opened, "utf8") : "");
+    for (let waited = 0; waited < 10_000 && read() !== wanted; waited += 50) await delay(50);
+    assert(read() === wanted, `agentctl open asked to open ${JSON.stringify(read())}, not ${wanted}`);
+  } finally {
+    server.stop();
+  }
+  return [];
+}
+
 // ── speed ───────────────────────────────────────────────────────────────────────────
 
 /** A repository with 2000 test files answers within 300 ms once their citations are cached. */
@@ -839,6 +974,8 @@ export async function repoStatusChecks(): Promise<string[]> {
     skipped.push(...(await replayChecks(ws)));
     const workspace = consoleWorkspace(ws);
     await routeChecks(ws, workspace);
+    skipped.push(...cliChecks(ws, workspace));
+    skipped.push(...(await openChecks(ws, workspace)));
     textChecks();
     speedChecks(ws);
     assert(repoRef(null, ROOT).id === "self" && repoRef("self", ROOT).name === "CI-Agent-Sync", "the store is not named as the console names it");

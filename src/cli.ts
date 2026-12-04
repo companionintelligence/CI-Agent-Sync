@@ -22,6 +22,11 @@ function usage(): void {
   console.log(`CI Agent Sync — portable Companion Intelligence control plane
 
 Usage:
+  agentctl status [--repo DIR] [--json]           where the repository stands, and the next step
+  agentctl setup [--repo DIR] [--json]            the setup checklist (read-only)
+  agentctl review [--repo DIR] [--only IDS] [--json]
+  agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]
+  agentctl open [--bind ADDRESS] [--port PORT]    the console in a browser
   agentctl atlas [--open] [--bind ADDRESS] [--port PORT]
   agentctl doctor [--json] [--strict]
   agentctl validate [--json]
@@ -129,6 +134,7 @@ async function agentctlCommand(args: string[]): Promise<number> {
   if (!target || target === "help" || target === "--help" || target === "-h") { usage(); return 0; }
   switch (target) {
     case "atlas": return startAtlas(args);
+    case "open": return startAtlas(["--open", ...args]);
     case "doctor": return (await doctor({ json: args.includes("--json"), strict: args.includes("--strict") })).exitCode;
     case "validate": return (await validateStore({ json: args.includes("--json") })).exitCode;
     case "contrast": return contrastCommand(args);
@@ -146,9 +152,11 @@ async function agentctlCommand(args: string[]): Promise<number> {
     case "render": return parseRender(args);
     case "redact": return redactStream();
     case "redact-config": return redactConfigFile(args);
-    // Loaded on demand. The spec commands load Effect through the registry decoder, as
-    // `validate` and `check` do; the other commands never load it.
-    case "spec": {
+    // Loaded on demand. The spec and status commands load Effect through the registry
+    // decoder, as `validate` and `check` do; the other commands never load it.
+    case "spec":
+    case "review":
+    case "accept": {
       let verification: typeof import("./verification.ts");
       try {
         verification = await import("./verification.ts");
@@ -156,7 +164,19 @@ async function agentctlCommand(args: string[]): Promise<number> {
         console.error(decoderLoadProblem(error));
         return 1;
       }
-      return verification.specCommand(args);
+      // `agentctl review` and `agentctl accept` are `spec review` and `spec accept`.
+      return verification.specCommand(target === "spec" ? args : [target, ...args]);
+    }
+    case "status":
+    case "setup": {
+      let repoStatus: typeof import("./repo-status.ts");
+      try {
+        repoStatus = await import("./repo-status.ts");
+      } catch (error) {
+        console.error(decoderLoadProblem(error));
+        return 1;
+      }
+      return target === "status" ? repoStatus.statusCommand(args) : repoStatus.setupCommand(args);
     }
     case "worktrees": return (await import("./worktrees.ts")).worktreesCommand(args);
     case "inventory": return runStore(["inventory", ...args]);

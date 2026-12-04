@@ -1,0 +1,12 @@
+#!/usr/bin/env zsh
+
+set -euo pipefail
+
+STORE_ROOT="${0:A:h:h}"
+# `agent-sync` alone shows where the repository in this folder stands; with arguments it is
+# agentctl, and `agent-sync store …` still reaches the store commands.
+(( $# )) || set -- status
+if [[ -f "$STORE_ROOT/src/cli.ts" ]]; then
+  exec node --experimental-strip-types --no-warnings "$STORE_ROOT/src/cli.ts" "$@"
+fi
+exec node --no-warnings "$STORE_ROOT/dist/cli.js" "$@"

@@ -24,7 +24,7 @@
     "node": ">=22"
   },
   "bin": {
-    "agent-sync": "dist/cli.js",
+    "agent-sync": "dist/agent-sync-bin.js",
     "agentctl": "dist/cli.js",
     "agent-atlas": "dist/atlas-bin.js"
   },

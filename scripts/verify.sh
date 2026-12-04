@@ -46,6 +46,7 @@ zsh -n bin/agent-store
 zsh -n bin/agent-store-legacy
 zsh -n bin/agentctl
 zsh -n bin/agent-atlas
+zsh -n bin/agent-sync
 zsh -n bin/openclaw-runtime
 zsh -n scripts/bootstrap-machine.zsh
 zsh -n scripts/sync-repos.zsh
