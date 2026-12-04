@@ -9,10 +9,10 @@
 // rebuilt only when what it lists changes; its dots and states repaint in place, so a check
 // that starts or ends elsewhere never replaces the link under the keyboard.
 
-import { commandBlock, copy, h, keepFocus, mount, pill, prose, type Child, type Tone } from "./dom.ts";
+import { commandBlock, copy, h, keepFocus, mount, pill, prose, takeLanding, type Child, type Tone } from "./dom.ts";
 import type { Repo } from "./api.ts";
 import { href, resolveHash, type Resolved, type ScreenId } from "./routes.ts";
-import { loadSetup, loadStatus, onStatus, peekSetup, peekStatus, shellPath, type RepoStatus } from "./status.ts";
+import { forgetSetup, loadSetup, loadStatus, onStatus, peekSetup, peekStatus, shellPath, type RepoStatus } from "./status.ts";
 import { boot, chooseRepo, clearJobs, currentRepo, emit, shownSpec, store, subscribe, toggleDrawer, type Job, type Scope } from "./store.ts";
 import { configurePalette, openPalette, paletteKeys } from "./palette.ts";
 import { liveChip, startLive } from "./live.ts";
@@ -417,11 +417,36 @@ let shownKey = "";
 let shownRepo = "";
 /** The address the open screen was last drawn for. */
 let shownHash: string | undefined;
+/** A place the palette wants landed on, which the address of its next drawing does not name. */
+let wantedPlace: { hash: string; id: string } | undefined;
 
 /** What counts as another page: the screen, the spec on it and its view. */
 function pageKey(id: ScreenId, params: URLSearchParams): string {
   const spec = id === "spec" ? specOnScreen(params)?.file ?? params.get("spec") ?? "" : "";
   return [id, spec, params.get("view") ?? ""].join("\n");
+}
+
+/** Land on a place: scroll to it, and take the keyboard there. */
+function landAt(target: HTMLElement | null): void {
+  // A section can be taller than the window, so it lands at its top; a row lands in the middle.
+  const section = target?.classList.contains("setup-section") || target?.classList.contains("coverage-notes");
+  target?.scrollIntoView({ block: section ? "start" : "center" });
+  takeLanding(target);
+}
+
+/**
+ * Land on a place of the page on screen, drawing nothing anew, or else ask the next drawing of
+ * `address` to land there. True when the place was already on screen.
+ */
+function showPlace(address: string, id: string): boolean {
+  const { id: screen, params } = resolveHash(address);
+  const here = document.getElementById(id);
+  if (here && pageKey(screen, params) === shownKey) {
+    landAt(here);
+    return true;
+  }
+  wantedPlace = { hash: address, id };
+  return false;
 }
 
 function show(key: string, view: Child): void {
@@ -470,13 +495,11 @@ async function renderView(): Promise<void> {
   show(pageKey(id, params), view);
   shownRepo = store.repo;
   // A link to a place on a screen lands there once, when it is followed, never again on a
-  // redraw. The screen marks the place with data-scroll-target.
-  if (hash !== shownHash) {
-    const target = content.querySelector<HTMLElement>("[data-scroll-target]");
-    // A section can be taller than the window, so it lands at its top; a row lands in the middle.
-    const section = target?.classList.contains("setup-section") || target?.classList.contains("coverage-notes");
-    target?.scrollIntoView({ block: section ? "start" : "center" });
-  }
+  // redraw. The screen marks the place with data-scroll-target, and what in it takes the
+  // keyboard with data-landing. The palette may have named a place the address does not.
+  const place = wantedPlace?.hash === hash ? content.querySelector<HTMLElement>(`#${wantedPlace.id}`) : null;
+  wantedPlace = undefined;
+  if (place || hash !== shownHash) landAt(place ?? content.querySelector<HTMLElement>("[data-scroll-target]"));
   shownHash = hash;
   doAsked(id, params);
 }
@@ -502,12 +525,17 @@ if (app) {
   mount(app, shell.sidebar, h("div", { class: "workspace" }, shell.topbar, shell.content), shell.drawer);
   applyTheme(localStorage.getItem(THEME_KEY) || "system");
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(localStorage.getItem(THEME_KEY) || "system"));
-  window.addEventListener("hashchange", () => schedule("view"));
+  window.addEventListener("hashchange", () => {
+    // An address on Setup asks for the checklist again: its commands are run in a terminal,
+    // and a section reads the repository afresh, which an older checklist would contradict.
+    if (resolveHash(window.location.hash).id === "setup") forgetSetup();
+    schedule("view");
+  });
   window.addEventListener("keydown", (event) => {
     if (paletteKeys(event)) return;
     if (event.key === "Escape" && store.drawer && !document.querySelector(".dialog-backdrop, .palette-backdrop")) toggleDrawer(false);
   });
-  configurePalette({ cycleTheme, syncCopies });
+  configurePalette({ cycleTheme, syncCopies, showPlace });
   subscribe(schedule);
   onStatus((repo) => {
     if (repo === store.repo) emit("chrome");

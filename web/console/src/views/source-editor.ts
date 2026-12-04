@@ -108,6 +108,8 @@ export async function sourceLens(repo: string, spec: Pick<LiterateSpec, "file">)
             area.value = loaded;
             drafts.delete(key);
             describe();
+            // The notice went, and the button that asked with it: the new text takes the keyboard.
+            area.focus({ preventScroll: true });
           } }, "Take the file's version"),
           copyButton),
         changes,

@@ -165,7 +165,13 @@ function ruleCard(screen: Screen, spec: LiterateSpec, rule: Rule, marked: string
     body: () => ruleBody(screen, spec.file, rule),
   });
   card.setAttribute("data-rule", rule.key);
-  if (land && marked === rule.key) card.setAttribute("data-scroll-target", "");
+  // The card takes focus when a repaint removes a control in it, such as Replay once the rule holds.
+  card.setAttribute("tabindex", "-1");
+  if (land && marked === rule.key) {
+    card.setAttribute("data-scroll-target", "");
+    // A rule picked on this screen comes into view, and the keyboard stays with the pick.
+    if (visit.picked !== screen.address) card.setAttribute("data-landing", "");
+  }
   return card;
 }
 
@@ -265,7 +271,7 @@ function tryPanel(screen: Screen, spec: LiterateSpec, rule: string | undefined, 
   const pick = (key: string): void => pickRule(screen, specHref({ spec: spec.file, tab: "rules", rule: key, try: "1" }), () => panel?.parentElement ?? null, key);
   const graph = graphWithLists(spec, pick);
   if (replay && rule) replayRun(screen, spec, rule, replay);
-  panel = h("section", { class: "try-panel", "aria-labelledby": "try-title" }, h("h2", { id: "try-title" }, "Try it"), graph, simulatorDock(screen.repo, spec, graph, pick));
+  panel = h("section", { class: "try-panel", "aria-labelledby": "try-title" }, h("h2", { id: "try-title", tabindex: "-1", "data-landing": "" }, "Try it"), graph, simulatorDock(screen.repo, spec, graph, pick));
   return panel;
 }
 

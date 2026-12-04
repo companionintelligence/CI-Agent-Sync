@@ -41,7 +41,7 @@ function skillCard(skill: Skill, focused: boolean): HTMLElement {
   const step = installFor(skill);
   return h(
     "article",
-    { class: `skill${focused ? " highlight" : ""}`, id: `skill-${skill.id}`, "data-scroll-target": focused },
+    { class: `skill${focused ? " highlight" : ""}`, id: `skill-${skill.id}`, tabindex: focused ? "-1" : undefined, "data-scroll-target": focused, "data-landing": focused },
     h("header", null, h("h3", null, skill.name), HARDENING.includes(skill.id) ? pill(`hardening ${HARDENING.indexOf(skill.id) + 1}/5`, "accent") : null),
     h("p", null, prose(skill.purpose)),
     skill.load_when ? h("p", { class: "muted small clamp", title: skill.load_when }, h("span", { class: "label" }, "Load when "), prose(skill.load_when)) : null,

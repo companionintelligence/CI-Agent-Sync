@@ -51,21 +51,43 @@
     const label = element.getAttribute("aria-label");
     return [element.tagName, element.getAttribute("href") ?? "", label ?? (element.textContent ?? "").trim()].join("\n");
   }
+  function shown(element) {
+    return element.isConnected && !element.closest("[hidden]");
+  }
+  function holdPlace(root, active, fallback) {
+    const key = focusKey(active);
+    const peers = () => Array.from(root.querySelectorAll(active.tagName)).filter((item) => focusKey(item) === key && shown(item));
+    const index = peers().indexOf(active);
+    const around = [];
+    for (let part = active.parentElement; part && part !== root; part = part.parentElement) around.push(part);
+    return () => {
+      const found = peers();
+      const target = shown(active) ? active : found[Math.min(index, found.length - 1)];
+      target?.focus({ preventScroll: true });
+      if (target && document.activeElement === target) return;
+      (around.find((part) => part.hasAttribute("tabindex") && shown(part)) ?? fallback)?.focus({ preventScroll: true });
+    };
+  }
   function keepFocus(container, redraw) {
     const active = document.activeElement;
     if (!active || active === container || !container.contains(active)) {
       redraw();
       return;
     }
-    const key = focusKey(active);
-    const peers = () => Array.from(container.querySelectorAll(active.tagName)).filter((item) => focusKey(item) === key);
-    const index = peers().indexOf(active);
+    const giveBack = holdPlace(container, active, container);
     redraw();
-    if (active.isConnected) return;
-    const found = peers();
-    const target = found[Math.min(index, found.length - 1)];
-    target?.focus({ preventScroll: true });
-    if (!target || document.activeElement !== target) container.focus({ preventScroll: true });
+    if (!shown(active)) giveBack();
+  }
+  function rememberFocus() {
+    const active = document.activeElement;
+    const content = document.getElementById("content");
+    if (!active || active === document.body) return () => content?.focus({ preventScroll: true });
+    return holdPlace(document.body, active, content);
+  }
+  function takeLanding(place) {
+    const landing = place?.hasAttribute("data-landing") ? place : place?.querySelector("[data-landing]");
+    if (!place || !landing || place.contains(document.activeElement) || document.querySelector(".dialog-backdrop, .palette-backdrop")) return;
+    landing.focus({ preventScroll: true });
   }
   function prose(text2) {
     return text2.split(/(`[^`]+`)/u).filter(Boolean).map((part) => part.startsWith("`") && part.endsWith("`") ? h("code", null, part.slice(1, -1)) : part);
@@ -129,9 +151,11 @@
   }
   function confirmDialog(title, body, confirmLabel = "Confirm", tone = "primary") {
     return new Promise((resolveChoice) => {
+      const giveBack = rememberFocus();
       const finish = (value) => {
         backdrop.remove();
         window.removeEventListener("keydown", onKey);
+        giveBack();
         resolveChoice(value);
       };
       const onKey = (event) => {
@@ -1133,6 +1157,11 @@ ${href2}`;
   function revisit(address) {
     return () => window.location.hash === address ? followAgain(address) : visit2(address)();
   }
+  function notesItem(detail, address) {
+    return { kind: "go", label: "Prototype notes", detail, run: () => {
+      if (!hooks?.showPlace(address, "coverage-notes")) revisit(address)();
+    } };
+  }
   function go(label, detail, address) {
     return { kind: "go", label, detail, run: visit2(address) };
   }
@@ -1172,7 +1201,7 @@ ${href2}`;
       go("Problems", about, scoped({ tab: "problems" })),
       go("Rules", about, scoped({ tab: "rules" })),
       go("Coverage", about, scoped({ tab: "coverage" })),
-      go("Prototype notes", about, scoped({ tab: "coverage" }))
+      notesItem(about, scoped({ tab: "coverage" }))
     ];
     if (current) list.push(go("Edit source", about, scoped({ view: "source" })), go("Side by side", about, scoped({ view: "split" })));
     const waiting2 = waitingCount();
@@ -1287,10 +1316,10 @@ ${href2}`;
   var open = null;
   function close() {
     if (!open) return;
-    const { backdrop, before } = open;
+    const { backdrop, giveBack } = open;
     open = null;
     backdrop.remove();
-    if (before?.isConnected) before.focus({ preventScroll: true });
+    giveBack();
   }
   function openPalette() {
     if (open) return;
@@ -1298,13 +1327,13 @@ ${href2}`;
     const input = h("input", { type: "search", placeholder: "Go to, do or copy\u2026", "aria-label": "Search", autocomplete: "off" });
     const list = h("ul", { class: "palette-list", role: "listbox" });
     let selected = 0;
-    let shown = all;
+    let shown2 = all;
     const draw = () => {
       const query = input.value.trim().toLowerCase();
-      shown = all.filter((item) => !query || `${KIND_LABELS[item.kind]} ${item.label} ${item.detail}`.toLowerCase().includes(query));
-      selected = Math.min(selected, Math.max(shown.length - 1, 0));
+      shown2 = all.filter((item) => !query || `${KIND_LABELS[item.kind]} ${item.label} ${item.detail}`.toLowerCase().includes(query));
+      selected = Math.min(selected, Math.max(shown2.length - 1, 0));
       list.replaceChildren(
-        ...shown.map(
+        ...shown2.map(
           (item, index) => h(
             "li",
             { role: "option", class: index === selected ? "selected" : "", "aria-selected": index === selected ? "true" : "false", onclick: (event) => choose(index, event.currentTarget) },
@@ -1316,7 +1345,7 @@ ${href2}`;
       );
     };
     const choose = (index, element) => {
-      const item = shown[index];
+      const item = shown2[index];
       if (!item) return;
       if (item.kind === "copy") {
         item.run(element?.querySelector("small") ?? void 0);
@@ -1326,7 +1355,7 @@ ${href2}`;
       item.run();
     };
     const move = (step) => {
-      selected = Math.max(0, Math.min(selected + step, shown.length - 1));
+      selected = Math.max(0, Math.min(selected + step, shown2.length - 1));
       draw();
       list.children[selected]?.scrollIntoView({ block: "nearest" });
     };
@@ -1356,7 +1385,7 @@ ${href2}`;
     const backdrop = h("div", { class: "palette-backdrop", onclick: (event) => {
       if (event.target === backdrop) close();
     } }, h("div", { class: "palette", role: "dialog", "aria-modal": "true", "aria-label": "Command palette" }, input, list, h("footer", null, "Enter to go, do or copy \xB7 Esc to close \xB7 actions ask before they write")));
-    open = { backdrop, before: document.activeElement };
+    open = { backdrop, giveBack: rememberFocus() };
     document.body.appendChild(backdrop);
     draw();
     input.focus();
@@ -1708,10 +1737,12 @@ ${href2}`;
   }
   function cameBack() {
     forgetStatus();
+    forgetSetup();
     store.specs.clear();
     refreshDots();
     emit("chrome");
     refreshPicked();
+    if (resolveHash(window.location.hash).id === "setup") emit("view");
   }
   function startLive() {
     document.addEventListener("visibilitychange", () => {
@@ -1812,7 +1843,7 @@ ${href2}`;
     const step = installFor(skill);
     return h(
       "article",
-      { class: `skill${focused ? " highlight" : ""}`, id: `skill-${skill.id}`, "data-scroll-target": focused },
+      { class: `skill${focused ? " highlight" : ""}`, id: `skill-${skill.id}`, tabindex: focused ? "-1" : void 0, "data-scroll-target": focused, "data-landing": focused },
       h("header", null, h("h3", null, skill.name), HARDENING.includes(skill.id) ? pill(`hardening ${HARDENING.indexOf(skill.id) + 1}/5`, "accent") : null),
       h("p", null, prose(skill.purpose)),
       skill.load_when ? h("p", { class: "muted small clamp", title: skill.load_when }, h("span", { class: "label" }, "Load when "), prose(skill.load_when)) : null,
@@ -1992,7 +2023,7 @@ ${href2}`;
         return h(
           "li",
           // The address of a phase lands on it once, when it is followed, never on a redraw.
-          { class: `timeline-step state-${state}${focus === phase.id ? " focused" : ""}`, id: `phase-${phase.id}`, "data-scroll-target": focus === phase.id },
+          { class: `timeline-step state-${state}${focus === phase.id ? " focused" : ""}`, id: `phase-${phase.id}`, tabindex: focus === phase.id ? "-1" : void 0, "data-scroll-target": focus === phase.id, "data-landing": focus === phase.id },
           h("div", { class: "timeline-mark" }, String(index + 1).padStart(2, "0")),
           h(
             "div",
@@ -2264,7 +2295,7 @@ ${href2}`;
       "section",
       // The address of a section lands on it once, when it is followed.
       { class: "setup-section", id: `setup-${id}`, "aria-labelledby": `setup-${id}-title`, "data-scroll-target": !parts.landsOnRow },
-      h("header", { class: "section-head" }, h("h2", { id: `setup-${id}-title` }, parts.title), parts.controls ? h("div", { class: "head-actions" }, parts.controls) : null),
+      h("header", { class: "section-head" }, h("h2", { id: `setup-${id}-title`, tabindex: "-1", "data-landing": "" }, parts.title), parts.controls ? h("div", { class: "head-actions" }, parts.controls) : null),
       parts.lede ? h("p", { class: "muted section-lede" }, parts.lede) : null,
       parts.body
     );
@@ -2509,13 +2540,13 @@ ${href2}`;
     if (!added && !removed) return h("div", { class: "diff" }, legend, h("p", { class: "diff-same muted small" }, options.empty ?? "No line differs: only line endings or the final line break changed."));
     const hunks = diffHunks(lines, options.context ?? 3);
     const body = h("div", { class: "diff-body", role: "group", "aria-label": `Changes: ${removed} removed, ${added} added` });
-    let shown = 0;
+    let shown2 = 0;
     for (const hunk of hunks) {
       if (hunk.skippedBefore) body.appendChild(unchanged(hunk.skippedBefore));
       for (const line2 of hunk.lines) body.appendChild(lineRow(line2));
-      shown += hunk.skippedBefore + hunk.lines.length;
+      shown2 += hunk.skippedBefore + hunk.lines.length;
     }
-    if (lines.length > shown) body.appendChild(unchanged(lines.length - shown));
+    if (lines.length > shown2) body.appendChild(unchanged(lines.length - shown2));
     return h("div", { class: "diff" }, legend, body);
   }
 
@@ -2798,9 +2829,11 @@ ${href2}`;
   }
   function findingItem(group, slot, loaded, here, highlight) {
     const details = group.details.map((detail) => group.spec !== void 0 && detail.startsWith(`${group.spec}: `) ? detail.slice(group.spec.length + 2) : detail);
+    const marked = here && highlight === group.key;
     return h(
       "li",
-      { class: `finding${here && highlight === group.key ? " highlight" : ""}`, ...here ? { id: `rule-${encodeURIComponent(group.key)}` } : {} },
+      // The marked section takes the keyboard when its address is followed.
+      { class: `finding${marked ? " highlight" : ""}`, ...here ? { id: `rule-${encodeURIComponent(group.key)}` } : {}, ...marked ? { tabindex: "-1" } : {} },
       group.kinds.map((kind) => pill(kind, kind === "declassify" ? "error" : "warn")),
       h("strong", null, sectionTitle(group, loaded)),
       h("span", { class: "finding-details muted small" }, details.join("; ")),
@@ -2825,7 +2858,7 @@ ${href2}`;
     const parts = [];
     const total = here.length + outside.length + elsewhere.length;
     if (!total) {
-      parts.push(emptyState("Nothing to review", "Every story, rule and contract in this repository matches its signed-off fingerprint."));
+      if (payload.review.lockPresent) parts.push(emptyState("Nothing to review", "Every story, rule and contract in this repository matches its signed-off fingerprint."));
     } else {
       parts.push(source);
       if (selected !== void 0) {
@@ -2950,6 +2983,7 @@ ${href2}`;
               area.value = loaded;
               drafts2.delete(key);
               describe();
+              area.focus({ preventScroll: true });
             } }, "Take the file's version"),
             copyButton
           ),
@@ -3298,7 +3332,7 @@ ${problem.id}`;
     }
     const open2 = depth < OPEN_DEPTH !== ctx.sim.toggled.has(path);
     const kids = children(node, path);
-    const shown = kids.slice(0, MEMBERS);
+    const shown2 = kids.slice(0, MEMBERS);
     const details = h(
       "details",
       { class: "sim-branch", open: open2 },
@@ -3306,8 +3340,8 @@ ${problem.id}`;
       h(
         "div",
         { class: "sim-children" },
-        shown.map((child) => ctx.budget.left > 0 ? treeNode(child.label, child.node, child.path, depth + 1, ctx) : null),
-        kids.length > shown.length || ctx.budget.left <= 0 ? h("p", { class: "muted small" }, `Not all of it is shown: ${kids.length} in all.`) : null
+        shown2.map((child) => ctx.budget.left > 0 ? treeNode(child.label, child.node, child.path, depth + 1, ctx) : null),
+        kids.length > shown2.length || ctx.budget.left <= 0 ? h("p", { class: "muted small" }, `Not all of it is shown: ${kids.length} in all.`) : null
       )
     );
     details.addEventListener("toggle", () => {
@@ -3682,11 +3716,11 @@ ${spec.file}`;
   function paintOutcome(mark, status, file, key) {
     const outcome = ruleStatusOf(status, file, key)?.outcome ?? "unchecked";
     if (mark.dataset.outcome === outcome) return;
-    const shown = OUTCOMES[outcome];
+    const shown2 = OUTCOMES[outcome];
     mark.dataset.outcome = outcome;
-    mark.className = `rule-outcome tone-${shown.tone}`;
-    mark.setAttribute("title", shown.label);
-    mount(mark, h("span", { "aria-hidden": "true" }, shown.glyph), h("span", { class: "sr-only" }, shown.label));
+    mark.className = `rule-outcome tone-${shown2.tone}`;
+    mark.setAttribute("title", shown2.label);
+    mount(mark, h("span", { "aria-hidden": "true" }, shown2.glyph), h("span", { class: "sr-only" }, shown2.label));
   }
   function paintWhy(line2, status, file, key) {
     const rule = ruleStatusOf(status, file, key);
@@ -3763,7 +3797,11 @@ ${rule.key}`;
       body: () => ruleBody(screen, spec.file, rule)
     });
     card2.setAttribute("data-rule", rule.key);
-    if (land && marked === rule.key) card2.setAttribute("data-scroll-target", "");
+    card2.setAttribute("tabindex", "-1");
+    if (land && marked === rule.key) {
+      card2.setAttribute("data-scroll-target", "");
+      if (visit.picked !== screen.address) card2.setAttribute("data-landing", "");
+    }
     return card2;
   }
   function storyList(screen, spec, marked, land) {
@@ -3846,7 +3884,7 @@ ${rule.key}`;
     const pick = (key) => pickRule(screen, specHref({ spec: spec.file, tab: "rules", rule: key, try: "1" }), () => panel?.parentElement ?? null, key);
     const graph = graphWithLists(spec, pick);
     if (replay && rule) replayRun(screen, spec, rule, replay);
-    panel = h("section", { class: "try-panel", "aria-labelledby": "try-title" }, h("h2", { id: "try-title" }, "Try it"), graph, simulatorDock(screen.repo, spec, graph, pick));
+    panel = h("section", { class: "try-panel", "aria-labelledby": "try-title" }, h("h2", { id: "try-title", tabindex: "-1", "data-landing": "" }, "Try it"), graph, simulatorDock(screen.repo, spec, graph, pick));
     return panel;
   }
   function rulesTab(screen) {
@@ -4065,7 +4103,7 @@ ${rule.key}`;
     stage.appendChild(markers);
     const composer = h("div", { class: "proto-composer-slot" });
     const notesList = h("div", { class: "proto-notes" });
-    const footer = h("div", { class: "proto-save" });
+    const footer = h("div", { class: "proto-save", tabindex: "-1" });
     const picker = h("nav", { class: "proto-picker", "aria-label": "Prototypes" });
     let focusedAtDraw = null;
     const postMode = () => frame.contentWindow?.postMessage({ type: COMMENT_MODE_MESSAGE, on: commentMode }, "*");
@@ -4287,7 +4325,7 @@ ${rule.key}`;
         for (const [key, edit] of edits) if (edit.repo === repo) edits.delete(key);
         draw();
       } }, "Discard");
-      mount(
+      keepFocus(footer, () => mount(
         footer,
         state.issue ? h("p", { class: "rule-notice tone-warn", role: "alert" }, state.issue) : null,
         h(
@@ -4296,7 +4334,7 @@ ${rule.key}`;
           h("span", { class: "muted small", "aria-live": "polite" }, unsaved ? `${unsaved} unsaved change${unsaved === 1 ? "" : "s"} \xB7 ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed` : `Saved in ${NOTES_FILE}`),
           h("div", { class: "row wrap" }, discard, h("button", { class: "primary-button", type: "button", disabled: !unsaved || Boolean(state.issue), onclick: () => void save() }, "Save notes"), copyButton)
         )
-      );
+      ));
     };
     const drawNotes = () => {
       const notes = visible();
@@ -4395,7 +4433,7 @@ ${rule.key}`;
   function stories(screen, spec) {
     const section = h(
       "section",
-      { class: "panel coverage-stories" },
+      { class: "panel coverage-stories", tabindex: "-1" },
       h("header", { class: "coverage-head" }, h("h2", null, "Stories and tests"), h("span", { class: "muted small", "data-tested-count": "" })),
       spec.stories.length ? h("ul", { class: "story-rows" }) : h("p", { class: "muted" }, "No stories yet."),
       h("div", { class: "cite", "data-cite": "", "data-drawn": "none yet" })
@@ -4459,7 +4497,7 @@ ${rule.key}`;
     const spec = screen.entry?.spec;
     const count = h("span", { class: "muted small", "data-notes-count": "" });
     paintNotes(count, screen.status());
-    const notes = h("section", { class: "panel coverage-notes", id: "coverage-notes", "aria-labelledby": "notes-title" }, h("header", { class: "coverage-head" }, h("h2", { id: "notes-title" }, "Prototype notes"), count));
+    const notes = h("section", { class: "panel coverage-notes", id: "coverage-notes", "aria-labelledby": "notes-title" }, h("header", { class: "coverage-head" }, h("h2", { id: "notes-title", tabindex: "-1", "data-landing": "" }, "Prototype notes"), count));
     const tab = h("div", { class: "coverage" }, spec ? stories(screen, spec) : null, registry(screen), notes);
     if (screen.arriving && screen.params.get("proto")) notes.setAttribute("data-scroll-target", "");
     notes.appendChild(await prototypesLens(screen.repo, screen.params).catch((error) => loadFailure("The prototypes did not load.", error, () => emit())));
@@ -4543,7 +4581,7 @@ ${rule.key}`;
     const meta = entry ? [entry.file, spec ? plural(spec.lines, "line") : "", spec?.owner ? `owner ${spec.owner}` : ""].filter(Boolean).join(" \xB7 ") : "No literate specs yet";
     const root = h(
       "header",
-      { class: "spec-head" },
+      { class: "spec-head", tabindex: "-1" },
       h("h1", null, entry?.title ?? payload.repo.name),
       h("div", { class: "head-actions" }, edit, review),
       h("div", { class: "spec-summary" }, h("p", { class: entry ? "spec-meta muted" : "muted" }, meta), state, spec?.intro ? intro(`${repo}
@@ -4553,9 +4591,9 @@ ${spec.file}`, spec.intro) : null)
       const listed = entry ? specStatusOf(screen.status(), entry.file) : void 0;
       state.hidden = !listed;
       if (listed) {
-        const shown = STATES3[listed.state];
-        state.className = `spec-state tone-${shown.tone}`;
-        mount(state, h("span", { class: "state-glyph", "aria-hidden": "true" }, shown.glyph), h("span", null, listed.label));
+        const shown2 = STATES3[listed.state];
+        state.className = `spec-state tone-${shown2.tone}`;
+        mount(state, h("span", { class: "state-glyph", "aria-hidden": "true" }, shown2.glyph), h("span", null, listed.label));
       }
       const waiting2 = waitingCount2(screen);
       review.hidden = !waiting2;
@@ -4650,15 +4688,18 @@ ${spec.file}`, spec.intro) : null)
     const all = payload.review.findings;
     const mine = entry ? all.filter((finding) => finding.specFile === entry.file).length : 0;
     const findings = reviewFindings(payload, entry?.file, params.get("rule"));
-    if (screen.arriving) findings.querySelector(".finding.highlight")?.setAttribute("data-scroll-target", "");
-    const sign = h("button", { class: "primary-button", type: "button", "data-focus": "sign-off", disabled: !all.length && payload.review.lockPresent, onclick: () => void signOff(payload) }, "Sign off");
+    const marked = screen.arriving ? findings.querySelector(".finding.highlight") : null;
+    marked?.setAttribute("data-scroll-target", "");
+    marked?.setAttribute("data-landing", "");
+    const sign = h("button", { class: "primary-button", type: "button", "data-focus": "sign-off", disabled: !all.length, onclick: () => void signOff(payload) }, "Sign off");
+    const unsigned = all.length ? "No spec/lock.json yet: the first sign-off creates it." : "Nothing to sign off yet.";
     return [
       backLink(screen),
       h("div", { class: "review-title" }, h("h2", null, all.length ? `Review ${plural(all.length, "change")}` : "Review"), sign),
       h(
         "div",
         { class: "review" },
-        h("p", { class: "review-count" }, payload.review.lockPresent ? `${plural(all.length, "change")} in this repository ${all.length === 1 ? "awaits" : "await"} sign-off${entry ? `; ${mine} in this spec` : ""}.` : "No spec/lock.json yet: the first sign-off creates it."),
+        h("p", { class: "review-count" }, payload.review.lockPresent ? `${plural(all.length, "change")} in this repository ${all.length === 1 ? "awaits" : "await"} sign-off${entry ? `; ${mine} in this spec` : ""}.` : unsigned),
         findings,
         h("div", { class: "review-terminal" }, h("p", { class: "muted small" }, "In a terminal:"), commandLine(inRepo(payload.repo, "agentctl review")))
       )
@@ -4681,7 +4722,9 @@ ${spec.file}`, spec.intro) : null)
       if (!root.isConnected) return;
       visit.landed = screen.address;
       if (visit.picked === screen.address) visit.picked = void 0;
-      root.querySelector("[data-scroll-start]")?.scrollIntoView({ block: "start" });
+      const start = root.querySelector("[data-scroll-start]");
+      start?.scrollIntoView({ block: "start" });
+      takeLanding(start);
       const action = screen.params.get("do");
       if ((action === "edit" || action === "signoff") && visit.acted !== screen.address) {
         visit.acted = screen.address;
@@ -4740,7 +4783,7 @@ ${spec.file}`, spec.intro) : null)
       },
       asked2.reason instanceof ApiError && asked2.reason.status === 404 ? h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".") : null
     ) : null;
-    const root = h("div", { class: "view spec-screen" });
+    const root = h("div", { class: "view spec-screen", tabindex: "-1" });
     const painted = [];
     if (layout) {
       mount(root, failed2, layout === "review" || !entry ? reviewView(screen) : await editView(screen, entry, layout));
@@ -4754,8 +4797,10 @@ ${spec.file}`, spec.intro) : null)
     if (store.repo !== repo) return loading();
     const repaint = (status) => {
       current = status;
-      failed2?.remove();
-      for (const part of painted) part.paint();
+      keepFocus(root, () => {
+        failed2?.remove();
+        for (const part of painted) part.paint();
+      });
       if (entry?.spec) paintRules(root, status, entry.file);
       paintCoverage(root, status, entry?.spec);
     };
@@ -4900,12 +4945,12 @@ ${spec.title}`).join("\n\n");
     }
     for (const link2 of shell.sidebar.querySelectorAll("[data-repo]")) paintEntry(link2, repoLook(link2.getAttribute("data-repo")));
     const specs = new Map(pickedSpecs().map((spec) => [spec.file, spec]));
-    const shown = id === "spec" ? specOnScreen(params)?.file : void 0;
+    const shown2 = id === "spec" ? specOnScreen(params)?.file : void 0;
     for (const link2 of shell.sidebar.querySelectorAll("[data-spec]")) {
       const file = link2.getAttribute("data-spec");
       const spec = specs.get(file);
       if (spec) paintEntry(link2, SPEC_MARKS[spec.state]);
-      if (file === shown) link2.setAttribute("aria-current", "page");
+      if (file === shown2) link2.setAttribute("aria-current", "page");
       else link2.removeAttribute("aria-current");
     }
   }
@@ -5076,9 +5121,25 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
   var shownKey = "";
   var shownRepo = "";
   var shownHash;
+  var wantedPlace;
   function pageKey(id, params) {
     const spec = id === "spec" ? specOnScreen(params)?.file ?? params.get("spec") ?? "" : "";
     return [id, spec, params.get("view") ?? ""].join("\n");
+  }
+  function landAt(target) {
+    const section = target?.classList.contains("setup-section") || target?.classList.contains("coverage-notes");
+    target?.scrollIntoView({ block: section ? "start" : "center" });
+    takeLanding(target);
+  }
+  function showPlace(address, id) {
+    const { id: screen, params } = resolveHash(address);
+    const here = document.getElementById(id);
+    if (here && pageKey(screen, params) === shownKey) {
+      landAt(here);
+      return true;
+    }
+    wantedPlace = { hash: address, id };
+    return false;
   }
   function show(key, view) {
     const content = shell.content;
@@ -5120,11 +5181,9 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
     const hash = window.location.hash;
     show(pageKey(id, params), view);
     shownRepo = store.repo;
-    if (hash !== shownHash) {
-      const target = content.querySelector("[data-scroll-target]");
-      const section = target?.classList.contains("setup-section") || target?.classList.contains("coverage-notes");
-      target?.scrollIntoView({ block: section ? "start" : "center" });
-    }
+    const place = wantedPlace?.hash === hash ? content.querySelector(`#${wantedPlace.id}`) : null;
+    wantedPlace = void 0;
+    if (place || hash !== shownHash) landAt(place ?? content.querySelector("[data-scroll-target]"));
     shownHash = hash;
     doAsked(id, params);
   }
@@ -5146,12 +5205,15 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
     mount(app, shell.sidebar, h("div", { class: "workspace" }, shell.topbar, shell.content), shell.drawer);
     applyTheme(localStorage.getItem(THEME_KEY) || "system");
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(localStorage.getItem(THEME_KEY) || "system"));
-    window.addEventListener("hashchange", () => schedule("view"));
+    window.addEventListener("hashchange", () => {
+      if (resolveHash(window.location.hash).id === "setup") forgetSetup();
+      schedule("view");
+    });
     window.addEventListener("keydown", (event) => {
       if (paletteKeys(event)) return;
       if (event.key === "Escape" && store.drawer && !document.querySelector(".dialog-backdrop, .palette-backdrop")) toggleDrawer(false);
     });
-    configurePalette({ cycleTheme, syncCopies });
+    configurePalette({ cycleTheme, syncCopies, showPlace });
     subscribe(schedule);
     onStatus((repo) => {
       if (repo === store.repo) emit("chrome");

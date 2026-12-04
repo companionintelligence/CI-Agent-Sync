@@ -11,7 +11,7 @@
 // its counts, outcomes and citations in place (onStatus), so a live check never rebuilds an
 // editor, the simulator, unsaved text or the prototype frame.
 
-import { commandLine, confirmDialog, emptyState, h, mount, prose, pill, toast, type Child } from "../dom.ts";
+import { commandLine, confirmDialog, emptyState, h, keepFocus, mount, prose, pill, takeLanding, toast, type Child } from "../dom.ts";
 import { ApiError, api, type SpecsPayload } from "../api.ts";
 import { emit, loadSpecs, store, track } from "../store.ts";
 import { forgetStatus, inRepo, loadStatus, onStatus, peekStatus, type RepoStatus } from "../status.ts";
@@ -140,9 +140,10 @@ function header(screen: Screen): Painted {
   const review = h("a", { class: "secondary-button", href: specHref({ spec: entry?.file, view: "review" }), "data-focus": "review", "data-review-count": "" });
   const edit = entry ? h("a", { class: "secondary-button", href: specHref({ spec: entry.file, view: "source" }), "data-focus": "edit-source" }, hasSourceDraft(repo, entry.file) ? "Edit source · unsaved" : "Edit source") : null;
   const meta = entry ? [entry.file, spec ? plural(spec.lines, "line") : "", spec?.owner ? `owner ${spec.owner}` : ""].filter(Boolean).join(" · ") : "No literate specs yet";
+  // The header takes focus when a repaint hides the control in it that had it.
   const root = h(
     "header",
-    { class: "spec-head" },
+    { class: "spec-head", tabindex: "-1" },
     h("h1", null, entry?.title ?? payload.repo.name),
     h("div", { class: "head-actions" }, edit, review),
     h("div", { class: "spec-summary" }, h("p", { class: entry ? "spec-meta muted" : "muted" }, meta), state, spec?.intro ? intro(`${repo}\n${spec.file}`, spec.intro) : null),
@@ -262,13 +263,17 @@ function reviewView(screen: Screen): Child[] {
   const mine = entry ? all.filter((finding) => finding.specFile === entry.file).length : 0;
   // Grouped by section, with what no spec holds (contracts, removed spec files) and each diff.
   const findings = reviewFindings(payload, entry?.file, params.get("rule"));
-  if (screen.arriving) findings.querySelector(".finding.highlight")?.setAttribute("data-scroll-target", "");
-  const sign = h("button", { class: "primary-button", type: "button", "data-focus": "sign-off", disabled: !all.length && payload.review.lockPresent, onclick: () => void signOff(payload) }, "Sign off");
+  const marked = screen.arriving ? findings.querySelector(".finding.highlight") : null;
+  marked?.setAttribute("data-scroll-target", "");
+  marked?.setAttribute("data-landing", "");
+  // With nothing waiting there is nothing to record, with a lock or without one.
+  const sign = h("button", { class: "primary-button", type: "button", "data-focus": "sign-off", disabled: !all.length, onclick: () => void signOff(payload) }, "Sign off");
+  const unsigned = all.length ? "No spec/lock.json yet: the first sign-off creates it." : "Nothing to sign off yet.";
   return [
     backLink(screen),
     h("div", { class: "review-title" }, h("h2", null, all.length ? `Review ${plural(all.length, "change")}` : "Review"), sign),
     h("div", { class: "review" },
-      h("p", { class: "review-count" }, payload.review.lockPresent ? `${plural(all.length, "change")} in this repository ${all.length === 1 ? "awaits" : "await"} sign-off${entry ? `; ${mine} in this spec` : ""}.` : "No spec/lock.json yet: the first sign-off creates it."),
+      h("p", { class: "review-count" }, payload.review.lockPresent ? `${plural(all.length, "change")} in this repository ${all.length === 1 ? "awaits" : "await"} sign-off${entry ? `; ${mine} in this spec` : ""}.` : unsigned),
       findings,
       h("div", { class: "review-terminal" }, h("p", { class: "muted small" }, "In a terminal:"), commandLine(inRepo(payload.repo, "agentctl review"))),
     ),
@@ -297,7 +302,9 @@ function afterMount(root: HTMLElement, screen: Screen): void {
     if (!root.isConnected) return;
     visit.landed = screen.address;
     if (visit.picked === screen.address) visit.picked = undefined;
-    root.querySelector<HTMLElement>("[data-scroll-start]")?.scrollIntoView({ block: "start" });
+    const start = root.querySelector<HTMLElement>("[data-scroll-start]");
+    start?.scrollIntoView({ block: "start" });
+    takeLanding(start);
     const action = screen.params.get("do");
     if ((action === "edit" || action === "signoff") && visit.acted !== screen.address) {
       visit.acted = screen.address;
@@ -370,7 +377,8 @@ export async function specView(params: URLSearchParams): Promise<Child> {
       asked.reason instanceof ApiError && asked.reason.status === 404 ? h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".") : null,
     )
     : null;
-  const root = h("div", { class: "view spec-screen" });
+  // The screen takes focus when a repaint removes the control that had it (keepFocus).
+  const root = h("div", { class: "view spec-screen", tabindex: "-1" });
   const painted: Painted[] = [];
   if (layout) {
     mount(root, failed, layout === "review" || !entry ? reviewView(screen) : await editView(screen, entry, layout));
@@ -386,8 +394,10 @@ export async function specView(params: URLSearchParams): Promise<Child> {
 
   const repaint = (status: RepoStatus): void => {
     current = status;
-    failed?.remove();
-    for (const part of painted) part.paint();
+    keepFocus(root, () => {
+      failed?.remove();
+      for (const part of painted) part.paint();
+    });
     if (entry?.spec) paintRules(root, status, entry.file);
     paintCoverage(root, status, entry?.spec);
   };

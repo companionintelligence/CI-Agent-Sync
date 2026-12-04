@@ -47,9 +47,10 @@ function paintStories(section: HTMLElement, status: RepoStatus | undefined, spec
 }
 
 function stories(screen: Screen, spec: LiterateSpec): HTMLElement {
+  // The panel takes focus when a repaint removes a control in it, such as the citation's Copy.
   const section = h(
     "section",
-    { class: "panel coverage-stories" },
+    { class: "panel coverage-stories", tabindex: "-1" },
     h("header", { class: "coverage-head" }, h("h2", null, "Stories and tests"), h("span", { class: "muted small", "data-tested-count": "" })),
     spec.stories.length ? h("ul", { class: "story-rows" }) : h("p", { class: "muted" }, "No stories yet."),
     h("div", { class: "cite", "data-cite": "", "data-drawn": "none yet" }),
@@ -129,7 +130,7 @@ export async function coverageTab(screen: Screen): Promise<HTMLElement> {
   const spec = screen.entry?.spec;
   const count = h("span", { class: "muted small", "data-notes-count": "" });
   paintNotes(count, screen.status());
-  const notes = h("section", { class: "panel coverage-notes", id: "coverage-notes", "aria-labelledby": "notes-title" }, h("header", { class: "coverage-head" }, h("h2", { id: "notes-title" }, "Prototype notes"), count));
+  const notes = h("section", { class: "panel coverage-notes", id: "coverage-notes", "aria-labelledby": "notes-title" }, h("header", { class: "coverage-head" }, h("h2", { id: "notes-title", tabindex: "-1", "data-landing": "" }, "Prototype notes"), count));
   const tab = h("div", { class: "coverage" }, spec ? stories(screen, spec) : null, registry(screen), notes);
   if (screen.arriving && screen.params.get("proto")) notes.setAttribute("data-scroll-target", "");
   notes.appendChild(await prototypesLens(screen.repo, screen.params).catch((error: unknown) => loadFailure("The prototypes did not load.", error, () => emit())));

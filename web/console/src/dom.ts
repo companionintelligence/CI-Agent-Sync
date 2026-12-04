@@ -62,10 +62,36 @@ function focusKey(element: Element): string {
   return [element.tagName, element.getAttribute("href") ?? "", label ?? (element.textContent ?? "").trim()].join("\n");
 }
 
+/** Whether the element is on the page and neither it nor a part around it is hidden. */
+function shown(element: Element): boolean {
+  return element.isConnected && !element.closest("[hidden]");
+}
+
 /**
- * Redraw a container without dropping keyboard focus to the page: the control that had focus
- * gets it back once the redraw has replaced it. When that control is gone, or cannot take
- * focus because it is now disabled, the container takes it (it needs tabindex="-1").
+ * Note where `active` is inside `root`; the returned function gives it the keyboard, or gives it
+ * to the control a redraw put in its place. When that is gone, hidden, or cannot take focus
+ * because it is now disabled, the nearest part around it that is still shown and has a tabindex
+ * takes it, and failing that `fallback`.
+ */
+function holdPlace(root: Element, active: Element, fallback: HTMLElement | null): () => void {
+  const key = focusKey(active);
+  const peers = () => Array.from(root.querySelectorAll<HTMLElement>(active.tagName)).filter((item) => focusKey(item) === key && shown(item));
+  const index = peers().indexOf(active as HTMLElement);
+  const around: HTMLElement[] = [];
+  for (let part = active.parentElement; part && part !== root; part = part.parentElement) around.push(part);
+  return () => {
+    const found = peers();
+    const target = shown(active) ? (active as HTMLElement) : found[Math.min(index, found.length - 1)];
+    target?.focus({ preventScroll: true });
+    if (target && document.activeElement === target) return;
+    (around.find((part) => part.hasAttribute("tabindex") && shown(part)) ?? fallback)?.focus({ preventScroll: true });
+  };
+}
+
+/**
+ * Redraw a container without dropping keyboard focus to the page's body: the control that had
+ * focus gets it back once the redraw has replaced it, or a part around it, or else the container
+ * (it needs tabindex="-1"), as holdPlace finds it.
  */
 export function keepFocus(container: HTMLElement, redraw: () => void): void {
   const active = document.activeElement;
@@ -73,15 +99,32 @@ export function keepFocus(container: HTMLElement, redraw: () => void): void {
     redraw();
     return;
   }
-  const key = focusKey(active);
-  const peers = () => Array.from(container.querySelectorAll<HTMLElement>(active.tagName)).filter((item) => focusKey(item) === key);
-  const index = peers().indexOf(active as HTMLElement);
+  const giveBack = holdPlace(container, active, container);
   redraw();
-  if (active.isConnected) return;
-  const found = peers();
-  const target = found[Math.min(index, found.length - 1)];
-  target?.focus({ preventScroll: true });
-  if (!target || document.activeElement !== target) container.focus({ preventScroll: true });
+  if (!shown(active)) giveBack();
+}
+
+/**
+ * Note where the keyboard is as a layer opens over the page; the returned function gives it back
+ * as the layer closes: to that control, or what a redraw meanwhile put in its place, as
+ * keepFocus does, or else to the page's content.
+ */
+export function rememberFocus(): () => void {
+  const active = document.activeElement;
+  const content = document.getElementById("content");
+  if (!active || active === document.body) return () => content?.focus({ preventScroll: true });
+  return holdPlace(document.body, active, content);
+}
+
+/**
+ * Take the keyboard where a followed address landed: the place scrolled to, or the part of it,
+ * marked data-landing (it needs tabindex="-1" unless it is a control). It stays put when it is
+ * in that place already, as after a pick there, and while a dialog or the palette holds it.
+ */
+export function takeLanding(place: Element | null | undefined): void {
+  const landing = place?.hasAttribute("data-landing") ? place : place?.querySelector("[data-landing]");
+  if (!place || !landing || place.contains(document.activeElement) || document.querySelector(".dialog-backdrop, .palette-backdrop")) return;
+  (landing as HTMLElement).focus({ preventScroll: true });
 }
 
 /** Inline `code` spans inside otherwise plain text, safely. */
@@ -163,12 +206,17 @@ export function section(title: string, kicker: string | null, ...children: Child
   return h("section", { class: "panel" }, h("header", { class: "panel-head" }, kicker ? h("span", { class: "kicker" }, kicker) : null, h("h2", null, title)), ...children);
 }
 
-/** An in-page confirmation (no native dialog), resolved true only by the confirm button. */
+/**
+ * An in-page confirmation (no native dialog), resolved true only by the confirm button. As it
+ * closes, before the answer is acted on, the keyboard goes back to what asked (rememberFocus).
+ */
 export function confirmDialog(title: string, body: Child, confirmLabel = "Confirm", tone: "primary" | "danger" = "primary"): Promise<boolean> {
   return new Promise((resolveChoice) => {
+    const giveBack = rememberFocus();
     const finish = (value: boolean) => {
       backdrop.remove();
       window.removeEventListener("keydown", onKey);
+      giveBack();
       resolveChoice(value);
     };
     const onKey = (event: KeyboardEvent) => {

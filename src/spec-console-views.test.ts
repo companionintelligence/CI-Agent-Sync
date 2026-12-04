@@ -917,6 +917,16 @@ async function crlfSourceLensChecks(bundle: string): Promise<void> {
     area = editor();
     assert(body.querySelector('.source-notice-slot [role="alert"]') === null && !buttonIn(body, "Save spec").disabled, "an undone edit of a CRLF spec still blocks Save as if the file had changed under it");
     assert(area.value === file.content.replace(/\r\n/gu, "\n") && !drafted(), "the source editor kept the old text of a CRLF spec instead of showing the file");
+
+    // Taking the file's version drops the notice with the button that asked: the editor takes
+    // the keyboard.
+    type(area, `${area.value}y`);
+    file = { content: first.replace("Keeps notes.", "Keeps all notes."), base: "hash-3" };
+    await show(page, params);
+    press(body.querySelector(".source-notice-slot"), "Take the file's version");
+    press(body.querySelector(".dialog footer"), "Take the file's version");
+    await settle();
+    assert(!drafted() && page.document.activeElement === editor(), `taking the file's version left focus on ${page.document.activeElement.tagName} ${page.document.activeElement.textContent.slice(0, 60)}`);
   } finally {
     await page.close();
   }
@@ -1221,6 +1231,7 @@ async function specRuleChecks(bundle: string): Promise<void> {
 
     // rule= lands once: the first drawing marks the card; repaints and redraws of the address do not.
     assert(card.getAttribute("data-scroll-target") !== null && body.querySelectorAll("[data-scroll-target]").length === 1, "the rule the address names is not marked to scroll to");
+    assert(card.getAttribute("data-landing") !== null && card.getAttribute("tabindex") === "-1", "the rule the address names does not take the keyboard");
     for (let round = 0; round < 2; round += 1) {
       status = structuredClone(status);
       status.specs[0].rule_status[1].why = `Broke again, round ${round}.`;
@@ -1317,6 +1328,7 @@ async function specReplayChecks(bundle: string): Promise<void> {
     assert(asked.length === 1 && Buffer.from(asked[0] ?? "", "base64url").toString("utf8") === JSON.stringify(replay.history), `the simulator did not start from the replayed run: ${JSON.stringify(asked)}`);
     assert(line(page).startsWith(`${replay.message} Seed ${replay.seed}.`) && textOf(page.document.body, ".sim-history").includes("add"), `the status line reads ${line(page)}`);
     assert(page.document.body.querySelector(".try-panel")?.getAttribute("data-scroll-start") !== null, "a replay address does not arrive at Try it");
+    assert(page.document.activeElement.id === "try-title", `a replay address left focus on ${page.document.activeElement.textContent.slice(0, 80)}`);
     await redraw(page);
     await redraw(page);
     assert(replays(page).length === 1 && line(page).startsWith(replay.message), `redraws of the address asked for the replay again (${replays(page).length}) or lost it: ${line(page)}`);
@@ -1463,6 +1475,23 @@ async function specSignOffChecks(bundle: string): Promise<void> {
   }
 }
 
+/** With no lock and nothing waiting there is nothing to sign: Sign off is off, and its link opens nothing. */
+async function specNothingToSignChecks(bundle: string): Promise<void> {
+  const none = fixture<RepoStatus>("status-no-specs.json");
+  const page = await openDemo(bundle, { status: () => none });
+  try {
+    const body = page.document.body;
+    await follow(page, "#/spec?do=signoff");
+    await settle();
+    assert(JSON.stringify(queryOf(page.window.location.hash)) === JSON.stringify({ view: "review" }), `do=signoff was not carried out: ${page.window.location.hash}`);
+    assert(buttonIn(body, "Sign off").disabled, "Sign off is offered with nothing waiting");
+    assert(textOf(body, ".review-count") === "Nothing to sign off yet." && !body.textContent.includes("signed-off fingerprint") && !body.textContent.includes("first sign-off"), `a repository with nothing to sign reads ${textOf(body, ".review")}`);
+    assert(body.querySelector(".dialog-backdrop") === null && !page.requests.some((line) => line.startsWith("POST")), "a confirm opened, or something was written");
+  } finally {
+    await page.close();
+  }
+}
+
 /** Without spec=, Review covers the repository: no spec is named unless one has changes waiting. */
 async function specReviewScopeChecks(bundle: string): Promise<void> {
   const notes = fixture<RepoStatus>("status-demo-notes.json");
@@ -1591,6 +1620,7 @@ export async function specConsoleViewChecks(): Promise<void> {
     await specReplayChecks(bundle);
     await specRepaintChecks(bundle);
     await specSignOffChecks(bundle);
+    await specNothingToSignChecks(bundle);
     await specReviewScopeChecks(bundle);
     await specRepositoryChecks(bundle);
     await specLoadFailureChecks(bundle);

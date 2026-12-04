@@ -92,10 +92,10 @@ fn section(group: &FindingGroup) -> Section {
     (group.spec.clone(), group.key.clone())
 }
 
-/// Sign off has something to record: changes that wait, or the first lock.
+/// Sign off has something to record: changes that wait. With nothing waiting it has none,
+/// with a lock or without one.
 pub fn can_sign_off(screen: &Screen<'_>) -> bool {
-    let review = &screen.payload.review;
-    !review.findings.is_empty() || !review.lock_present
+    !screen.payload.review.findings.is_empty()
 }
 
 /// The date of a git commit, as `2026-12-03T12:35:47-08:00` begins.
@@ -218,7 +218,9 @@ impl ReviewPane {
         };
         let review = &screen.payload.review;
         let count = review.findings.len();
-        let head = if !review.lock_present {
+        let head = if !review.lock_present && count == 0 {
+            Line::styled("Nothing to sign off yet.", theme.muted())
+        } else if !review.lock_present {
             Line::styled("No spec/lock.json yet: the first sign-off creates it.", theme.tone(Tone::Warn))
         } else {
             let mine = review.findings.iter().filter(|finding| finding.spec_file.is_some() && finding.spec_file.as_deref() == screen.file()).count();
@@ -240,9 +242,12 @@ impl ReviewPane {
         page.blank();
         let grouped = grouped(screen);
         if grouped.is_empty() {
-            page.indented(1, Line::styled("Nothing to review", theme.heading()));
-            page.indented(1, Line::styled("Every story, rule and contract in this repository matches its signed-off fingerprint.", theme.text()));
-            page.blank();
+            // Without a lock nothing was ever signed off to match, and the head line says so.
+            if review.lock_present {
+                page.indented(1, Line::styled("Nothing to review", theme.heading()));
+                page.indented(1, Line::styled("Every story, rule and contract in this repository matches its signed-off fingerprint.", theme.text()));
+                page.blank();
+            }
         } else {
             let source = match &self.diff {
                 Remote::Ready(diff) if diff.repo == screen.repo => Line::styled(text::owned(&source_line(diff)), theme.muted()),

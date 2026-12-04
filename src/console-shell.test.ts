@@ -71,6 +71,9 @@ class FakeNode extends Emitter {
     while (node.parentNode) node = node.parentNode;
     return node === this.ownerDocument.documentElement;
   }
+  get parentElement(): FakeElement | null {
+    return this.parentNode;
+  }
   get textContent(): string {
     return "";
   }
@@ -856,6 +859,9 @@ async function phaseScrollChecks(): Promise<void> {
   const followed = taken(page);
   assert(followed === '["phase-spec"]', `following a link to the Spec phase did not scroll it into view: ${followed}`);
   const step = page.document.getElementById("phase-spec");
+  assert(page.document.activeElement === step, `following a link to the Spec phase left focus on ${describe(page.document.activeElement)}`);
+  const search = page.focusKey("nav:search");
+  search!.focus();
   page.stream().send("check.started", started("self", "run-1"));
   await settle();
   page.stream().send("check.finished", finished("self", "run-1"));
@@ -864,10 +870,12 @@ async function phaseScrollChecks(): Promise<void> {
   assert(page.document.getElementById("phase-spec")?.className.includes("focused"), "the redrawn phases lost the focused step");
   const redrawn = taken(page);
   assert(redrawn === "[]", `a check that started and ended in a terminal scrolled back to the phase: ${redrawn}`);
+  assert(page.document.activeElement === search, `a check that ran in a terminal took focus to ${describe(page.document.activeElement)}`);
 
   await page.go("#/setup?section=workflows&phase=build");
   const moved = taken(page);
   assert(moved === '["phase-build"]', `a link to another phase of the open section did not land on it: ${moved}`);
+  assert(page.document.activeElement === page.document.getElementById("phase-build"), `a link to another phase left focus on ${describe(page.document.activeElement)}`);
   await page.go("#/home");
   await page.go("#/setup?section=workflows&phase=spec");
   const back = taken(page);
@@ -1169,6 +1177,7 @@ async function setupChecks(): Promise<void> {
   page.document.scrolls.length = 0;
   await page.go("#/setup?section=ci");
   assert(JSON.stringify(page.document.scrolls) === JSON.stringify([{ id: "setup-ci", connected: true, block: "start" }]), `the CI section was not landed on: ${JSON.stringify(page.document.scrolls)}`);
+  assert(page.document.activeElement.id === "setup-ci-title", `landing on the CI section left focus on ${describe(page.document.activeElement)}`);
   assert(page.content().querySelector("#setup-ci")?.querySelector("h2")?.textContent === "CI check", "the CI section is not headed");
   page.document.scrolls.length = 0;
   await page.click(page.focusKey("check-tools"));
@@ -1185,6 +1194,57 @@ async function setupChecks(): Promise<void> {
     const shown = page.content().querySelector(`#setup-${section}`);
     assert(shown?.querySelector("h2")?.textContent && !shown.textContent.includes("could not load"), `Setup's ${section} section: ${shown?.textContent.slice(0, 200)}`);
   }
+}
+
+/**
+ * The checklist's commands are run in a terminal: Setup asks for it again when the tab comes
+ * back into view and when an address on Setup is followed.
+ */
+async function setupFreshnessChecks(): Promise<void> {
+  const setup = fixture("setup-demo-notes");
+  const page = await openConsole({ hash: "#/setup", repo: "demo-notes", answers: { "/api/console/setup": () => setup } });
+  const linked = (done: boolean) => {
+    setup.steps.find((step: any) => step.id === "agents").state = done ? "done" : "todo";
+    setup.done = done ? 3 : 2;
+    setup.label = `${setup.done} of 3`;
+  };
+  const reads = () => {
+    const row = page.focusKey("setup:agents")?.closest(".setup-row");
+    return [page.element(".setup-progress")?.textContent, page.element(".side-count")?.textContent, row?.className.split(" ").at(-1), row?.querySelector("code") ? "command" : "no command"].join(" | ");
+  };
+  const asked = () => page.asked("GET /api/console/setup?repo=demo-notes");
+  const before = "2 of 3 done | 2 of 3 | state-todo | command";
+  const after = "3 of 3 done | 3 of 3 | state-done | no command";
+  assert(reads() === before, `Setup opened reading ${reads()}`);
+
+  // The command is run in a terminal while the tab is out of view.
+  const link = page.focusKey("setup:agents");
+  link!.focus();
+  await page.visibility(true);
+  linked(true);
+  let count = asked();
+  await page.visibility(false);
+  assert(asked() === count + 1, `coming back into view asked for the checklist ${asked() - count} times`);
+  assert(reads() === after, `back in view, Setup reads ${reads()}`);
+  assert(page.document.activeElement === page.focusKey("setup:agents"), `the redraw left focus on ${describe(page.document.activeElement)}`);
+
+  // Entered again from Home, and from one of its sections to another.
+  await page.go("#/home");
+  linked(false);
+  count = asked();
+  await page.go("#/setup");
+  assert(asked() === count + 1 && reads() === before, `entering Setup asked ${asked() - count} times and reads ${reads()}`);
+  linked(true);
+  count = asked();
+  await page.go("#/setup?section=agents");
+  assert(asked() === count + 1 && reads() === after, `opening a section asked ${asked() - count} times and reads ${reads()}`);
+
+  // Away from Setup, coming back into view draws no Setup, and the left column is current.
+  await page.go("#/home");
+  linked(false);
+  await page.visibility(true);
+  await page.visibility(false);
+  assert(!page.element(".setup-progress") && page.element(".side-count")?.textContent === "2 of 3", `on Home, the left column reads ${page.element(".side-count")?.textContent}`);
 }
 
 const PALETTE_FOOTER = "Enter to go, do or copy · Esc to close · actions ask before they write";
@@ -1241,6 +1301,149 @@ async function paletteChecks(): Promise<void> {
   input.dispatchEvent(new FakeEvent("keydown", { key: "Enter" }));
   await settle();
   assert(page.location.hash === "#/setup?section=operate" && page.asked("GET /api/check/doctor") === 1, `Run doctor went to ${page.location.hash} and asked ${page.asked("GET /api/check/doctor")} times`);
+}
+
+/**
+ * Closing the palette gives the keyboard back to where it was, or to what a live redraw put in
+ * its place meanwhile, never to the page's body.
+ */
+async function paletteFocusChecks(): Promise<void> {
+  const page = await openConsole({ repo: "demo-notes" });
+  const palette = () => page.press("k", { metaKey: true });
+  const at = (what: string, expected: FakeElement | null) => assert(expected && page.document.activeElement === expected, `${what}: focus is on ${describe(page.document.activeElement)}`);
+
+  await palette();
+  await page.press("Escape");
+  at("opened with nothing focused", page.content());
+
+  // The top bar's Activity button, redrawn by a check that starts in a terminal.
+  const activity = page.focusKey("activity")!;
+  activity.focus();
+  await palette();
+  page.stream().send("check.started", started("demo-notes", "run-1"));
+  await settle();
+  assert(!activity.isConnected, "the top bar was not redrawn while the palette was open");
+  await page.press("Escape");
+  at("Esc after the top bar was redrawn", page.focusKey("activity"));
+
+  // Home's next step, redrawn as the tab came back into view; the palette's own key closes it.
+  page.stream().send("check.finished", finished("demo-notes", "run-1"));
+  await settle();
+  const next = page.focusKey("next")!;
+  next.focus();
+  await palette();
+  await page.visibility(true);
+  await page.visibility(false);
+  assert(!next.isConnected, "Home was not redrawn while the palette was open");
+  await palette();
+  at("⌘K after Home was redrawn", page.focusKey("next"));
+
+  // The next step is disabled by the redraw: the page around it takes the keyboard.
+  await palette();
+  page.stream().send("check.started", started("demo-notes", "run-2"));
+  await settle();
+  assert(page.focusKey("next")?.disabled, "the running check did not disable the next step");
+  await page.press("Escape");
+  at("Esc after the next step was disabled", page.content());
+}
+
+/**
+ * A confirm gives the keyboard back as it closes, to what asked or to what replaced that, so a
+ * cancelled or confirmed action never leaves it on the page's body.
+ */
+async function dialogFocusChecks(): Promise<void> {
+  let release: (value: unknown) => void = () => undefined;
+  const answer = new Promise((resolveAnswer) => {
+    release = resolveAnswer;
+  });
+  const page = await openConsole({ repo: "demo-notes", hash: "#/home?details=check", answers: { "/api/action/spec-check": () => answer } });
+  const at = (what: string, expected: FakeElement | null) => assert(expected && page.document.activeElement === expected, `${what}: focus is on ${describe(page.document.activeElement)}`);
+  const run = () => page.focusKey("details-run")!;
+  const ask = async () => {
+    run().focus();
+    await page.click(run());
+    assert(dialogTitle(page) === "Run the check?", `Run check asked ${dialogTitle(page)}`);
+  };
+
+  await ask();
+  await page.click(footerButton(page, "Cancel"));
+  at("after Cancel", run());
+  await ask();
+  await page.press("Escape");
+  at("after Esc", run());
+
+  await ask();
+  const before = run();
+  await page.visibility(true);
+  await page.visibility(false);
+  assert(!before.isConnected, "Home was not redrawn while the confirm was open");
+  await page.click(footerButton(page, "Cancel"));
+  at("after a redraw", run());
+
+  const search = page.focusKey("nav:search")!;
+  search.focus();
+  await page.press("k", { metaKey: true });
+  await page.click(paletteItem(page, "Do", "Run check"));
+  await page.click(footerButton(page, "Cancel"));
+  at("asked from the palette", page.focusKey("nav:search"));
+
+  // Confirmed: the check runs, and the keyboard stays on the page while its button waits.
+  await ask();
+  await page.click(footerButton(page, "Run check"));
+  assert(page.document.activeElement !== page.document.body, "a confirmed check left focus on the page's body");
+  release({ kind: "spec-check", status: "ok", repo: "demo-notes", duration_ms: 12, stages: [], next: { action: "Sign off the changes" } });
+  await settle();
+  assert(page.document.activeElement !== page.document.body, "the finished check left focus on the page's body");
+
+  // A confirm that a link opened with the page starts on Cancel, and closes onto the page.
+  const linked = await openConsole({ repo: "demo-notes", hash: "#/home?do=run-check" });
+  assert(linked.document.activeElement === footerButton(linked, "Cancel"), `a link's confirm has focus on ${describe(linked.document.activeElement)}`);
+  await linked.click(footerButton(linked, "Cancel"));
+  assert(linked.document.activeElement === linked.content(), `closing a link's confirm left focus on ${describe(linked.document.activeElement)}`);
+}
+
+/**
+ * The prototype notes share Coverage's address, so the palette lands on them itself: when it
+ * goes there, and again on the page already open, which it does not draw anew.
+ */
+async function paletteNotesChecks(): Promise<void> {
+  const prototypes = { status: "ok", repo: "demo-notes", folder: true, prototypes: [{ name: "home", file: "prototype/home.html", bytes: 2048, modified: AT, title: "Home" }], skipped: 0, notes: [], base: "b1" };
+  const page = await openConsole({ repo: "demo-notes", answers: { "/api/console/specs": oneSpec("demo-notes"), "/api/console/prototypes": prototypes } });
+  const choose = async (label: string) => {
+    await page.press("k", { metaKey: true });
+    page.document.scrolls.length = 0;
+    await page.click(paletteItem(page, "Go to", label));
+  };
+  const landed = () => JSON.stringify(page.document.scrolls);
+  const onNotes = JSON.stringify([{ id: "coverage-notes", connected: true, block: "start" }]);
+
+  await choose("Coverage");
+  const coverage = page.location.hash;
+  assert(coverage.includes("tab=coverage") && landed() === "[]", `Coverage went to ${coverage} and landed ${landed()}`);
+
+  await page.go("#/home");
+  await choose("Prototype notes");
+  assert(page.location.hash === coverage && landed() === onNotes, `from Home: ${page.location.hash} landed ${landed()}`);
+  assert(page.document.activeElement.id === "notes-title", `from Home, focus is on ${describe(page.document.activeElement)}`);
+
+  // Already there, also with a prototype named: the notes are scrolled to and the frame stays.
+  for (const address of [coverage, `${coverage}&proto=home`]) {
+    await page.go(address);
+    const frame = page.content().querySelector("iframe");
+    (page.focusKey("nav:search") as FakeElement).focus();
+    await choose("Prototype notes");
+    assert(page.location.hash === address && landed() === onNotes, `on ${address}: ${page.location.hash} landed ${landed()}`);
+    assert(frame?.isConnected, `on ${address} the prototype was drawn anew`);
+    assert(page.document.activeElement.id === "notes-title", `on ${address}, focus is on ${describe(page.document.activeElement)}`);
+  }
+
+  // From another tab of the spec, and then Coverage again, which asks for no landing.
+  await page.go(coverage.replace("tab=coverage", "tab=rules"));
+  await choose("Prototype notes");
+  assert(page.location.hash === coverage && landed() === onNotes, `from Rules: ${page.location.hash} landed ${landed()}`);
+  await page.go("#/home");
+  await choose("Coverage");
+  assert(landed() === "[]", `a later Coverage landed ${landed()}`);
 }
 
 /** The palette's Replay runs again on the address already open, as the rule's Replay link does. */
@@ -1330,7 +1533,10 @@ async function notesSaveChecks(): Promise<void> {
   const frame = page.content().querySelector("iframe");
   assert(frame && counts() === "1 open · 0 done", `Coverage did not show the prototype and its note: ${counts()}`);
   await page.click(button(page.content().querySelector('li[data-note="n1"]'), "Mark done"));
-  await page.click(button(page.content().querySelector(".proto-save"), "Save notes"));
+  const footer = () => page.content().querySelector(".proto-save");
+  const saveNotes = button(footer(), "Save notes")!;
+  saveNotes.focus();
+  await page.click(saveNotes);
   assert(dialogTitle(page) === "Save the notes?", `saving the notes asked ${dialogTitle(page)}`);
   const dots = page.asked("GET /api/console/repos");
   await page.click(footerButton(page, "Save notes"));
@@ -1340,6 +1546,13 @@ async function notesSaveChecks(): Promise<void> {
   assert(counts() === "0 open · 1 done", `the note counts did not repaint after saving: ${counts()}`);
   assert(page.asked("GET /api/console/repos") === dots + 1, "saving the notes did not ask for the dots again");
   assert(page.document.scrolls.length === 1, `saving the notes scrolled again: ${JSON.stringify(page.document.scrolls)}`);
+  assert(page.document.activeElement === footer(), `saved, with Save notes disabled, focus is on ${describe(page.document.activeElement)}`);
+  await page.click(button(page.content().querySelector('li[data-note="n1"]'), "Reopen"));
+  const discard = button(footer(), "Discard")!;
+  discard.focus();
+  await page.click(discard);
+  await page.click(footerButton(page, "Discard"));
+  assert(page.document.activeElement === footer(), `after discarding, focus is on ${describe(page.document.activeElement)}`);
 }
 
 /**
@@ -1372,6 +1585,144 @@ async function reviewSpecChecks(): Promise<void> {
   assert(page.element(".crumb-screen")?.textContent === "Spec" && !page.document.querySelectorAll("a[data-spec]").some((link) => link.getAttribute("aria-current") === "page"), `Review of the repository's own changes names ${page.element(".crumb-screen")?.textContent} and marks a spec`);
 }
 
+/**
+ * A newer status repaints the Spec screen in place. A control it removes or hides hands the
+ * keyboard to the part of the screen around it, never to the page.
+ */
+async function specRepaintFocusChecks(): Promise<void> {
+  const key = "Story: Keep notes on this machine / The notebook never holds more than its limit";
+  let status = fixture("status-demo-broken");
+  let down = false;
+  const page = await openConsole({ repo: "demo-broken", answers: { "/api/console/specs": oneSpec("demo-broken"), "/api/console/status": () => (down ? new Refused(500, { status: "error", message: "The status could not be read." }) : status) } });
+  let run = 0;
+  /** A check ends elsewhere, and the status it leaves behind repaints the screen. */
+  const heard = async (change: () => void) => {
+    change();
+    run += 1;
+    page.stream().send("check.finished", finished("demo-broken", `repaint-${run}`));
+    await settle();
+  };
+  const focus = (element: FakeElement | null | undefined, what: string) => {
+    assert(element, `there is no ${what}`);
+    element.focus();
+    assert(page.document.activeElement === element, `${what} did not take focus`);
+  };
+  const moved = (to: FakeElement | null, what: string) => assert(to && page.document.activeElement === to, `${what}: focus went to ${describe(page.document.activeElement)}`);
+  const rule = () => status.specs[0].rule_status.find((item: any) => item.key === key);
+  const card = () => page.document.getElementById(`rule-${encodeURIComponent(key)}`);
+
+  for (const hash of ["#/spec?tab=rules", "#/spec?view=split"]) {
+    await heard(() => (status = fixture("status-demo-broken")));
+    await page.go(hash);
+    focus(page.focusKey(`replay:${key}`), `${hash}: Replay`);
+    await heard(() => Object.assign(rule(), { outcome: "holds", why: "", seed: undefined }));
+    moved(card(), `${hash}: once the rule held, with its Replay gone`);
+  }
+
+  await heard(() => (status = fixture("status-demo-broken")));
+  await page.go("#/spec?tab=rules");
+  focus(page.focusKey("review"), "Review 9 changes");
+  await heard(() => {
+    status.counts.signoff.waiting = 0;
+    status.specs[0].waiting = 0;
+  });
+  assert(page.focusKey("review")?.hidden, "Review is offered with nothing waiting");
+  moved(page.element(".spec-head"), "once nothing waited, with Review hidden");
+
+  await heard(() => {
+    status = fixture("status-demo-broken");
+    rule().cited_by = [];
+  });
+  await page.go("#/spec?tab=coverage");
+  focus(page.element(".cite")?.querySelector("button"), "the citation's Copy");
+  await heard(() => (rule().cited_by = ["test/notes.test.ts"]));
+  moved(page.element(".coverage-stories"), "once a test cited the rule, with the citation gone");
+
+  await heard(() => (down = true));
+  await page.go("#/spec?tab=rules");
+  focus(page.focusKey("load-again"), "Try again");
+  await heard(() => (down = false));
+  assert(!page.element(".load-failure"), "the status loaded, and the failure notice stayed");
+  moved(page.element(".spec-screen"), "once the status loaded, with Try again gone");
+}
+
+/**
+ * A followed address takes the keyboard where it scrolls: a Setup section's heading, Try it, a
+ * rule's card, a change waiting for sign-off, the prototype notes. Picks on the screen, tab
+ * switches and an open palette leave it where it is.
+ */
+async function landingFocusChecks(): Promise<void> {
+  const at = (page: ConsoleUnderTest, what: string, expected: FakeElement | null | undefined) => assert(expected && page.document.activeElement === expected, `${what}: focus is on ${describe(page.document.activeElement)}`);
+
+  const setup = await openConsole({ hash: "#/setup", repo: "demo-notes" });
+  for (const [key, heading] of [["show-tools", "setup-tools-title"], ["link-agents", "setup-agents-title"]]) {
+    await setup.go("#/setup");
+    const link = setup.focusKey(key);
+    assert(link, `the checklist has no ${key} link`);
+    link.focus();
+    await setup.go(link.getAttribute("href") ?? "");
+    at(setup, `the checklist's ${link.textContent}`, setup.document.getElementById(heading));
+  }
+  await setup.go("#/home");
+  await setup.press("k", { metaKey: true });
+  const typing = setup.document.activeElement;
+  await setup.go("#/setup?section=ci");
+  at(setup, "a landing under the open palette", typing);
+
+  const key = "Story: Keep notes on this machine / The notebook never holds more than its limit";
+  const payload: any = oneSpec("demo-broken");
+  payload.specs[0].graph.invariants = [{ name: "alwaysBounded", ruleKey: key }];
+  payload.review = { lockPresent: false, findings: [{ kind: "new", specFile: "spec/notes/index.md", key, detail: "spec/notes/index.md: a rule with no sign-off" }] };
+  const prototypes = { status: "ok", repo: "demo-broken", folder: true, prototypes: ["home", "settings"].map((name) => ({ name, file: `prototype/${name}.html`, bytes: 10, modified: AT, title: name })), skipped: 0, notes: [], base: "b1" };
+  const page = await openConsole({ repo: "demo-broken", answers: { "/api/console/specs": payload, "/api/console/prototypes": prototypes } });
+  const go = async (hash: string) => {
+    await page.go(hash);
+    await page.runTimers();
+  };
+  /** Follow a link of one address with the keyboard on it. */
+  const follow = async (from: string, focus: string) => {
+    await go(from);
+    const link = page.focusKey(focus);
+    assert(link, `${from} has no ${focus}`);
+    link.focus();
+    await go(link.getAttribute("href") ?? "");
+  };
+  const broken = fixture("status-demo-broken").problems.find((problem: any) => problem.kind === "rule" && problem.seed);
+  const card = () => page.document.getElementById(`rule-${encodeURIComponent(key)}`);
+  const trying = () => page.document.getElementById("try-title");
+
+  await follow("#/spec?tab=problems", `replay:${broken.id}`);
+  at(page, "Replay on Problems", trying());
+  await follow("#/spec?tab=rules", `replay:${key}`);
+  at(page, "Replay on the rule's card", trying());
+  await follow("#/spec?tab=rules", `try:${key}`);
+  at(page, "Try it on the rule's card", trying());
+  await follow("#/spec?tab=problems", `open:${broken.id}`);
+  at(page, "Open rule", card());
+  await follow("#/spec?tab=problems", `waiting:spec/notes/index.md#${key}`);
+  at(page, "a change waiting for sign-off", page.element(".finding.highlight"));
+
+  await go("#/spec?tab=rules&try=1");
+  const pick = page.focusKey("invariant:alwaysBounded");
+  assert(pick, "Try it lists no invariant");
+  pick.focus();
+  page.document.scrolls.length = 0;
+  await page.click(pick);
+  await page.runTimers();
+  assert(page.document.scrolls.some((call) => call.id === card()?.id), `the pick did not bring its rule into view: ${JSON.stringify(page.document.scrolls)}`);
+  at(page, "a pick in Try it", page.focusKey("invariant:alwaysBounded"));
+  await follow("#/spec?tab=rules", "tab:coverage");
+  at(page, "a switch of tabs", page.focusKey("tab:coverage"));
+
+  await go("#/spec?tab=coverage&proto=home");
+  at(page, "a link to the prototype notes", page.document.getElementById("notes-title"));
+  const chip = page.content().querySelectorAll("a.chip").find((link) => link.textContent === "settings");
+  assert(chip, "the prototypes have no picker");
+  chip.focus();
+  await go(chip.getAttribute("href") ?? "");
+  at(page, "a pick of another prototype", page.content().querySelectorAll("a.chip").find((link) => link.textContent === "settings"));
+}
+
 /** Before a repository's specs arrive, the Spec screen says it is loading, not the last screen. */
 async function specLoadingChecks(): Promise<void> {
   let release: (value: unknown) => void = () => undefined;
@@ -1402,11 +1753,17 @@ export async function consoleShellChecks(): Promise<void> {
   await sidebarChecks();
   await dotRepaintChecks();
   await setupChecks();
+  await setupFreshnessChecks();
   await paletteChecks();
+  await paletteNotesChecks();
+  await paletteFocusChecks();
+  await dialogFocusChecks();
   await paletteReplayChecks();
   await operateCheckChecks();
   await liveScopeChecks();
   await notesSaveChecks();
   await reviewSpecChecks();
+  await specRepaintFocusChecks();
+  await landingFocusChecks();
   await specLoadingChecks();
 }

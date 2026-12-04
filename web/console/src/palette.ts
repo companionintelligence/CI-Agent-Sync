@@ -2,7 +2,7 @@
 // entry runs the same handler as its button, which asks before it writes; the palette itself
 // never writes and never runs a command.
 
-import { copy, h } from "./dom.ts";
+import { copy, h, rememberFocus } from "./dom.ts";
 import { href, resolveHash } from "./routes.ts";
 import { inRepo, peekStatus } from "./status.ts";
 import { clearJobs, currentRepo, shownSpec, store, toggleDrawer } from "./store.ts";
@@ -15,8 +15,11 @@ import { checkToolsAgain, toolsProbing } from "./views/toolchains.ts";
 type Kind = "go" | "do" | "copy";
 type Item = { kind: Kind; label: string; detail: string; mono?: boolean; run: (flash?: HTMLElement) => void };
 
-/** What only the shell can do for the palette: the theme, and the Activity drawer's copies. */
-export type PaletteHooks = { cycleTheme(): void; syncCopies(): { prompt: string; claude: string; codex: string } };
+/**
+ * What only the shell can do for the palette: the theme, the Activity drawer's copies, and
+ * landing on a place an address does not name (true when it was already on this page).
+ */
+export type PaletteHooks = { cycleTheme(): void; syncCopies(): { prompt: string; claude: string; codex: string }; showPlace(address: string, id: string): boolean };
 
 let hooks: PaletteHooks | undefined;
 
@@ -49,6 +52,11 @@ function visit(address: string): () => void {
 /** As visit, for Try it and Replay: an address already open is drawn anew, as their links do. */
 function revisit(address: string): () => void {
   return () => (window.location.hash === address ? followAgain(address) : visit(address)());
+}
+
+/** The prototype notes share Coverage's address: land on them, and keep an open prototype as it is. */
+function notesItem(detail: string, address: string): Item {
+  return { kind: "go", label: "Prototype notes", detail, run: () => { if (!hooks?.showPlace(address, "coverage-notes")) revisit(address)(); } };
 }
 
 function go(label: string, detail: string, address: string): Item {
@@ -98,7 +106,7 @@ function goItems(): Item[] {
     go("Problems", about, scoped({ tab: "problems" })),
     go("Rules", about, scoped({ tab: "rules" })),
     go("Coverage", about, scoped({ tab: "coverage" })),
-    go("Prototype notes", about, scoped({ tab: "coverage" })),
+    notesItem(about, scoped({ tab: "coverage" })),
   ];
   if (current) list.push(go("Edit source", about, scoped({ view: "source" })), go("Side by side", about, scoped({ view: "split" })));
   const waiting = waitingCount();
@@ -214,15 +222,15 @@ function copyItems(): Item[] {
   return list;
 }
 
-let open: { backdrop: HTMLElement; before: HTMLElement | null } | null = null;
+let open: { backdrop: HTMLElement; giveBack: () => void } | null = null;
 
-/** Close the palette; the keyboard goes back to where it was. */
+/** Close the palette; the keyboard goes back to where it was, or to what replaced that. */
 function close(): void {
   if (!open) return;
-  const { backdrop, before } = open;
+  const { backdrop, giveBack } = open;
   open = null;
   backdrop.remove();
-  if (before?.isConnected) before.focus({ preventScroll: true });
+  giveBack();
 }
 
 export function openPalette(): void {
@@ -276,7 +284,7 @@ export function openPalette(): void {
   });
 
   const backdrop = h("div", { class: "palette-backdrop", onclick: (event: Event) => { if (event.target === backdrop) close(); } }, h("div", { class: "palette", role: "dialog", "aria-modal": "true", "aria-label": "Command palette" }, input, list, h("footer", null, "Enter to go, do or copy · Esc to close · actions ask before they write")));
-  open = { backdrop, before: document.activeElement as HTMLElement | null };
+  open = { backdrop, giveBack: rememberFocus() };
   document.body.appendChild(backdrop);
   draw();
   input.focus();
