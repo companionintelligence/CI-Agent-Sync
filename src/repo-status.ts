@@ -8,7 +8,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { planCiInit } from "./ci-init.ts";
-import { CHECK_STAGES, repoPath, repoRef, toolchainProbe, workspaceRepos } from "./console-api.ts";
+import { CHECK_STAGES, isRepoId, repoPath, repoRef, toolchainProbe, workspaceRepos } from "./console-api.ts";
 import { ROOT, labelFor, parseArgs } from "./core.ts";
 import { prototypesAt } from "./prototypes.ts";
 import { SEED } from "./quint-ir.ts";
@@ -810,7 +810,7 @@ export const refused = (status: number, message: string): Refused => ({ status, 
 
 /** The checkout a request's repository id names, or the refusal to answer with. */
 export function pickedRepo(id: string | null): { readonly path: string; readonly ref: RepoRef } | Refused {
-  if (id && !/^[A-Za-z0-9._-]{1,120}$/u.test(id)) return refused(400, "A repository id is up to 120 letters, digits, dots, - and _");
+  if (id && !isRepoId(id)) return refused(400, "A repository id is a folder name, with no path separator");
   const path = repoPath(id);
   return path ? { path, ref: repoRef(id, path) } : refused(404, "Pick a repository from the workspace list");
 }

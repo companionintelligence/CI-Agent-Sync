@@ -278,10 +278,17 @@ export function hidePaths(text: string): string {
   return hidden;
 }
 
+/**
+ * Whether text can be a repository id: a folder name, so up to 255 characters with no path
+ * separator or control character. Spaces and other scripts are fine; which folders exist is
+ * the workspace scan's answer.
+ */
+export const isRepoId = (text: string): boolean => text.length <= 255 && !/[\\/\u0000-\u001f\u007f-\u009f]/u.test(text);
+
 /** The checkout a repo id names, or null when the workspace scan does not list it. */
 export function repoPath(id: string | null | undefined): string | null {
   const wanted = id || "self";
-  if (!/^[A-Za-z0-9._-]{1,120}$/u.test(wanted)) return null;
+  if (!isRepoId(wanted)) return null;
   const found = workspaceRepos().repos.find((repo) => repo.id === wanted);
   return found ? found.path : null;
 }

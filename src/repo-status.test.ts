@@ -676,8 +676,13 @@ async function routeChecks(ws: string, workspace: { readonly root: string; reado
     const refusals: ReadonlyArray<readonly [string, number, string?]> = [
       ["/api/console/status?repo=nope", 404, "Pick a repository from the workspace list"],
       ["/api/console/setup?repo=nope", 404, "Pick a repository from the workspace list"],
-      ["/api/console/status?repo=a%20b", 400],
+      ["/api/console/status?repo=a%20b", 404, "Pick a repository from the workspace list"],
+      ["/api/console/status?repo=a%2Fb", 400],
+      ["/api/console/status?repo=a%5Cb", 400],
+      ["/api/console/status?repo=a%0Ab", 400],
+      [`/api/console/status?repo=${"a".repeat(256)}`, 400],
       ["/api/console/setup?repo=%2Fetc", 400],
+      ["/api/console/specs?repo=..%2Fdemo-notes", 404],
       ["/api/console/replay?repo=nope&spec=notes&property=alwaysBounded&seed=0x1", 404],
       ["/api/console/replay?repo=demo-broken&spec=nope&property=alwaysBounded&seed=0x1", 404],
       ["/api/console/replay?repo=demo-broken&spec=notes&property=sometimesFull&seed=0x1", 400],
@@ -686,6 +691,16 @@ async function routeChecks(ws: string, workspace: { readonly root: string; reado
     for (const [path, expected, message] of refusals) {
       const answer = await get(port, path, own);
       assert(answer.status === expected && answer.body?.status === "error" && typeof answer.body.message === "string" && (!message || answer.body.message === message), `${path} answers ${answer.status} ${answer.text.slice(0, 200)}`);
+    }
+
+    // Every folder the scan lists is read, whatever its name's spaces or script.
+    for (const name of ["my notes", "ci-r\u00e9pertoire-\u65e5\u672c\u8a9e-\u00fcn\u00efcode-\u{1f9ea}"]) {
+      mkdirSync(join(workspace.root, name, ".git"), { recursive: true });
+      const listed = ((await get(port, "/api/console/repos")).body.repos as Array<{ id: string }>).map((repo) => repo.id);
+      const answered = await get(port, `/api/console/status?repo=${encodeURIComponent(name)}`);
+      assert(listed.includes(name) && answered.status === 200 && (answered.body as RepoStatus).repo.id === name, `the folder ${name} is listed (${listed.includes(name)}) but its status answers ${answered.status} ${answered.text.slice(0, 200)}`);
+      const specs = await get(port, `/api/console/specs?repo=${encodeURIComponent(name)}`);
+      assert(specs.status === 200, `the folder ${name} answers ${specs.status} to specs`);
     }
 
     // A repository whose registry cannot be read: 500, with no path of this machine.
