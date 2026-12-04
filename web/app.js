@@ -240,6 +240,7 @@
   }
   initTheme();
   wireEvents();
+  if (document.querySelector('meta[name="agent-atlas-hub"]')) text("#place-label", "HUB");
   request("/api/overview").then((payload) => {
     state.overview = payload;
     renderAgents(payload.harnesses || []);

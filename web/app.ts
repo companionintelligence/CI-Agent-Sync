@@ -261,6 +261,8 @@ function wireEvents() {
 
 initTheme();
 wireEvents();
+// The Hub mode server stamps its pages: the console is then not on this machine's loopback.
+if (document.querySelector('meta[name="agent-atlas-hub"]')) text("#place-label", "HUB");
 request("/api/overview")
   .then((payload) => {
     state.overview = payload;

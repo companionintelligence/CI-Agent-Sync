@@ -16,8 +16,11 @@ const TOKEN = "wizard-page-token";
 
 type Sent = { url: string; method: string; headers: Record<string, string>; body?: string };
 
-/** Runs web/app.js on a page with one fake element per selector; each id must be in index.html. */
-function wizard() {
+/**
+ * Runs web/app.js on a page with one fake element per selector; each id must be in index.html.
+ * A Hub mode page carries the server's stamp.
+ */
+function wizard(hub = false) {
   const html = read("web/index.html");
   const sent: Sent[] = [];
   const dialogs: string[] = [];
@@ -55,7 +58,8 @@ function wizard() {
     sent.push({ url, method: options.method ?? "GET", headers: options.headers ?? {}, ...(options.body === undefined ? {} : { body: options.body }) });
     return { ok: true, status: 200, json: async () => (url === "/api/overview" ? { harnesses: [], profiles: [] } : { status: "ok" }) };
   };
-  const document = { documentElement: element(":root"), querySelector: element, querySelectorAll: () => [], createElement: (tag: string) => fakeElement(tag) };
+  const query = (selector: string) => (selector === 'meta[name="agent-atlas-hub"]' && !hub ? null : element(selector));
+  const document = { documentElement: element(":root"), querySelector: query, querySelectorAll: () => [], createElement: (tag: string) => fakeElement(tag) };
   runInNewContext(read("web/app.js"), { window, document, fetch, confirm: dialog, alert: dialog, prompt: dialog, setTimeout, console });
   return { element, sent, dialogs, focused: () => focused, posts: () => sent.filter((request) => request.method === "POST") };
 }
@@ -94,4 +98,10 @@ export async function setupWizardChecks(): Promise<void> {
     assert(question.hidden && !button.disabled && page.focused() === `#${name}-button`, `${name}: after Confirm the question is ${question.hidden ? "gone" : "shown"} and focus is on ${page.focused()}`);
   }
   assert(page.dialogs.length === 0, `the wizard opened a browser dialog: ${page.dialogs.join()}`);
+
+  // The header says LOCAL, except on a page the Hub mode server stamped.
+  assert(read("web/index.html").includes('<span id="place-label">LOCAL</span>'), "the wizard's header does not say LOCAL");
+  const onHub = wizard(true);
+  await settle();
+  assert(onHub.element("#place-label").textContent === "HUB" && page.element("#place-label").textContent === "", `the header says "${onHub.element("#place-label").textContent}" in Hub mode and was rewritten to "${page.element("#place-label").textContent}" on loopback`);
 }
