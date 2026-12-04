@@ -35,7 +35,8 @@ use crate::handoff::in_repo;
 use crate::status::{Problem, ProblemKind, RepoStatus, RuleStatus, SpecStatus};
 use crate::store::{Remote, Store};
 use crate::text;
-use crate::views::{plural, status_error, AppEvent, Command, Ctx, Handled, Hint, RenderCtx, Route, View, ViewId};
+use crate::theme::Tone;
+use crate::views::{plural, status_error, Action, AppEvent, Command, Ctx, Handled, Hint, RenderCtx, Route, View, ViewId};
 use crate::widgets::page::{with_right, PageBuilder};
 use crate::widgets::{self, ScrollView};
 
@@ -527,6 +528,8 @@ pub struct SpecView {
     repo: String,
     /// The pane has taken in this address.
     arrived: bool,
+    /// What a link or the palette asked for, done once the screen has its data.
+    asked: Option<Action>,
     problems: problems::ProblemsTab,
     rules: rules::RulesTab,
     coverage: coverage::CoverageTab,
@@ -584,6 +587,23 @@ impl SpecView {
         let Some(loaded) = screen(store, &params) else { return };
         let arriving = !std::mem::replace(&mut self.arrived, true);
         self.pane_mut(loaded.part()).enter(&loaded, arriving, ctx);
+        self.carry_out(ctx);
+    }
+
+    /// Do what was asked, once the screen has its data. Signing off asks first, with Cancel
+    /// focused, so a link alone writes nothing.
+    fn carry_out(&mut self, ctx: &mut Ctx<'_>) {
+        if !self.arrived || self.repo != ctx.store.repo {
+            return;
+        }
+        let params = self.params.clone();
+        let Some(loaded) = screen(ctx.store, &params) else { return };
+        match self.asked.take() {
+            Some(Action::Signoff) if loaded.part() != Part::Review => ctx.navigate(full_route(loaded.file(), Full::Review, None).with("do", "signoff")),
+            // With nothing to sign off, the review only opens.
+            Some(Action::Signoff) if review::can_sign_off(&loaded) => self.review.sign_off(&loaded, ctx),
+            _ => {}
+        }
     }
 
     /// Run `f` on the pane on show.
@@ -639,6 +659,13 @@ impl SpecView {
             }
             KeyCode::Char('s') if file.is_some() && part != Part::Source => ctx.navigate(full_route(file, Full::Source, None)),
             KeyCode::Char('v') if part != Part::Review => ctx.navigate(full_route(file, Full::Review, None)),
+            KeyCode::Char('S') if part != Part::Review => {
+                if review::can_sign_off(&loaded) {
+                    ctx.navigate(full_route(file, Full::Review, None).with("do", "signoff"));
+                } else {
+                    ctx.toast(Tone::Info, "Nothing waits for sign-off.");
+                }
+            }
             KeyCode::Tab if part == Part::Source => ctx.navigate(full_route(file, Full::Split, params.rule.as_deref())),
             KeyCode::Tab if part == Part::Split => ctx.navigate(full_route(file, Full::Source, None)),
             KeyCode::Char('t') if loaded.spec().is_some() => ctx.navigate(Params { try_it: !params.try_it || part != Part::Tab(Tab::Rules), ..tab_params(file, Tab::Rules) }.route()),
@@ -662,6 +689,7 @@ impl View for SpecView {
         self.params = Params::from_route(route);
         self.repo = ctx.store.repo.clone();
         self.arrived = false;
+        self.asked = None;
         ctx.load_specs(false);
         ctx.load_status(false);
         self.open(ctx);
@@ -740,6 +768,11 @@ impl View for SpecView {
         }
     }
 
+    fn act(&mut self, action: Action, ctx: &mut Ctx<'_>) {
+        self.asked = Some(action);
+        self.carry_out(ctx);
+    }
+
     fn refresh(&mut self, ctx: &mut Ctx<'_>) {
         ctx.load_specs(true);
         ctx.load_status(true);
@@ -801,6 +834,7 @@ impl View for SpecView {
             ("t", "try it"),
             ("s", "edit source (Tab: side by side)"),
             ("v", "review"),
+            ("S", "sign off (asks first)"),
             ("o", "open the selected rule"),
             ("Q", "show or hide Quint"),
             ("y", "copy"),

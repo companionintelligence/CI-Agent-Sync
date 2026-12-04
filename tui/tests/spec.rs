@@ -204,8 +204,8 @@ fn the_panes_load_what_they_show_from_the_console() {
     let copied = app.take_clipboard();
     assert!(copied.len() == 1 && copied[0].ends_with("/api/console/prototype?repo=demo-notes&name=home"), "{copied:?}");
     press(&mut app, 'v');
-    wait_for(&mut app, &rx, "# Notes");
-    shows(&mut app, 120, 36, &["There is no spec/lock.json yet", "spec/notes/index.md · document"]);
+    wait_for(&mut app, &rx, "▸ Changes since sign-off · 0 removed, 5 added");
+    shows(&mut app, 120, 36, &["There is no spec/lock.json yet", "! new Title, introduction and links"]);
     press(&mut app, 's');
     wait_for(&mut app, &rx, "1 │ # Notes");
     assert!(!console.asked("/api/console/spec-source").is_empty());
@@ -382,4 +382,76 @@ fn replay_runs_the_broken_rule_from_its_seed() {
     wait_for(&mut app, &rx, "Initial state");
     assert_eq!(console.asked("/api/console/replay").len(), before + 1);
     assert!(console.writes().is_empty(), "{:?}", console.writes());
+}
+
+#[test]
+fn review_shows_each_change_with_its_diff_and_signs_off_only_after_a_yes() {
+    let console = FakeConsole::start();
+    let (mut app, rx) = connected(&console);
+    press(&mut app, '2');
+    wait_for(&mut app, &rx, "Keep notes on this machine");
+    press(&mut app, 'v');
+    wait_for(&mut app, &rx, "There is no spec/lock.json yet, so nothing has been signed off: all of it is new.");
+    for (width, height) in SIZES {
+        shows(&mut app, width, height, &["← Notes", "Review 9 changes", "No spec/lock.json yet: the first sign-off creates it.", "▶ Sign off", "! new Title, introduction and links", "▸ Changes since sign-off · 0 removed, 5 added"]);
+    }
+    assert!(footer(&mut app, 120, 36).starts_with("Enter sign off · S sign off"), "{}", footer(&mut app, 120, 36));
+    // Enter on a section shows its diff.
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    shows(&mut app, 120, 36, &["▾ Changes since sign-off · 0 removed, 5 added", "- signed off  + now", "+ # Notes"]);
+
+    // S asks first, with Cancel focused: Enter alone writes nothing.
+    press(&mut app, 'S');
+    assert_eq!(app.overlay_name(), Some("confirm"));
+    for (width, height) in SIZES {
+        shows(&mut app, width, height, &["Sign off every pending change?", "This is a person's", "! new  spec/notes/index.md: @document is new", "Cancel", "Sign off"]);
+    }
+    shows(&mut app, 120, 36, &["spec/lock.json in demo-notes"]);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.overlay_name(), None);
+    assert!(console.writes().is_empty(), "{:?}", console.writes());
+
+    // A yes signs off once, and the repository is read again.
+    let specs = console.asked("/api/console/specs").len();
+    press(&mut app, 'S');
+    press(&mut app, 'y');
+    // The toast wraps its last words onto a second row.
+    wait_for(&mut app, &rx, "Signed off: spec/lock.json records the");
+    settle(&mut app, &rx, |_| console.asked("/api/console/specs").len() > specs);
+    drain(&mut app, &rx);
+    let writes = console.writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].path(), "/api/action/spec-accept");
+    assert!(writes[0].token);
+    assert_eq!(writes[0].json(), json!({"repo": "demo-notes", "allowUnproved": false, "confirm": true}));
+}
+
+#[test]
+fn a_sign_off_link_asks_once_and_a_refusal_says_why() {
+    let console = FakeConsole::start();
+    let (mut app, rx) = connected(&console);
+    app.navigate(Route::parse("#/spec?do=signoff"));
+    wait_for(&mut app, &rx, "Sign off every pending change?");
+    assert_eq!((app.route().param("view"), app.route().param("do")), (Some("review"), None));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.overlay_name(), None);
+    // Reading again does not ask again.
+    press(&mut app, 'r');
+    drain(&mut app, &rx);
+    assert_eq!(app.overlay_name(), None);
+    assert!(console.writes().is_empty(), "{:?}", console.writes());
+
+    // From a tab, S opens Review and asks; a stage that fails refuses the sign-off.
+    key(&mut app, KeyCode::Esc);
+    press(&mut app, '2');
+    wait_for(&mut app, &rx, "Keep notes on this machine");
+    let refused: Value = fixture("spec-accept-refused.json");
+    console.answer("/api/action/spec-accept", 409, refused.to_string());
+    press(&mut app, 'S');
+    wait_for(&mut app, &rx, "Sign off every pending change?");
+    assert_eq!(app.route().param("view"), Some("review"));
+    press(&mut app, 'y');
+    wait_for(&mut app, &rx, "Sign-off refused: a check stage fails");
+    assert_eq!(console.writes().len(), 1);
 }
