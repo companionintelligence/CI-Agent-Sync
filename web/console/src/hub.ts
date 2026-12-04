@@ -212,6 +212,16 @@ export function signedOut(response: { status: number }, page?: HubPage): boolean
 }
 
 /**
+ * What to say when an answer is not the console's JSON: its start. In Hub mode the way to the
+ * console can answer for it, with the CI Hub's "starting" page while the app restarts or updates
+ * or a proxy's error page, so markup or a gateway status becomes a sentence instead.
+ */
+export function strayAnswer(response: { status: number; statusText: string }, text: string): string {
+  if (inHub() && ([502, 503, 504].includes(response.status) || text.trimStart().startsWith("<"))) return `The console did not answer (HTTP ${response.status}). The CI Hub may be restarting it; try again.`;
+  return text.slice(0, 200) || response.statusText;
+}
+
+/**
  * Call once at start, before the console reads location.hash: back from signing in, it restores
  * the address the session ended on. A page brought back from the back-forward cache may leave
  * again. In Hub mode, leaving a page with unsaved text asks first, and a tab told that another

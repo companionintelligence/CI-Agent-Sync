@@ -18,9 +18,10 @@ type Sent = { url: string; method: string; headers: Record<string, string>; body
 
 /**
  * Runs web/app.js on a page with one fake element per selector; each id must be in index.html.
- * A Hub mode page carries the server's stamp; `answers` gives a request another status.
+ * A Hub mode page carries the server's stamp; `answers` gives a request another status, or a
+ * status and body.
  */
-function wizard(hub = false, answers: (url: string) => number = () => 200) {
+function wizard(hub = false, answers: (url: string) => number | { status: number; body: string } = () => 200) {
   const html = read("web/index.html");
   const sent: Sent[] = [];
   const assigned: string[] = [];
@@ -58,10 +59,11 @@ function wizard(hub = false, answers: (url: string) => number = () => 200) {
   const window = { confirm: dialog, alert: dialog, prompt: dialog, location, localStorage: { getItem: () => null, setItem() {} }, matchMedia: () => ({ matches: false, addEventListener() {} }), scrollTo() {}, setTimeout };
   const fetch = async (url: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}) => {
     sent.push({ url, method: options.method ?? "GET", headers: options.headers ?? {}, ...(options.body === undefined ? {} : { body: options.body }) });
-    const status = answers(url);
+    const answer = answers(url);
+    const status = typeof answer === "number" ? answer : answer.status;
     // Hub mode's 401 for a request of the wizard (src/hub-mode.ts).
-    if (status === 401) return { ok: false, status, json: async () => ({ error: "Sign in required", signIn: "/signin" }) };
-    return { ok: true, status, json: async () => (url === "/api/overview" ? { harnesses: [], profiles: [] } : { status: "ok" }) };
+    const body = typeof answer !== "number" ? answer.body : JSON.stringify(status === 401 ? { error: "Sign in required", signIn: "/signin" } : url === "/api/overview" ? { harnesses: [], profiles: [] } : { status: "ok" });
+    return { ok: status >= 200 && status < 300, status, text: async () => body, json: async () => JSON.parse(body) };
   };
   const query = (selector: string) => (selector === 'meta[name="agent-atlas-hub"]' && !hub ? null : element(selector));
   const document = { documentElement: element(":root"), querySelector: query, querySelectorAll: () => [], createElement: (tag: string) => fakeElement(tag) };
@@ -131,4 +133,25 @@ export async function setupWizardChecks(): Promise<void> {
   await settle();
   assert(preview.assigned.join() === "/signin", `a 401 on the backup preview went to "${preview.assigned.join()}"`);
   assert(page.assigned.length === 0 && onHub.assigned.length === 0, "a working page went to sign in");
+
+  // Behind the Hub, its "starting" page can answer while the app restarts: the wizard says so.
+  const starting = { status: 503, body: "<!doctype html>\n<html><head><title>CI Hub</title></head><body>Starting</body></html>" };
+  const sentence = "The console did not answer (HTTP 503). The CI Hub may be restarting it; try again.";
+  const loading = wizard(true, () => starting);
+  await settle();
+  assert(loading.element("#loading-banner").textContent === `Could not read the store: ${sentence}`, `the wizard says "${loading.element("#loading-banner").textContent}" while the app starts`);
+  const waiting = wizard(true, (url) => (url === "/api/overview" ? 200 : starting));
+  await settle();
+  waiting.element("#backup-plan-button").fire("click");
+  waiting.element("#render-button").fire("click");
+  waiting.element("#render-confirm-yes").fire("click");
+  await settle();
+  assert(waiting.element("#backup-plan").textContent === sentence && waiting.element("#render-status").textContent === sentence, `the wizard says "${waiting.element("#backup-plan").textContent}" and "${waiting.element("#render-status").textContent}" while the app starts`);
+  const failing = wizard(true, (url) => (url === "/api/overview" ? { status: 503, body: '{"status":"error","message":"the store is missing"}' } : 200));
+  await settle();
+  assert(failing.element("#loading-banner").textContent === "Could not read the store: the store is missing", `a server error reads "${failing.element("#loading-banner").textContent}"`);
+  // Loopback reads every answer as it did.
+  const local = wizard(false, () => starting);
+  await settle();
+  assert(/^Could not read the store: Unexpected token/u.test(local.element("#loading-banner").textContent), `loopback says "${local.element("#loading-banner").textContent}"`);
 }

@@ -1,9 +1,9 @@
 // The console's only door to the control plane: same-origin fetches to the console server.
 // Reads are plain GETs; a local action carries the page token and an explicit confirmation. In
-// Hub mode an ended session leaves for sign-in, and a request the page makes by itself is marked
-// so (hub.ts).
+// Hub mode an ended session leaves for sign-in, a request the page makes by itself is marked so,
+// and an answer the way to the console gave for it is said in words (hub.ts).
 
-import { asRequest, signedOut } from "./hub.ts";
+import { asRequest, signedOut, strayAnswer } from "./hub.ts";
 
 export type Status = "ok" | "warn" | "error" | "info" | "skipped" | "not-installed";
 
@@ -113,7 +113,7 @@ async function readJson<T>(response: Response): Promise<T> {
   try {
     body = JSON.parse(text);
   } catch {
-    throw new ApiError(text.slice(0, 200) || response.statusText, response.status);
+    throw new ApiError(strayAnswer(response, text), response.status);
   }
   const record = body as { status?: string; message?: string };
   if (!response.ok && record.status === "error") throw new ApiError(record.message || response.statusText, response.status);
@@ -150,7 +150,7 @@ async function runCheck(kind: string): Promise<CheckResult> {
     body = undefined;
   }
   if (body?.kind === kind && (response.ok || response.status === 503)) return body;
-  throw new ApiError(body?.message || text.slice(0, 200) || response.statusText, response.status);
+  throw new ApiError(body === undefined ? strayAnswer(response, text) : body?.message || text.slice(0, 200) || response.statusText, response.status);
 }
 
 export const api = {

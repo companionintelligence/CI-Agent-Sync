@@ -146,13 +146,24 @@
     };
     summary.append(row("Profile", profile.name), row("Agents", `${state.selectedAgents.size} selected`), row("Backup", state.backup || "Not created in this run"));
   }
+  var onHub = () => Boolean(document.querySelector('meta[name="agent-atlas-hub"]'));
+  async function answerOf(response) {
+    if (!onHub()) return response.json();
+    const body = await response.text();
+    try {
+      return JSON.parse(body);
+    } catch (error) {
+      if (![502, 503, 504].includes(response.status) && !body.trimStart().startsWith("<")) throw error;
+      throw new Error(`The console did not answer (HTTP ${response.status}). The CI Hub may be restarting it; try again.`);
+    }
+  }
   async function request(url, options = {}) {
     const response = await fetch(url, { headers: { Accept: "application/json", "Content-Type": "application/json" }, ...options });
     if (response.status === 401) {
       window.location.assign("/signin");
       throw new Error("Sign in required");
     }
-    const payload = await response.json();
+    const payload = await answerOf(response);
     if (!response.ok) throw new Error(payload.message || `Request failed (${response.status})`);
     return payload;
   }
@@ -244,7 +255,7 @@
   }
   initTheme();
   wireEvents();
-  if (document.querySelector('meta[name="agent-atlas-hub"]')) {
+  if (onHub()) {
     text("#place-label", "HUB");
     text("#reopen-command", `${window.location.origin}/setup`);
   }

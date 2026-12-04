@@ -1775,6 +1775,69 @@ async function redesignedConsoleChecks(dir: string): Promise<void> {
   }
 }
 
+/** The console's own loaders (api.ts, status.ts) bundled with hub.ts; each load is a page with fresh state. */
+async function loadersBundle(dir: string): Promise<() => Promise<any>> {
+  const entry = ['export * from "./web/console/src/hub.ts";', 'export { api, get } from "./web/console/src/api.ts";', 'export { fetchReplay, forgetSetup, forgetStatus, loadSetup, loadStatus } from "./web/console/src/status.ts";'].join("\n");
+  const built = buildSync({ stdin: { contents: entry, resolveDir: ROOT, sourcefile: "console-loaders-entry.ts", loader: "ts" }, bundle: true, format: "esm", platform: "browser", target: "es2022", write: false, logLevel: "silent" });
+  // A name of its own: a page imported from another bundle would come back with its state.
+  const file = join(dir, `console-loaders-${randomBytes(4).toString("hex")}.mjs`);
+  writeFileSync(file, built.outputFiles[0].text);
+  let pages = 0;
+  return () => import(`${pathToFileURL(file).href}?page=${++pages}`);
+}
+
+/** Sets browser globals for `run` alone. */
+async function withGlobals<T>(globals: Record<string, unknown>, run: () => Promise<T>): Promise<T> {
+  const saved = Object.keys(globals).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  try {
+    return await run();
+  } finally {
+    for (const [name, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete (globalThis as Record<string, unknown>)[name];
+    }
+  }
+}
+
+/**
+ * Behind the Hub an answer the console did not write can come back: the Hub's "starting" page
+ * while the app restarts or updates, or a proxy's error page. The console's loaders say so in a
+ * sentence; the server's own words and a check's 503 outcome still show, and loopback shows the
+ * start of whatever it got.
+ */
+async function strayAnswerChecks(dir: string): Promise<void> {
+  const load = await loadersBundle(dir);
+  const starting = "<!doctype html>\n<html><head><title>CI Hub</title></head><body><h1>CI Agent Sync is starting</h1></body></html>";
+  let reply = { status: 503, text: starting };
+  const fetch = async () => ({ status: reply.status, ok: reply.status >= 200 && reply.status < 300, statusText: `status ${reply.status}`, text: async () => reply.text });
+  for (const hub of [true, false]) {
+    const shown = { ...fakeDocument(), querySelector: (selector: string) => (hub && selector === STAMP ? {} : null) };
+    await withGlobals({ document: shown, fetch }, async () => {
+      const ui = await load();
+      const said = async (answer: { status: number; text: string }): Promise<string> => {
+        reply = answer;
+        const failures: string[] = [];
+        for (const read of [() => ui.get("/api/console/repos"), () => ui.api.render(), () => ui.api.check("doctor"), () => ui.fetchReplay("demo", "demo", "safe", "1")]) {
+          failures.push(await read().then(() => "no error", (error: Error) => error.message));
+        }
+        assert(new Set(failures).size === 1, `the loaders disagree over ${answer.status}: ${failures.join(" | ")}`);
+        return failures[0];
+      };
+      const sentence = (status: number) => `The console did not answer (HTTP ${status}). The CI Hub may be restarting it; try again.`;
+      for (const answer of [{ status: 503, text: starting }, { status: 502, text: "Bad gateway" }, { status: 504, text: "" }, { status: 200, text: starting }]) {
+        const message = await said(answer);
+        assert(message === (hub ? sentence(answer.status) : answer.text.slice(0, 200) || `status ${answer.status}`), `${hub ? "Hub mode" : "loopback"} says "${message}" for a ${answer.status} that is not JSON`);
+      }
+      // The console's own words still show, whether plain text or JSON.
+      assert(await said({ status: 500, text: "CI Agent Sync error: the store is missing" }) === "CI Agent Sync error: the store is missing", "a plain-text server error is not shown");
+      assert(await said({ status: 503, text: '{"status":"error","message":"Quint is not installed"}' }) === "Quint is not installed", "the server's JSON message is not shown");
+      reply = { status: 503, text: '{"kind":"doctor","status":"error","message":"1 problem"}' };
+      assert((await ui.api.check("doctor")).message === "1 problem", "a check that found a problem lost its outcome");
+    });
+  }
+}
+
 /**
  * The console's own loaders (api.ts, status.ts), bundled, against `server`: every screen's reads,
  * asked as a live event, a reconnect or the tab coming back asks them, leave an unattended session
@@ -1782,10 +1845,7 @@ async function redesignedConsoleChecks(dir: string): Promise<void> {
  * renew it.
  */
 async function unattendedConsoleChecks(dir: string, server: Rig): Promise<void> {
-  const entry = ['export * from "./web/console/src/hub.ts";', 'export { api, get } from "./web/console/src/api.ts";', 'export { fetchReplay, forgetSetup, forgetStatus, loadSetup, loadStatus } from "./web/console/src/status.ts";'].join("\n");
-  const built = buildSync({ stdin: { contents: entry, resolveDir: ROOT, sourcefile: "console-loaders-entry.ts", loader: "ts" }, bundle: true, format: "esm", platform: "browser", target: "es2022", write: false, logLevel: "silent" });
-  const file = join(dir, "console-loaders.mjs");
-  writeFileSync(file, built.outputFiles[0].text);
+  const load = await loadersBundle(dir);
 
   const page = fakePage("#/home");
   const shown = { ...fakeDocument(), querySelector: (selector: string) => (selector === STAMP ? {} : selector === 'meta[name="agent-atlas-token"]' ? { content: server.token } : null) };
@@ -1807,7 +1867,7 @@ async function unattendedConsoleChecks(dir: string, server: Rig): Promise<void> 
   for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
   Date.now = () => realNow() + later;
   try {
-    const ui = await import(pathToFileURL(file).href);
+    const ui = await load();
     // As main.ts starts the shell: before anything else.
     ui.restoreAfterSignIn();
     // A read's answer: its status, or the error's.
@@ -1920,6 +1980,7 @@ function consoleSourceChecks(): void {
     ["views/home.ts", /missing \? restartHelp\(\) : null/u],
     ["views/setup.ts", /missing \? restartHelp\(\) : null/u],
     ["views/spec-screen.ts", /status === 404 \? restartHelp\(\) : null/u],
+    ["views/simulator.ts", /message: strayAnswer\(response, text\)/u],
   ];
   for (const [file, hook] of wired) assert(hook.test(read(file)), `${file} lacks the Hub hook ${hook}`);
 }
@@ -1940,6 +2001,7 @@ export async function hubModeChecks(): Promise<string[]> {
     await gatewayChecks(dir);
     await baseUrlChecks(dir);
     await clientChecks(dir);
+    await strayAnswerChecks(dir);
     consoleSourceChecks();
     await redesignedConsoleChecks(dir);
     const skipped = [...await newProjectChecks(dir), ...await containerChecks(dir), ...publishChecks(dir)];

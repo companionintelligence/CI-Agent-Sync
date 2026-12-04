@@ -17,7 +17,7 @@
 
 import { commandLine, h, mount, pill, type Child } from "../dom.ts";
 import { TOKEN, type LiterateSpec } from "../api.ts";
-import { asRequest, signedOut } from "../hub.ts";
+import { asRequest, signedOut, strayAnswer } from "../hub.ts";
 
 type SimNode =
   | { kind: "bool"; value: boolean }
@@ -125,7 +125,7 @@ async function fetchSimulation(repo: string, spec: string, history: Move[]): Pro
   try {
     return { status: response.status, body: JSON.parse(text) as Simulation };
   } catch {
-    return { status: response.status, body: { status: "error", message: text.slice(0, 200) || response.statusText } };
+    return { status: response.status, body: { status: "error", message: strayAnswer(response, text) } };
   }
 }
 

@@ -370,6 +370,10 @@
     leaveForSignIn(page);
     return true;
   }
+  function strayAnswer(response, text2) {
+    if (inHub() && ([502, 503, 504].includes(response.status) || text2.trimStart().startsWith("<"))) return `The console did not answer (HTTP ${response.status}). The CI Hub may be restarting it; try again.`;
+    return text2.slice(0, 200) || response.statusText;
+  }
   function restoreAfterSignIn(page = browser()) {
     for (const type of INPUTS) page.addEventListener(type, (event) => {
       if (event.isTrusted) acted = Date.now();
@@ -492,7 +496,7 @@
     try {
       body = JSON.parse(text2);
     } catch {
-      throw new ApiError(text2.slice(0, 200) || response.statusText, response.status);
+      throw new ApiError(strayAnswer(response, text2), response.status);
     }
     const record = body;
     if (!response.ok && record.status === "error") throw new ApiError(record.message || response.statusText, response.status);
@@ -521,7 +525,7 @@
       body = void 0;
     }
     if (body?.kind === kind && (response.ok || response.status === 503)) return body;
-    throw new ApiError(body?.message || text2.slice(0, 200) || response.statusText, response.status);
+    throw new ApiError(body === void 0 ? strayAnswer(response, text2) : body?.message || text2.slice(0, 200) || response.statusText, response.status);
   }
   var api = {
     catalog: () => get("/api/console/catalog"),
@@ -632,7 +636,7 @@
     try {
       body = JSON.parse(text2);
     } catch {
-      throw new ApiError(text2.slice(0, 200) || response.statusText, response.status);
+      throw new ApiError(strayAnswer(response, text2), response.status);
     }
     if (!response.ok || body.status !== "ok") throw new ApiError(body.message || response.statusText, response.status);
     return body;
@@ -3488,7 +3492,7 @@ ${problem.id}`;
     try {
       return { status: response.status, body: JSON.parse(text2) };
     } catch {
-      return { status: response.status, body: { status: "error", message: text2.slice(0, 200) || response.statusText } };
+      return { status: response.status, body: { status: "error", message: strayAnswer(response, text2) } };
     }
   }
   var sameHistory = (a, b) => a !== void 0 && b !== void 0 && JSON.stringify(a) === JSON.stringify(b);
