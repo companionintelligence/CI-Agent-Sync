@@ -4,7 +4,7 @@
 // `agentctl status` and `agentctl setup` print and the other commands the redesign added.
 
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -875,6 +875,19 @@ function cliChecks(ws: string, workspace: { readonly root: string; readonly stat
   assert(agentSync(["help"], notesRepo, env).out.includes(USAGE), "agent-sync help does not print the usage");
   const bins = (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { bin: Record<string, string> }).bin;
   assert(bins["agent-sync"] === "dist/agent-sync-bin.js" && bins.agentctl === "dist/cli.js" && bins["agent-atlas"] === "dist/atlas-bin.js", `package.json bins are ${JSON.stringify(bins)}`);
+
+  // A symbolic link beside a checkout, listed first, does not give it the link's name.
+  if (process.platform !== "win32") {
+    const root = join(ws, "linked");
+    mkdirSync(join(root, "r-params", ".git"), { recursive: true });
+    symlinkSync("r-params", join(root, "a-link"));
+    const linked = { CI_ROOT: root, CI_AGENT_SYNC_STATE: join(ws, "state", "linked") };
+    const named = (args: ReadonlyArray<string>, cwd: string): string => (JSON.parse(agentctl(["status", ...args, "--json"], cwd, linked).out) as RepoStatus).repo.id;
+    const inside = named([], join(root, "r-params"));
+    const asked = named(["--repo", join(root, "r-params")], ws);
+    const link = named(["--repo", join(root, "a-link")], ws);
+    assert(inside === "r-params" && asked === "r-params" && link === "a-link", `a checkout with a sibling link is named ${inside}, ${asked} and, through the link, ${link}`);
+  }
 
   // Exit codes: 0 whatever the state is, 1 without the folder, 2 for a bad argument.
   assert(agentctl(["status", "--repo", join(workspace.root, "demo-broken")], ws, env).code === 0, "a failing repository does not exit 0");

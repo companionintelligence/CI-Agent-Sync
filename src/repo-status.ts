@@ -904,10 +904,16 @@ export function setupText(setup: SetupStatus, options: TextOptions): string {
   return `${out.join("\n")}\n`;
 }
 
-/** The checkout in a folder, with the console's id for it when the workspace scan lists it. */
+/**
+ * The checkout in a folder, with the console's id for it when the workspace scan lists it. A
+ * symbolic link beside a checkout lists it twice: the entry asked about names it, else the one
+ * with the folder's own name, else any that leads there.
+ */
 export function localRepo(dir: string): { readonly path: string; readonly ref: RepoRef } {
+  const asked = resolve(dir);
   const wanted = canonicalRepo(dir);
-  const listed = workspaceRepos().repos.find((repo) => canonicalRepo(repo.path) === wanted);
+  const same = workspaceRepos().repos.filter((repo) => canonicalRepo(repo.path) === wanted);
+  const listed = same.find((repo) => resolve(repo.path) === asked) ?? same.find((repo) => repo.id === basename(wanted)) ?? same[0];
   const path = listed?.path ?? wanted;
   return { path, ref: repoRef(listed?.id ?? basename(wanted), path) };
 }
