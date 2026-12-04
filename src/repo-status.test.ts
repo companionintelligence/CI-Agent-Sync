@@ -22,7 +22,7 @@ import { loadLiterateSpecs } from "./spec-literate.ts";
 import { diffAgainstLock, writeLockFile } from "./spec-lock.ts";
 import { judgedDigests, nextStep, reproducingSeed, ruleCitations, runSpecPipeline, testFiles, type StageOutcome } from "./spec-pipeline.ts";
 import { replay } from "./spec-replay.ts";
-import { simulatorQuint } from "./spec-simulate.ts";
+import { simulate, simulatorQuint } from "./spec-simulate.ts";
 import type { ReplayPayload, RepoRef, RepoStatus, RuleStatus, SetupStatus, StatusError } from "./status-contract.ts";
 import type { Check } from "./verification.ts";
 
@@ -1233,6 +1233,73 @@ function filteredChecks(ws: string): string[] {
   return [];
 }
 
+// ── models no run can step ──────────────────────────────────────────────────────────
+
+const counterSpec = (rules: ReadonlyArray<readonly [string, string]>): string =>
+  `# Counter\n\n## Story: Count\n\n> As a tester, I want a count.\n${rules.map(([heading, quint]) => added(heading, quint)).join("")}`;
+
+const SUM_STATE = "type State = { n: int }\ntype Op = Add(int) | Clear\npure val initial: State = { n: 0 }\npure def perform(s: State, op: Op): State =\n  match op {\n    | Add(k) => { n: s.n + k }\n    | Clear => { n: 0 }\n  }";
+
+/** A spec whose invariants or goals no run can check on the whole model never reads all green. */
+async function unsteppedChecks(ws: string): Promise<string[]> {
+  if (process.platform === "win32") return ["checks of models no run can step need a shell script, so they did not run on Windows"];
+  const home = join(ws, "unstepped");
+  const checked = (name: string, rules: ReadonlyArray<readonly [string, string]>): { readonly repo: string; readonly out: string; readonly status: RepoStatus } => {
+    const repo = join(home, name);
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    write(join(repo, ".agent-configs", "specs.toml"), `version = 1\nrepo = "${name}"\n`);
+    write(join(repo, "spec", "counter", "index.md"), counterSpec(rules));
+    write(join(repo, "test", "counter.test.ts"), rules.map(([heading]) => `// spec/counter/index.md, "${heading}"\n`).join(""));
+    assert(writeLockFile(repo).ok, `the ${name} spec was not signed off`);
+    const fake = join(repo, "node_modules", ".bin", "quint");
+    write(fake, GREEN_QUINT);
+    chmodSync(fake, 0o755);
+    const env = { CI_ROOT: home, CI_AGENT_SYNC_STATE: join(ws, "state", `unstepped-${name}`) };
+    const run = agentctl(["spec", "check"], repo, env);
+    return { repo, out: `${run.out}${run.err}`, status: repoStatus(repo, ref(name), { stateDir: env.CI_AGENT_SYNC_STATE }) };
+  };
+  const rule = (status: RepoStatus, heading: string): RuleStatus | undefined => status.specs[0].rule_status.find((item) => item.heading === heading);
+  const blocked = (name: string, run: ReturnType<typeof checked>, stages: ReadonlyArray<string>, gap: string, rules: ReadonlyArray<string>, holds: number): void => {
+    const { status, out } = run;
+    assert(status.state === "failing" && JSON.stringify(status.problems.map((problem) => problem.id)) === JSON.stringify(stages.map((stage) => `stage:${stage}`)), `${name} reads ${status.state}: ${JSON.stringify(status.problems)} ${out.slice(-800)}`);
+    const problem = status.problems[0];
+    assert(problem.title === "Always needs a look" || problem.title === "Sometimes needs a look", `${name} titles its problem ${problem.title}`);
+    assert(problem.detail === `cannot step the model of spec/counter/index.md: ${gap}` && problem.fix.startsWith("No run checks these invariants or goals"), `${name} explains it as ${problem.detail} / ${problem.fix}`);
+    assert(out.includes("next: No run checks these invariants or goals"), `${name}'s check asks next: ${out.slice(-600)}`);
+    const why = `Not run: the check cannot step this spec's model. ${gap.charAt(0).toUpperCase()}${gap.slice(1)}.`;
+    assert(rules.every((heading) => rule(status, heading)?.outcome === "unchecked" && rule(status, heading)?.why === why), `${name} judges ${JSON.stringify(status.specs[0].rule_status)}`);
+    assert(status.counts.rules.hold === holds && status.specs[0].state === "attention", `${name} counts ${status.counts.rules.label} and its spec reads ${status.specs[0].state}`);
+  };
+
+  const noInitial = checked("start", [
+    ["The state is typed", "type State = { n: int }\npure val start: State = { n: 0 }\npure def up(s: State): State = { n: s.n + 1 }"],
+    ["The count stays small", "pure def alwaysSmall(s: State): bool = s.n < 3"],
+    ["The count reaches two", "pure def sometimesTwo(s: State): bool = s.n == 2"],
+  ]);
+  blocked("a model without `initial`", noInitial, ["always", "sometimes"], "it has no `pure val initial`", ["The count stays small", "The count reaches two"], 1);
+
+  const sum = checked("sum", [["The state is typed", SUM_STATE], ["The count is negative", "pure def alwaysNegative(s: State): bool = s.n < 0"]]);
+  blocked("a model whose only transition takes a payload", sum, ["always"], "the step cannot pick `op: Op` of `perform`", ["The count is negative"], 1);
+
+  const partly = checked("partly", [
+    ["The state is typed", `${SUM_STATE}\npure def reset(s: State): State = { n: 0 }`],
+    ["The count stays small", "pure def alwaysSmall(s: State): bool = s.n < 3"],
+    ["The count reaches zero", "pure def sometimesZero(s: State): bool = s.n == 0"],
+  ]);
+  blocked("a model with a transition the step leaves out", partly, ["always"], "the step cannot pick `op: Op` of `perform`", ["The count stays small"], 2);
+  assert(rule(partly.status, "The count reaches zero")?.outcome === "holds", "a goal reached without the left-out transition does not count");
+
+  for (const [name, run, machine] of [["start", noInitial, false], ["sum", sum, false], ["partly", partly, true]] as const) {
+    const reply = await simulate(run.repo, name, "counter", null, { quint: null });
+    assert(reply.body.machine === machine && (machine || String(reply.body.message) === `This spec has no state machine to simulate: ${run.status.problems[0].detail.slice("cannot step the model of spec/counter/index.md: ".length)}.`), `the simulator says of ${name}: ${JSON.stringify(reply.body.message)}`);
+  }
+
+  // Laws, step and liveness rules never run here: alone they ask for no model.
+  const laws = checked("laws", [["Counts are ordered", "pure def lawOrdered(n: int): bool = n <= n + 1"]]);
+  assert(laws.status.problems.length === 0 && laws.status.check.last?.stages.find((line) => line.stage === "always")?.status === "ok", `a spec with laws alone reads ${laws.status.state}: ${JSON.stringify(laws.status.problems)}`);
+  return [];
+}
+
 // ── citations ───────────────────────────────────────────────────────────────────────
 
 /** test/ is read first, and a scan that leaves files unread asks for no missing citation. */
@@ -1346,6 +1413,7 @@ export async function repoStatusChecks(): Promise<string[]> {
     skipped.push(...outsideChecks(ws));
     skipped.push(...unjudgedChecks(ws));
     skipped.push(...filteredChecks(ws));
+    skipped.push(...(await unsteppedChecks(ws)));
     speedChecks(ws);
     assert(repoRef(null, ROOT).id === "self" && repoRef("self", ROOT).name === "CI-Agent-Sync", "the store is not named as the console names it");
   } finally {

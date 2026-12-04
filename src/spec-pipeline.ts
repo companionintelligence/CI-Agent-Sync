@@ -340,6 +340,8 @@ export type SynthesizedModule = {
   readonly hasMachine: boolean;
   readonly alwaysInvs: ReadonlyArray<{ readonly name: string; readonly invName: string }>;
   readonly sometimesInvs: ReadonlyArray<{ readonly name: string; readonly invName: string }>;
+  /** What keeps a run from taking every transition of the model: the missing piece, or the transitions left out. */
+  readonly gap?: string;
   readonly stateType?: string;
   /** The transitions in the step, in declaration order. */
   readonly events: ReadonlyArray<SynthesizedEvent>;
@@ -364,6 +366,10 @@ function traceNames(allCode: string, moduleName: string): { readonly state: stri
   for (let n = 2; [...used].some((name) => name.startsWith(`${pick}_`)); n += 1) pick = `pick${n}`;
   return { state: fresh("traceState"), pick, action: (event) => fresh(`take_${event}`) };
 }
+
+/** An `always*` or `sometimes*` over nothing or over the state: what a run of the model checks. */
+export const checksState = (decl: QuintDecl, stateType: string | undefined): boolean =>
+  (decl.role === "always" || decl.role === "sometimes") && (decl.params.length === 0 || (decl.params.length === 1 && (stateType === undefined || decl.params[0].type === stateType)));
 
 export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: SynthesisOptions = {}): SynthesizedModule {
   const blockTexts = spec.rules.flatMap((r) => r.quintBlocks.map((b) => b.code.trim())).filter(Boolean);
@@ -395,6 +401,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
   const stepArms: string[] = [];
   const actions: string[] = [];
   const events: SynthesizedEvent[] = [];
+  const dropped: string[] = [];
 
   if (initialDecl && stateType && transitions.length > 0) {
     for (const [position, t] of transitions.entries()) {
@@ -409,6 +416,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
         const varName = names ? `${names.pick}_${position}_${i + 1}` : `__p${i + 1}`;
         const binding = buildParamBinding(varName, extraParams[i].type, typeMap, strDomain);
         if (!binding) {
+          dropped.push(`\`${extraParams[i].name}: ${extraParams[i].type}\` of \`${t.name}\``);
           supported = false;
           break;
         }
@@ -476,6 +484,11 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
   }
 
   const hasMachine = Boolean(initialDecl && stateType && stepArms.length > 0);
+  const gap = !initialDecl ? "it has no `pure val initial`"
+    : !stateType ? "its `pure val initial` names no state type"
+    : transitions.length === 0 ? "no transition takes the state first and returns it"
+    : dropped.length > 0 ? `the step cannot pick ${dropped.join(", ")}`
+    : undefined;
   const alwaysInvs: Array<{ name: string; invName: string }> = [];
   const sometimesInvs: Array<{ name: string; invName: string }> = [];
   const extraLines: string[] = [];
@@ -517,7 +530,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
   }
 
   const code = `module ${spec.moduleName} {\n${bodyParts.join("\n\n")}\n}\n`;
-  return { code, hasMachine, alwaysInvs, sometimesInvs, ...(stateType ? { stateType } : {}), events, typeMap, strDomain };
+  return { code, hasMachine, alwaysInvs, sometimesInvs, ...(gap ? { gap } : {}), ...(stateType ? { stateType } : {}), events, typeMap, strDomain };
 }
 
 /** Wrap a literate spec's Quint rule blocks into a runnable Quint module when it defines a state machine. */
@@ -859,6 +872,18 @@ export function reproducingSeed(output: string): string | undefined {
   return printed !== undefined && SEED.test(printed) ? printed : undefined;
 }
 
+/** How a stage names the specs whose invariants or goals no run checks on the whole model. */
+const CANNOT_STEP = "cannot step the model of";
+
+/**
+ * The specs that declare invariants (or goals) a run cannot check on the whole model, and why.
+ * A goal reached without some transition is still reached; an invariant held without it is not.
+ */
+function unstepped(entries: ReadonlyArray<LaidOutModule>, kind: "always" | "sometimes"): string | undefined {
+  const blocked = entries.filter(({ spec, synth }) => synth.gap !== undefined && (kind === "always" || !synth.hasMachine) && spec.declarations.some((decl) => decl.role === kind && checksState(decl, synth.stateType)));
+  return blocked.length ? `${CANNOT_STEP} ${blocked.map(({ spec, synth }) => `${spec.file}: ${synth.gap}`).join("; ")}` : undefined;
+}
+
 // Run the 10-stage pipeline assessment on a repository with literate `spec/**/*.md` specs.
 export async function runSpecPipeline(
   repo: string,
@@ -961,8 +986,9 @@ export async function runSpecPipeline(
       const alwaysTargets = synthesizedEntries.flatMap((e) =>
         e.synth.hasMachine ? e.synth.alwaysInvs.map((inv) => ({ ...e, ...inv })) : [],
       );
+      const alwaysBlocked = unstepped(synthesizedEntries, "always");
       if (alwaysTargets.length === 0) {
-        stages.push({ stage: "always", status: "ok", reason: `quint available ${toolPlace(repo, quintBin)}; no runnable state-machine invariants` });
+        stages.push(alwaysBlocked ? { stage: "always", status: "warn", reason: alwaysBlocked } : { stage: "always", status: "ok", reason: `quint available ${toolPlace(repo, quintBin)}; no runnable state-machine invariants` });
       } else {
         const failedAlways: string[] = [];
         for (const target of alwaysTargets) {
@@ -989,7 +1015,9 @@ export async function runSpecPipeline(
         stages.push(
           failedAlways.length > 0
             ? { stage: "always", status: "error", reason: `invariant(s) failed: ${failedAlways.join(", ")}` }
-            : { stage: "always", status: "ok", reason: `${alwaysTargets.length} always invariant(s) verified (${CHECK_SAMPLES} samples, ${CHECK_STEPS} steps)` },
+            : alwaysBlocked
+              ? { stage: "always", status: "warn", reason: alwaysBlocked }
+              : { stage: "always", status: "ok", reason: `${alwaysTargets.length} always invariant(s) verified (${CHECK_SAMPLES} samples, ${CHECK_STEPS} steps)` },
         );
       }
 
@@ -997,8 +1025,9 @@ export async function runSpecPipeline(
       const sometimesTargets = synthesizedEntries.flatMap((e) =>
         e.synth.hasMachine ? e.synth.sometimesInvs.map((inv) => ({ ...e, ...inv })) : [],
       );
+      const sometimesBlocked = unstepped(synthesizedEntries, "sometimes");
       if (sometimesTargets.length === 0) {
-        stages.push({ stage: "sometimes", status: "ok", reason: `quint available ${toolPlace(repo, quintBin)}; no runnable sometimes witnesses` });
+        stages.push(sometimesBlocked ? { stage: "sometimes", status: "warn", reason: sometimesBlocked } : { stage: "sometimes", status: "ok", reason: `quint available ${toolPlace(repo, quintBin)}; no runnable sometimes witnesses` });
       } else {
         const notReached: string[] = [];
         const sometimesErrors: string[] = [];
@@ -1041,6 +1070,8 @@ export async function runSpecPipeline(
           stages.push({ stage: "sometimes", status: "error", reason: `sometimes check failed: ${sometimesErrors.join(", ")}` });
         } else if (notReached.length > 0) {
           stages.push({ stage: "sometimes", status: "warn", reason: `witness ${notReached.join(", ")} not reached` });
+        } else if (sometimesBlocked) {
+          stages.push({ stage: "sometimes", status: "warn", reason: sometimesBlocked });
         } else {
           stages.push({ stage: "sometimes", status: "ok", reason: `${sometimesTargets.length} sometimes witness(es) reached` });
         }
@@ -1206,6 +1237,15 @@ export const STAGE_FIXES: Readonly<Record<StageName, { readonly error: string; r
   review: { error: "Unaccepted spec changes in a frozen check. Run `agentctl spec review --repo .`, then sign off with `agentctl spec accept --repo . --apply` and commit spec/lock.json.", warn: "Unaccepted spec changes. Run `agentctl spec review --repo .`, read each finding, then sign off with `agentctl spec accept --repo . --apply`." },
 };
 
+const UNSTEPPED_FIX = "No run checks these invariants or goals on the whole model. Declare `pure val initial: State = ...` and transitions that take the state first, and give every other transition parameter a type the step can pick: int, bool, str, a record or tuple of those, or a sum type without payloads.";
+
+/** The fix a stage's failure or warning calls for. */
+export function stageFix(stage: StageName, status: StageOutcome["status"], reason: string): string {
+  if (status === "warn" && reason.startsWith(CANNOT_STEP)) return UNSTEPPED_FIX;
+  const fixes = STAGE_FIXES[stage];
+  return status === "warn" ? fixes.warn ?? fixes.error : fixes.error;
+}
+
 /** In a frozen (CI) check, an unaccepted change fails the run instead of waiting for sign-off. */
 export function freezeStages(stages: ReadonlyArray<StageOutcome>): StageOutcome[] {
   return stages.map((stage) => (stage.stage === "review" && stage.status === "warn" ? { ...stage, status: "error", reason: `frozen: ${stage.reason}` } : stage));
@@ -1222,7 +1262,7 @@ export function nextStep(stages: ReadonlyArray<StageOutcome>): { stage?: StageNa
   const failed = stages.find((stage) => stage.status === "error");
   if (failed) return { stage: failed.stage, action: STAGE_FIXES[failed.stage].error };
   const warned = stages.find((stage) => stage.status === "warn");
-  if (warned) return { stage: warned.stage, action: STAGE_FIXES[warned.stage].warn ?? STAGE_FIXES[warned.stage].error };
+  if (warned) return { stage: warned.stage, action: stageFix(warned.stage, "warn", warned.reason) };
   const missing = stages.find((stage) => stage.status === "skipped" && /not installed|not found/u.test(stage.reason));
   if (missing) return { stage: missing.stage, action: `Install the pinned tool to stop skipping ${missing.stage} (${missing.reason}); \`agentctl spec toolchains\` lists the pins. A skipped stage never counts as passed.` };
   const unspecified = stages.find((stage) => stage.status === "skipped" && /no literate specs/u.test(stage.reason));

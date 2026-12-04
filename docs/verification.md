@@ -146,7 +146,10 @@ first failing stage's fix, then the first warning's, then a toolchain to
 install. A run with skipped stages says so; only a run where all ten pass points
 to the hardening loop (`bug-review`, `make-it-secure`, `make-it-faster`,
 `make-it-better`, `make-it-complete`). With `--frozen`, for CI, a spec change
-that has not been signed off is an error instead of a warning. The console's Run
+that has not been signed off is an error instead of a warning. A spec whose
+`always*` or `sometimes*` rules cannot run on its whole model, with no
+`pure val initial`, no transition or a transition parameter the step cannot
+pick, warns on that stage and names what is missing. The console's Run
 check button runs the same ten stages in any checkout, shows the `next:` step in
 the Activity drawer, and asks for a first spec when a checkout has none.
 

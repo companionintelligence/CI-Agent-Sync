@@ -18,7 +18,7 @@ import { planLinks } from "./skill-links.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
 import { findLiterateSpecFiles, loadLiterateSpecs, type LiterateIssue, type LiterateRule, type LiterateSpec, type QuintRole } from "./spec-literate.ts";
 import { diffAgainstLock, type ReviewFinding } from "./spec-lock.ts";
-import { CHECK_SAMPLES, CHECK_STEPS, STAGES, STAGE_FIXES, analyzeAndSynthesizeQuintModule, judgedDigests, nextStep, ruleCitations, type StageName, type StageOutcome } from "./spec-pipeline.ts";
+import { CHECK_SAMPLES, CHECK_STEPS, STAGES, STAGE_FIXES, analyzeAndSynthesizeQuintModule, checksState, judgedDigests, nextStep, ruleCitations, stageFix, type StageName, type StageOutcome } from "./spec-pipeline.ts";
 import { REGISTRY_FILE } from "./spec-registry.ts";
 import { DOT_LABELS, STATUS_VERSION, dotOf } from "./status-contract.ts";
 import type { CheckInfo, Counts, NextStep, Problem, RepoDot, RepoDotFields, RepoRef, RepoState, RepoStatus, RuleOutcome, RuleStatus, SetupStatus, SetupStep, SpecStatus, StageLine, StageStatus, StatusError, Step, StepState, StoryStatus, TestLine } from "./status-contract.ts";
@@ -254,6 +254,7 @@ const WHY = {
   untyped: "Not checked: the model was not typechecked.",
   unrunnable: "The check could not run it.",
   unrun: "The check does not run this kind of rule yet.",
+  unstepped: "Not run: the check cannot step this spec's model.",
   words: "Words only: nothing for the check to run.",
   again: "Run the check again to see which rule broke.",
   kept: "The run log keeps only some failures: agentctl spec check lists the rest.",
@@ -314,15 +315,17 @@ function definitionOutcome(evidence: Evidence): Judged {
   return evidence.typechecked ? { outcome: "holds", why: WHY.definition } : unchecked(WHY.untyped);
 }
 
-function propertyOutcome(file: string, decl: string, kind: "always" | "sometimes", evidence: Evidence): Judged {
+function propertyOutcome(file: string, decl: string, kind: "always" | "sometimes", evidence: Evidence, model: Runnable): Judged {
   if (!evidence.record) return unchecked(WHY.never);
+  // A goal reached without some transition is still reached; an invariant held without it is not.
+  const gap = model.gap !== undefined && (kind === "always" || !model.machine) ? model.gap : undefined;
   const failure = evidence.failures?.get(failureKey(file, kind, decl));
   const runs = `${evidence.samples} simulated runs of up to ${evidence.steps} steps.`;
   if (failure) {
     const outcome = kind === "always" ? "broken" : "unreached";
     if (failure.status === "timeout") return { outcome, why: WHY.timeout };
     if (failure.status === "error") return { outcome, why: WHY.unrunnable };
-    if (kind === "sometimes") return { outcome, why: `Not reached in ${runs}` };
+    if (kind === "sometimes") return { outcome, why: model.gap === undefined ? `Not reached in ${runs}` : `Not reached in ${runs} ${sentence(model.gap)}` };
     const seed = typeof failure.seed === "string" && SEED.test(failure.seed) ? failure.seed : undefined;
     return { outcome, why: seed ? `Broke on a simulated run. Seed ${seed}.` : "Broke on a simulated run.", ...(seed ? { seed } : {}) };
   }
@@ -330,22 +333,29 @@ function propertyOutcome(file: string, decl: string, kind: "always" | "sometimes
   if (evidence.unjudged) return unchecked(evidence.unjudged);
   const stage = evidence.stages.get(kind);
   if (stage === undefined || stage === "skipped") return unchecked(WHY.skipped);
+  if (gap !== undefined) return unchecked(`${WHY.unstepped} ${sentence(gap)}`);
   // A record that does not say which property failed proves one only when its stage passed.
   if (stage !== "ok" && evidence.cut) return unchecked(WHY.kept);
   if (stage !== "ok" && !evidence.failures) return unchecked(WHY.again);
-  if (stage === "warn" && kind === "always") return unchecked(WHY.skipped);
   return { outcome: "holds", why: kind === "always" ? `Held on ${runs}` : "Reached on a simulated run." };
 }
 
-type Runnable = { readonly always: ReadonlySet<string>; readonly sometimes: ReadonlySet<string> };
+type Runnable = {
+  readonly always: ReadonlySet<string>;
+  readonly sometimes: ReadonlySet<string>;
+  /** The synthesis has a machine to run, and what keeps a run from taking all of its transitions. */
+  readonly machine: boolean;
+  readonly gap?: string;
+};
 
-/** The `always*` and `sometimes*` declarations the check runs, as its synthesis lists them. */
+/** The `always*` and `sometimes*` declarations over nothing or the state, which a run of the model checks. */
 function runnableProperties(spec: LiterateSpec): Runnable {
   try {
     const synth = analyzeAndSynthesizeQuintModule(spec);
-    return { always: new Set(synth.alwaysInvs.map((item) => item.name)), sometimes: new Set(synth.sometimesInvs.map((item) => item.name)) };
+    const checked = (role: "always" | "sometimes") => new Set(spec.declarations.filter((decl) => decl.role === role && checksState(decl, synth.stateType)).map((decl) => decl.name));
+    return { always: checked("always"), sometimes: checked("sometimes"), machine: synth.hasMachine, ...(synth.gap ? { gap: synth.gap } : {}) };
   } catch {
-    return { always: new Set(), sometimes: new Set() };
+    return { always: new Set(), sometimes: new Set(), machine: false };
   }
 }
 
@@ -358,7 +368,7 @@ function judgeRule(spec: LiterateSpec, rule: LiterateRule, runnable: Runnable, e
   const judged = rule.declarations.map((decl) => {
     if (DEFINITIONS.has(decl.role)) return { decl: decl.name, kind: undefined, ...definitionOutcome(evidence) };
     const kind = decl.role === "always" && runnable.always.has(decl.name) ? ("always" as const) : decl.role === "sometimes" && runnable.sometimes.has(decl.name) ? ("sometimes" as const) : undefined;
-    return kind ? { decl: decl.name, kind, ...propertyOutcome(spec.file, decl.name, kind, evidence) } : { decl: decl.name, kind, ...unchecked(WHY.unrun) };
+    return kind ? { decl: decl.name, kind, ...propertyOutcome(spec.file, decl.name, kind, evidence, runnable) } : { decl: decl.name, kind, ...unchecked(WHY.unrun) };
   });
   judged.sort((a, b) => WORST[a.outcome] - WORST[b.outcome] || Number(Boolean(b.kind)) - Number(Boolean(a.kind)));
   const worst = judged[0] ?? { decl: "", ...unchecked(WHY.words) };
@@ -484,7 +494,7 @@ function stageProblems(lines: ReadonlyArray<StageLine>, covered: ReadonlySet<str
     const stage = line.stage as StageName;
     // Waiting changes belong to Sign off, and tests that cite nothing to the untested state.
     if ((line.status !== "error" && line.status !== "warn") || stage === "review" || (stage === "tests" && line.status === "warn") || covered.has(stage)) return [];
-    const fix = line.status === "warn" ? STAGE_FIXES[stage].warn ?? STAGE_FIXES[stage].error : STAGE_FIXES[stage].error;
+    const fix = stageFix(stage, line.status, line.reason);
     const command = STAGE_COMMANDS[stage];
     return [{ id: `stage:${stage}`, kind: "stage" as const, title: `${line.title} ${line.status === "error" ? "failed" : "needs a look"}`, detail: line.reason, fix, ...(command ? { command } : {}), route: CHECK_ROUTE, stale }];
   });
@@ -692,7 +702,8 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     const stories = storyCounts(item.stories, cut);
     const waiting = findings.filter((finding) => finding.specFile === file).length;
     const mine = problems.filter((problem) => problem.spec === file).length;
-    const state = mine ? "failing" : !last || !typecheckedBy(last) ? "unchecked" : waiting || (stories.tested < stories.total && cut === undefined) || stale ? "attention" : "ok";
+    const unrun = item.rules.some((rule) => rule.status.why.startsWith(WHY.unstepped));
+    const state = mine ? "failing" : !last || !typecheckedBy(last) ? "unchecked" : waiting || unrun || (stories.tested < stories.total && cut === undefined) || stale ? "attention" : "ok";
     return {
       file,
       title: item.spec.title,
