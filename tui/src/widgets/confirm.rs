@@ -58,6 +58,9 @@ pub struct ConfirmDialog {
     /// Each path or place written, shown as a list under "Writes".
     pub writes: Vec<String>,
     pub confirm_label: String,
+    cancel_label: String,
+    /// What the footer calls `y` and `n`.
+    words: (&'static str, &'static str),
     pub tone: Tone,
     then: Option<Then>,
     confirm_focused: bool,
@@ -67,7 +70,7 @@ pub struct ConfirmDialog {
 impl ConfirmDialog {
     /// A dialog before a write; set the callback with [`ConfirmDialog::on_confirm`].
     pub fn new(title: impl Into<String>) -> ConfirmDialog {
-        ConfirmDialog { title: title.into(), body: Vec::new(), writes: Vec::new(), confirm_label: "Confirm".into(), tone: Tone::Accent, then: None, confirm_focused: false, scroll: ScrollView::default() }
+        ConfirmDialog { title: title.into(), body: Vec::new(), writes: Vec::new(), confirm_label: "Confirm".into(), cancel_label: "Cancel".into(), words: ("confirm", "cancel"), tone: Tone::Accent, then: None, confirm_focused: false, scroll: ScrollView::default() }
     }
 
     /// A yes/no question that writes nothing.
@@ -106,6 +109,24 @@ impl ConfirmDialog {
     pub fn confirm_label(mut self, label: impl Into<String>) -> ConfirmDialog {
         self.confirm_label = label.into();
         self
+    }
+
+    /// Name the other button, and what the footer calls `y` and `n`: a result to read, with
+    /// one thing to do with it, closes with "Done".
+    pub fn buttons(mut self, cancel_label: impl Into<String>, words: (&'static str, &'static str)) -> ConfirmDialog {
+        self.cancel_label = cancel_label.into();
+        self.words = words;
+        self
+    }
+
+    /// Whether a yes writes something.
+    pub fn writes_on_yes(&self) -> bool {
+        matches!(self.then, Some(Then::Write(_)))
+    }
+
+    /// The keys, for the footer.
+    pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
+        vec![("y", self.words.0), ("n/Esc", self.words.1), ("Tab", "switch button"), ("↑↓", "scroll")]
     }
 
     /// The tone of the confirm button: `Tone::Error` for a destructive choice.
@@ -180,16 +201,16 @@ impl ConfirmDialog {
         frame.render_widget(block, rect);
         let [body, _, buttons, keys] = Layout::vertical([Constraint::Min(1), Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)]).areas(inner.inner(ratatui::layout::Margin { horizontal: 1, vertical: 0 }));
         self.scroll.render(frame, body, &content, theme);
-        let cancel_label = " Cancel ";
+        let cancel_label = format!(" {} ", text::clean(&self.cancel_label));
         let confirm_label = format!(" {} ", text::clean(&self.confirm_label));
         let focus = |on: bool, base: ratatui::style::Style| if on { theme.focused() } else { base };
-        let cancel_width = cancel_label.len() as u16;
+        let cancel_width = text::width(&cancel_label) as u16;
         let confirm_width = text::width(&confirm_label) as u16;
         let confirm_rect = Rect { x: buttons.right().saturating_sub(confirm_width), y: buttons.y, width: confirm_width.min(buttons.width), height: 1 };
         let cancel_rect = Rect { x: confirm_rect.x.saturating_sub(cancel_width + 2), y: buttons.y, width: cancel_width, height: 1 };
         frame.render_widget(Paragraph::new(Span::styled(cancel_label, focus(!self.confirm_focused, theme.text()))), cancel_rect);
         frame.render_widget(Paragraph::new(Span::styled(confirm_label, focus(self.confirm_focused, theme.pill(self.tone)))), confirm_rect);
-        let hints = Line::from(vec![Span::styled("y", theme.key()), Span::styled(" confirm  ", theme.muted()), Span::styled("n/Esc", theme.key()), Span::styled(" cancel  ", theme.muted()), Span::styled("Tab", theme.key()), Span::styled(" switch", theme.muted())]);
+        let hints = Line::from(vec![Span::styled("y", theme.key()), Span::styled(format!(" {}  ", self.words.0), theme.muted()), Span::styled("n/Esc", theme.key()), Span::styled(format!(" {}  ", self.words.1), theme.muted()), Span::styled("Tab", theme.key()), Span::styled(" switch", theme.muted())]);
         frame.render_widget(Paragraph::new(hints), keys);
         (cancel_rect, confirm_rect)
     }

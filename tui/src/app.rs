@@ -364,6 +364,8 @@ pub(crate) enum Effect {
     CreateSpec(Confirmed, String, String),
     Copy(String),
     ChooseRepo(String),
+    /// Fetch the workspace's repositories again (a new folder).
+    ReloadRepos,
     /// A message for a view, delivered at once (a dialog's yes, say).
     Send(ViewId, Box<dyn Any + Send>),
     Job(Job),
@@ -505,6 +507,11 @@ impl<'a> Ctx<'a> {
 
     pub fn choose_repo(&mut self, id: impl Into<String>) {
         self.effects.push(Effect::ChooseRepo(id.into()));
+    }
+
+    /// Fetch the list of repositories again.
+    pub fn reload_repos(&mut self) {
+        self.effects.push(Effect::ReloadRepos);
     }
 
     /// Hand `message` to the view's `handle_message`: how a dialog's answer reaches the view
@@ -754,10 +761,11 @@ impl App {
         let mut ctx = Ctx::new(&self.store, &self.tasks);
         let result = f(self.views[view.index()].as_mut(), &mut ctx);
         let mut effects = ctx.into_effects();
-        // A question from a screen no longer on show (the data it waited for came late) would
-        // open over another screen: drop it. Whatever asked for it was used up.
+        // A question that would write, or a name prompt, from a screen no longer on show (the
+        // data it waited for came late) would open over another screen: drop it. Whatever
+        // asked for it was used up.
         if view != self.route.view {
-            effects.retain(|effect| !matches!(effect, Effect::Confirm(_) | Effect::Prompt(_)));
+            effects.retain(|effect| !matches!(effect, Effect::Prompt(_)) && !matches!(effect, Effect::Confirm(dialog) if dialog.writes_on_yes()));
         }
         self.apply(effects);
         result
@@ -1434,6 +1442,7 @@ impl App {
                 Effect::CreateSpec(confirmed, repo, area) => self.create_spec(confirmed, repo, area),
                 Effect::Copy(text) => self.copy(text),
                 Effect::ChooseRepo(id) => self.choose_repo(id, None),
+                Effect::ReloadRepos => self.dots_due = true,
                 Effect::Send(view, message) => self.ctx_effects(view, |view, ctx| view.handle_message(message, ctx)),
                 Effect::Job(job) => self.push_job(job),
                 Effect::Command(command) => self.command(command),

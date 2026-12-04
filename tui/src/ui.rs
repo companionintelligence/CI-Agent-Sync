@@ -284,7 +284,7 @@ pub fn fit_hints(theme: &Theme, hints: &[Hint], width: usize) -> Line<'static> {
 pub fn footer_hints(app: &App) -> Vec<Hint> {
     if let Some(top) = app.overlays.last() {
         return match top {
-            Overlay::Confirm(_) => vec![("y", "confirm"), ("n/Esc", "cancel"), ("Tab", "switch button"), ("↑↓", "scroll")],
+            Overlay::Confirm(dialog) => dialog.hints(),
             Overlay::Prompt(_) => vec![("Enter", "continue"), ("Esc", "cancel")],
             Overlay::Palette(_) => vec![("Enter", "go, do or copy"), ("↑↓", "choose"), ("Esc", "close")],
             Overlay::Help(_) => vec![("↑↓", "scroll"), ("Esc", "close")],
