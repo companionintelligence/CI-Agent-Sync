@@ -402,7 +402,8 @@ fn the_spec_screen_moves_between_its_tabs_and_views() {
     shows(&mut app, 120, 36, &["← Notes", "Source", "Side by side", "Tab side by side"]);
     key(&mut app, KeyCode::Tab);
     assert_eq!(app.route().param("view"), Some("split"));
-    shows(&mut app, 80, 24, &["Side by side", "Rules", "State graph", "STATES"]);
+    shows(&mut app, 80, 24, &["Side by side", "Rules", "State graph", "States (4)"]);
+    shows(&mut app, 120, 200, &["States (4)", "Transitions (3)", "Invariants (2)", "Goals (2)"]);
     // Esc goes back the way it came.
     key(&mut app, KeyCode::Esc);
     assert_eq!(app.route().param("view"), Some("source"));
