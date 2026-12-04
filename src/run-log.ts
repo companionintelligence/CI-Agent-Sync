@@ -23,7 +23,8 @@ export const MAX_RECORD_BYTES = 32 * 1024;
 const MAX_REASON = 600;
 const MAX_ACTION = 2_000;
 const MAX_STAGES = 20;
-const MAX_RULES = 30;
+/** More than fit in one line: fitRecord keeps as many failed properties as the line holds. */
+const MAX_RULES = 500;
 const MAX_CHECKS = 20;
 // A rotation lock older than this was left by a process that died while rotating.
 const ROTATE_LOCK_STALE_MS = 5_000;
@@ -132,15 +133,20 @@ function logChecks(checks: ReadonlyArray<RunCheck>): RunCheck[] {
 const recordBytes = (record: RunRecord): number => Buffer.byteLength(`${JSON.stringify(record)}\n`, "utf8");
 
 /**
- * A finished record that fits in one line (MAX_RECORD_BYTES): registry results go from the end
- * first, then failed properties from the end. What is left, the base record, is always written;
- * only text no check writes could still make it too long, and then its words are cut shorter.
+ * A finished record that fits in one line (MAX_RECORD_BYTES). The status counts every failed
+ * property by its spec, declaration, kind and status, so their details go first, from the end,
+ * then registry results, then the seeds, and only then whole properties. What is left, the base
+ * record, is always written; only text no check writes could still make it too long, and then
+ * its words are cut shorter.
  */
 export function fitRecord(record: RunRecord, limit: number = MAX_RECORD_BYTES): RunRecord {
-  const fitted: RunRecord = { ...record, ...(record.checks ? { checks: [...record.checks] } : {}), ...(record.rules ? { rules: [...record.rules] } : {}) };
+  const fitted: RunRecord = { ...record, ...(record.checks ? { checks: [...record.checks] } : {}), ...(record.rules ? { rules: record.rules.map((rule) => ({ ...rule })) } : {}) };
+  const rules = fitted.rules ?? [];
+  for (let at = rules.length - 1; at >= 0 && recordBytes(fitted) > limit; at -= 1) rules[at].detail = "";
   while (recordBytes(fitted) > limit && fitted.checks?.length) fitted.checks.pop();
-  while (recordBytes(fitted) > limit && fitted.rules?.length) {
-    fitted.rules.pop();
+  for (let at = rules.length - 1; at >= 0 && recordBytes(fitted) > limit; at -= 1) delete rules[at].seed;
+  while (recordBytes(fitted) > limit && rules.length) {
+    rules.pop();
     fitted.rules_cut = true;
   }
   for (const words of [200, 60, 10]) {

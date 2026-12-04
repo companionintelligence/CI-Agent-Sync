@@ -464,7 +464,7 @@ function outcomeChecks(ws: string): void {
   expect(oldError, always, "unchecked", "Run the check again to see which rule broke.");
 
   const cut = outcomes("cut", { run: "Roles0Run007", at: "2026-12-03T21:00:00.000Z", stages: stagesWith({ stage: "always", status: "error", reason: "invariant(s) failed" }), extra: { rules: [], rules_cut: true, samples: 50, steps: 4 } });
-  expect(cut, always, "unchecked", "Run the check again to see which rule broke.");
+  expect(cut, always, "unchecked", "The run log keeps only some failures: agentctl spec check lists the rest.");
   expect(cut, reach, "holds", "Reached on a simulated run.");
   const bounds = outcomes("bounds", { run: "Roles0Run008", at: "2026-12-03T21:00:00.000Z", extra: { samples: 50, steps: 4 } });
   expect(bounds, always, "holds", "Held on 50 simulated runs of up to 4 steps.");
@@ -491,7 +491,31 @@ function recordSizeChecks(ws: string): void {
   assert(lines.length === 2 && lines.every((line) => Buffer.byteLength(`${line}\n`) <= MAX_RECORD_BYTES), `a long record was not kept in one line: ${lines.map((line) => Buffer.byteLength(line)).join(", ")}`);
   const kept = JSON.parse(lines[1]) as RunRecord;
   assert(kept.status === "error" && kept.stages?.length === 10 && kept.next?.stage === "always" && kept.typechecked === true && kept.fingerprint === "0123456789abcdef" && kept.samples === 200, "a long record lost its base fields");
-  assert((kept.rules?.length ?? 0) > 0 && (kept.rules?.length ?? 0) <= 30 && kept.rules_cut === true && (kept.checks?.length ?? 0) <= 20, `a long record kept ${kept.rules?.length} rules and ${kept.checks?.length} checks`);
+  const rules = kept.rules ?? [];
+  assert(rules.length >= 20 && rules.length < 60 && kept.rules_cut === true && (kept.checks?.length ?? 0) <= 20, `a long record kept ${rules.length} rules and ${kept.checks?.length} checks`);
+  assert(rules.every((rule) => rule.spec && rule.decl && rule.kind === "always" && rule.status === "broken" && rule.detail === "" && !rule.seed), "a long record dropped rules before their details and seeds");
+  manyFailures(ws);
+}
+
+/** One story of `count` rules, each an invariant. */
+const manyRules = (count: number): string => [
+  "# Many\n\n## Story: Many rules\n\n> As a tester, I want many rules.\n",
+  "### The state is typed\n\n```quint\ntype State = { n: int }\npure val initial: State = { n: 0 }\npure def canUp(s: State): bool = s.n < 3\npure def up(s: State): State = { n: s.n + 1 }\n```\n",
+  ...Array.from({ length: count }, (_, index) => `### Rule ${index}\n\n\`\`\`quint\npure def alwaysRule${index}(s: State): bool = s.n >= 0\n\`\`\`\n`),
+].join("\n");
+
+/** Every failed property of a check is counted, however many there are. */
+function manyFailures(ws: string): void {
+  for (const count of [35, 150]) {
+    const repo = join(ws, `many-rules-${count}`);
+    write(join(repo, "spec", "many", "index.md"), manyRules(count));
+    const dir = join(ws, "state", `many-rules-${count}`);
+    const rules = Array.from({ length: count }, (_, index) => ({ spec: "spec/many/index.md", decl: `alwaysRule${index}`, kind: "always", status: "broken", seed: SEED, detail: "[violation] Found an issue ".repeat(8) }));
+    beginRun(repo, { source: "cli", dir }).finish({ status: "error", stages: stagesWith({ stage: "always", status: "error", reason: "invariant(s) failed" }), rules, typechecked: true, fingerprint: specFingerprint(repo), samples: 200, steps: 10 });
+    const status = repoStatus(repo, ref(`many-rules-${count}`), { stateDir: dir, now: NOW });
+    const seeded = status.specs[0].rule_status.filter((rule) => rule.seed === SEED).length;
+    assert(status.counts.rules.broken === count && seeded === count, `${count} failed invariants count ${status.counts.rules.broken} broken, ${seeded} with a seed`);
+  }
 }
 
 const FAKE_QUINT = `#!/bin/sh

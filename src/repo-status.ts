@@ -194,6 +194,7 @@ const WHY = {
   unrun: "The check does not run this kind of rule yet.",
   words: "Words only: nothing for the check to run.",
   again: "Run the check again to see which rule broke.",
+  kept: "The run log keeps only some failures: agentctl spec check lists the rest.",
   timeout: "Timed out after 60 s.",
 } as const;
 
@@ -252,7 +253,8 @@ function propertyOutcome(file: string, decl: string, kind: "always" | "sometimes
   const stage = evidence.stages.get(kind);
   if (stage === undefined || stage === "skipped") return unchecked(WHY.skipped);
   // A record that does not say which property failed proves one only when its stage passed.
-  if (stage !== "ok" && (!evidence.failures || evidence.cut)) return unchecked(WHY.again);
+  if (stage !== "ok" && evidence.cut) return unchecked(WHY.kept);
+  if (stage !== "ok" && !evidence.failures) return unchecked(WHY.again);
   if (stage === "warn" && kind === "always") return unchecked(WHY.skipped);
   return { outcome: "holds", why: kind === "always" ? `Held on ${runs}` : "Reached on a simulated run." };
 }
