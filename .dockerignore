@@ -15,10 +15,10 @@ dist
 desktop/src-tauri/target
 desktop/src-tauri/gen
 tui/target
-video/out
-video/build
+video
 profiles/machines/local.yaml
 sync/targets.yaml
+agents/**/*.redacted.*
 agents/vscode/extensions.txt
 **/_apalache-out
 **/.quint

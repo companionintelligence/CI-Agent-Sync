@@ -737,8 +737,8 @@ async function containerChecks(dir: string): Promise<string[]> {
   // other places credentials and state gather; the documented build takes the committed files.
   const ignored = readFileSync(join(ROOT, ".dockerignore"), "utf8").split("\n");
   const { files } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { files: string[] };
-  const held = files.filter((entry) => entry.startsWith("!**/") || entry === "!profiles/machines/local.yaml" || entry === "!sync/targets.yaml").map((entry) => entry.slice(1).replace(/\/$/u, ""));
-  const others = ["**/.git", "**/.claude", "**/.auth", "**/.aws", "**/.ssh", "**/.kube", "**/.docker", "**/.config/gh", "**/.bash_history", "**/.gitcredentials", "**/*.asc", "**/runs.jsonl*", "**/*.itf.json", "**/.lemmascript", "video/out", "video/build"];
+  const held = files.filter((entry) => entry.startsWith("!**/") || ["!agents/**/*.redacted.*", "!profiles/machines/local.yaml", "!sync/targets.yaml"].includes(entry)).map((entry) => entry.slice(1).replace(/\/$/u, ""));
+  const others = ["**/.git", "**/.claude", "**/.auth", "**/.aws", "**/.ssh", "**/.kube", "**/.docker", "**/.config/gh", "**/.bash_history", "**/.gitcredentials", "**/*.asc", "**/runs.jsonl*", "**/*.itf.json", "**/.lemmascript", "video"];
   const missing = [...held, ...others].filter((entry) => !ignored.includes(entry));
   assert(held.length >= 40 && missing.length === 0, `.dockerignore lacks ${missing.join(", ")}`);
   const guide = readFileSync(join(ROOT, "docs", "hub.md"), "utf8");
