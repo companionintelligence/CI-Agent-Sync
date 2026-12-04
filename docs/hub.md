@@ -248,7 +248,10 @@ there yourself, run `git config core.filemode false`, or for a new one
 - A browser. The explore stage only reports Bombadil as available, and
   `bombadil browser test` cannot find Chromium.
 - LemmaScript, so the proof stage is skipped unless a repository's own
-  `node_modules` has it, which takes an `npm install` with network access.
+  `node_modules` has it, which takes an `npm install` with network access. Even
+  then the console runs no proof: the stage passes once LemmaScript and Dafny
+  are found. On `linux/amd64`, `agentctl spec proof`, run as above, proves the
+  specs marked `proof: true`.
 - Dafny on arm64, which has no release for it, so proofs are skipped there.
 
 ## Publish the image and go live
