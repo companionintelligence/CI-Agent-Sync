@@ -71,7 +71,7 @@ export async function ruleSourceAt(repo: string, file: unknown, rule: unknown): 
   if ("status" in found) return found;
   const matches = specSections(found.text).filter((item) => item.kind === "rule" && item.key === rule);
   if (matches.length !== 1) {
-    return { status: matches.length ? 409 : 404, body: { status: "error", message: matches.length ? `Two rules are keyed "${String(rule)}"; rename one in the Source lens first` : `No rule "${String(rule).slice(0, 200)}" in ${found.file}; reload the spec` } };
+    return { status: matches.length ? 409 : 404, body: { status: "error", message: matches.length ? `Two rules are keyed "${String(rule)}"; rename one in Edit source first` : `No rule "${String(rule).slice(0, 200)}" in ${found.file}; reload the spec` } };
   }
   const raw = found.text.slice(matches[0].start, matches[0].end);
   return {

@@ -357,6 +357,19 @@
   function forgetSetup() {
     setup = void 0;
   }
+  async function fetchReplay(repo, spec, property, seed) {
+    const query = new URLSearchParams({ repo, spec, property, seed });
+    const response = await fetch(`/api/console/replay?${query.toString()}`, { headers: { accept: "application/json", "x-agent-atlas-token": TOKEN }, cache: "no-store" });
+    const text2 = await response.text();
+    let body;
+    try {
+      body = JSON.parse(text2);
+    } catch {
+      throw new ApiError(text2.slice(0, 200) || response.statusText, response.status);
+    }
+    if (!response.ok || body.status !== "ok") throw new ApiError(body.message || response.statusText, response.status);
+    return body;
+  }
   function shellQuote(text2) {
     return `'${text2.replaceAll("'", "'\\''")}'`;
   }
@@ -684,9 +697,9 @@
         command ? [h("p", { class: "muted" }, "Or in a terminal:"), commandLine(inRepo(status.repo, command))] : null
       );
     }
-    const registry = store.repos.find((repo) => repo.id === status.repo.id)?.registry !== false;
+    const registry2 = store.repos.find((repo) => repo.id === status.repo.id)?.registry !== false;
     return section(
-      h("p", null, registry ? "No literate specs. Its registry checks are under Coverage." : "No literate specs."),
+      h("p", null, registry2 ? "No literate specs. Its registry checks are under Coverage." : "No literate specs."),
       h(
         "div",
         { class: "row wrap" },
@@ -1081,8 +1094,8 @@
       go("Prototype notes", about, scoped({ tab: "coverage" }))
     ];
     if (current) list.push(go("Edit source", about, scoped({ view: "source" })), go("Side by side", about, scoped({ view: "split" })));
-    const waiting = waitingCount();
-    if (waiting) list.push(go(`Review ${plural(waiting, "change")}`, "Read each change, then sign off", reviewRoute()));
+    const waiting2 = waitingCount();
+    if (waiting2) list.push(go(`Review ${plural(waiting2, "change")}`, "Read each change, then sign off", reviewRoute()));
     const section = (label, name, detail = "Setup") => go(label, detail, href("setup", { section: name }));
     list.push(
       go("Setup", "Get this machine and the repository ready", href("setup")),
@@ -2264,86 +2277,6 @@
     );
   }
 
-  // web/console/src/graph.ts
-  var ROW = 30;
-  function text(x, y, value, cls, anchor = "start") {
-    return s("text", { x, y, class: cls, "text-anchor": anchor }, value);
-  }
-  function clip(value, max) {
-    return value.length > max ? `${value.slice(0, max - 1)}\u2026` : value;
-  }
-  function stateGraphSvg(graph, onPick) {
-    const modes = graph.nodes.filter((node) => node.kind === "mode" && node.id.startsWith("mode:"));
-    const goals = graph.nodes.filter((node) => node.kind === "goal");
-    const loops = graph.edges.filter((edge) => edge.from === edge.to);
-    const links = graph.edges.filter((edge) => edge.from !== edge.to && edge.from !== "initial");
-    const stateLabel = graph.stateType || graph.moduleName;
-    const stateX = 180;
-    const stateW = 210;
-    const stateH = Math.max(96, 54 + modes.length * 24);
-    const loopsH = loops.length * ROW;
-    const height = Math.max(stateH + 80, loopsH + 70, goals.length * 46 + 60, 180);
-    const stateY = Math.round(height / 2 - stateH / 2);
-    const loopX = stateX + stateW;
-    const goalX = loopX + 300;
-    const width = goals.length ? goalX + 220 : loopX + 300;
-    const svg = s("svg", { viewBox: `0 0 ${width} ${height}`, class: "state-graph", role: "img", "aria-label": `State machine for ${graph.moduleName}` });
-    svg.appendChild(s("defs", {}, s("marker", { id: `arrow-${graph.moduleName}`, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, s("path", { d: "M 0 0 L 10 5 L 0 10 z", class: "arrow-head" }))));
-    const arrow = `url(#arrow-${graph.moduleName})`;
-    const initY = height / 2;
-    svg.appendChild(s("circle", { cx: 28, cy: initY, r: 9, class: "node-initial" }));
-    svg.appendChild(text(28, initY + 28, "initial", "graph-caption", "middle"));
-    const init = graph.edges.find((edge) => edge.from === "initial");
-    const initPath = s("path", { d: `M 40 ${initY} L ${stateX - 6} ${initY}`, class: "edge", "marker-end": arrow });
-    if (init) initPath.addEventListener("click", () => onPick(init.ruleKey));
-    svg.appendChild(initPath);
-    const state = s("g", { class: "node-state" });
-    state.appendChild(s("rect", { x: stateX, y: stateY, width: stateW, height: stateH, rx: 8 }));
-    state.appendChild(text(stateX + 16, stateY + 26, clip(stateLabel, 24), "node-title"));
-    modes.forEach((mode, index) => {
-      const y = stateY + 46 + index * 24;
-      state.appendChild(s("g", { class: "mode", "data-mode": mode.label }, s("rect", { x: stateX + 14, y: y - 14, width: stateW - 28, height: 20, rx: 4, class: "mode-chip" }), text(stateX + 24, y, clip(mode.label, 26), "mode-label")));
-    });
-    if (!modes.length) state.appendChild(text(stateX + 16, stateY + 50, "record state", "graph-caption"));
-    svg.appendChild(state);
-    const firstLoopY = height / 2 - (loops.length - 1) * ROW / 2;
-    loops.forEach((edge, index) => {
-      const y = firstLoopY + index * ROW;
-      const exitY = Math.min(Math.max(y - 6, stateY + 10), stateY + stateH - 16);
-      const backY = exitY + 8;
-      const reach = 46;
-      const group = s("g", { class: `edge-loop${edge.hasEffects ? " effects" : ""}`, tabindex: "0", role: "button", "aria-label": `${edge.label}${edge.guard ? ` guarded by ${edge.guard}` : ""}`, "data-event": edge.label });
-      group.appendChild(s("path", { d: `M ${loopX} ${exitY} C ${loopX + reach} ${exitY}, ${loopX + reach} ${y}, ${loopX + reach + 14} ${y} C ${loopX + reach + 2} ${y + 10}, ${loopX + 24} ${backY + 4}, ${loopX + 4} ${backY}`, class: "edge", "marker-end": arrow }));
-      group.appendChild(text(loopX + reach + 22, y + 4, clip(edge.label, 22), "edge-label"));
-      if (edge.guard) group.appendChild(text(loopX + reach + 22 + Math.min(edge.label.length, 22) * 7.4 + 8, y + 4, `[${clip(edge.guard, 22)}]`, "edge-guard"));
-      if (edge.hasSender) group.appendChild(text(loopX + reach + 6, y - 7, "by", "edge-by"));
-      group.addEventListener("click", () => onPick(edge.ruleKey));
-      group.addEventListener("keydown", (event) => {
-        if (event.key === "Enter") onPick(edge.ruleKey);
-      });
-      svg.appendChild(group);
-    });
-    if (!loops.length) svg.appendChild(text(loopX + 24, height / 2 + 4, "no events declared", "graph-caption"));
-    links.forEach((edge, index) => {
-      const y = stateY + stateH + 18 + index * 18;
-      const caption = text(stateX, y, `${edge.from} \u2192 ${edge.to}: ${edge.label}`, "graph-caption");
-      caption.setAttribute("data-event", edge.label);
-      svg.appendChild(caption);
-    });
-    const firstGoalY = height / 2 - (goals.length - 1) * 23;
-    goals.forEach((goal, index) => {
-      const y = firstGoalY + index * 46;
-      const group = s("g", { class: "node-goal", tabindex: "0", role: "button", "aria-label": goal.label, "data-goal": goal.id.replace(/^goal:/u, "") });
-      group.appendChild(s("path", { d: `M ${loopX + 4} ${height / 2} C ${goalX - 120} ${height / 2}, ${goalX - 110} ${y}, ${goalX - 4} ${y}`, class: "edge goal-edge" }));
-      group.appendChild(s("rect", { x: goalX, y: y - 15, width: 200, height: 30, rx: 15 }));
-      const glyph = goal.label.startsWith("leadsTo") ? "\u219D" : "\u2691";
-      group.appendChild(text(goalX + 14, y + 4, `${glyph} ${clip(goal.label.replace(/^(sometimes|leadsTo):\s*/u, ""), 24)}`, "goal-label"));
-      group.addEventListener("click", () => goal.ruleKey && onPick(goal.ruleKey));
-      svg.appendChild(group);
-    });
-    return svg;
-  }
-
   // src/line-diff.ts
   var MAX_EXACT_EDITS = 1500;
   function splitLines(text2) {
@@ -2594,11 +2527,13 @@
         const result = await track("Save rule", () => act("spec-rule-save", { repo, file, rule: draft.rule, base: draft.base, content: draft.text }));
         drafts.delete(key);
         store.specs.delete(repo);
+        forgetStatus(repo);
         toast(result.message ?? `Saved ${draft.heading}`, "ok");
         if (result.rule !== draft.rule) {
           const [path, query = ""] = window.location.hash.replace(/^#/u, "").split("?");
           const params = new URLSearchParams(query);
           params.set("rule", result.rule);
+          params.delete("replay");
           window.location.hash = `${path}?${params.toString()}`;
         }
         emit();
@@ -2670,7 +2605,7 @@
       card2.classList.toggle("editing", Boolean(draft));
       mount(
         card2,
-        h("header", null, ...view.header, h("span", { class: "rule-tools" }, marker, draft ? null : edit)),
+        h("header", null, ...view.header, h("span", { class: "rule-tools" }, marker, draft ? null : edit, view.tools)),
         draft ? editor(draft, marker) : view.body()
       );
       if (focus) card2.querySelector(".rule-source")?.focus({ preventScroll: true });
@@ -2729,6 +2664,63 @@
     return loaded ? name : `${group.spec}: ${name}`;
   }
 
+  // web/console/src/views/spec-common.ts
+  var TABS = ["problems", "rules", "coverage"];
+  var ORDER = ["spec", "view", "tab", "proto", "rule", "replay", "try", "do"];
+  function specHref(query) {
+    const params = new URLSearchParams();
+    for (const key of ORDER) {
+      const value = query[key];
+      if (value) params.set(key, value);
+    }
+    const text2 = params.toString();
+    return text2 ? `#/spec?${text2}` : "#/spec";
+  }
+  function addressOf(repo, href2) {
+    return `${repo}
+${href2}`;
+  }
+  var visit2 = {};
+  function followAgain(href2, event) {
+    if (window.location.hash !== href2) return;
+    event.preventDefault();
+    visit2.landed = void 0;
+    visit2.replayed = void 0;
+    visit2.acted = void 0;
+    emit();
+  }
+  function specStatusOf(status, file) {
+    return status?.specs.find((spec) => spec.file === file);
+  }
+  function ruleStatusOf(status, file, key) {
+    return specStatusOf(status, file)?.rule_status.find((rule) => rule.key === key);
+  }
+  function plural2(count, one, many = `${one}s`) {
+    return `${count} ${count === 1 ? one : many}`;
+  }
+  function storyName(title) {
+    return title.replace(/^Story:\s*/iu, "");
+  }
+  function byData(root, name, value) {
+    const attribute = `data-${name}`;
+    return [...root?.querySelectorAll(`[${attribute}]`) ?? []].find((item) => item.getAttribute(attribute) === value);
+  }
+  function disclosure(options, summary2, ...body) {
+    const details = h("details", { class: options.class, open: options.open }, h("summary", { "data-focus": options.focus }, summary2), body);
+    details.addEventListener("toggle", () => options.toggled(details.hasAttribute("open")));
+    return details;
+  }
+  function loadFailure(heading, error, retry, ...more2) {
+    return h(
+      "div",
+      { class: "empty error load-failure", role: "alert" },
+      h("strong", null, heading),
+      h("p", null, error instanceof Error ? error.message : String(error)),
+      more2,
+      h("button", { class: "secondary-button", type: "button", "data-focus": "load-again", onclick: retry }, "Try again")
+    );
+  }
+
   // web/console/src/views/review-diff.ts
   var cache = /* @__PURE__ */ new WeakMap();
   function reviewDiffs(payload) {
@@ -2756,8 +2748,7 @@
     );
   }
   function reviewHref(file, key) {
-    const query = new URLSearchParams({ spec: file, lens: "review", ...key ? { rule: key } : {} });
-    return `#/specs?${query.toString()}`;
+    return specHref({ spec: file, view: "review", rule: key });
   }
   function summaryText(diff) {
     if (diff.compares === "links") return `Links since sign-off \xB7 ${diff.removed} removed, ${diff.added} added`;
@@ -2918,7 +2909,7 @@
         h(
           "div",
           { class: "rule-notice tone-warn", role: "alert" },
-          h("p", null, h("code", null, spec.file), " changed since you started editing it, for example by a rule saved in the Stories lens or by an agent. Saving your text as it is would undo those changes, so Save waits until you choose."),
+          h("p", null, h("code", null, spec.file), " changed since you started editing it, for example by a rule saved on the Rules tab or by an agent. Saving your text as it is would undo those changes, so Save waits until you choose."),
           h(
             "div",
             { class: "row wrap" },
@@ -2962,12 +2953,14 @@
         await track("Save spec", () => api.specSave(repo, spec.file, area.value, draft.base));
         drafts2.delete(key);
         store.specs.delete(repo);
+        forgetStatus(repo);
         toast(`Saved ${spec.file}`, "ok");
         emit();
       } catch (error) {
         if (error instanceof ApiError && error.status === 409) {
           toast(message2(error), "warn");
           store.specs.delete(repo);
+          forgetStatus(repo);
           emit();
         } else {
           toast(message2(error), "error");
@@ -2976,6 +2969,863 @@
     }
     describe();
     return h("div", { class: "source" }, notice, h("div", { class: "source-bar" }, status, h("div", { class: "row" }, discard, save)), area);
+  }
+
+  // web/console/src/views/spec-problems.ts
+  var KINDS = { issue: "Spec", rule: "Rule", goal: "Goal", stage: "Check", test: "Test" };
+  var openFixes = /* @__PURE__ */ new Set();
+  function problemsOf(screen) {
+    const file = screen.entry?.file;
+    const status = screen.status();
+    if (status) {
+      return { mine: status.problems.filter((problem) => file !== void 0 && problem.spec === file), shared: status.problems.filter((problem) => problem.spec === void 0) };
+    }
+    const specs = new Set(screen.payload.specs.map((spec) => spec.file));
+    const issues = screen.payload.issues.map((issue, index) => ({
+      id: `issue:${issue.file}:${issue.line ?? index}`,
+      kind: "issue",
+      ...specs.has(issue.file) ? { spec: issue.file } : {},
+      title: issue.message,
+      detail: [specs.has(issue.file) ? issue.path : `${issue.file}${issue.path ? ` ${issue.path}` : ""}`, issue.line ? `Line ${issue.line}.` : ""].filter(Boolean).join(" \xB7 "),
+      fix: "",
+      route: "",
+      stale: false
+    }));
+    return { mine: issues.filter((problem) => file !== void 0 && problem.spec === file), shared: issues.filter((problem) => problem.spec === void 0) };
+  }
+  function problemTotal(screen) {
+    const { mine, shared } = problemsOf(screen);
+    return mine.length + shared.length;
+  }
+  function actions(problem) {
+    const link2 = (label, href2, focus) => h("a", { class: "secondary-button", href: href2, "data-focus": `${focus}:${problem.id}`, onclick: (event) => followAgain(href2, event) }, label);
+    const { spec, rule, seed } = problem;
+    if ((problem.kind === "rule" || problem.kind === "goal") && spec && rule) {
+      const open2 = link2("Open rule", specHref({ spec, tab: "rules", rule }), "open");
+      if (problem.kind === "goal") return [link2("Try it", specHref({ spec, tab: "rules", rule, try: "1" }), "try"), open2];
+      return [seed ? link2("Replay", specHref({ spec, tab: "rules", rule, replay: seed }), "replay") : null, open2];
+    }
+    if (problem.kind === "issue" && spec) return [link2("Edit source", specHref({ spec, view: "source" }), "edit")];
+    if (problem.kind === "stage" || problem.kind === "test") return [link2("Check details", "#/home?details=check", "details")];
+    return [];
+  }
+  function problemCard(screen, problem) {
+    const goal = problem.kind === "goal";
+    const key = `${screen.repo}
+${problem.id}`;
+    const buttons = actions(problem).filter(Boolean);
+    const fix2 = problem.fix ? disclosure({ class: "how-to-fix", focus: `fix:${problem.id}`, open: openFixes.has(key), toggled: (open2) => void (open2 ? openFixes.add(key) : openFixes.delete(key)) }, "How to fix", h("p", null, prose(problem.fix))) : null;
+    return h(
+      "article",
+      { class: `problem tone-${goal ? "warn" : "error"}`, "data-problem": problem.id },
+      h("header", null, h("span", { class: "problem-glyph", "aria-hidden": "true" }, goal ? "!" : "\u2717"), h("h3", null, problem.title), h("span", { class: "problem-kind" }, KINDS[problem.kind])),
+      problem.detail ? h("p", null, prose(problem.detail)) : null,
+      problem.stale ? h("p", { class: "muted small" }, "From a check before the specs changed.") : null,
+      buttons.length || fix2 ? h("div", { class: "problem-actions" }, buttons, fix2) : null,
+      problem.command ? commandLine(inRepo(screen.payload.repo, problem.command)) : null
+    );
+  }
+  function lastCheck2(screen, status) {
+    const check2 = status.check;
+    if (check2.state === "running") return h("p", { class: "muted" }, "Checking\u2026");
+    if (!check2.last) return h("div", { class: "row wrap" }, h("span", { class: "muted" }, "Not checked yet."), h("a", { class: "secondary-button", href: "#/home?do=run-check", "data-focus": "run-check" }, "Run check"));
+    const rules = screen.entry ? specStatusOf(status, screen.entry.file)?.rules : void 0;
+    const held = rules?.total ? `: ${rules.hold} of ${rules.total} ${rules.total === 1 ? "rule holds" : "rules hold"}` : "";
+    return h("p", { class: "muted" }, `Checked ${ago(check2.last.at)}${held}.`, check2.stale ? " From a check before the specs changed." : "");
+  }
+  function waiting(screen) {
+    const files = screen.payload.specs.map((spec) => spec.file);
+    const loaded = new Set(files);
+    const selected = screen.entry?.file;
+    const findings = screen.payload.review.findings;
+    const { here, outside } = groupFindings(findings, files, selected);
+    const groups = [...here, ...outside];
+    if (!groups.length) return null;
+    const changes2 = findings.filter((finding) => finding.specFile === void 0 || finding.specFile === selected || !loaded.has(finding.specFile)).length;
+    return h(
+      "section",
+      { class: "waiting", "aria-labelledby": "waiting-title" },
+      h("header", null, h("h2", { id: "waiting-title" }, "Waiting for sign-off"), h("span", { class: "muted small" }, plural2(changes2, "change"))),
+      h(
+        "ul",
+        { class: "waiting-list" },
+        groups.map((group) => {
+          const href2 = specHref({ spec: selected, view: "review", rule: group.key });
+          return h(
+            "li",
+            null,
+            h("span", { class: "waiting-kinds" }, group.kinds.map((kind) => pill(kind, kind === "declassify" ? "error" : "warn"))),
+            h("a", { href: href2, "data-focus": `waiting:${group.spec ?? ""}#${group.key}` }, sectionTitle(group, group.spec === void 0 || loaded.has(group.spec)))
+          );
+        })
+      )
+    );
+  }
+  function problemsTab(screen) {
+    const { mine, shared } = problemsOf(screen);
+    const status = screen.status();
+    const parts = [];
+    if (screen.entry ? !mine.length : !shared.length) parts.push(h("p", { class: "problems-none" }, screen.entry ? "Nothing to fix in this spec." : "Nothing to fix in this repository."));
+    if (!mine.length && !shared.length && status) parts.push(lastCheck2(screen, status));
+    parts.push(mine.map((problem) => problemCard(screen, problem)));
+    if (shared.length) {
+      const cards = shared.map((problem) => problemCard(screen, problem));
+      parts.push(screen.entry ? h("section", { class: "problems-shared" }, h("h2", null, "For the whole repository"), cards) : cards);
+    }
+    parts.push(waiting(screen));
+    return h("div", { class: "problems" }, parts);
+  }
+
+  // web/console/src/graph.ts
+  var ROW = 30;
+  function text(x, y, value, cls, anchor = "start") {
+    return s("text", { x, y, class: cls, "text-anchor": anchor }, value);
+  }
+  function clip(value, max) {
+    return value.length > max ? `${value.slice(0, max - 1)}\u2026` : value;
+  }
+  function stateGraphSvg(graph, onPick) {
+    const modes = graph.nodes.filter((node) => node.kind === "mode" && node.id.startsWith("mode:"));
+    const goals = graph.nodes.filter((node) => node.kind === "goal");
+    const loops = graph.edges.filter((edge) => edge.from === edge.to);
+    const links = graph.edges.filter((edge) => edge.from !== edge.to && edge.from !== "initial");
+    const stateLabel = graph.stateType || graph.moduleName;
+    const stateX = 180;
+    const stateW = 210;
+    const stateH = Math.max(96, 54 + modes.length * 24);
+    const loopsH = loops.length * ROW;
+    const height = Math.max(stateH + 80, loopsH + 70, goals.length * 46 + 60, 180);
+    const stateY = Math.round(height / 2 - stateH / 2);
+    const loopX = stateX + stateW;
+    const goalX = loopX + 300;
+    const width = goals.length ? goalX + 220 : loopX + 300;
+    const svg = s("svg", { viewBox: `0 0 ${width} ${height}`, class: "state-graph", role: "img", "aria-label": `State machine for ${graph.moduleName}` });
+    svg.appendChild(s("defs", {}, s("marker", { id: `arrow-${graph.moduleName}`, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, s("path", { d: "M 0 0 L 10 5 L 0 10 z", class: "arrow-head" }))));
+    const arrow = `url(#arrow-${graph.moduleName})`;
+    const initY = height / 2;
+    svg.appendChild(s("circle", { cx: 28, cy: initY, r: 9, class: "node-initial" }));
+    svg.appendChild(text(28, initY + 28, "initial", "graph-caption", "middle"));
+    const init = graph.edges.find((edge) => edge.from === "initial");
+    const initPath = s("path", { d: `M 40 ${initY} L ${stateX - 6} ${initY}`, class: "edge", "marker-end": arrow });
+    if (init) initPath.addEventListener("click", () => onPick(init.ruleKey));
+    svg.appendChild(initPath);
+    const state = s("g", { class: "node-state" });
+    state.appendChild(s("rect", { x: stateX, y: stateY, width: stateW, height: stateH, rx: 8 }));
+    state.appendChild(text(stateX + 16, stateY + 26, clip(stateLabel, 24), "node-title"));
+    modes.forEach((mode, index) => {
+      const y = stateY + 46 + index * 24;
+      state.appendChild(s("g", { class: "mode", "data-mode": mode.label }, s("rect", { x: stateX + 14, y: y - 14, width: stateW - 28, height: 20, rx: 4, class: "mode-chip" }), text(stateX + 24, y, clip(mode.label, 26), "mode-label")));
+    });
+    if (!modes.length) state.appendChild(text(stateX + 16, stateY + 50, "record state", "graph-caption"));
+    svg.appendChild(state);
+    const firstLoopY = height / 2 - (loops.length - 1) * ROW / 2;
+    loops.forEach((edge, index) => {
+      const y = firstLoopY + index * ROW;
+      const exitY = Math.min(Math.max(y - 6, stateY + 10), stateY + stateH - 16);
+      const backY = exitY + 8;
+      const reach = 46;
+      const group = s("g", { class: `edge-loop${edge.hasEffects ? " effects" : ""}`, tabindex: "0", role: "button", "aria-label": `${edge.label}${edge.guard ? ` guarded by ${edge.guard}` : ""}`, "data-event": edge.label });
+      group.appendChild(s("path", { d: `M ${loopX} ${exitY} C ${loopX + reach} ${exitY}, ${loopX + reach} ${y}, ${loopX + reach + 14} ${y} C ${loopX + reach + 2} ${y + 10}, ${loopX + 24} ${backY + 4}, ${loopX + 4} ${backY}`, class: "edge", "marker-end": arrow }));
+      group.appendChild(text(loopX + reach + 22, y + 4, clip(edge.label, 22), "edge-label"));
+      if (edge.guard) group.appendChild(text(loopX + reach + 22 + Math.min(edge.label.length, 22) * 7.4 + 8, y + 4, `[${clip(edge.guard, 22)}]`, "edge-guard"));
+      if (edge.hasSender) group.appendChild(text(loopX + reach + 6, y - 7, "by", "edge-by"));
+      group.addEventListener("click", () => onPick(edge.ruleKey));
+      group.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") onPick(edge.ruleKey);
+      });
+      svg.appendChild(group);
+    });
+    if (!loops.length) svg.appendChild(text(loopX + 24, height / 2 + 4, "no events declared", "graph-caption"));
+    links.forEach((edge, index) => {
+      const y = stateY + stateH + 18 + index * 18;
+      const caption = text(stateX, y, `${edge.from} \u2192 ${edge.to}: ${edge.label}`, "graph-caption");
+      caption.setAttribute("data-event", edge.label);
+      svg.appendChild(caption);
+    });
+    const firstGoalY = height / 2 - (goals.length - 1) * 23;
+    goals.forEach((goal, index) => {
+      const y = firstGoalY + index * 46;
+      const group = s("g", { class: "node-goal", tabindex: "0", role: "button", "aria-label": goal.label, "data-goal": goal.id.replace(/^goal:/u, "") });
+      group.appendChild(s("path", { d: `M ${loopX + 4} ${height / 2} C ${goalX - 120} ${height / 2}, ${goalX - 110} ${y}, ${goalX - 4} ${y}`, class: "edge goal-edge" }));
+      group.appendChild(s("rect", { x: goalX, y: y - 15, width: 200, height: 30, rx: 15 }));
+      const glyph = goal.label.startsWith("leadsTo") ? "\u219D" : "\u2691";
+      group.appendChild(text(goalX + 14, y + 4, `${glyph} ${clip(goal.label.replace(/^(sometimes|leadsTo):\s*/u, ""), 24)}`, "goal-label"));
+      group.addEventListener("click", () => goal.ruleKey && onPick(goal.ruleKey));
+      svg.appendChild(group);
+    });
+    return svg;
+  }
+
+  // web/console/src/views/simulator.ts
+  var simulations = /* @__PURE__ */ new Map();
+  var dockIds = 0;
+  var MEMBERS = 100;
+  var OPEN_DEPTH = 2;
+  function base64url(text2) {
+    let binary = "";
+    for (const byte of new TextEncoder().encode(text2)) binary += String.fromCharCode(byte);
+    return btoa(binary).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
+  }
+  async function fetchSimulation(repo, spec, history) {
+    const query = new URLSearchParams({ repo, spec });
+    if (history.length) query.set("history", base64url(JSON.stringify(history)));
+    const response = await fetch(`/api/console/simulate?${query.toString()}`, { headers: { accept: "application/json", "x-agent-atlas-token": TOKEN }, cache: "no-store" });
+    const text2 = await response.text();
+    try {
+      return { status: response.status, body: JSON.parse(text2) };
+    } catch {
+      return { status: response.status, body: { status: "error", message: text2.slice(0, 200) || response.statusText } };
+    }
+  }
+  var sameHistory = (a, b) => a !== void 0 && b !== void 0 && JSON.stringify(a) === JSON.stringify(b);
+  function scalar(node) {
+    if (node.kind === "bool") return String(node.value);
+    if (node.kind === "int") return node.value;
+    if (node.kind === "str") return JSON.stringify(node.value);
+    if (node.kind === "variant" && node.value === void 0) return node.tag;
+    return void 0;
+  }
+  function inline(node, budget = 64) {
+    const plain = scalar(node);
+    if (plain !== void 0) return plain.length <= budget ? plain : void 0;
+    const join = (parts, open2, close2) => {
+      if (parts.some((part) => part === void 0)) return void 0;
+      const text2 = `${open2}${parts.join(", ")}${close2}`;
+      return text2.length <= budget ? text2 : void 0;
+    };
+    switch (node.kind) {
+      case "list":
+        return node.items.length > 8 ? void 0 : join(node.items.map((item) => inline(item, budget)), "[", "]");
+      case "set":
+        return node.items.length > 8 ? void 0 : join(node.items.map((item) => inline(item, budget)), "Set(", ")");
+      case "tuple":
+        return join(node.items.map((item) => inline(item, budget)), "(", ")");
+      case "map":
+        return node.entries.length > 6 ? void 0 : join(node.entries.map(([key, value]) => {
+          const k = inline(key, budget);
+          const v = inline(value, budget);
+          return k === void 0 || v === void 0 ? void 0 : `${k} -> ${v}`;
+        }), "Map(", ")");
+      case "record":
+        return node.fields.length > 6 ? void 0 : join(node.fields.map(([name, value]) => {
+          const v = inline(value, budget);
+          return v === void 0 ? void 0 : `${name}: ${v}`;
+        }), "{ ", " }");
+      case "variant":
+        return node.value === void 0 ? node.tag : join([inline(node.value, budget)], `${node.tag}(`, ")");
+      default:
+        return void 0;
+    }
+  }
+  function summary(node) {
+    switch (node.kind) {
+      case "list":
+        return `List \xB7 ${node.items.length} item${node.items.length === 1 ? "" : "s"}`;
+      case "set":
+        return `Set \xB7 ${node.items.length} member${node.items.length === 1 ? "" : "s"}`;
+      case "tuple":
+        return `Tuple \xB7 ${node.items.length}`;
+      case "map":
+        return `Map \xB7 ${node.entries.length} entr${node.entries.length === 1 ? "y" : "ies"}`;
+      case "record":
+        return `Record \xB7 ${node.fields.length} field${node.fields.length === 1 ? "" : "s"}`;
+      case "variant":
+        return node.tag;
+      default:
+        return node.kind;
+    }
+  }
+  function children(node, path) {
+    switch (node.kind) {
+      case "record":
+        return node.fields.map(([name, value]) => ({ label: name, node: value, path: `${path}.${name}` }));
+      case "list":
+      case "tuple":
+        return node.items.map((item, index) => ({ label: `[${index}]`, node: item, path: `${path}[${index}]` }));
+      case "set":
+        return node.items.map((item) => ({ label: "\u2022", node: item, path: `${path}{${JSON.stringify(item)}}` }));
+      case "map":
+        return node.entries.map(([key, value]) => ({ label: `${inline(key, 40) ?? summary(key)} ->`, node: value, path: `${path}<${JSON.stringify(key)}>` }));
+      case "variant":
+        return node.value === void 0 ? [] : [{ label: node.tag, node: node.value, path: `${path}(${node.tag})` }];
+      default:
+        return [];
+    }
+  }
+  function signatures(node, path = "", out = /* @__PURE__ */ new Map()) {
+    out.set(path, JSON.stringify(node));
+    for (const child of children(node, path)) signatures(child.node, child.path, out);
+    return out;
+  }
+  function changed2(ctx, path, node) {
+    return ctx.before !== void 0 && ctx.before.get(path) !== JSON.stringify(node);
+  }
+  function changeMark() {
+    return h("span", { class: "sim-sr" }, " (changed by the last step)");
+  }
+  function treeNode(label, node, path, depth, ctx) {
+    ctx.budget.left -= 1;
+    const isChanged = changed2(ctx, path, node);
+    const text2 = inline(node);
+    if (text2 !== void 0) {
+      return h("div", { class: `sim-leaf${isChanged ? " sim-changed" : ""}` }, h("span", { class: "sim-key" }, label), " ", h("code", { class: `sim-value kind-${node.kind}` }, text2), isChanged ? changeMark() : null);
+    }
+    const open2 = depth < OPEN_DEPTH !== ctx.sim.toggled.has(path);
+    const kids = children(node, path);
+    const shown = kids.slice(0, MEMBERS);
+    const details = h(
+      "details",
+      { class: "sim-branch", open: open2 },
+      h("summary", { class: isChanged ? "sim-changed" : "", "data-focus": `branch:${path}` }, h("span", { class: "sim-key" }, label), " ", h("span", { class: "sim-type" }, summary(node)), isChanged ? changeMark() : null),
+      h(
+        "div",
+        { class: "sim-children" },
+        shown.map((child) => ctx.budget.left > 0 ? treeNode(child.label, child.node, child.path, depth + 1, ctx) : null),
+        kids.length > shown.length || ctx.budget.left <= 0 ? h("p", { class: "muted small" }, `Not all of it is shown: ${kids.length} in all.`) : null
+      )
+    );
+    details.addEventListener("toggle", () => {
+      const wanted = depth < OPEN_DEPTH;
+      if (details.open === wanted) ctx.sim.toggled.delete(path);
+      else ctx.sim.toggled.add(path);
+    });
+    return details;
+  }
+  function stateTree(state, sim) {
+    const ctx = { sim, budget: { left: 600 }, ...sim.previous ? { before: signatures(sim.previous) } : {} };
+    const top = state.kind === "record" ? state.fields.map(([name, value]) => treeNode(name, value, `.${name}`, 0, ctx)) : [treeNode("state", state, "", 0, ctx)];
+    return h("div", { class: "sim-tree" }, top);
+  }
+  function tags(node, out = /* @__PURE__ */ new Set()) {
+    if (node.kind === "variant") out.add(node.tag);
+    for (const child of children(node, "")) tags(child.node, out);
+    return out;
+  }
+  function markGraph(frame, sim) {
+    const graph = frame?.querySelector(".state-graph");
+    if (!graph) return;
+    const result = sim.result?.status === "ok" ? sim.result : void 0;
+    const last = result?.steps?.at(-1)?.event;
+    const modes = result?.state ? tags(result.state) : /* @__PURE__ */ new Set();
+    const reached = new Set((result?.goals ?? []).filter((goal) => goal.holds === true).map((goal) => goal.name));
+    for (const item of graph.querySelectorAll("[data-event]")) {
+      const on = item.dataset.event === last;
+      item.classList.toggle("sim-last", on);
+      if (on) item.setAttribute("aria-current", "step");
+      else item.removeAttribute("aria-current");
+    }
+    for (const item of graph.querySelectorAll("[data-mode]")) item.classList.toggle("sim-current", modes.has(item.dataset.mode ?? ""));
+    for (const item of graph.querySelectorAll("[data-goal]")) item.classList.toggle("sim-reached", reached.has(item.dataset.goal ?? ""));
+  }
+  function seconds(ms) {
+    return ms === void 0 ? "" : ` in ${(ms / 1e3).toFixed(ms < 1e4 ? 1 : 0)} s`;
+  }
+  function headline2(sim) {
+    if (sim.result?.status !== "ok") return "Step through the spec";
+    const steps = sim.result.steps ?? [];
+    return steps.length ? `Step ${steps.length} \xB7 ${steps[steps.length - 1].label}` : "Initial state";
+  }
+  var spinner = () => h("span", { class: "sim-spinner", "aria-hidden": "true" });
+  function statusLine(sim) {
+    if (sim.waiting !== void 0) return [spinner(), sim.waiting];
+    const note = sim.note && sameHistory(sim.inflight ?? sim.history, sim.note.history) ? `${sim.note.text} ` : "";
+    if (sim.inflight) {
+      const pending3 = sim.inflight.length;
+      return [note, spinner(), pending3 ? `Replaying ${pending3} step${pending3 === 1 ? "" : "s"} with Quint\u2026` : "Evaluating the initial state with Quint\u2026"];
+    }
+    const result = sim.result;
+    if (sim.error) return [note, h("strong", null, sim.error.message), result?.status === "ok" ? " The state below is the one before that request." : ""];
+    if (!result) return [note];
+    if (result.status === "unavailable" || result.machine === false) return [note, result.message ?? ""];
+    const failing = (result.invariants ?? []).filter((item) => item.holds === false);
+    const steps = result.steps?.length ?? 0;
+    const ran = steps ? `Quint replayed ${steps} step${steps === 1 ? "" : "s"}${seconds(result.duration_ms)}.` : `Quint evaluated the initial state${seconds(result.duration_ms)}.`;
+    if (failing.length) return [note, ran, " ", h("strong", null, `${failing.length} invariant${failing.length === 1 ? " fails" : "s fail"}: ${failing.map((item) => item.name).join(", ")}.`)];
+    return [note, `${ran} ${(result.invariants ?? []).some((item) => item.holds === true) ? "Every invariant checked holds." : ""}`];
+  }
+  function propertyList(items, goals, onPick) {
+    if (!items.length) return h("p", { class: "muted small" }, "None declared.");
+    return h(
+      "ul",
+      { class: "sim-checks" },
+      items.map((item) => {
+        const tone = item.holds === null ? "muted" : item.holds ? "ok" : goals ? "muted" : "error";
+        const label = item.holds === null ? item.kind === "leadsTo" ? "whole runs" : "not checked" : goals ? item.holds ? "reached" : "not yet" : item.holds ? "holds" : "fails";
+        const glyph = goals ? item.kind === "leadsTo" ? "\u219D" : "\u2691" : item.holds === false ? "\u2717" : item.holds ? "\u2713" : "\u2200";
+        return h(
+          "li",
+          { class: `sim-check tone-${tone}` },
+          h("span", { class: "sim-glyph", "aria-hidden": "true" }, glyph),
+          item.ruleKey ? h("button", { class: "link-button", type: "button", title: "Open the rule", "data-focus": `rule:${item.name}`, onclick: () => onPick(item.ruleKey) }, item.name) : h("span", null, item.name),
+          pill(label, tone, item.note),
+          item.note && item.holds === null ? h("small", null, item.note) : null
+        );
+      })
+    );
+  }
+  function actionButton(props, ...content) {
+    return h("button", { type: "button", "data-sim-action": "", ...props }, ...content);
+  }
+  function eventList(sim, events, apply) {
+    const full = sim.result?.max_steps !== void 0 && sim.history.length >= sim.result.max_steps;
+    if (!events.length) return h("p", { class: "muted small" }, "No events declared.");
+    return h(
+      "div",
+      { class: "sim-events" },
+      full ? h("p", { class: "muted small" }, `The simulator replays at most ${sim.result.max_steps} steps; go back or reset to continue.`) : null,
+      events.map((event) => {
+        const signature = event.params.length ? `(${event.params.map((param) => `${param.name}: ${param.type}`).join(", ")})` : "";
+        if (event.unsupported) return h("div", { class: "sim-event off" }, h("code", null, event.name, signature), h("small", null, `Not simulated: ${event.unsupported}.`));
+        const enabled = event.enabled ?? [];
+        const buttons = enabled.map(
+          (candidate) => actionButton({ class: "sim-fire", "data-focus": `fire:${candidate.label}`, disabled: full, onclick: () => apply([event.name, ...candidate.args]) }, candidate.label)
+        );
+        const why = event.guard ? `${event.guard} is false${event.params.length ? ` for every candidate (${event.candidates ?? 0} tried)` : ""}` : "no candidate";
+        return h(
+          "div",
+          { class: `sim-event${enabled.length ? "" : " off"}` },
+          event.params.length || !enabled.length ? h("code", null, event.name, signature) : null,
+          enabled.length ? h("div", { class: "sim-fires" }, buttons) : h("small", null, `Not enabled: ${why}.`),
+          event.more ? h("small", null, `and ${event.more} more enabled`) : null
+        );
+      })
+    );
+  }
+  function historyList(sim, goTo) {
+    const steps = sim.result?.steps ?? [];
+    const rows = [h("li", steps.length ? null : { "aria-current": "step" }, steps.length ? actionButton({ class: "link-button", "data-focus": "history:0", onclick: () => goTo(0) }, "initial") : h("strong", null, "initial"))];
+    steps.forEach((step, index) => {
+      const current = index === steps.length - 1;
+      rows.push(h("li", current ? { "aria-current": "step" } : null, current ? h("strong", null, step.label) : actionButton({ class: "link-button", title: `Go back to step ${index + 1}`, "data-focus": `history:${index + 1}`, onclick: () => goTo(index + 1) }, step.label)));
+    });
+    return h("ol", { class: "sim-history", start: "0" }, rows);
+  }
+  function errorBox(sim, retry) {
+    const error = sim.error;
+    if (!error || !error.detail && !error.retry) return null;
+    return h(
+      "div",
+      { class: "sim-error" },
+      error.detail ? h("details", null, h("summary", { "data-focus": "detail" }, "Quint's output"), h("pre", null, error.detail)) : null,
+      error.retry ? actionButton({ class: "secondary-button", "data-focus": "retry", onclick: retry }, "Try again") : null
+    );
+  }
+  function focusKey2(host) {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !host.contains(active)) return void 0;
+    return active.closest("[data-focus]")?.dataset.focus ?? "status";
+  }
+  function restoreFocus(host, key, status) {
+    const marked = [...host.querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === key);
+    const target = marked?.matches("button, summary, [tabindex]") ? marked : marked?.querySelector("button, summary, [tabindex]");
+    target?.focus({ preventScroll: true });
+    if (!target || document.activeElement !== target) status.focus({ preventScroll: true });
+  }
+  function render(sim, full) {
+    sim.views = sim.views.filter((view, index) => view.host.isConnected || index === sim.views.length - 1);
+    for (const view of sim.views) (full ? view.draw : view.busy)();
+  }
+  async function load(sim, repo, history) {
+    const before = sim.result?.status === "ok" ? sim.result.state : void 0;
+    const forward = history.length === sim.history.length + 1;
+    const same2 = sameHistory(history, sim.history);
+    const turn = sim.turn;
+    sim.asked = turn;
+    sim.inflight = history;
+    sim.stale = false;
+    render(sim, false);
+    const replayFailed = () => same2 && sim.error?.again !== void 0;
+    try {
+      const { status, body } = await fetchSimulation(repo, sim.module, history);
+      if (sim.turn !== turn) return;
+      if (status === 200 && (body.status === "ok" || body.status === "unavailable")) {
+        if (!replayFailed() && (!same2 || sameHistory(sim.error?.attempt, history))) sim.error = void 0;
+        if (sim.note && !sameHistory(sim.note.history, history)) sim.note = void 0;
+        sim.history = history;
+        sim.result = body;
+        sim.previous = forward ? before : same2 ? sim.previous : void 0;
+      } else if (!replayFailed()) {
+        sim.error = { message: body.message ?? "The simulator did not answer.", ...body.detail ? { detail: body.detail } : {}, attempt: history, retry: status === 429 || status >= 500 };
+      }
+    } catch (error) {
+      if (sim.turn !== turn) return;
+      if (!replayFailed()) sim.error = { message: error instanceof Error ? error.message : String(error), attempt: history, retry: true };
+    }
+    sim.inflight = void 0;
+    render(sim, true);
+    if (sim.stale) void load(sim, repo, sim.history);
+  }
+  function whenShown(host, then, frames2 = 30) {
+    if (host.isConnected) then();
+    else if (frames2 > 0) requestAnimationFrame(() => whenShown(host, then, frames2 - 1));
+  }
+  function simulationFor(repo, spec) {
+    const key = `${repo}
+${spec.file}`;
+    let sim = simulations.get(key);
+    if (!sim) {
+      sim = { module: spec.moduleName, history: [], stale: false, toggled: /* @__PURE__ */ new Set(), views: [], turn: 0 };
+      simulations.set(key, sim);
+    }
+    sim.module = spec.moduleName;
+    return sim;
+  }
+  function startAnew(sim) {
+    sim.turn += 1;
+    sim.inflight = void 0;
+    sim.waiting = void 0;
+    sim.stale = false;
+    sim.result = void 0;
+    sim.previous = void 0;
+    sim.error = void 0;
+    sim.note = void 0;
+  }
+  function loadWhenShown(sim, repo) {
+    const turn = sim.turn;
+    queueMicrotask(() => {
+      const newest = sim.views.at(-1);
+      if (newest) whenShown(newest.host, () => {
+        if (sim.turn === turn && sim.asked !== turn) void load(sim, repo, sim.history);
+      });
+    });
+  }
+  function startSimulation(repo, spec, history, note) {
+    const sim = simulationFor(repo, spec);
+    startAnew(sim);
+    sim.history = history;
+    sim.note = { text: note, history };
+    render(sim, true);
+    loadWhenShown(sim, repo);
+  }
+  function awaitSimulation(repo, spec, line2) {
+    const sim = simulationFor(repo, spec);
+    startAnew(sim);
+    sim.waiting = line2;
+    const turn = sim.turn;
+    render(sim, true);
+    return {
+      start(history, note) {
+        if (sim.turn === turn) startSimulation(repo, spec, history, note);
+      },
+      fail(message3, again) {
+        if (sim.turn !== turn) return;
+        sim.waiting = void 0;
+        sim.error = { message: message3, attempt: sim.history, retry: true, again };
+        render(sim, true);
+        loadWhenShown(sim, repo);
+      }
+    };
+  }
+  function simulatorDock(repo, spec, frame, onPick) {
+    const sim = simulationFor(repo, spec);
+    const carried = sim.views.map((view) => focusKey2(view.host)).find((item) => item !== void 0);
+    const busyNow = () => sim.inflight !== void 0 || sim.waiting !== void 0;
+    const run = (history) => {
+      if (!busyNow()) void load(sim, repo, history);
+    };
+    const apply = (move) => run([...sim.history, move]);
+    const goTo = (length) => run(sim.history.slice(0, length));
+    const retry = () => {
+      const error = sim.error;
+      if (!error?.retry || busyNow()) return;
+      if (error.again) error.again();
+      else run(error.attempt);
+    };
+    const titleId = `sim-title-${++dockIds}`;
+    const title = h("h3", { id: titleId });
+    const back = actionButton({ class: "secondary-button", title: "Undo the last step", "data-focus": "back", onclick: () => goTo(sim.history.length - 1) }, "Back");
+    const reset = actionButton({ class: "secondary-button", title: "Return to the initial state", "data-focus": "reset", onclick: () => goTo(0) }, "Reset");
+    const status = h("p", { class: "sim-status", role: "status", tabindex: "-1", "data-focus": "status" });
+    const body = h("div", { class: "sim-body" });
+    const host = h(
+      "aside",
+      { class: "sim-dock", "aria-labelledby": titleId },
+      h("header", { class: "sim-head" }, h("div", null, h("span", { class: "kicker" }, "Simulator"), title), h("div", { class: "row" }, back, reset)),
+      status,
+      body
+    );
+    const busy2 = () => {
+      const running = busyNow();
+      host.classList.toggle("is-busy", running);
+      body.setAttribute("aria-busy", running ? "true" : "false");
+      for (const control of host.querySelectorAll("[data-sim-action]")) {
+        if (running) control.setAttribute("aria-disabled", "true");
+        else control.removeAttribute("aria-disabled");
+      }
+      status.classList.toggle("is-error", !running && sim.error !== void 0);
+      const line2 = h("span", null, statusLine(sim));
+      if (line2.textContent !== status.textContent || !status.firstChild) mount(status, [...line2.childNodes]);
+    };
+    const draw = () => {
+      const keep = focusKey2(host);
+      const result = sim.result;
+      title.textContent = headline2(sim);
+      back.disabled = sim.history.length === 0;
+      reset.disabled = sim.history.length === 0;
+      const sections = [errorBox(sim, retry)];
+      if (result?.status === "unavailable" && result.quint?.install) sections.push(h("div", { class: "sim-install", "data-focus": "install" }, h("p", { class: "small" }, "Install Quint in the CI Agent Sync folder, then reload:"), commandLine(result.quint.install)));
+      const invariants = result?.invariants ?? spec.graph.invariants.map((item) => ({ name: item.name, kind: "always", ruleKey: item.ruleKey, holds: null }));
+      const goals = result?.goals ?? spec.graph.goals.map((item) => ({ name: item.name, kind: item.kind, ruleKey: item.ruleKey, holds: null }));
+      const checks = [
+        h("section", { class: "sim-section", "aria-label": "Invariants" }, h("h4", null, "Invariants"), propertyList(invariants, false, onPick)),
+        h("section", { class: "sim-section", "aria-label": "Goals" }, h("h4", null, "Goals"), propertyList(goals, true, onPick))
+      ];
+      if (result?.status === "ok" && result.machine !== false) {
+        sections.push(
+          h(
+            "div",
+            { class: "sim-grid" },
+            h(
+              "div",
+              { class: "sim-col" },
+              h("section", { class: "sim-section", "aria-label": "Enabled events" }, h("h4", null, "Enabled events"), eventList(sim, result.events ?? [], apply)),
+              result.state ? h("section", { class: "sim-section", "aria-label": "Current state" }, h("h4", null, "State", result.stateType ? h("span", { class: "sim-type" }, ` : ${result.stateType}`) : null), stateTree(result.state, sim)) : null
+            ),
+            h("div", { class: "sim-col" }, checks, h("section", { class: "sim-section", "aria-label": "History" }, h("h4", null, "History"), historyList(sim, goTo)))
+          )
+        );
+      } else {
+        sections.push(h("div", { class: "sim-grid" }, checks));
+      }
+      mount(body, sections);
+      busy2();
+      markGraph(frame, sim);
+      if (keep) restoreFocus(host, keep, status);
+    };
+    host.addEventListener("click", (event) => {
+      if (busyNow() && event.target?.closest("[data-sim-action]")) event.stopImmediatePropagation();
+    }, true);
+    sim.views.push({ host, draw, busy: busy2 });
+    draw();
+    if (sim.inflight) sim.stale = true;
+    else if (sim.waiting === void 0) void load(sim, repo, sim.history);
+    if (carried) {
+      whenShown(host, () => {
+        if (document.activeElement === null || document.activeElement === document.body) restoreFocus(host, carried, status);
+      });
+    }
+    return host;
+  }
+
+  // web/console/src/views/spec-rules.ts
+  var ROLE_GLYPHS = [
+    ["transition", "\u2192", "transition"],
+    ["guard", "?", "guard"],
+    ["always", "\u2200", "invariant"],
+    ["step", "\u22A2", "step rule"],
+    ["sometimes", "\u2691", "witness"],
+    ["leadsTo", "\u219D", "liveness"],
+    ["law", "\u2261", "law"],
+    ["refines", "\u2291", "refinement"],
+    ["declassify", "\u21E5", "declassifies a secret"],
+    ["helper", "\u25C7", "helper"]
+  ];
+  var OUTCOMES = {
+    holds: { glyph: "\u2713", tone: "ok", label: "Holds" },
+    broken: { glyph: "\u2717", tone: "error", label: "Broken" },
+    unreached: { glyph: "!", tone: "warn", label: "Not reached" },
+    unchecked: { glyph: "\u25CB", tone: "muted", label: "Not checked" }
+  };
+  var QUINT_KEY2 = "ci-agent-sync.console.quint";
+  function showsQuint() {
+    return localStorage.getItem(QUINT_KEY2) === "1";
+  }
+  var opened = /* @__PURE__ */ new Set();
+  var closed = /* @__PURE__ */ new Set();
+  function quintToggle() {
+    return h("label", { class: "toggle" }, h("input", {
+      type: "checkbox",
+      "data-focus": "quint",
+      checked: showsQuint(),
+      onchange: (event) => {
+        const on = event.target.checked;
+        localStorage.setItem(QUINT_KEY2, on ? "1" : "0");
+        if (on) closed.clear();
+        emit();
+      }
+    }), "Show Quint");
+  }
+  function glyphs(rule) {
+    const roles = new Set(rule.declarations.map((decl) => decl.role));
+    const marks = ROLE_GLYPHS.filter(([role]) => roles.has(role));
+    if (!rule.quintBlocks.length) return h("span", { class: "glyphs" }, h("span", { class: "glyph empty", title: "No Quint yet" }, "\u2205"));
+    return h("span", { class: "glyphs" }, marks.map(([, glyph, label]) => h("span", { class: "glyph", title: label }, glyph)));
+  }
+  function paintOutcome(mark, status, file, key) {
+    const outcome = ruleStatusOf(status, file, key)?.outcome ?? "unchecked";
+    if (mark.dataset.outcome === outcome) return;
+    const shown = OUTCOMES[outcome];
+    mark.dataset.outcome = outcome;
+    mark.className = `rule-outcome tone-${shown.tone}`;
+    mark.setAttribute("title", shown.label);
+    mount(mark, h("span", { "aria-hidden": "true" }, shown.glyph), h("span", { class: "sr-only" }, shown.label));
+  }
+  function paintWhy(line2, status, file, key) {
+    const rule = ruleStatusOf(status, file, key);
+    const drawn = rule ? `${rule.why}
+${rule.seed ?? ""}` : "";
+    line2.hidden = !rule?.why;
+    if (line2.dataset.drawn === drawn) return;
+    line2.dataset.drawn = drawn;
+    const href2 = rule?.seed ? specHref({ spec: file, tab: "rules", rule: key, replay: rule.seed }) : "";
+    mount(line2, rule ? [h("span", null, prose(rule.why)), href2 ? h("a", { class: "link-button", href: href2, "data-focus": `replay:${key}`, onclick: (event) => followAgain(href2, event) }, "Replay") : null] : null);
+  }
+  function paintCited(line2, status, file, key) {
+    const rule = ruleStatusOf(status, file, key);
+    line2.hidden = !rule;
+    if (!rule) return;
+    line2.className = `rule-cited${rule.cited_by.length ? "" : " muted"}`;
+    line2.textContent = rule.cited_by.length ? `Tested in ${rule.cited_by.join(", ")}` : "No test cites this rule.";
+  }
+  function paintStory(mark, status, file, line2) {
+    const story = specStatusOf(status, file)?.story_status.find((item) => String(item.line) === line2);
+    mark.hidden = !story;
+    if (!story) return;
+    mark.className = `story-tested${story.tested ? " tone-ok" : " tone-muted"}`;
+    mark.textContent = story.tested ? "Tested" : "Not tested yet";
+  }
+  function paintRules(root, status, file) {
+    keepFocus(root, () => {
+      for (const mark of root.querySelectorAll("[data-outcome-for]")) paintOutcome(mark, status, file, mark.getAttribute("data-outcome-for") ?? "");
+      for (const line2 of root.querySelectorAll("[data-why-for]")) paintWhy(line2, status, file, line2.getAttribute("data-why-for") ?? "");
+      for (const line2 of root.querySelectorAll("[data-cited-for]")) paintCited(line2, status, file, line2.getAttribute("data-cited-for") ?? "");
+      for (const mark of root.querySelectorAll("[data-story-tested]")) paintStory(mark, status, file, mark.getAttribute("data-story-tested") ?? "");
+    });
+  }
+  function ruleBody(screen, file, rule) {
+    const why = h("p", { class: "rule-why", "data-why-for": rule.key });
+    paintWhy(why, screen.status(), file, rule.key);
+    const cited = h("p", { class: "rule-cited", "data-cited-for": rule.key });
+    paintCited(cited, screen.status(), file, rule.key);
+    const quint = showsQuint() ? rule.quintBlocks : [];
+    const declarations = rule.declarations.filter((decl) => decl.role !== "type");
+    const key = `${screen.repo}
+${file}
+${rule.key}`;
+    const details = rule.prose || declarations.length || quint.length ? disclosure(
+      {
+        class: "rule-details",
+        focus: `details:${rule.key}`,
+        open: showsQuint() ? !closed.has(key) : opened.has(key),
+        toggled: (open2) => {
+          if (showsQuint()) void (open2 ? closed.delete(key) : closed.add(key));
+          else void (open2 ? opened.add(key) : opened.delete(key));
+        }
+      },
+      "Details",
+      rule.prose ? h("p", null, prose(rule.prose)) : null,
+      declarations.length ? h("div", { class: "decls" }, declarations.map((decl) => h("code", { title: decl.signature }, decl.name))) : null,
+      quint.map((block) => h("pre", { class: "quint" }, h("code", null, block.code)))
+    ) : null;
+    return [why, cited, rule.prose ? h("p", { class: "rule-line" }, prose(rule.prose)) : null, details];
+  }
+  function ruleCard(screen, spec, rule, marked, land) {
+    const href2 = specHref({ spec: spec.file, tab: "rules", rule: rule.key, try: "1" });
+    const outcome = h("span", { class: "rule-outcome", "data-outcome-for": rule.key });
+    paintOutcome(outcome, screen.status(), spec.file, rule.key);
+    const card2 = editableRule(spec.file, rule, {
+      className: `rule${marked === rule.key ? " highlight" : ""}`,
+      id: `rule-${encodeURIComponent(rule.key)}`,
+      header: [outcome, glyphs(rule), h("h4", null, rule.heading)],
+      tools: [h("a", { class: "ghost-button rule-try", href: href2, "aria-label": `Try it: ${rule.heading}`, "data-focus": `try:${rule.key}`, onclick: (event) => followAgain(href2, event) }, "Try it")],
+      body: () => ruleBody(screen, spec.file, rule)
+    });
+    card2.setAttribute("data-rule", rule.key);
+    if (land && marked === rule.key) card2.setAttribute("data-scroll-target", "");
+    return card2;
+  }
+  function storyList(screen, spec, marked, land) {
+    const stray = strayDrafts(spec.file, spec.rules);
+    if (!spec.stories.length) return h("div", { class: "stories" }, stray, emptyState("No stories yet", 'Add a `## Story:` heading with an "As a \u2026" line, then a `###` rule under it.'));
+    return h(
+      "div",
+      { class: "stories" },
+      stray,
+      spec.stories.map((story) => {
+        const tested = h("span", { class: "story-tested", "data-story-tested": String(story.line) });
+        paintStory(tested, screen.status(), spec.file, String(story.line));
+        return h(
+          "section",
+          { class: "story" },
+          h("header", null, h("h3", null, storyName(story.title)), tested),
+          story.text ? h("blockquote", null, prose(story.text.replace(/^>\s?/gmu, "").trim())) : null,
+          story.rules.map((rule) => ruleCard(screen, spec, rule, marked, land))
+        );
+      })
+    );
+  }
+  function graphWithLists(spec, onPick) {
+    const graph = spec.graph;
+    const list = (title, items) => h(
+      "div",
+      null,
+      h("span", { class: "kicker" }, title),
+      items.length ? h("ul", null, items.map((item) => h("li", null, h("button", { class: "link-button", type: "button", "data-focus": item.focus, onclick: () => onPick(item.ruleKey) }, `${item.glyph} `, item.name)))) : h("p", { class: "muted" }, "None declared")
+    );
+    return h(
+      "div",
+      { class: "states" },
+      h("div", { class: "graph-frame" }, stateGraphSvg(graph, onPick)),
+      h(
+        "div",
+        { class: "graph-legend" },
+        list("Invariants", graph.invariants.map((item) => ({ glyph: "\u2200", name: item.name, ruleKey: item.ruleKey, focus: `invariant:${item.name}` }))),
+        list("Goals", graph.goals.map((item) => ({ glyph: item.kind === "sometimes" ? "\u2691" : "\u219D", name: item.name, ruleKey: item.ruleKey, focus: `goal:${item.name}` })))
+      )
+    );
+  }
+  function pickRule(screen, href2, within, key) {
+    if (window.location.hash === href2) {
+      byData(within(), "rule", key)?.scrollIntoView({ block: "center", behavior: "smooth" });
+      return;
+    }
+    visit2.picked = addressOf(screen.repo, href2);
+    window.location.hash = href2;
+  }
+  var NOT_BROKEN = "This rule is not broken on the last check, so there is nothing to replay.";
+  var needsNewerConsole = (seed) => `Replay needs a newer console: restart it from an up-to-date checkout. Seed ${seed}.`;
+  function replayRun(screen, spec, key, seed) {
+    const status = screen.status();
+    if (!status || visit2.replayed === screen.address) return;
+    visit2.replayed = screen.address;
+    const rule = ruleStatusOf(status, spec.file, key);
+    if (rule?.outcome !== "broken") {
+      startSimulation(screen.repo, spec, [], NOT_BROKEN);
+      return;
+    }
+    const property = rule.property ?? spec.rules.find((item) => item.key === key)?.declarations.find((decl) => decl.role === "always")?.name ?? "";
+    const ask = () => {
+      const wait = awaitSimulation(screen.repo, spec, "Replaying the run with Quint\u2026");
+      fetchReplay(screen.repo, spec.moduleName, property, seed).then(
+        (replay) => wait.start([...replay.history], `${replay.message} Seed ${replay.seed}.`),
+        (error) => {
+          if (error instanceof ApiError && error.status === 404) wait.start([], needsNewerConsole(seed));
+          else wait.fail(error instanceof Error ? error.message : String(error), ask);
+        }
+      );
+    };
+    ask();
+  }
+  function tryPanel(screen, spec, rule, replay) {
+    let panel = null;
+    const pick = (key) => pickRule(screen, specHref({ spec: spec.file, tab: "rules", rule: key, try: "1" }), () => panel?.parentElement ?? null, key);
+    const graph = graphWithLists(spec, pick);
+    if (replay && rule) replayRun(screen, spec, rule, replay);
+    panel = h("section", { class: "try-panel", "aria-labelledby": "try-title" }, h("h2", { id: "try-title" }, "Try it"), graph, simulatorDock(screen.repo, spec, graph, pick));
+    return panel;
+  }
+  function rulesTab(screen) {
+    const entry = screen.entry;
+    if (!entry) return emptyState("No literate specs yet", "A spec holds the stories and rules the check tests.", h("a", { class: "secondary-button", href: "#/home?do=new-spec", "data-focus": "new-spec" }, "New spec"));
+    const spec = entry.spec;
+    if (!spec) return emptyState("This spec did not load", "Its problems say why.", h("a", { class: "secondary-button", href: specHref({ spec: entry.file, tab: "problems" }) }, "Open problems"));
+    const rule = screen.params.get("rule") ?? void 0;
+    const replay = screen.params.get("replay") ?? void 0;
+    const trying = screen.params.get("try") === "1" || replay !== void 0 && rule !== void 0;
+    const picked = visit2.picked === screen.address;
+    const panel = trying ? tryPanel(screen, spec, rule, replay) : null;
+    if (panel && screen.arriving && !picked) panel.setAttribute("data-scroll-start", "");
+    return h("div", { class: "rules" }, panel, storyList(screen, spec, rule, screen.arriving && (!trying || picked)));
   }
 
   // src/prototype-notes.ts
@@ -3165,7 +4015,7 @@
         { class: "prototypes" },
         emptyState(
           payload.folder ? "No prototypes yet" : "No prototype/ folder",
-          h("span", null, "The prototype skill writes one self-contained ", h("code", null, "prototype/<flow>.html"), " per question; this lens shows them and collects notes on them.")
+          h("span", null, "The prototype skill writes one self-contained ", h("code", null, "prototype/<flow>.html"), " per question; Prototype notes shows them and collects notes on them.")
         ),
         payload.skipped ? h("p", { class: "muted small" }, `${payload.skipped} file${payload.skipped === 1 ? " is" : "s are"} not shown: names use letters, digits, - and _, links must stay in prototype/ and files over 5 MB are skipped.`) : null
       );
@@ -3173,12 +4023,7 @@
     const state = workingFor(repo, payload);
     const selected = payload.prototypes.find((item) => item.name === params.get("proto")) ?? payload.prototypes[0];
     const name = selected.name;
-    const link2 = (target) => {
-      const next = new URLSearchParams(params);
-      next.set("lens", "prototypes");
-      next.set("proto", target);
-      return `#/specs?${next.toString()}`;
-    };
+    const link2 = (target) => specHref({ spec: params.get("spec") ?? void 0, tab: "coverage", proto: target });
     const frame = h("iframe", { sandbox: "allow-scripts", referrerpolicy: "no-referrer", class: "proto-frame", title: `Prototype ${selected.title ?? name}` });
     const stage = h("div", { class: "proto-stage" }, frame);
     const markers = h("div", { class: "proto-markers" });
@@ -3235,11 +4080,11 @@
         mount(composer);
         return;
       }
-      const waiting = pending;
-      const point = waiting.point;
+      const waiting2 = pending;
+      const point = waiting2.point;
       const area = h("textarea", { class: "proto-comment", rows: "3", maxlength: String(NOTE_LIMITS.comment), placeholder: "What should change here?", "aria-label": "What should change here?", oninput: () => {
-        waiting.draft = area.value;
-      } }, waiting.draft);
+        waiting2.draft = area.value;
+      } }, waiting2.draft);
       const add = () => {
         const comment = area.value.trim();
         if (!comment) {
@@ -3356,10 +4201,12 @@
         "Save notes"
       );
       if (!ok) return;
+      let saved = false;
       try {
         const result = await track("Save prototype notes", () => act("prototype-notes", { repo, notes: state.notes, base: state.base }));
         state.loaded = clone(state.notes);
         state.base = result.base;
+        saved = true;
         toast(result.message ?? "Saved the notes", "ok");
       } catch (error) {
         if (error instanceof ApiError && error.status === 409) {
@@ -3382,6 +4229,10 @@
         }
       }
       draw();
+      if (saved) {
+        forgetStatus(repo);
+        emit();
+      }
     };
     const drawFooter = () => {
       const counts = changes(state);
@@ -3475,619 +4326,426 @@
     );
   }
 
-  // web/console/src/views/simulator.ts
-  var simulations = /* @__PURE__ */ new Map();
-  var dockIds = 0;
-  var MEMBERS = 100;
-  var OPEN_DEPTH = 2;
-  function base64url(text2) {
-    let binary = "";
-    for (const byte of new TextEncoder().encode(text2)) binary += String.fromCharCode(byte);
-    return btoa(binary).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
-  }
-  async function fetchSimulation(repo, spec, history) {
-    const query = new URLSearchParams({ repo, spec });
-    if (history.length) query.set("history", base64url(JSON.stringify(history)));
-    const response = await fetch(`/api/console/simulate?${query.toString()}`, { headers: { accept: "application/json", "x-agent-atlas-token": TOKEN }, cache: "no-store" });
-    const text2 = await response.text();
-    try {
-      return { status: response.status, body: JSON.parse(text2) };
-    } catch {
-      return { status: response.status, body: { status: "error", message: text2.slice(0, 200) || response.statusText } };
-    }
-  }
-  var sameHistory = (a, b) => a !== void 0 && b !== void 0 && JSON.stringify(a) === JSON.stringify(b);
-  function scalar(node) {
-    if (node.kind === "bool") return String(node.value);
-    if (node.kind === "int") return node.value;
-    if (node.kind === "str") return JSON.stringify(node.value);
-    if (node.kind === "variant" && node.value === void 0) return node.tag;
-    return void 0;
-  }
-  function inline(node, budget = 64) {
-    const plain = scalar(node);
-    if (plain !== void 0) return plain.length <= budget ? plain : void 0;
-    const join = (parts, open2, close2) => {
-      if (parts.some((part) => part === void 0)) return void 0;
-      const text2 = `${open2}${parts.join(", ")}${close2}`;
-      return text2.length <= budget ? text2 : void 0;
-    };
-    switch (node.kind) {
-      case "list":
-        return node.items.length > 8 ? void 0 : join(node.items.map((item) => inline(item, budget)), "[", "]");
-      case "set":
-        return node.items.length > 8 ? void 0 : join(node.items.map((item) => inline(item, budget)), "Set(", ")");
-      case "tuple":
-        return join(node.items.map((item) => inline(item, budget)), "(", ")");
-      case "map":
-        return node.entries.length > 6 ? void 0 : join(node.entries.map(([key, value]) => {
-          const k = inline(key, budget);
-          const v = inline(value, budget);
-          return k === void 0 || v === void 0 ? void 0 : `${k} -> ${v}`;
-        }), "Map(", ")");
-      case "record":
-        return node.fields.length > 6 ? void 0 : join(node.fields.map(([name, value]) => {
-          const v = inline(value, budget);
-          return v === void 0 ? void 0 : `${name}: ${v}`;
-        }), "{ ", " }");
-      case "variant":
-        return node.value === void 0 ? node.tag : join([inline(node.value, budget)], `${node.tag}(`, ")");
-      default:
-        return void 0;
-    }
-  }
-  function summary(node) {
-    switch (node.kind) {
-      case "list":
-        return `List \xB7 ${node.items.length} item${node.items.length === 1 ? "" : "s"}`;
-      case "set":
-        return `Set \xB7 ${node.items.length} member${node.items.length === 1 ? "" : "s"}`;
-      case "tuple":
-        return `Tuple \xB7 ${node.items.length}`;
-      case "map":
-        return `Map \xB7 ${node.entries.length} entr${node.entries.length === 1 ? "y" : "ies"}`;
-      case "record":
-        return `Record \xB7 ${node.fields.length} field${node.fields.length === 1 ? "" : "s"}`;
-      case "variant":
-        return node.tag;
-      default:
-        return node.kind;
-    }
-  }
-  function children(node, path) {
-    switch (node.kind) {
-      case "record":
-        return node.fields.map(([name, value]) => ({ label: name, node: value, path: `${path}.${name}` }));
-      case "list":
-      case "tuple":
-        return node.items.map((item, index) => ({ label: `[${index}]`, node: item, path: `${path}[${index}]` }));
-      case "set":
-        return node.items.map((item) => ({ label: "\u2022", node: item, path: `${path}{${JSON.stringify(item)}}` }));
-      case "map":
-        return node.entries.map(([key, value]) => ({ label: `${inline(key, 40) ?? summary(key)} ->`, node: value, path: `${path}<${JSON.stringify(key)}>` }));
-      case "variant":
-        return node.value === void 0 ? [] : [{ label: node.tag, node: node.value, path: `${path}(${node.tag})` }];
-      default:
-        return [];
-    }
-  }
-  function signatures(node, path = "", out = /* @__PURE__ */ new Map()) {
-    out.set(path, JSON.stringify(node));
-    for (const child of children(node, path)) signatures(child.node, child.path, out);
-    return out;
-  }
-  function changed2(ctx, path, node) {
-    return ctx.before !== void 0 && ctx.before.get(path) !== JSON.stringify(node);
-  }
-  function changeMark() {
-    return h("span", { class: "sim-sr" }, " (changed by the last step)");
-  }
-  function treeNode(label, node, path, depth, ctx) {
-    ctx.budget.left -= 1;
-    const isChanged = changed2(ctx, path, node);
-    const text2 = inline(node);
-    if (text2 !== void 0) {
-      return h("div", { class: `sim-leaf${isChanged ? " sim-changed" : ""}` }, h("span", { class: "sim-key" }, label), " ", h("code", { class: `sim-value kind-${node.kind}` }, text2), isChanged ? changeMark() : null);
-    }
-    const open2 = depth < OPEN_DEPTH !== ctx.sim.toggled.has(path);
-    const kids = children(node, path);
-    const shown = kids.slice(0, MEMBERS);
-    const details = h(
-      "details",
-      { class: "sim-branch", open: open2 },
-      h("summary", { class: isChanged ? "sim-changed" : "", "data-focus": `branch:${path}` }, h("span", { class: "sim-key" }, label), " ", h("span", { class: "sim-type" }, summary(node)), isChanged ? changeMark() : null),
-      h(
-        "div",
-        { class: "sim-children" },
-        shown.map((child) => ctx.budget.left > 0 ? treeNode(child.label, child.node, child.path, depth + 1, ctx) : null),
-        kids.length > shown.length || ctx.budget.left <= 0 ? h("p", { class: "muted small" }, `Not all of it is shown: ${kids.length} in all.`) : null
-      )
-    );
-    details.addEventListener("toggle", () => {
-      const wanted = depth < OPEN_DEPTH;
-      if (details.open === wanted) ctx.sim.toggled.delete(path);
-      else ctx.sim.toggled.add(path);
-    });
-    return details;
-  }
-  function stateTree(state, sim) {
-    const ctx = { sim, budget: { left: 600 }, ...sim.previous ? { before: signatures(sim.previous) } : {} };
-    const top = state.kind === "record" ? state.fields.map(([name, value]) => treeNode(name, value, `.${name}`, 0, ctx)) : [treeNode("state", state, "", 0, ctx)];
-    return h("div", { class: "sim-tree" }, top);
-  }
-  function tags(node, out = /* @__PURE__ */ new Set()) {
-    if (node.kind === "variant") out.add(node.tag);
-    for (const child of children(node, "")) tags(child.node, out);
-    return out;
-  }
-  function markGraph(frame, sim) {
-    const graph = frame?.querySelector(".state-graph");
-    if (!graph) return;
-    const result = sim.result?.status === "ok" ? sim.result : void 0;
-    const last = result?.steps?.at(-1)?.event;
-    const modes = result?.state ? tags(result.state) : /* @__PURE__ */ new Set();
-    const reached = new Set((result?.goals ?? []).filter((goal) => goal.holds === true).map((goal) => goal.name));
-    for (const item of graph.querySelectorAll("[data-event]")) {
-      const on = item.dataset.event === last;
-      item.classList.toggle("sim-last", on);
-      if (on) item.setAttribute("aria-current", "step");
-      else item.removeAttribute("aria-current");
-    }
-    for (const item of graph.querySelectorAll("[data-mode]")) item.classList.toggle("sim-current", modes.has(item.dataset.mode ?? ""));
-    for (const item of graph.querySelectorAll("[data-goal]")) item.classList.toggle("sim-reached", reached.has(item.dataset.goal ?? ""));
-  }
-  function seconds(ms) {
-    return ms === void 0 ? "" : ` in ${(ms / 1e3).toFixed(ms < 1e4 ? 1 : 0)} s`;
-  }
-  function headline2(sim) {
-    if (sim.result?.status !== "ok") return "Step through the spec";
-    const steps = sim.result.steps ?? [];
-    return steps.length ? `Step ${steps.length} \xB7 ${steps[steps.length - 1].label}` : "Initial state";
-  }
-  function statusLine(sim) {
-    if (sim.inflight) {
-      const pending3 = sim.inflight.length;
-      return [h("span", { class: "sim-spinner", "aria-hidden": "true" }), pending3 ? `Replaying ${pending3} step${pending3 === 1 ? "" : "s"} with Quint\u2026` : "Evaluating the initial state with Quint\u2026"];
-    }
-    const result = sim.result;
-    if (sim.error) return [h("strong", null, sim.error.message), result?.status === "ok" ? " The state below is the one before that request." : ""];
-    if (!result) return [];
-    if (result.status === "unavailable" || result.machine === false) return [result.message ?? ""];
-    const failing = (result.invariants ?? []).filter((item) => item.holds === false);
-    const steps = result.steps?.length ?? 0;
-    const ran = steps ? `Quint replayed ${steps} step${steps === 1 ? "" : "s"}${seconds(result.duration_ms)}.` : `Quint evaluated the initial state${seconds(result.duration_ms)}.`;
-    if (failing.length) return [ran, " ", h("strong", null, `${failing.length} invariant${failing.length === 1 ? " fails" : "s fail"}: ${failing.map((item) => item.name).join(", ")}.`)];
-    return [`${ran} ${(result.invariants ?? []).some((item) => item.holds === true) ? "Every invariant checked holds." : ""}`];
-  }
-  function propertyList(items, goals, onPick) {
-    if (!items.length) return h("p", { class: "muted small" }, "None declared.");
-    return h(
-      "ul",
-      { class: "sim-checks" },
-      items.map((item) => {
-        const tone = item.holds === null ? "muted" : item.holds ? "ok" : goals ? "muted" : "error";
-        const label = item.holds === null ? item.kind === "leadsTo" ? "whole runs" : "not checked" : goals ? item.holds ? "reached" : "not yet" : item.holds ? "holds" : "fails";
-        const glyph = goals ? item.kind === "leadsTo" ? "\u219D" : "\u2691" : item.holds === false ? "\u2717" : item.holds ? "\u2713" : "\u2200";
+  // web/console/src/views/spec-coverage.ts
+  function paintStories(section, status, spec) {
+    const listed = specStatusOf(status, spec.file);
+    const count = section.querySelector("[data-tested-count]");
+    if (count) count.textContent = listed ? `${listed.stories.tested} of ${listed.stories.total} tested` : "";
+    const rows = section.querySelector(".story-rows");
+    if (rows) {
+      mount(rows, spec.stories.map((story) => {
+        const tested = listed?.story_status.find((item) => item.line === story.line)?.tested === true;
+        const files = [...new Set(story.rules.flatMap((rule) => ruleStatusOf(status, spec.file, rule.key)?.cited_by ?? []))];
         return h(
           "li",
-          { class: `sim-check tone-${tone}` },
-          h("span", { class: "sim-glyph", "aria-hidden": "true" }, glyph),
-          item.ruleKey ? h("button", { class: "link-button", type: "button", title: "Open the rule", "data-focus": `rule:${item.name}`, onclick: () => onPick(item.ruleKey) }, item.name) : h("span", null, item.name),
-          pill(label, tone, item.note),
-          item.note && item.holds === null ? h("small", null, item.note) : null
+          { class: `story-row tone-${tested ? "ok" : "muted"}`, "data-story-line": String(story.line) },
+          h("span", { class: "story-mark", "aria-hidden": "true" }, tested ? "\u2713" : "\u25CB"),
+          h("span", { class: "story-name" }, storyName(story.title), listed ? h("span", { class: "sr-only" }, tested ? " (tested)" : " (not tested yet)") : null),
+          h("span", { class: "muted" }, plural2(story.rules.length, "rule")),
+          h("span", { class: "story-tests" }, listed ? files.length ? `cited by ${files.join(", ")}` : "no test yet" : "")
         );
-      })
+      }));
+    }
+    const cite = section.querySelector("[data-cite]");
+    const uncited = listed ? spec.rules.find((rule) => ruleStatusOf(status, spec.file, rule.key)?.cited_by.length === 0) : void 0;
+    if (cite && cite.dataset.drawn !== (uncited?.heading ?? "")) {
+      cite.dataset.drawn = uncited?.heading ?? "";
+      cite.hidden = !uncited;
+      mount(cite, uncited ? [h("p", { class: "muted small" }, "To cite a rule, put this comment in the test that checks it:"), commandLine(`// ${spec.file}, "${uncited.heading}"`)] : null);
+    }
+  }
+  function stories(screen, spec) {
+    const section = h(
+      "section",
+      { class: "panel coverage-stories" },
+      h("header", { class: "coverage-head" }, h("h2", null, "Stories and tests"), h("span", { class: "muted small", "data-tested-count": "" })),
+      spec.stories.length ? h("ul", { class: "story-rows" }) : h("p", { class: "muted" }, "No stories yet."),
+      h("div", { class: "cite", "data-cite": "", "data-drawn": "none yet" })
     );
+    paintStories(section, screen.status(), spec);
+    return section;
   }
-  function actionButton(props, ...content) {
-    return h("button", { type: "button", "data-sim-action": "", ...props }, ...content);
+  function paintResults(section, status) {
+    const lines = status?.check.tests?.lines ?? [];
+    for (const cell of section.querySelectorAll("[data-result-for]")) {
+      const line2 = lines.find((item) => item.id === cell.getAttribute("data-result-for"));
+      mount(cell, line2 ? [pill(line2.status, statusTone(line2.status)), line2.detail ? h("small", null, line2.detail) : null] : h("span", { class: "muted" }, "No result"));
+    }
+    const stale = section.querySelector("[data-results-stale]");
+    if (stale) stale.hidden = !(lines.length && status?.check.tests?.stale);
   }
-  function eventList(sim, events, apply) {
-    const full = sim.result?.max_steps !== void 0 && sim.history.length >= sim.result.max_steps;
-    if (!events.length) return h("p", { class: "muted small" }, "No events declared.");
-    return h(
-      "div",
-      { class: "sim-events" },
-      full ? h("p", { class: "muted small" }, `The simulator replays at most ${sim.result.max_steps} steps; go back or reset to continue.`) : null,
-      events.map((event) => {
-        const signature = event.params.length ? `(${event.params.map((param) => `${param.name}: ${param.type}`).join(", ")})` : "";
-        if (event.unsupported) return h("div", { class: "sim-event off" }, h("code", null, event.name, signature), h("small", null, `Not simulated: ${event.unsupported}.`));
-        const enabled = event.enabled ?? [];
-        const buttons = enabled.map(
-          (candidate) => actionButton({ class: "sim-fire", "data-focus": `fire:${candidate.label}`, disabled: full, onclick: () => apply([event.name, ...candidate.args]) }, candidate.label)
-        );
-        const why = event.guard ? `${event.guard} is false${event.params.length ? ` for every candidate (${event.candidates ?? 0} tried)` : ""}` : "no candidate";
-        return h(
-          "div",
-          { class: `sim-event${enabled.length ? "" : " off"}` },
-          event.params.length || !enabled.length ? h("code", null, event.name, signature) : null,
-          enabled.length ? h("div", { class: "sim-fires" }, buttons) : h("small", null, `Not enabled: ${why}.`),
-          event.more ? h("small", null, `and ${event.more} more enabled`) : null
-        );
-      })
+  function registry(screen) {
+    const { registry: registry2, config, repo } = screen.payload;
+    const entries = registry2.present && registry2.entries.length ? h("div", { class: "table-wrap" }, h(
+      "table",
+      { class: "table" },
+      h("thead", null, h("tr", null, ["Id", "Kind", "Tool", "Status", "Gate", "Last result"].map((label) => h("th", null, label)))),
+      h("tbody", null, registry2.entries.map((entry) => h(
+        "tr",
+        null,
+        h("td", null, h("strong", null, entry.id), h("small", null, entry.title)),
+        h("td", null, entry.kind),
+        h("td", null, entry.tool),
+        h("td", null, pill(entry.status, entry.status === "checked" || entry.status === "conformance" ? "ok" : entry.status === "draft" ? "warn" : "info")),
+        h("td", null, entry.gate),
+        h("td", { "data-result-for": `spec.${entry.id}` })
+      )))
+    )) : h("div", { class: "registry-empty" }, h("p", { class: "muted" }, "A registry lists what the repository checks and which gate each entry holds."), commandLine(inRepo(repo, "agentctl spec init --apply")));
+    const section = h(
+      "section",
+      { class: "panel coverage-registry" },
+      h("header", { class: "coverage-head" }, h("h2", null, "Checks in the registry"), h("span", { class: "muted small" }, registry2.present ? `.agent-configs/specs.toml \xB7 ${plural2(registry2.entries.length, "entry", "entries")}` : "No spec registry")),
+      h("p", { class: "muted small" }, `Specs in ${config.specDir}/ \xB7 mode ${config.mode} (${config.source})`),
+      registry2.issues.length ? h("ul", { class: "issue-list" }, registry2.issues.map((issue) => h("li", null, pill("error", "error"), ` ${issue}`))) : null,
+      entries,
+      h("p", { class: "muted small", "data-results-stale": "" }, "The last results are from a run before the specs changed.")
     );
+    paintResults(section, screen.status());
+    return section;
   }
-  function historyList(sim, goTo) {
-    const steps = sim.result?.steps ?? [];
-    const rows = [h("li", steps.length ? null : { "aria-current": "step" }, steps.length ? actionButton({ class: "link-button", "data-focus": "history:0", onclick: () => goTo(0) }, "initial") : h("strong", null, "initial"))];
-    steps.forEach((step, index) => {
-      const current = index === steps.length - 1;
-      rows.push(h("li", current ? { "aria-current": "step" } : null, current ? h("strong", null, step.label) : actionButton({ class: "link-button", title: `Go back to step ${index + 1}`, "data-focus": `history:${index + 1}`, onclick: () => goTo(index + 1) }, step.label)));
+  function paintNotes(count, status) {
+    const notes = status?.counts.notes;
+    count.textContent = notes ? `${notes.open} open \xB7 ${notes.done} done` : "";
+  }
+  function paintCoverage(root, status, spec) {
+    const section = root.querySelector(".coverage-stories");
+    keepFocus(root, () => {
+      if (section && spec) paintStories(section, status, spec);
+      const results2 = root.querySelector(".coverage-registry");
+      if (results2) paintResults(results2, status);
+      const notes = root.querySelector("[data-notes-count]");
+      if (notes) paintNotes(notes, status);
     });
-    return h("ol", { class: "sim-history", start: "0" }, rows);
   }
-  function errorBox(sim, retry) {
-    const error = sim.error;
-    if (!error || !error.detail && !error.retry) return null;
-    return h(
-      "div",
-      { class: "sim-error" },
-      error.detail ? h("details", null, h("summary", { "data-focus": "detail" }, "Quint's output"), h("pre", null, error.detail)) : null,
-      error.retry ? actionButton({ class: "secondary-button", "data-focus": "retry", onclick: retry }, "Try again") : null
-    );
-  }
-  function focusKey2(host) {
-    const active = document.activeElement;
-    if (!(active instanceof HTMLElement) || !host.contains(active)) return void 0;
-    return active.closest("[data-focus]")?.dataset.focus ?? "status";
-  }
-  function restoreFocus(host, key, status) {
-    const marked = [...host.querySelectorAll("[data-focus]")].find((item) => item.dataset.focus === key);
-    const target = marked?.matches("button, summary, [tabindex]") ? marked : marked?.querySelector("button, summary, [tabindex]");
-    target?.focus({ preventScroll: true });
-    if (!target || document.activeElement !== target) status.focus({ preventScroll: true });
-  }
-  function render(sim, full) {
-    sim.views = sim.views.filter((view, index) => view.host.isConnected || index === sim.views.length - 1);
-    for (const view of sim.views) (full ? view.draw : view.busy)();
-  }
-  async function load(sim, repo, history) {
-    const before = sim.result?.status === "ok" ? sim.result.state : void 0;
-    const forward = history.length === sim.history.length + 1;
-    const same2 = sameHistory(history, sim.history);
-    sim.inflight = history;
-    sim.stale = false;
-    render(sim, false);
-    try {
-      const { status, body } = await fetchSimulation(repo, sim.module, history);
-      if (status === 200 && (body.status === "ok" || body.status === "unavailable")) {
-        if (!same2 || sameHistory(sim.error?.attempt, history)) sim.error = void 0;
-        sim.history = history;
-        sim.result = body;
-        sim.previous = forward ? before : same2 ? sim.previous : void 0;
-      } else {
-        sim.error = { message: body.message ?? "The simulator did not answer.", ...body.detail ? { detail: body.detail } : {}, attempt: history, retry: status === 429 || status >= 500 };
-      }
-    } catch (error) {
-      sim.error = { message: error instanceof Error ? error.message : String(error), attempt: history, retry: true };
-    }
-    sim.inflight = void 0;
-    render(sim, true);
-    if (sim.stale) void load(sim, repo, sim.history);
-  }
-  function whenShown(host, then, frames2 = 30) {
-    if (host.isConnected) then();
-    else if (frames2 > 0) requestAnimationFrame(() => whenShown(host, then, frames2 - 1));
-  }
-  function simulatorDock(repo, spec, frame, onPick) {
-    const key = `${repo}
-${spec.file}`;
-    let found = simulations.get(key);
-    if (!found) {
-      found = { module: spec.moduleName, history: [], stale: false, toggled: /* @__PURE__ */ new Set(), views: [] };
-      simulations.set(key, found);
-    }
-    const sim = found;
-    sim.module = spec.moduleName;
-    const carried = sim.views.map((view) => focusKey2(view.host)).find((item) => item !== void 0);
-    const run = (history) => {
-      if (!sim.inflight) void load(sim, repo, history);
-    };
-    const apply = (move) => run([...sim.history, move]);
-    const goTo = (length) => run(sim.history.slice(0, length));
-    const retry = () => {
-      if (sim.error?.retry) run(sim.error.attempt);
-    };
-    const titleId = `sim-title-${++dockIds}`;
-    const title = h("h3", { id: titleId });
-    const back = actionButton({ class: "secondary-button", title: "Undo the last step", "data-focus": "back", onclick: () => goTo(sim.history.length - 1) }, "Back");
-    const reset = actionButton({ class: "secondary-button", title: "Return to the initial state", "data-focus": "reset", onclick: () => goTo(0) }, "Reset");
-    const status = h("p", { class: "sim-status", role: "status", tabindex: "-1", "data-focus": "status" });
-    const body = h("div", { class: "sim-body" });
-    const host = h(
-      "aside",
-      { class: "sim-dock", "aria-labelledby": titleId },
-      h("header", { class: "sim-head" }, h("div", null, h("span", { class: "kicker" }, "Simulator"), title), h("div", { class: "row" }, back, reset)),
-      status,
-      body
-    );
-    const busy2 = () => {
-      const running = sim.inflight !== void 0;
-      host.classList.toggle("is-busy", running);
-      body.setAttribute("aria-busy", running ? "true" : "false");
-      for (const control of host.querySelectorAll("[data-sim-action]")) {
-        if (running) control.setAttribute("aria-disabled", "true");
-        else control.removeAttribute("aria-disabled");
-      }
-      status.classList.toggle("is-error", !running && sim.error !== void 0);
-      const line2 = h("span", null, statusLine(sim));
-      if (line2.textContent !== status.textContent || !status.firstChild) mount(status, [...line2.childNodes]);
-    };
-    const draw = () => {
-      const keep = focusKey2(host);
-      const result = sim.result;
-      title.textContent = headline2(sim);
-      back.disabled = sim.history.length === 0;
-      reset.disabled = sim.history.length === 0;
-      const sections = [errorBox(sim, retry)];
-      if (result?.status === "unavailable" && result.quint?.install) sections.push(h("div", { class: "sim-install", "data-focus": "install" }, h("p", { class: "small" }, "Install Quint in the CI Agent Sync folder, then reload:"), commandLine(result.quint.install)));
-      const invariants = result?.invariants ?? spec.graph.invariants.map((item) => ({ name: item.name, kind: "always", ruleKey: item.ruleKey, holds: null }));
-      const goals = result?.goals ?? spec.graph.goals.map((item) => ({ name: item.name, kind: item.kind, ruleKey: item.ruleKey, holds: null }));
-      const checks = [
-        h("section", { class: "sim-section", "aria-label": "Invariants" }, h("h4", null, "Invariants"), propertyList(invariants, false, onPick)),
-        h("section", { class: "sim-section", "aria-label": "Goals" }, h("h4", null, "Goals"), propertyList(goals, true, onPick))
-      ];
-      if (result?.status === "ok" && result.machine !== false) {
-        sections.push(
-          h(
-            "div",
-            { class: "sim-grid" },
-            h(
-              "div",
-              { class: "sim-col" },
-              h("section", { class: "sim-section", "aria-label": "Enabled events" }, h("h4", null, "Enabled events"), eventList(sim, result.events ?? [], apply)),
-              result.state ? h("section", { class: "sim-section", "aria-label": "Current state" }, h("h4", null, "State", result.stateType ? h("span", { class: "sim-type" }, ` : ${result.stateType}`) : null), stateTree(result.state, sim)) : null
-            ),
-            h("div", { class: "sim-col" }, checks, h("section", { class: "sim-section", "aria-label": "History" }, h("h4", null, "History"), historyList(sim, goTo)))
-          )
-        );
-      } else {
-        sections.push(h("div", { class: "sim-grid" }, checks));
-      }
-      mount(body, sections);
-      busy2();
-      markGraph(frame, sim);
-      if (keep) restoreFocus(host, keep, status);
-    };
-    host.addEventListener("click", (event) => {
-      if (sim.inflight && event.target?.closest("[data-sim-action]")) event.stopImmediatePropagation();
-    }, true);
-    sim.views.push({ host, draw, busy: busy2 });
-    draw();
-    if (sim.inflight) sim.stale = true;
-    else void load(sim, repo, sim.history);
-    if (carried) {
-      whenShown(host, () => {
-        if (document.activeElement === null || document.activeElement === document.body) restoreFocus(host, carried, status);
-      });
-    }
-    return host;
+  async function coverageTab(screen) {
+    const spec = screen.entry?.spec;
+    const count = h("span", { class: "muted small", "data-notes-count": "" });
+    paintNotes(count, screen.status());
+    const notes = h("section", { class: "panel coverage-notes", "aria-labelledby": "notes-title" }, h("header", { class: "coverage-head" }, h("h2", { id: "notes-title" }, "Prototype notes"), count));
+    const tab = h("div", { class: "coverage" }, spec ? stories(screen, spec) : null, registry(screen), notes);
+    if (screen.arriving && screen.params.get("proto")) notes.setAttribute("data-scroll-target", "");
+    notes.appendChild(await prototypesLens(screen.repo, screen.params).catch((error) => loadFailure("The prototypes did not load.", error, () => emit())));
+    return tab;
   }
 
-  // web/console/src/views/specs.ts
-  var ROLE_GLYPHS = [
-    ["transition", "\u2192", "transition"],
-    ["guard", "?", "guard"],
-    ["always", "\u2200", "invariant"],
-    ["step", "\u22A2", "step rule"],
-    ["sometimes", "\u2691", "witness"],
-    ["leadsTo", "\u219D", "liveness"],
-    ["law", "\u2261", "law"],
-    ["refines", "\u2291", "refinement"],
-    ["declassify", "\u21E5", "declassifies a secret"],
-    ["helper", "\u25C7", "helper"]
-  ];
-  var LENSES2 = ["stories", "states", "split", "source", "review", "prototypes"];
-  var LENS_TITLES = { stories: "Stories", states: "States", split: "Split", source: "Source", review: "Review", prototypes: "Prototypes" };
-  var showQuint = localStorage.getItem("ci-agent-sync.console.quint") === "1";
-  function glyphs(rule) {
-    const roles = new Set(rule.declarations.map((decl) => decl.role));
-    const marks = ROLE_GLYPHS.filter(([role]) => roles.has(role));
-    if (!rule.quintBlocks.length) return h("span", { class: "glyphs" }, h("span", { class: "glyph empty", title: "No Quint yet" }, "\u2205"));
-    return h("span", { class: "glyphs" }, marks.map(([, glyph, label]) => h("span", { class: "glyph", title: label }, glyph)));
+  // web/console/src/views/spec-screen.ts
+  var STATES3 = {
+    ok: { glyph: "\u2713", tone: "ok" },
+    failing: { glyph: "\u2717", tone: "error" },
+    attention: { glyph: "!", tone: "warn" },
+    unchecked: { glyph: "\u25CB", tone: "muted" }
+  };
+  var openIntros = /* @__PURE__ */ new Set();
+  var watching = false;
+  function watchAddress() {
+    if (watching) return;
+    watching = true;
+    window.addEventListener("hashchange", () => {
+      visit2.landed = void 0;
+      visit2.replayed = void 0;
+      visit2.acted = void 0;
+    }, true);
   }
-  function specState(spec, payload) {
-    if (payload.issues.some((issue) => issue.file === spec.file)) return { tone: "error", label: "has issues" };
-    const pending3 = payload.review.findings.filter((finding) => finding.specFile === spec.file || finding.key.startsWith(spec.file)).length;
-    if (!payload.review.lockPresent || pending3) return { tone: "warn", label: pending3 ? `${pending3} to review` : "not signed off" };
-    return { tone: "ok", label: "signed off" };
+  function fromLegacy(params) {
+    const next = new URLSearchParams(params);
+    const lens = next.get("lens");
+    if (lens === null) return next;
+    next.delete("lens");
+    const set = (key, value) => {
+      if (!next.has(key)) next.set(key, value);
+    };
+    if (lens === "stories") set("tab", "rules");
+    else if (lens === "states") {
+      set("tab", "rules");
+      set("try", "1");
+    } else if (lens === "split" || lens === "source" || lens === "review") set("view", lens);
+    else if (lens === "prototypes") set("tab", "coverage");
+    return next;
   }
-  function ruleCard(file, rule, highlight) {
-    return editableRule(file, rule, {
-      className: `rule${highlight === rule.key ? " highlight" : ""}`,
-      id: `rule-${encodeURIComponent(rule.key)}`,
-      header: [glyphs(rule), h("h4", null, rule.heading)],
-      body: () => [
-        rule.prose ? h("p", null, prose(rule.prose)) : null,
-        showQuint ? rule.quintBlocks.map((block) => h("pre", { class: "quint" }, h("code", null, block.code))) : null,
-        rule.declarations.length ? h("div", { class: "decls" }, rule.declarations.filter((decl) => decl.role !== "type").map((decl) => h("code", { title: decl.signature }, decl.name))) : null
-      ]
-    });
+  function entriesOf(payload, status) {
+    const loaded = new Map(payload.specs.map((spec) => [spec.file, spec]));
+    const listed = (status?.specs ?? []).map((item) => ({ file: item.file, title: item.title || item.module, spec: loaded.get(item.file) }));
+    const known = new Set(listed.map((item) => item.file));
+    return [...listed, ...payload.specs.filter((spec) => !known.has(spec.file)).map((spec) => ({ file: spec.file, title: spec.title || spec.moduleName, spec }))];
   }
-  function storiesLens(spec, highlight) {
-    if (!spec.stories.length) return emptyState("No stories yet", 'Add a `## Story:` heading with an "As a \u2026" line, then a `###` rule under it.');
-    return h(
-      "div",
-      { class: "stories" },
-      strayDrafts(spec.file, spec.rules),
-      spec.stories.map(
-        (story) => h(
-          "section",
-          { class: "story" },
-          h("header", null, h("span", { class: "kicker" }, "Story"), h("h3", null, story.title.replace(/^Story:\s*/iu, ""))),
-          story.text ? h("blockquote", null, prose(story.text.replace(/^>\s?/gmu, "").trim())) : null,
-          story.rules.map((rule) => ruleCard(spec.file, rule, highlight))
-        )
-      )
+  function layoutOf(params, entry) {
+    const view = params.get("view");
+    if (view === "review" || params.get("do") === "signoff") return "review";
+    return entry && (view === "source" || view === "split") ? view : void 0;
+  }
+  function tabOf(params, entry, payload, status) {
+    const wanted = params.get("tab");
+    if (wanted && TABS.includes(wanted)) return wanted;
+    if (params.has("rule") || params.has("try") || params.has("replay") || params.get("do") === "edit") return "rules";
+    if (params.has("proto")) return "coverage";
+    const problems = status ? entry ? specStatusOf(status, entry.file)?.problems ?? 0 : status.problems.filter((problem) => problem.spec === void 0).length : payload.issues.filter((issue) => !entry || issue.file === entry.file).length;
+    return problems ? "problems" : "rules";
+  }
+  function rewriteAddress(change) {
+    const [path, query = ""] = window.location.hash.replace(/^#/u, "").split("?");
+    if (!path.startsWith("/spec")) return;
+    const params = new URLSearchParams(query);
+    change(params);
+    const text2 = params.toString();
+    window.history.replaceState(null, "", `#${path}${text2 ? `?${text2}` : ""}`);
+  }
+  function waitingCount2(screen) {
+    const file = screen.entry?.file;
+    const status = screen.status();
+    if (status) return (file ? specStatusOf(status, file)?.waiting : 0) || status.counts.signoff.waiting;
+    const findings = screen.payload.review.findings;
+    return (file ? findings.filter((finding) => finding.specFile === file).length : 0) || findings.length;
+  }
+  function sentenceEnd(text2) {
+    for (const match of text2.matchAll(/[.!?](?=\s+\S)/gu)) {
+      const end = (match.index ?? 0) + 1;
+      if (text2.slice(0, end).split("`").length % 2 === 1) return end;
+    }
+    return -1;
+  }
+  function intro(key, text2) {
+    const end = sentenceEnd(text2);
+    if (end < 0) return h("p", { class: "intro" }, prose(text2));
+    return disclosure(
+      { class: "intro spec-intro", focus: "intro", open: openIntros.has(key), toggled: (open2) => void (open2 ? openIntros.add(key) : openIntros.delete(key)) },
+      [h("span", null, prose(text2.slice(0, end))), " ", h("span", { class: "more" }, "More")],
+      h("p", null, prose(text2.slice(end).trim()))
     );
   }
-  function statesLens(spec, onPick, legend = true) {
-    const graph = spec.graph;
-    return h(
-      "div",
-      { class: "states" },
-      h("div", { class: "graph-frame" }, stateGraphSvg(graph, onPick)),
-      legend && h(
-        "div",
-        { class: "graph-legend" },
-        h("div", null, h("span", { class: "kicker" }, "Invariants"), graph.invariants.length ? h("ul", null, graph.invariants.map((item) => h("li", null, h("button", { class: "link-button", type: "button", onclick: () => onPick(item.ruleKey) }, "\u2200 ", item.name)))) : h("p", { class: "muted" }, "None declared")),
-        h("div", null, h("span", { class: "kicker" }, "Goals"), graph.goals.length ? h("ul", null, graph.goals.map((item) => h("li", null, h("button", { class: "link-button", type: "button", onclick: () => onPick(item.ruleKey) }, item.kind === "sometimes" ? "\u2691 " : "\u219D ", item.name)))) : h("p", { class: "muted" }, "None declared"))
-      )
+  function header(screen) {
+    const { entry, payload, repo } = screen;
+    const spec = entry?.spec;
+    const state = h("p", { class: "spec-state", "data-spec-state": "" });
+    const review = h("a", { class: "secondary-button", href: specHref({ spec: entry?.file, view: "review" }), "data-focus": "review", "data-review-count": "" });
+    const edit = entry ? h("a", { class: "secondary-button", href: specHref({ spec: entry.file, view: "source" }), "data-focus": "edit-source" }, hasSourceDraft(repo, entry.file) ? "Edit source \xB7 unsaved" : "Edit source") : null;
+    const meta = entry ? [entry.file, spec ? plural2(spec.lines, "line") : "", spec?.owner ? `owner ${spec.owner}` : ""].filter(Boolean).join(" \xB7 ") : "No literate specs yet";
+    const root = h(
+      "header",
+      { class: "spec-head" },
+      h("h1", null, entry?.title ?? payload.repo.name),
+      h("div", { class: "head-actions" }, edit, review),
+      h("div", { class: "spec-summary" }, h("p", { class: entry ? "spec-meta muted" : "muted" }, meta), state, spec?.intro ? intro(`${repo}
+${spec.file}`, spec.intro) : null)
     );
-  }
-  function reviewLens(spec, payload, highlight) {
-    const all = payload.review.findings;
-    const mine = spec ? all.filter((finding) => finding.specFile === spec.file).length : 0;
-    const signOff = h("button", {
-      class: "primary-button",
-      type: "button",
-      disabled: !all.length && payload.review.lockPresent,
-      onclick: async () => {
-        const ok = await confirmDialog(
-          "Sign off every pending change?",
-          h(
-            "div",
-            null,
-            h("p", null, "Reruns all ten stages and, if none fails, records the current specs in ", h("code", null, "spec/lock.json"), ". This is a person's sign-off; agents must not do it for you."),
-            h("ul", { class: "finding-list compact" }, all.slice(0, 12).map((finding) => h("li", null, pill(finding.kind, "warn"), " ", finding.detail))),
-            all.length > 12 ? h("p", { class: "muted" }, `and ${all.length - 12} more`) : null
-          ),
-          "Sign off"
-        );
-        if (!ok) return;
-        try {
-          const result = await track("Sign off", () => api.specAccept(payload.repo.id));
-          toast(result.message ?? "Signed off", result.status === "ok" ? "ok" : "error");
-          store.specs.delete(payload.repo.id);
-          emit();
-        } catch (error) {
-          toast(error instanceof Error ? error.message : String(error), "error");
-        }
+    const paint = () => {
+      const listed = entry ? specStatusOf(screen.status(), entry.file) : void 0;
+      state.hidden = !listed;
+      if (listed) {
+        const shown = STATES3[listed.state];
+        state.className = `spec-state tone-${shown.tone}`;
+        mount(state, h("span", { class: "state-glyph", "aria-hidden": "true" }, shown.glyph), h("span", null, listed.label));
       }
-    }, "Sign off");
-    return h(
-      "div",
-      { class: "review" },
-      h("div", { class: "review-head" }, h("p", null, payload.review.lockPresent ? `${all.length} change${all.length === 1 ? "" : "s"} in this repository await sign-off${spec ? `; ${mine} in this spec` : ""}.` : "No spec/lock.json yet: the first sign-off creates it."), signOff),
-      // Grouped by section, with what no spec holds (contracts, removed spec files) and each diff.
-      reviewFindings(payload, spec?.file, highlight),
-      commandLine("./bin/agentctl spec review --repo .")
-    );
+      const waiting2 = waitingCount2(screen);
+      review.hidden = !waiting2;
+      review.textContent = waiting2 ? `Review ${plural2(waiting2, "change")}` : "Review";
+    };
+    paint();
+    return { root, paint };
   }
-  async function newSpecButton(repo) {
-    const input = h("input", { type: "text", placeholder: "notes or billing/refunds", "aria-label": "Spec area name", autocomplete: "off" });
-    const ok = await confirmDialog("New spec", h("div", null, h("p", null, "Writes a starter ", h("code", null, "spec/<area>/index.md"), " with one story and rule. It never overwrites a file with content."), input), "Create spec");
+  function tabRow(screen, selected) {
+    const links = TABS.map((tab) => h("a", {
+      id: `spec-tab-${tab}`,
+      role: "tab",
+      href: specHref({ spec: screen.entry?.file, tab }),
+      "aria-selected": tab === selected ? "true" : "false",
+      "aria-controls": "spec-panel",
+      tabindex: tab === selected ? "0" : "-1",
+      "data-focus": `tab:${tab}`
+    }));
+    const list = h("div", { class: "spec-tablist", role: "tablist", "aria-label": "Spec" }, links);
+    list.addEventListener("keydown", (event) => {
+      const key = event.key;
+      const at = links.findIndex((link2) => link2 === document.activeElement);
+      if (at < 0 || key !== "ArrowLeft" && key !== "ArrowRight") return;
+      event.preventDefault();
+      const next = links[(at + (key === "ArrowRight" ? 1 : links.length - 1)) % links.length];
+      for (const link2 of links) link2.setAttribute("tabindex", link2 === next ? "0" : "-1");
+      next.focus();
+    });
+    const [problems, rules, coverage] = links;
+    coverage.textContent = "Coverage";
+    const paint = () => {
+      const count = problemTotal(screen);
+      mount(problems, "Problems", count ? [" ", h("span", { class: "tab-count" }, String(count))] : null);
+      const drafted = screen.entry ? draftCount(screen.repo, screen.entry.file) : 0;
+      rules.textContent = drafted ? `Rules \xB7 ${drafted} unsaved` : "Rules";
+    };
+    paint();
+    return { root: h("div", { class: "spec-tabs" }, list, screen.entry ? quintToggle() : null), paint };
+  }
+  function backLink(screen) {
+    return h("a", { class: "back-link", href: specHref({ spec: screen.entry?.file }), "data-focus": "back" }, h("span", { "aria-hidden": "true" }, "\u2190 "), screen.entry?.title ?? screen.payload.repo.name);
+  }
+  function sideBySide(screen, rule) {
+    const spec = screen.entry?.spec;
+    if (!spec) return emptyState("This spec did not load", "Edit its source to fix what stops it loading.");
+    const split = h("div", { class: "split" });
+    const pick = (key) => pickRule(screen, specHref({ spec: spec.file, view: "split", rule: key }), () => split, key);
+    mount(split, storyList(screen, spec, rule, screen.arriving), graphWithLists(spec, pick));
+    return split;
+  }
+  async function editView(screen, entry, layout) {
+    const rule = screen.params.get("rule") ?? void 0;
+    const choose = (view, label) => h("button", {
+      type: "button",
+      "aria-pressed": layout === view ? "true" : "false",
+      "data-focus": `layout:${view}`,
+      onclick: () => {
+        if (view !== layout) window.location.hash = specHref({ spec: entry.file, view, rule });
+      }
+    }, label);
+    const bar = h("div", { class: "edit-bar" }, h("div", { class: "spec-switch", role: "group", "aria-label": "Editor layout" }, choose("source", "Source"), choose("split", "Side by side")), layout === "split" ? quintToggle() : null);
+    const body = layout === "source" ? await sourceLens(screen.repo, { file: entry.file }).catch((error) => loadFailure("The spec did not load.", error, () => emit())) : sideBySide(screen, rule);
+    return [backLink(screen), h("h2", { class: "sr-only" }, `Edit source: ${entry.title}`), bar, body];
+  }
+  async function signOff(payload) {
+    const repo = payload.repo.id;
+    const all = payload.review.findings;
+    const ok = await confirmDialog(
+      "Sign off every pending change?",
+      h(
+        "div",
+        null,
+        h("p", null, "Reruns all ten stages and, if none fails, records the current specs in ", h("code", null, "spec/lock.json"), ". This is a person's sign-off; agents must not do it for you."),
+        h("ul", { class: "finding-list compact" }, all.slice(0, 12).map((finding) => h("li", null, pill(finding.kind, "warn"), " ", finding.detail))),
+        all.length > 12 ? h("p", { class: "muted" }, `and ${all.length - 12} more`) : null
+      ),
+      "Sign off"
+    );
     if (!ok) return;
     try {
-      const result = await track("New spec", () => api.specNew(repo, input.value.trim()));
-      toast(result.message ?? "Created", result.status === "ok" ? "ok" : "error");
+      const result = await track("Sign off", () => api.specAccept(repo));
+      toast(result.message ?? "Signed off", result.status === "ok" ? "ok" : "error");
       store.specs.delete(repo);
+      forgetStatus(repo);
       emit();
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), "error");
     }
   }
-  async function specsView(params) {
-    const payload = await loadSpecs();
-    if (payload.repo.id !== store.repo) return h("div", { class: "loading" }, "Loading the specs\u2026");
-    const id = payload.repo.id;
-    const repo = currentRepo();
-    const head3 = h(
-      "header",
-      { class: "view-head" },
-      h("div", null, h("span", { class: "kicker" }, "Specs"), h("h1", null, `${payload.specs.length} literate spec${payload.specs.length === 1 ? "" : "s"}`), h("p", { class: "lede" }, `${repo?.name ?? payload.repo.name} \xB7 ${payload.config.specDir}/ \xB7 mode ${payload.config.mode} (${payload.config.source})`)),
-      h("div", { class: "head-actions" }, h("button", { class: "secondary-button", type: "button", onclick: () => void newSpecButton(id) }, "New spec"))
-    );
-    const lens = LENSES2.includes(params.get("lens") ?? "") ? params.get("lens") : "stories";
-    if (!payload.specs.length) {
-      if (lens === "prototypes") return h("div", { class: "view" }, head3, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Prototypes")), await prototypesLens(id, params)), registryPanel(payload));
-      const pending3 = payload.review.findings.length;
-      if (lens === "review" && pending3) return h("div", { class: "view" }, head3, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Review")), reviewLens(void 0, payload, params.get("rule"))), registryPanel(payload));
-      return h("div", { class: "view" }, head3, emptyState("No literate specs in this repository", h("span", null, "Create one with New spec, or run ", h("code", null, "agentctl spec new --repo . --name <area>"), ". Pick another repository in the sidebar to browse its specs."), h("div", { class: "row wrap" }, pending3 ? h("a", { class: "secondary-button", href: "#/specs?lens=review" }, `Review ${pending3} change${pending3 === 1 ? "" : "s"}`) : null, h("a", { class: "secondary-button", href: "#/specs?lens=prototypes" }, "Open prototypes"))), registryPanel(payload));
-    }
-    const selected = payload.specs.find((spec) => spec.file === params.get("spec")) ?? payload.specs[0];
-    let highlight = params.get("rule");
-    const go2 = (next) => {
-      const query = new URLSearchParams({ spec: selected.file, lens, ...highlight ? { rule: highlight } : {}, ...next });
-      window.location.hash = `/specs?${query.toString()}`;
-    };
-    const pick = (key) => go2({ rule: key, lens: lens === "states" ? "split" : lens });
-    const rail = h(
-      "nav",
-      { class: "spec-rail", "aria-label": "Specs" },
-      payload.specs.map((spec) => {
-        const state = specState(spec, payload);
-        return h(
-          "a",
-          { href: `#/specs?spec=${encodeURIComponent(spec.file)}&lens=${lens}`, class: spec.file === selected.file ? "active" : "" },
-          h("span", { class: `dot tone-${state.tone}`, title: state.label }),
-          h("span", { class: "rail-title" }, spec.title || spec.moduleName),
-          h("small", null, `${spec.rules.length} rule${spec.rules.length === 1 ? "" : "s"}`)
-        );
-      })
-    );
-    const body = h("div", { class: "lens-body" });
-    const tabs = h(
-      "div",
-      { class: "lens-tabs", role: "tablist" },
-      LENSES2.map((item) => {
-        const drafted = item === "stories" ? draftCount(id, selected.file) : 0;
-        const label = item === "review" ? `Review${payload.review.findings.length ? ` ${payload.review.findings.length}` : ""}` : drafted ? `Stories \xB7 ${drafted} unsaved` : item === "source" && hasSourceDraft(id, selected.file) ? "Source \xB7 unsaved" : LENS_TITLES[item];
-        return h("button", { type: "button", role: "tab", "aria-selected": item === lens ? "true" : "false", class: item === lens ? "active" : "", onclick: () => go2({ lens: item }) }, label);
-      }),
-      h("label", { class: "toggle" }, h("input", { type: "checkbox", checked: showQuint, onchange: (event) => {
-        showQuint = event.target.checked;
-        localStorage.setItem("ci-agent-sync.console.quint", showQuint ? "1" : "0");
-        emit();
-      } }), "Show Quint")
-    );
-    if (lens === "stories") mount(body, storiesLens(selected, highlight));
-    else if (lens === "states") {
-      const states = statesLens(selected, pick, false);
-      mount(body, h("div", { class: "sim-layout" }, states, simulatorDock(id, selected, states, pick)));
-    } else if (lens === "split") mount(body, h("div", { class: "split" }, storiesLens(selected, highlight), statesLens(selected, (key) => {
-      highlight = key;
-      pick(key);
-    })));
-    else if (lens === "source") mount(body, await sourceLens(id, selected));
-    else if (lens === "prototypes") mount(body, await prototypesLens(id, params));
-    else mount(body, reviewLens(selected, payload, highlight));
-    if (highlight) queueMicrotask(() => document.getElementById(`rule-${encodeURIComponent(highlight)}`)?.scrollIntoView({ block: "center", behavior: "smooth" }));
-    const issues = payload.issues.filter((issue) => issue.file === selected.file);
-    return h(
-      "div",
-      { class: "view" },
-      head3,
+  function reviewView(screen) {
+    const { payload, entry, params } = screen;
+    const all = payload.review.findings;
+    const mine = entry ? all.filter((finding) => finding.specFile === entry.file).length : 0;
+    const findings = reviewFindings(payload, entry?.file, params.get("rule"));
+    if (screen.arriving) findings.querySelector(".finding.highlight")?.setAttribute("data-scroll-target", "");
+    const sign = h("button", { class: "primary-button", type: "button", "data-focus": "sign-off", disabled: !all.length && payload.review.lockPresent, onclick: () => void signOff(payload) }, "Sign off");
+    return [
+      backLink(screen),
+      h("div", { class: "review-title" }, h("h2", null, all.length ? `Review ${plural2(all.length, "change")}` : "Review"), sign),
       h(
         "div",
-        { class: "spec-layout" },
-        rail,
-        h(
-          "section",
-          { class: "spec-main" },
-          h("header", { class: "spec-title" }, h("div", null, h("h2", null, selected.title || selected.moduleName), h("p", { class: "muted small" }, selected.file, selected.owner ? ` \xB7 owner ${selected.owner}` : "", ` \xB7 ${selected.lines} lines`)), (() => {
-            const state = specState(selected, payload);
-            return pill(state.label, state.tone);
-          })()),
-          selected.intro ? h("p", { class: "intro" }, prose(selected.intro)) : null,
-          issues.length ? h("ul", { class: "issue-list" }, issues.map((issue) => h("li", null, pill("issue", "error"), ` ${issue.path ? `${issue.path}: ` : ""}${issue.message}${issue.line ? ` (line ${issue.line})` : ""}`))) : null,
-          tabs,
-          body
-        )
-      ),
-      registryPanel(payload)
-    );
+        { class: "review" },
+        h("p", { class: "review-count" }, payload.review.lockPresent ? `${plural2(all.length, "change")} in this repository ${all.length === 1 ? "awaits" : "await"} sign-off${entry ? `; ${mine} in this spec` : ""}.` : "No spec/lock.json yet: the first sign-off creates it."),
+        findings,
+        h("div", { class: "review-terminal" }, h("p", { class: "muted small" }, "In a terminal:"), commandLine(inRepo(payload.repo, "agentctl review")))
+      )
+    ];
   }
-  function registryPanel(payload) {
-    const registry = payload.registry;
-    return h(
-      "section",
-      { class: "panel" },
-      h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Registry"), h("h2", null, registry.present ? `.agent-configs/specs.toml \xB7 ${registry.entries.length} entr${registry.entries.length === 1 ? "y" : "ies"}` : "No spec registry")),
-      registry.issues.length ? h("ul", { class: "issue-list" }, registry.issues.map((issue) => h("li", null, pill("error", "error"), ` ${issue}`))) : null,
-      registry.present && registry.entries.length ? h("table", { class: "table" }, h("thead", null, h("tr", null, ["Id", "Kind", "Tool", "Status", "Gate"].map((label) => h("th", null, label)))), h("tbody", null, registry.entries.map((entry) => h("tr", null, h("td", null, h("strong", null, entry.id), h("small", null, entry.title)), h("td", null, entry.kind), h("td", null, entry.tool), h("td", null, pill(entry.status, entry.status === "checked" || entry.status === "conformance" ? "ok" : entry.status === "draft" ? "warn" : "info")), h("td", null, entry.gate))))) : h("div", null, h("p", { class: "muted" }, "A registry lists what the repository checks and which gate each entry holds."), commandLine("./bin/agentctl spec init --repo . --apply"))
-    );
+  function carryOut(root, screen, action) {
+    if (action === "signoff") {
+      const sign = root.querySelector('[data-focus="sign-off"]');
+      if (!sign || sign.disabled) return;
+      sign.click();
+      const cancels = document.body.querySelectorAll(".dialog footer .secondary-button");
+      cancels[cancels.length - 1]?.focus();
+    } else if (action === "edit") {
+      const rule = screen.params.get("rule");
+      if (rule) byData(root, "rule", rule)?.querySelector(".rule-edit")?.click();
+    }
   }
+  function afterMount(root, screen) {
+    window.setTimeout(() => {
+      if (!root.isConnected) return;
+      visit2.landed = screen.address;
+      if (visit2.picked === screen.address) visit2.picked = void 0;
+      root.querySelector("[data-scroll-start]")?.scrollIntoView({ block: "start" });
+      const action = screen.params.get("do");
+      if ((action === "edit" || action === "signoff") && visit2.acted !== screen.address) {
+        visit2.acted = screen.address;
+        rewriteAddress((query) => query.delete("do"));
+        carryOut(root, screen, action);
+      }
+    }, 0);
+  }
+  function listen(root, repo, repaint) {
+    let mounting = true;
+    window.setTimeout(() => {
+      mounting = false;
+    }, 0);
+    const stop = onStatus((id, status) => {
+      if (id !== repo) return;
+      if (root.isConnected || mounting) repaint(status);
+      else stop();
+    });
+  }
+  var loading = () => h("div", { class: "loading" }, "Loading\u2026");
+  async function specView(params) {
+    watchAddress();
+    const repo = store.repo;
+    const written = window.location.hash;
+    const [specs, asked2] = await Promise.allSettled([loadSpecs(), loadStatus(repo)]);
+    if (store.repo !== repo || specs.status === "fulfilled" && specs.value.repo.id !== repo) return loading();
+    if (specs.status === "rejected") return h("div", { class: "view spec-screen" }, loadFailure("The specs of this repository did not load.", specs.reason, () => emit()));
+    const payload = specs.value;
+    let current = asked2.status === "fulfilled" ? asked2.value : void 0;
+    const entries = entriesOf(payload, current);
+    const named = entries.find((item) => item.file === params.get("spec")) ?? entries[0];
+    const layout = layoutOf(params, named);
+    const entry = layout === "review" && !params.has("spec") ? entries.find((item) => payload.review.findings.some((finding) => finding.specFile === item.file)) : named;
+    const tab = layout ? void 0 : tabOf(params, entry, payload, current);
+    if (window.location.hash === written) {
+      if (tab && params.get("tab") !== tab) rewriteAddress((query) => query.set("tab", tab));
+      if (layout === "review" && params.get("view") !== "review") rewriteAddress((query) => query.set("view", "review"));
+    }
+    const text2 = (name) => params.get(name) ?? void 0;
+    const address = addressOf(repo, specHref({
+      spec: entry?.file,
+      view: layout,
+      tab,
+      proto: tab === "coverage" ? text2("proto") : void 0,
+      rule: tab === "problems" || tab === "coverage" ? void 0 : text2("rule"),
+      replay: tab === "rules" ? text2("replay") : void 0,
+      try: tab === "rules" ? text2("try") : void 0
+    }));
+    const screen = { repo, payload, entry, params, status: () => current, address, arriving: visit2.landed !== address };
+    const failed2 = asked2.status === "rejected" ? loadFailure(
+      "The status of this repository did not load.",
+      asked2.reason,
+      () => {
+        forgetStatus(repo);
+        emit();
+      },
+      asked2.reason instanceof ApiError && asked2.reason.status === 404 ? h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".") : null
+    ) : null;
+    const root = h("div", { class: "view spec-screen" });
+    const painted = [];
+    if (layout) {
+      mount(root, failed2, layout === "review" || !entry ? reviewView(screen) : await editView(screen, entry, layout));
+    } else {
+      const panel = tab === "coverage" ? await coverageTab(screen) : tab === "problems" ? problemsTab(screen) : rulesTab(screen);
+      const head3 = header(screen);
+      const tabs = tabRow(screen, tab ?? "rules");
+      painted.push(head3, tabs);
+      mount(root, failed2, head3.root, tabs.root, h("div", { id: "spec-panel", class: "spec-panel", role: "tabpanel", "aria-labelledby": `spec-tab-${tab}` }, panel));
+    }
+    if (store.repo !== repo) return loading();
+    const repaint = (status) => {
+      current = status;
+      failed2?.remove();
+      for (const part of painted) part.paint();
+      if (entry?.spec) paintRules(root, status, entry.file);
+      paintCoverage(root, status, entry?.spec);
+    };
+    listen(root, repo, repaint);
+    const latest = current && peekStatus(repo);
+    if (latest && latest !== current) repaint(latest);
+    afterMount(root, screen);
+    return root;
+  }
+
+  // web/console/src/views/specs.ts
+  var specsView = (params) => specView(fromLegacy(params));
 
   // web/console/src/main.ts
   var LEGACY_LENS = /* @__PURE__ */ new Map([["rules", "stories"], ["coverage", "prototypes"], ["problems", "stories"]]);
@@ -4461,9 +5119,9 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
   }
   var pending2 = null;
   function schedule(scope) {
-    const waiting = pending2 !== null;
+    const waiting2 = pending2 !== null;
     pending2 = pending2 === "view" || scope === "view" ? "view" : "chrome";
-    if (waiting) return;
+    if (waiting2) return;
     queueMicrotask(() => {
       const due = pending2;
       pending2 = null;

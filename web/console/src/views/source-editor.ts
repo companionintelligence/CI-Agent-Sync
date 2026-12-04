@@ -1,21 +1,22 @@
-// The Source lens: one spec's whole Markdown in an editor. Unsaved text stays when the view
-// redraws or the lens changes, together with the file text and hash it started from. When the
-// file changed since then (a rule saved from the Stories lens, an agent, another tab), the lens
+// The source editor of Edit source: one spec's whole Markdown. Unsaved text stays when the
+// screen redraws or moves elsewhere, together with the file text and hash it started from. When
+// the file changed since then (a rule saved on the Rules tab, an agent, another tab), the editor
 // says so and shows the file's changes before anything is saved, and a save carries the hash, so
-// the server refuses to overwrite a file that changed after the lens loaded it (409). A textarea
-// gives its text back with LF line endings whatever the file uses, so the lens compares and keeps
-// text that way, and the server writes the file's own line endings back.
+// the server refuses to overwrite a file that changed after the editor loaded it (409). A
+// textarea gives its text back with LF line endings whatever the file uses, so the editor
+// compares and keeps text that way, and the server writes the file's own line endings back.
 
 import { confirmDialog, copy, h, mount, toast } from "../dom.ts";
 import { ApiError, api, type LiterateSpec } from "../api.ts";
 import { emit, store, track } from "../store.ts";
+import { forgetStatus } from "../status.ts";
 import { diffView } from "../diff-view.ts";
 import { lineDiff } from "../../../../src/line-diff.ts";
 
 /** Unsaved text, with the file text it started from (LF line endings) and that text's hash. */
 type Draft = { text: string; loaded: string; base: string };
 
-/** Drafts by repo and file, so a redraw or a lens switch never loses what someone typed. */
+/** Drafts by repo and file, so a redraw or a move elsewhere never loses what someone typed. */
 const drafts = new Map<string, Draft>();
 
 function draftKey(repo: string, file: string): string {
@@ -26,13 +27,13 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Whether a spec has unsaved text in the Source lens. */
+/** Whether a spec has unsaved text in the source editor. */
 export function hasSourceDraft(repo: string, file: string): boolean {
   return drafts.has(draftKey(repo, file));
 }
 
-/** The Source lens of one spec in `repo`, the repository the Specs view shows. */
-export async function sourceLens(repo: string, spec: LiterateSpec): Promise<HTMLElement> {
+/** The source editor of one spec in `repo`, the repository the Spec screen shows. */
+export async function sourceLens(repo: string, spec: Pick<LiterateSpec, "file">): Promise<HTMLElement> {
   const source = await api.specSource(repo, spec.file);
   // The file's text as the editor holds it: a CRLF file is the same text with LF line endings.
   const loaded = source.content.replace(/\r\n?/gu, "\n");
@@ -98,7 +99,7 @@ export async function sourceLens(repo: string, spec: LiterateSpec): Promise<HTML
       h(
         "div",
         { class: "rule-notice tone-warn", role: "alert" },
-        h("p", null, h("code", null, spec.file), " changed since you started editing it, for example by a rule saved in the Stories lens or by an agent. Saving your text as it is would undo those changes, so Save waits until you choose."),
+        h("p", null, h("code", null, spec.file), " changed since you started editing it, for example by a rule saved on the Rules tab or by an agent. Saving your text as it is would undo those changes, so Save waits until you choose."),
         h("div", { class: "row wrap" },
           toggle,
           h("button", { class: "secondary-button", type: "button", onclick: () => { draft.loaded = loaded; draft.base = source.base; describe(); } }, "Keep my text"),
@@ -133,13 +134,15 @@ export async function sourceLens(repo: string, spec: LiterateSpec): Promise<HTML
       await track("Save spec", () => api.specSave(repo, spec.file, area.value, draft.base));
       drafts.delete(key);
       store.specs.delete(repo);
+      forgetStatus(repo);
       toast(`Saved ${spec.file}`, "ok");
       emit();
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
-        // The file changed after the lens loaded it: draw again, and the draft shows the changes.
+        // The file changed after the editor loaded it: draw again, and the draft shows the changes.
         toast(message(error), "warn");
         store.specs.delete(repo);
+        forgetStatus(repo);
         emit();
       } else {
         toast(message(error), "error");

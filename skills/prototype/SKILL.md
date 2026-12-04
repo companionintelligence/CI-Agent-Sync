@@ -24,9 +24,9 @@ A prototype answers one question about a flow. It is thrown away once the spec s
 
 Notes live beside the prototypes, in one of two files:
 
-- `prototype/notes.json`: notes made in the console. Its Specs view has a Prototypes lens with a
-  comment mode: click an element in the prototype and write what should change. Each note records
-  where the click was, and the lens's Copy prompt button hands the open notes to an agent.
+- `prototype/notes.json`: notes made in the console. A spec's Coverage tab has Prototype notes
+  with a comment mode: click an element in the prototype and write what should change. Each note
+  records where the click was, and its Copy prompt button hands the open notes to an agent.
 - `prototype/notes.md`: notes written by hand, for feedback from outside the console:
 
   ```

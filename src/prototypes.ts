@@ -1,6 +1,6 @@
 // Prototypes: the single-file `prototype/<name>.html` mocks that the prototype skill writes,
-// served to the console's Prototypes lens inside a sandbox, and the click-to-comment notes
-// saved beside them in prototype/notes.json for an agent to apply.
+// served to the console's prototype notes (a spec's Coverage tab) inside a sandbox, and the
+// click-to-comment notes saved beside them in prototype/notes.json for an agent to apply.
 //
 // A prototype is someone else's HTML and script, so it never runs with the console's origin:
 // the response carries a CSP sandbox (scripts only, an opaque origin) that refuses every fetch
@@ -238,7 +238,7 @@ function plainPage(status: number, message: string, consoleOrigin: string): Page
  * request's Sec-Fetch-Dest. Errors are plain text in the same sandbox.
  */
 export function prototypePageAt(repo: string, name: unknown, consoleOrigin: string, dest?: string): Page {
-  if (dest !== undefined && !FRAME_DESTINATIONS.has(dest)) return plainPage(403, "A prototype opens only in the console's Prototypes lens", consoleOrigin);
+  if (dest !== undefined && !FRAME_DESTINATIONS.has(dest)) return plainPage(403, "A prototype opens only in the console, under Coverage", consoleOrigin);
   const file = prototypeFile(repo, name);
   if ("status" in file) return plainPage(file.status, file.message, consoleOrigin);
   let html: string;

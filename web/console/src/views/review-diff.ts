@@ -1,15 +1,16 @@
-// The Review lens's findings and their diffs. Findings come from the specs payload, one entry per
+// Review's findings and their diffs. Findings come from the specs payload, one entry per
 // section (a spec file and key) with every kind the ledger reports for it: the selected spec's
 // first, then links to the other specs with changes, then what no spec holds (`//@` contracts
 // and spec files removed since sign-off), which a sign-off covers all the same. Each section's
 // diff against the signed-off text comes from git (GET /api/console/review-diff, the commit that
-// last changed spec/lock.json); the lens draws without waiting and fills each diff in.
+// last changed spec/lock.json); Review draws without waiting and fills each diff in.
 
 import { emptyState, h, mount, pill, type Child } from "../dom.ts";
 import { get, type SpecsPayload } from "../api.ts";
 import { diffView } from "../diff-view.ts";
 import type { DiffLine } from "../../../../src/line-diff.ts";
 import { groupFindings, sectionTitle, type FindingGroup } from "../../../../src/review-findings.ts";
+import { specHref } from "./spec-common.ts";
 
 type ReviewDiff = {
   spec?: string;
@@ -59,10 +60,9 @@ function sourceLine(diffs: ReviewDiffPayload): HTMLElement {
   );
 }
 
-/** The Review lens of one spec, at one section. */
+/** Review on one spec, at one section. */
 export function reviewHref(file: string, key?: string): string {
-  const query = new URLSearchParams({ spec: file, lens: "review", ...(key ? { rule: key } : {}) });
-  return `#/specs?${query.toString()}`;
+  return specHref({ spec: file, view: "review", rule: key });
 }
 
 function summaryText(diff: ReviewDiff): string {
@@ -103,8 +103,8 @@ function findingItem(group: FindingGroup, slot: HTMLElement, loaded: boolean, he
 }
 
 /**
- * The findings part of the Review lens for the payload's repository: `selected` is the spec on
- * screen (none when the repository has no spec left), `highlight` a section key to mark.
+ * The findings part of Review for the payload's repository: `selected` is the spec on screen
+ * (none when the repository has no spec left), `highlight` a section key to mark.
  */
 export function reviewFindings(payload: SpecsPayload, selected: string | undefined, highlight: string | null): HTMLElement {
   const files = payload.specs.map((spec) => spec.file);

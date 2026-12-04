@@ -199,7 +199,7 @@ export async function prototypeChecks(): Promise<void> {
     for (const dest of ["iframe", "frame"]) assert(prototypePageAt(repo, "flow", "http://127.0.0.1:8123", dest).status === 200, `a prototype was refused to a ${dest}`);
     for (const dest of ["document", "embed", "object", "empty", "script", ""]) {
       const page = prototypePageAt(repo, "flow", "http://127.0.0.1:8123", dest);
-      assert(page.status === 403 && page.body === "A prototype opens only in the console's Prototypes lens\n" && page.headers["Content-Security-Policy"] === PROTOTYPE_CSP, `a prototype was served to ${JSON.stringify(dest)}`);
+      assert(page.status === 403 && page.body === "A prototype opens only in the console, under Coverage\n" && page.headers["Content-Security-Policy"] === PROTOTYPE_CSP, `a prototype was served to ${JSON.stringify(dest)}`);
     }
     for (const [name, status] of [["escape", 403], ["folder", 404], ["plain", 404], ["notes", 404], ["missing", 404], ["../secret", 400], ["flow.html", 400], ["", 400], [".hidden", 400], ["a/b", 400], [7, 400]] as const) {
       const page = prototypePageAt(repo, name, "http://127.0.0.1:8123");

@@ -1,11 +1,13 @@
-// Per-rule inline editors for the Stories lens. Each rule card can open an editor of that
-// rule's section of the spec: its ### heading up to the next heading. A save writes only that
-// section and is refused when the section changed since the editor loaded it. Open editors and
-// their unsaved text live here, outside the view, so a redraw or a lens switch keeps them.
+// Per-rule inline editors for the Spec screen's rule cards, on its Rules tab and side by side
+// with the graph. Each card can open an editor of that rule's section of the spec: its ###
+// heading up to the next heading. A save writes only that section and is refused when the
+// section changed since the editor loaded it. Open editors and their unsaved text live here,
+// outside the screen, so a redraw or a tab switch keeps them.
 
 import { confirmDialog, copy, h, mount, pill, toast, type Child } from "../dom.ts";
 import { ApiError, act, get, type Rule } from "../api.ts";
 import { currentRepo, emit, store, track } from "../store.ts";
+import { forgetStatus } from "../status.ts";
 import { diffView } from "../diff-view.ts";
 import { lineDiff } from "../../../../src/line-diff.ts";
 
@@ -45,8 +47,8 @@ function saveKeys(): string {
   return navigator.platform.includes("Mac") ? "⌘ Enter" : "Ctrl Enter";
 }
 
-/** A rule card with an Edit control; `body` draws the card's usual contents. */
-export function editableRule(file: string, rule: Rule, view: { className: string; id: string; header: Child[]; body: () => Child[] }): HTMLElement {
+/** A rule card with an Edit control, then `tools`; `body` draws the card's usual contents. */
+export function editableRule(file: string, rule: Rule, view: { className: string; id: string; header: Child[]; tools?: Child[]; body: () => Child[] }): HTMLElement {
   const card = h("article", { class: view.className, id: view.id });
   const repo = store.repo;
   const key = draftKey(repo, file, rule.key);
@@ -119,12 +121,15 @@ export function editableRule(file: string, rule: Rule, view: { className: string
       const result = await track("Save rule", () => act<RuleSaved>("spec-rule-save", { repo, file, rule: draft.rule, base: draft.base, content: draft.text }));
       drafts.delete(key);
       store.specs.delete(repo);
+      forgetStatus(repo);
       toast(result.message ?? `Saved ${draft.heading}`, "ok");
       if (result.rule !== draft.rule) {
-        // The heading changed, so the rule has a new key: point the view at it.
+        // The heading changed, so the rule has a new key: point the screen at it, without a replay
+        // of the old one.
         const [path, query = ""] = window.location.hash.replace(/^#/u, "").split("?");
         const params = new URLSearchParams(query);
         params.set("rule", result.rule);
+        params.delete("replay");
         window.location.hash = `${path}?${params.toString()}`;
       }
       emit();
@@ -197,7 +202,7 @@ export function editableRule(file: string, rule: Rule, view: { className: string
     card.classList.toggle("editing", Boolean(draft));
     mount(
       card,
-      h("header", null, ...view.header, h("span", { class: "rule-tools" }, marker, draft ? null : edit)),
+      h("header", null, ...view.header, h("span", { class: "rule-tools" }, marker, draft ? null : edit, view.tools)),
       draft ? editor(draft, marker) : view.body(),
     );
     if (focus) card.querySelector<HTMLTextAreaElement>(".rule-source")?.focus({ preventScroll: true });
