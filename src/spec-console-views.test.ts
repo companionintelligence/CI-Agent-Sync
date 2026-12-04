@@ -1221,6 +1221,7 @@ async function specRuleChecks(bundle: string): Promise<void> {
 
     // rule= lands once: the first drawing marks the card; repaints and redraws of the address do not.
     assert(card.getAttribute("data-scroll-target") !== null && body.querySelectorAll("[data-scroll-target]").length === 1, "the rule the address names is not marked to scroll to");
+    assert(card.getAttribute("data-landing") !== null && card.getAttribute("tabindex") === "-1", "the rule the address names does not take the keyboard");
     for (let round = 0; round < 2; round += 1) {
       status = structuredClone(status);
       status.specs[0].rule_status[1].why = `Broke again, round ${round}.`;
@@ -1267,6 +1268,7 @@ async function specReplayChecks(bundle: string): Promise<void> {
     assert(asked.length === 1 && Buffer.from(asked[0] ?? "", "base64url").toString("utf8") === JSON.stringify(replay.history), `the simulator did not start from the replayed run: ${JSON.stringify(asked)}`);
     assert(line(page).startsWith(`${replay.message} Seed ${replay.seed}.`) && textOf(page.document.body, ".sim-history").includes("add"), `the status line reads ${line(page)}`);
     assert(page.document.body.querySelector(".try-panel")?.getAttribute("data-scroll-start") !== null, "a replay address does not arrive at Try it");
+    assert(page.document.activeElement.id === "try-title", `a replay address left focus on ${page.document.activeElement.textContent.slice(0, 80)}`);
     await redraw(page);
     await redraw(page);
     assert(replays(page).length === 1 && line(page).startsWith(replay.message), `redraws of the address asked for the replay again (${replays(page).length}) or lost it: ${line(page)}`);

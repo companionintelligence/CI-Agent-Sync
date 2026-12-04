@@ -92,9 +92,11 @@ function groupDiff(diffs: ReviewDiffPayload, group: FindingGroup, open: boolean,
 
 function findingItem(group: FindingGroup, slot: HTMLElement, loaded: boolean, here: boolean, highlight: string | null): HTMLElement {
   const details = group.details.map((detail) => (group.spec !== undefined && detail.startsWith(`${group.spec}: `) ? detail.slice(group.spec.length + 2) : detail));
+  const marked = here && highlight === group.key;
   return h(
     "li",
-    { class: `finding${here && highlight === group.key ? " highlight" : ""}`, ...(here ? { id: `rule-${encodeURIComponent(group.key)}` } : {}) },
+    // The marked section takes the keyboard when its address is followed.
+    { class: `finding${marked ? " highlight" : ""}`, ...(here ? { id: `rule-${encodeURIComponent(group.key)}` } : {}), ...(marked ? { tabindex: "-1" } : {}) },
     group.kinds.map((kind) => pill(kind, kind === "declassify" ? "error" : "warn")),
     h("strong", null, sectionTitle(group, loaded)),
     h("span", { class: "finding-details muted small" }, details.join("; ")),

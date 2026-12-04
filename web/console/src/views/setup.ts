@@ -155,7 +155,7 @@ async function openSection(id: string, section: Section, params: URLSearchParams
     "section",
     // The address of a section lands on it once, when it is followed.
     { class: "setup-section", id: `setup-${id}`, "aria-labelledby": `setup-${id}-title`, "data-scroll-target": !parts.landsOnRow },
-    h("header", { class: "section-head" }, h("h2", { id: `setup-${id}-title` }, parts.title), parts.controls ? h("div", { class: "head-actions" }, parts.controls) : null),
+    h("header", { class: "section-head" }, h("h2", { id: `setup-${id}-title`, tabindex: "-1", "data-landing": "" }, parts.title), parts.controls ? h("div", { class: "head-actions" }, parts.controls) : null),
     parts.lede ? h("p", { class: "muted section-lede" }, parts.lede) : null,
     parts.body,
   );

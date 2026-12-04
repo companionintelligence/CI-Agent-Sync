@@ -93,6 +93,17 @@ export function keepFocus(container: HTMLElement, redraw: () => void): void {
   (around.find((part) => part.hasAttribute("tabindex") && shown(part)) ?? container).focus({ preventScroll: true });
 }
 
+/**
+ * Take the keyboard where a followed address landed: the place scrolled to, or the part of it,
+ * marked data-landing (it needs tabindex="-1" unless it is a control). It stays put when it is
+ * in that place already, as after a pick there, and while a dialog or the palette holds it.
+ */
+export function takeLanding(place: Element | null | undefined): void {
+  const landing = place?.hasAttribute("data-landing") ? place : place?.querySelector("[data-landing]");
+  if (!place || !landing || place.contains(document.activeElement) || document.querySelector(".dialog-backdrop, .palette-backdrop")) return;
+  (landing as HTMLElement).focus({ preventScroll: true });
+}
+
 /** Inline `code` spans inside otherwise plain text, safely. */
 export function prose(text: string): Child[] {
   return text.split(/(`[^`]+`)/u).filter(Boolean).map((part) => (part.startsWith("`") && part.endsWith("`") ? h("code", null, part.slice(1, -1)) : part));

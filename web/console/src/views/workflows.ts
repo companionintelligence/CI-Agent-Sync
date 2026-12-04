@@ -78,7 +78,7 @@ function timeline(status: RepoStatus | undefined, focus: string | null): HTMLEle
       return h(
         "li",
         // The address of a phase lands on it once, when it is followed, never on a redraw.
-        { class: `timeline-step state-${state}${focus === phase.id ? " focused" : ""}`, id: `phase-${phase.id}`, "data-scroll-target": focus === phase.id },
+        { class: `timeline-step state-${state}${focus === phase.id ? " focused" : ""}`, id: `phase-${phase.id}`, tabindex: focus === phase.id ? "-1" : undefined, "data-scroll-target": focus === phase.id, "data-landing": focus === phase.id },
         h("div", { class: "timeline-mark" }, String(index + 1).padStart(2, "0")),
         h(
           "div",

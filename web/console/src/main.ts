@@ -9,7 +9,7 @@
 // rebuilt only when what it lists changes; its dots and states repaint in place, so a check
 // that starts or ends elsewhere never replaces the link under the keyboard.
 
-import { commandBlock, copy, h, keepFocus, mount, pill, prose, type Child, type Tone } from "./dom.ts";
+import { commandBlock, copy, h, keepFocus, mount, pill, prose, takeLanding, type Child, type Tone } from "./dom.ts";
 import type { Repo } from "./api.ts";
 import { href, resolveHash, type Resolved, type ScreenId } from "./routes.ts";
 import { loadSetup, loadStatus, onStatus, peekSetup, peekStatus, shellPath, type RepoStatus } from "./status.ts";
@@ -470,12 +470,14 @@ async function renderView(): Promise<void> {
   show(pageKey(id, params), view);
   shownRepo = store.repo;
   // A link to a place on a screen lands there once, when it is followed, never again on a
-  // redraw. The screen marks the place with data-scroll-target.
+  // redraw. The screen marks the place with data-scroll-target, and what in it takes the
+  // keyboard with data-landing.
   if (hash !== shownHash) {
     const target = content.querySelector<HTMLElement>("[data-scroll-target]");
     // A section can be taller than the window, so it lands at its top; a row lands in the middle.
     const section = target?.classList.contains("setup-section") || target?.classList.contains("coverage-notes");
     target?.scrollIntoView({ block: section ? "start" : "center" });
+    takeLanding(target);
   }
   shownHash = hash;
   doAsked(id, params);

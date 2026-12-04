@@ -11,7 +11,7 @@
 // its counts, outcomes and citations in place (onStatus), so a live check never rebuilds an
 // editor, the simulator, unsaved text or the prototype frame.
 
-import { commandLine, confirmDialog, emptyState, h, keepFocus, mount, prose, pill, toast, type Child } from "../dom.ts";
+import { commandLine, confirmDialog, emptyState, h, keepFocus, mount, prose, pill, takeLanding, toast, type Child } from "../dom.ts";
 import { ApiError, api, type SpecsPayload } from "../api.ts";
 import { emit, loadSpecs, store, track } from "../store.ts";
 import { forgetStatus, inRepo, loadStatus, onStatus, peekStatus, type RepoStatus } from "../status.ts";
@@ -263,7 +263,9 @@ function reviewView(screen: Screen): Child[] {
   const mine = entry ? all.filter((finding) => finding.specFile === entry.file).length : 0;
   // Grouped by section, with what no spec holds (contracts, removed spec files) and each diff.
   const findings = reviewFindings(payload, entry?.file, params.get("rule"));
-  if (screen.arriving) findings.querySelector(".finding.highlight")?.setAttribute("data-scroll-target", "");
+  const marked = screen.arriving ? findings.querySelector(".finding.highlight") : null;
+  marked?.setAttribute("data-scroll-target", "");
+  marked?.setAttribute("data-landing", "");
   // With nothing waiting there is nothing to record, with a lock or without one.
   const sign = h("button", { class: "primary-button", type: "button", "data-focus": "sign-off", disabled: !all.length, onclick: () => void signOff(payload) }, "Sign off");
   const unsigned = all.length ? "No spec/lock.json yet: the first sign-off creates it." : "Nothing to sign off yet.";
@@ -300,7 +302,9 @@ function afterMount(root: HTMLElement, screen: Screen): void {
     if (!root.isConnected) return;
     visit.landed = screen.address;
     if (visit.picked === screen.address) visit.picked = undefined;
-    root.querySelector<HTMLElement>("[data-scroll-start]")?.scrollIntoView({ block: "start" });
+    const start = root.querySelector<HTMLElement>("[data-scroll-start]");
+    start?.scrollIntoView({ block: "start" });
+    takeLanding(start);
     const action = screen.params.get("do");
     if ((action === "edit" || action === "signoff") && visit.acted !== screen.address) {
       visit.acted = screen.address;

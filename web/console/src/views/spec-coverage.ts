@@ -124,7 +124,7 @@ export async function coverageTab(screen: Screen): Promise<HTMLElement> {
   const spec = screen.entry?.spec;
   const count = h("span", { class: "muted small", "data-notes-count": "" });
   paintNotes(count, screen.status());
-  const notes = h("section", { class: "panel coverage-notes", id: "coverage-notes", "aria-labelledby": "notes-title" }, h("header", { class: "coverage-head" }, h("h2", { id: "notes-title" }, "Prototype notes"), count));
+  const notes = h("section", { class: "panel coverage-notes", id: "coverage-notes", "aria-labelledby": "notes-title" }, h("header", { class: "coverage-head" }, h("h2", { id: "notes-title", tabindex: "-1", "data-landing": "" }, "Prototype notes"), count));
   const tab = h("div", { class: "coverage" }, spec ? stories(screen, spec) : null, registry(screen), notes);
   if (screen.arriving && screen.params.get("proto")) notes.setAttribute("data-scroll-target", "");
   notes.appendChild(await prototypesLens(screen.repo, screen.params).catch((error: unknown) => loadFailure("The prototypes did not load.", error, () => emit())));

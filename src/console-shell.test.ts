@@ -859,6 +859,9 @@ async function phaseScrollChecks(): Promise<void> {
   const followed = taken(page);
   assert(followed === '["phase-spec"]', `following a link to the Spec phase did not scroll it into view: ${followed}`);
   const step = page.document.getElementById("phase-spec");
+  assert(page.document.activeElement === step, `following a link to the Spec phase left focus on ${describe(page.document.activeElement)}`);
+  const search = page.focusKey("nav:search");
+  search!.focus();
   page.stream().send("check.started", started("self", "run-1"));
   await settle();
   page.stream().send("check.finished", finished("self", "run-1"));
@@ -867,10 +870,12 @@ async function phaseScrollChecks(): Promise<void> {
   assert(page.document.getElementById("phase-spec")?.className.includes("focused"), "the redrawn phases lost the focused step");
   const redrawn = taken(page);
   assert(redrawn === "[]", `a check that started and ended in a terminal scrolled back to the phase: ${redrawn}`);
+  assert(page.document.activeElement === search, `a check that ran in a terminal took focus to ${describe(page.document.activeElement)}`);
 
   await page.go("#/setup?section=workflows&phase=build");
   const moved = taken(page);
   assert(moved === '["phase-build"]', `a link to another phase of the open section did not land on it: ${moved}`);
+  assert(page.document.activeElement === page.document.getElementById("phase-build"), `a link to another phase left focus on ${describe(page.document.activeElement)}`);
   await page.go("#/home");
   await page.go("#/setup?section=workflows&phase=spec");
   const back = taken(page);
@@ -1162,6 +1167,7 @@ async function setupChecks(): Promise<void> {
   page.document.scrolls.length = 0;
   await page.go("#/setup?section=ci");
   assert(JSON.stringify(page.document.scrolls) === JSON.stringify([{ id: "setup-ci", connected: true, block: "start" }]), `the CI section was not landed on: ${JSON.stringify(page.document.scrolls)}`);
+  assert(page.document.activeElement.id === "setup-ci-title", `landing on the CI section left focus on ${describe(page.document.activeElement)}`);
   assert(page.content().querySelector("#setup-ci")?.querySelector("h2")?.textContent === "CI check", "the CI section is not headed");
   page.document.scrolls.length = 0;
   await page.click(page.focusKey("check-tools"));
@@ -1426,6 +1432,83 @@ async function specRepaintFocusChecks(): Promise<void> {
   moved(page.element(".spec-screen"), "once the status loaded, with Try again gone");
 }
 
+/**
+ * A followed address takes the keyboard where it scrolls: a Setup section's heading, Try it, a
+ * rule's card, a change waiting for sign-off, the prototype notes. Picks on the screen, tab
+ * switches and an open palette leave it where it is.
+ */
+async function landingFocusChecks(): Promise<void> {
+  const at = (page: ConsoleUnderTest, what: string, expected: FakeElement | null | undefined) => assert(expected && page.document.activeElement === expected, `${what}: focus is on ${describe(page.document.activeElement)}`);
+
+  const setup = await openConsole({ hash: "#/setup", repo: "demo-notes" });
+  for (const [key, heading] of [["show-tools", "setup-tools-title"], ["link-agents", "setup-agents-title"]]) {
+    await setup.go("#/setup");
+    const link = setup.focusKey(key);
+    assert(link, `the checklist has no ${key} link`);
+    link.focus();
+    await setup.go(link.getAttribute("href") ?? "");
+    at(setup, `the checklist's ${link.textContent}`, setup.document.getElementById(heading));
+  }
+  await setup.go("#/home");
+  await setup.press("k", { metaKey: true });
+  const typing = setup.document.activeElement;
+  await setup.go("#/setup?section=ci");
+  at(setup, "a landing under the open palette", typing);
+
+  const key = "Story: Keep notes on this machine / The notebook never holds more than its limit";
+  const payload: any = oneSpec("demo-broken");
+  payload.specs[0].graph.invariants = [{ name: "alwaysBounded", ruleKey: key }];
+  payload.review = { lockPresent: false, findings: [{ kind: "new", specFile: "spec/notes/index.md", key, detail: "spec/notes/index.md: a rule with no sign-off" }] };
+  const prototypes = { status: "ok", repo: "demo-broken", folder: true, prototypes: ["home", "settings"].map((name) => ({ name, file: `prototype/${name}.html`, bytes: 10, modified: AT, title: name })), skipped: 0, notes: [], base: "b1" };
+  const page = await openConsole({ repo: "demo-broken", answers: { "/api/console/specs": payload, "/api/console/prototypes": prototypes } });
+  const go = async (hash: string) => {
+    await page.go(hash);
+    await page.runTimers();
+  };
+  /** Follow a link of one address with the keyboard on it. */
+  const follow = async (from: string, focus: string) => {
+    await go(from);
+    const link = page.focusKey(focus);
+    assert(link, `${from} has no ${focus}`);
+    link.focus();
+    await go(link.getAttribute("href") ?? "");
+  };
+  const broken = fixture("status-demo-broken").problems.find((problem: any) => problem.kind === "rule" && problem.seed);
+  const card = () => page.document.getElementById(`rule-${encodeURIComponent(key)}`);
+  const trying = () => page.document.getElementById("try-title");
+
+  await follow("#/spec?tab=problems", `replay:${broken.id}`);
+  at(page, "Replay on Problems", trying());
+  await follow("#/spec?tab=rules", `replay:${key}`);
+  at(page, "Replay on the rule's card", trying());
+  await follow("#/spec?tab=rules", `try:${key}`);
+  at(page, "Try it on the rule's card", trying());
+  await follow("#/spec?tab=problems", `open:${broken.id}`);
+  at(page, "Open rule", card());
+  await follow("#/spec?tab=problems", `waiting:spec/notes/index.md#${key}`);
+  at(page, "a change waiting for sign-off", page.element(".finding.highlight"));
+
+  await go("#/spec?tab=rules&try=1");
+  const pick = page.focusKey("invariant:alwaysBounded");
+  assert(pick, "Try it lists no invariant");
+  pick.focus();
+  page.document.scrolls.length = 0;
+  await page.click(pick);
+  await page.runTimers();
+  assert(page.document.scrolls.some((call) => call.id === card()?.id), `the pick did not bring its rule into view: ${JSON.stringify(page.document.scrolls)}`);
+  at(page, "a pick in Try it", page.focusKey("invariant:alwaysBounded"));
+  await follow("#/spec?tab=rules", "tab:coverage");
+  at(page, "a switch of tabs", page.focusKey("tab:coverage"));
+
+  await go("#/spec?tab=coverage&proto=home");
+  at(page, "a link to the prototype notes", page.document.getElementById("notes-title"));
+  const chip = page.content().querySelectorAll("a.chip").find((link) => link.textContent === "settings");
+  assert(chip, "the prototypes have no picker");
+  chip.focus();
+  await go(chip.getAttribute("href") ?? "");
+  at(page, "a pick of another prototype", page.content().querySelectorAll("a.chip").find((link) => link.textContent === "settings"));
+}
+
 /** Before a repository's specs arrive, the Spec screen says it is loading, not the last screen. */
 async function specLoadingChecks(): Promise<void> {
   let release: (value: unknown) => void = () => undefined;
@@ -1462,5 +1545,6 @@ export async function consoleShellChecks(): Promise<void> {
   await notesSaveChecks();
   await reviewSpecChecks();
   await specRepaintFocusChecks();
+  await landingFocusChecks();
   await specLoadingChecks();
 }

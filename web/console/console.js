@@ -73,6 +73,11 @@
     if (target && document.activeElement === target) return;
     (around.find((part) => part.hasAttribute("tabindex") && shown(part)) ?? container).focus({ preventScroll: true });
   }
+  function takeLanding(place) {
+    const landing = place?.hasAttribute("data-landing") ? place : place?.querySelector("[data-landing]");
+    if (!place || !landing || place.contains(document.activeElement) || document.querySelector(".dialog-backdrop, .palette-backdrop")) return;
+    landing.focus({ preventScroll: true });
+  }
   function prose(text2) {
     return text2.split(/(`[^`]+`)/u).filter(Boolean).map((part) => part.startsWith("`") && part.endsWith("`") ? h("code", null, part.slice(1, -1)) : part);
   }
@@ -1813,7 +1818,7 @@ ${href2}`;
     const step = installFor(skill);
     return h(
       "article",
-      { class: `skill${focused ? " highlight" : ""}`, id: `skill-${skill.id}`, "data-scroll-target": focused },
+      { class: `skill${focused ? " highlight" : ""}`, id: `skill-${skill.id}`, tabindex: focused ? "-1" : void 0, "data-scroll-target": focused, "data-landing": focused },
       h("header", null, h("h3", null, skill.name), HARDENING.includes(skill.id) ? pill(`hardening ${HARDENING.indexOf(skill.id) + 1}/5`, "accent") : null),
       h("p", null, prose(skill.purpose)),
       skill.load_when ? h("p", { class: "muted small clamp", title: skill.load_when }, h("span", { class: "label" }, "Load when "), prose(skill.load_when)) : null,
@@ -1993,7 +1998,7 @@ ${href2}`;
         return h(
           "li",
           // The address of a phase lands on it once, when it is followed, never on a redraw.
-          { class: `timeline-step state-${state}${focus === phase.id ? " focused" : ""}`, id: `phase-${phase.id}`, "data-scroll-target": focus === phase.id },
+          { class: `timeline-step state-${state}${focus === phase.id ? " focused" : ""}`, id: `phase-${phase.id}`, tabindex: focus === phase.id ? "-1" : void 0, "data-scroll-target": focus === phase.id, "data-landing": focus === phase.id },
           h("div", { class: "timeline-mark" }, String(index + 1).padStart(2, "0")),
           h(
             "div",
@@ -2265,7 +2270,7 @@ ${href2}`;
       "section",
       // The address of a section lands on it once, when it is followed.
       { class: "setup-section", id: `setup-${id}`, "aria-labelledby": `setup-${id}-title`, "data-scroll-target": !parts.landsOnRow },
-      h("header", { class: "section-head" }, h("h2", { id: `setup-${id}-title` }, parts.title), parts.controls ? h("div", { class: "head-actions" }, parts.controls) : null),
+      h("header", { class: "section-head" }, h("h2", { id: `setup-${id}-title`, tabindex: "-1", "data-landing": "" }, parts.title), parts.controls ? h("div", { class: "head-actions" }, parts.controls) : null),
       parts.lede ? h("p", { class: "muted section-lede" }, parts.lede) : null,
       parts.body
     );
@@ -2799,9 +2804,11 @@ ${href2}`;
   }
   function findingItem(group, slot, loaded, here, highlight) {
     const details = group.details.map((detail) => group.spec !== void 0 && detail.startsWith(`${group.spec}: `) ? detail.slice(group.spec.length + 2) : detail);
+    const marked = here && highlight === group.key;
     return h(
       "li",
-      { class: `finding${here && highlight === group.key ? " highlight" : ""}`, ...here ? { id: `rule-${encodeURIComponent(group.key)}` } : {} },
+      // The marked section takes the keyboard when its address is followed.
+      { class: `finding${marked ? " highlight" : ""}`, ...here ? { id: `rule-${encodeURIComponent(group.key)}` } : {}, ...marked ? { tabindex: "-1" } : {} },
       group.kinds.map((kind) => pill(kind, kind === "declassify" ? "error" : "warn")),
       h("strong", null, sectionTitle(group, loaded)),
       h("span", { class: "finding-details muted small" }, details.join("; ")),
@@ -3761,7 +3768,10 @@ ${rule.key}`;
     });
     card2.setAttribute("data-rule", rule.key);
     card2.setAttribute("tabindex", "-1");
-    if (land && marked === rule.key) card2.setAttribute("data-scroll-target", "");
+    if (land && marked === rule.key) {
+      card2.setAttribute("data-scroll-target", "");
+      if (visit.picked !== screen.address) card2.setAttribute("data-landing", "");
+    }
     return card2;
   }
   function storyList(screen, spec, marked, land) {
@@ -3841,7 +3851,7 @@ ${rule.key}`;
     const pick = (key) => pickRule(screen, specHref({ spec: spec.file, tab: "rules", rule: key, try: "1" }), () => panel?.parentElement ?? null, key);
     const graph = graphWithLists(spec, pick);
     if (replay && rule) replayRun(screen, spec, rule, replay);
-    panel = h("section", { class: "try-panel", "aria-labelledby": "try-title" }, h("h2", { id: "try-title" }, "Try it"), graph, simulatorDock(screen.repo, spec, graph, pick));
+    panel = h("section", { class: "try-panel", "aria-labelledby": "try-title" }, h("h2", { id: "try-title", tabindex: "-1", "data-landing": "" }, "Try it"), graph, simulatorDock(screen.repo, spec, graph, pick));
     return panel;
   }
   function rulesTab(screen) {
@@ -4451,7 +4461,7 @@ ${rule.key}`;
     const spec = screen.entry?.spec;
     const count = h("span", { class: "muted small", "data-notes-count": "" });
     paintNotes(count, screen.status());
-    const notes = h("section", { class: "panel coverage-notes", id: "coverage-notes", "aria-labelledby": "notes-title" }, h("header", { class: "coverage-head" }, h("h2", { id: "notes-title" }, "Prototype notes"), count));
+    const notes = h("section", { class: "panel coverage-notes", id: "coverage-notes", "aria-labelledby": "notes-title" }, h("header", { class: "coverage-head" }, h("h2", { id: "notes-title", tabindex: "-1", "data-landing": "" }, "Prototype notes"), count));
     const tab = h("div", { class: "coverage" }, spec ? stories(screen, spec) : null, registry(screen), notes);
     if (screen.arriving && screen.params.get("proto")) notes.setAttribute("data-scroll-target", "");
     notes.appendChild(await prototypesLens(screen.repo, screen.params).catch((error) => loadFailure("The prototypes did not load.", error, () => emit())));
@@ -4642,7 +4652,9 @@ ${spec.file}`, spec.intro) : null)
     const all = payload.review.findings;
     const mine = entry ? all.filter((finding) => finding.specFile === entry.file).length : 0;
     const findings = reviewFindings(payload, entry?.file, params.get("rule"));
-    if (screen.arriving) findings.querySelector(".finding.highlight")?.setAttribute("data-scroll-target", "");
+    const marked = screen.arriving ? findings.querySelector(".finding.highlight") : null;
+    marked?.setAttribute("data-scroll-target", "");
+    marked?.setAttribute("data-landing", "");
     const sign = h("button", { class: "primary-button", type: "button", "data-focus": "sign-off", disabled: !all.length, onclick: () => void signOff(payload) }, "Sign off");
     const unsigned = all.length ? "No spec/lock.json yet: the first sign-off creates it." : "Nothing to sign off yet.";
     return [
@@ -4674,7 +4686,9 @@ ${spec.file}`, spec.intro) : null)
       if (!root.isConnected) return;
       visit.landed = screen.address;
       if (visit.picked === screen.address) visit.picked = void 0;
-      root.querySelector("[data-scroll-start]")?.scrollIntoView({ block: "start" });
+      const start = root.querySelector("[data-scroll-start]");
+      start?.scrollIntoView({ block: "start" });
+      takeLanding(start);
       const action = screen.params.get("do");
       if ((action === "edit" || action === "signoff") && visit.acted !== screen.address) {
         visit.acted = screen.address;
@@ -5119,6 +5133,7 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
       const target = content.querySelector("[data-scroll-target]");
       const section = target?.classList.contains("setup-section") || target?.classList.contains("coverage-notes");
       target?.scrollIntoView({ block: section ? "start" : "center" });
+      takeLanding(target);
     }
     shownHash = hash;
     doAsked(id, params);
