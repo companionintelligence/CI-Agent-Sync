@@ -956,6 +956,63 @@
     };
   }
 
+  // web/console/src/views/spec-common.ts
+  var TABS = ["problems", "rules", "coverage"];
+  var ORDER = ["spec", "view", "tab", "proto", "rule", "replay", "try", "do"];
+  function specHref(query) {
+    const params = new URLSearchParams();
+    for (const key of ORDER) {
+      const value = query[key];
+      if (value) params.set(key, value);
+    }
+    const text2 = params.toString();
+    return text2 ? `#/spec?${text2}` : "#/spec";
+  }
+  function addressOf(repo, href2) {
+    return `${repo}
+${href2}`;
+  }
+  var visit = {};
+  function followAgain(href2, event) {
+    if (window.location.hash !== href2) return;
+    event?.preventDefault();
+    visit.landed = void 0;
+    visit.replayed = void 0;
+    visit.acted = void 0;
+    emit();
+  }
+  function specStatusOf(status, file) {
+    return status?.specs.find((spec) => spec.file === file);
+  }
+  function ruleStatusOf(status, file, key) {
+    return specStatusOf(status, file)?.rule_status.find((rule) => rule.key === key);
+  }
+  function plural(count, one, many = `${one}s`) {
+    return `${count} ${count === 1 ? one : many}`;
+  }
+  function storyName(title) {
+    return title.replace(/^Story:\s*/iu, "");
+  }
+  function byData(root, name, value) {
+    const attribute = `data-${name}`;
+    return [...root?.querySelectorAll(`[${attribute}]`) ?? []].find((item) => item.getAttribute(attribute) === value);
+  }
+  function disclosure(options, summary2, ...body) {
+    const details = h("details", { class: options.class, open: options.open }, h("summary", { "data-focus": options.focus }, summary2), body);
+    details.addEventListener("toggle", () => options.toggled(details.hasAttribute("open")));
+    return details;
+  }
+  function loadFailure(heading, error, retry, ...more2) {
+    return h(
+      "div",
+      { class: "empty error load-failure", role: "alert" },
+      h("strong", null, heading),
+      h("p", null, error instanceof Error ? error.message : String(error)),
+      more2,
+      h("button", { class: "secondary-button", type: "button", "data-focus": "load-again", onclick: retry }, "Try again")
+    );
+  }
+
   // web/console/src/views/toolchains.ts
   var probe;
   var probing = false;
@@ -1053,13 +1110,16 @@
     ["./bin/agentctl platform preflight --json", "Read-only platform preflight"],
     ["./bin/agentctl worktrees list", "Who made each worktree of this repository, and why"]
   ];
-  function visit(address) {
+  function visit2(address) {
     return () => {
       window.location.hash = address.replace(/^#/u, "");
     };
   }
+  function revisit(address) {
+    return () => window.location.hash === address ? followAgain(address) : visit2(address)();
+  }
   function go(label, detail, address) {
-    return { kind: "go", label, detail, run: visit(address) };
+    return { kind: "go", label, detail, run: visit2(address) };
   }
   function act2(label, detail, run) {
     return { kind: "do", label, detail, run };
@@ -1067,7 +1127,7 @@
   function copyItem(label, detail, text2, mono = false) {
     return { kind: "copy", label, detail, mono, run: (flash2) => void copy(text2(), flash2) };
   }
-  function plural(count, one, many = `${one}s`) {
+  function plural2(count, one, many = `${one}s`) {
     return `${count} ${count === 1 ? one : many}`;
   }
   function specList2() {
@@ -1101,7 +1161,7 @@
     ];
     if (current) list.push(go("Edit source", about, scoped({ view: "source" })), go("Side by side", about, scoped({ view: "split" })));
     const waiting2 = waitingCount();
-    if (waiting2) list.push(go(`Review ${plural(waiting2, "change")}`, "Read each change, then sign off", reviewRoute()));
+    if (waiting2) list.push(go(`Review ${plural2(waiting2, "change")}`, "Read each change, then sign off", reviewRoute()));
     const section = (label, name, detail = "Setup") => go(label, detail, href("setup", { section: name }));
     list.push(
       go("Setup", "Get this machine and the repository ready", href("setup")),
@@ -1109,11 +1169,11 @@
       section("Connect your agents", "agents"),
       section("Add the CI check", "ci"),
       section(catalog ? `Skills \xB7 ${catalog.skills.first_party.length}` : "Skills", "skills"),
-      section(catalog ? `Harnesses & MCP \xB7 ${plural(catalog.harnesses.length, "harness", "harnesses")} \xB7 ${plural(catalog.mcp_servers.length, "MCP server")}` : "Harnesses & MCP", "harnesses"),
-      section(catalog ? `Workflows \xB7 ${plural(catalog.workflows.length, "pack")}` : "Workflows", "workflows"),
+      section(catalog ? `Harnesses & MCP \xB7 ${plural2(catalog.harnesses.length, "harness", "harnesses")} \xB7 ${plural2(catalog.mcp_servers.length, "MCP server")}` : "Harnesses & MCP", "harnesses"),
+      section(catalog ? `Workflows \xB7 ${plural2(catalog.workflows.length, "pack")}` : "Workflows", "workflows"),
       section("Operate", "operate"),
       section("Worktrees", "worktrees"),
-      go(catalog ? `New app \xB7 ${plural(catalog.blueprints.length, "blueprint")}` : "New app", "Start from a blueprint", href("new")),
+      go(catalog ? `New app \xB7 ${plural2(catalog.blueprints.length, "blueprint")}` : "New app", "Start from a blueprint", href("new")),
       ...store.repos.filter((item) => item.self || item.specs || item.registry || item.id === store.repo).map((item) => go(`Repository \xB7 ${item.name}`, item.display, href("home", { repo: item.id }))),
       { kind: "go", label: "Portable config wizard", detail: "Setup", run: () => {
         window.location.href = "/setup";
@@ -1129,7 +1189,7 @@
       return;
     }
     localStorage.setItem(QUINT_KEY, localStorage.getItem(QUINT_KEY) === "1" ? "0" : "1");
-    visit(href("spec", { spec: spec ?? void 0, tab: "rules" }))();
+    visit2(href("spec", { spec: spec ?? void 0, tab: "rules" }))();
   }
   function doItems() {
     const repo = store.repo;
@@ -1142,29 +1202,29 @@
     const list = [];
     if (!store.running.has(repo) && status?.check.state !== "running") list.push(act2("Run check", "Asks first", () => askRunCheck(repo)));
     list.push(act2("New spec", "Asks first", () => void askNewSpec(repo)));
-    if (waitingCount()) list.push(act2("Sign off", "Asks first", visit(`${reviewRoute()}&do=signoff`)));
-    if (current && rule) list.push(act2("Edit rule", rule, visit(href("spec", { spec: current.file, tab: "rules", rule, do: "edit" }))));
+    if (waitingCount()) list.push(act2("Sign off", "Asks first", visit2(`${reviewRoute()}&do=signoff`)));
+    if (current && rule) list.push(act2("Edit rule", rule, visit2(href("spec", { spec: current.file, tab: "rules", rule, do: "edit" }))));
     if (current) {
       list.push(
-        act2("Edit source", current.title, visit(href("spec", { spec: current.file, view: "source" }))),
-        act2("Try it", current.title, visit(href("spec", { spec: current.file, tab: "rules", try: "1", rule: rule ?? void 0 })))
+        act2("Edit source", current.title, visit2(href("spec", { spec: current.file, view: "source" }))),
+        act2("Try it", current.title, revisit(href("spec", { spec: current.file, tab: "rules", rule: rule ?? void 0, try: "1" })))
       );
     }
     if (onSpec) {
       for (const problem of status?.problems ?? []) {
-        if (problem.kind === "rule" && problem.seed && problem.spec === current?.file) list.push(act2("Replay", problem.title, visit(problem.route)));
+        if (problem.kind === "rule" && problem.seed && problem.spec === current?.file) list.push(act2("Replay", problem.title, revisit(problem.route)));
       }
     }
-    list.push(act2("Link skills", "Asks first", visit(href("setup", { section: "agents", do: "link" }))));
+    list.push(act2("Link skills", "Asks first", visit2(href("setup", { section: "agents", do: "link" }))));
     if (!toolsProbing()) {
       list.push(act2("Check tools again", "Setup", () => {
-        visit(href("setup", { section: "tools" }))();
+        visit2(href("setup", { section: "tools" }))();
         void checkToolsAgain(repo, true);
       }));
     }
-    list.push(act2("Create app", "Start from a blueprint", visit(href("new"))));
+    list.push(act2("Create app", "Start from a blueprint", visit2(href("new"))));
     const operation = (label, detail, kind) => act2(label, detail, () => {
-      visit(href("setup", { section: "operate" }))();
+      visit2(href("setup", { section: "operate" }))();
       runOperation(kind);
     });
     list.push(
@@ -2670,63 +2730,6 @@
     return loaded ? name : `${group.spec}: ${name}`;
   }
 
-  // web/console/src/views/spec-common.ts
-  var TABS = ["problems", "rules", "coverage"];
-  var ORDER = ["spec", "view", "tab", "proto", "rule", "replay", "try", "do"];
-  function specHref(query) {
-    const params = new URLSearchParams();
-    for (const key of ORDER) {
-      const value = query[key];
-      if (value) params.set(key, value);
-    }
-    const text2 = params.toString();
-    return text2 ? `#/spec?${text2}` : "#/spec";
-  }
-  function addressOf(repo, href2) {
-    return `${repo}
-${href2}`;
-  }
-  var visit2 = {};
-  function followAgain(href2, event) {
-    if (window.location.hash !== href2) return;
-    event.preventDefault();
-    visit2.landed = void 0;
-    visit2.replayed = void 0;
-    visit2.acted = void 0;
-    emit();
-  }
-  function specStatusOf(status, file) {
-    return status?.specs.find((spec) => spec.file === file);
-  }
-  function ruleStatusOf(status, file, key) {
-    return specStatusOf(status, file)?.rule_status.find((rule) => rule.key === key);
-  }
-  function plural2(count, one, many = `${one}s`) {
-    return `${count} ${count === 1 ? one : many}`;
-  }
-  function storyName(title) {
-    return title.replace(/^Story:\s*/iu, "");
-  }
-  function byData(root, name, value) {
-    const attribute = `data-${name}`;
-    return [...root?.querySelectorAll(`[${attribute}]`) ?? []].find((item) => item.getAttribute(attribute) === value);
-  }
-  function disclosure(options, summary2, ...body) {
-    const details = h("details", { class: options.class, open: options.open }, h("summary", { "data-focus": options.focus }, summary2), body);
-    details.addEventListener("toggle", () => options.toggled(details.hasAttribute("open")));
-    return details;
-  }
-  function loadFailure(heading, error, retry, ...more2) {
-    return h(
-      "div",
-      { class: "empty error load-failure", role: "alert" },
-      h("strong", null, heading),
-      h("p", null, error instanceof Error ? error.message : String(error)),
-      more2,
-      h("button", { class: "secondary-button", type: "button", "data-focus": "load-again", onclick: retry }, "Try again")
-    );
-  }
-
   // web/console/src/views/review-diff.ts
   var cache = /* @__PURE__ */ new WeakMap();
   function reviewDiffs(payload) {
@@ -3051,7 +3054,7 @@ ${problem.id}`;
     return h(
       "section",
       { class: "waiting", "aria-labelledby": "waiting-title" },
-      h("header", null, h("h2", { id: "waiting-title" }, "Waiting for sign-off"), h("span", { class: "muted small" }, plural2(changes2, "change"))),
+      h("header", null, h("h2", { id: "waiting-title" }, "Waiting for sign-off"), h("span", { class: "muted small" }, plural(changes2, "change"))),
       h(
         "ul",
         { class: "waiting-list" },
@@ -3785,15 +3788,15 @@ ${rule.key}`;
       byData(within(), "rule", key)?.scrollIntoView({ block: "center", behavior: "smooth" });
       return;
     }
-    visit2.picked = addressOf(screen.repo, href2);
+    visit.picked = addressOf(screen.repo, href2);
     window.location.hash = href2;
   }
   var NOT_BROKEN = "This rule is not broken on the last check, so there is nothing to replay.";
   var needsNewerConsole = (seed) => `Replay needs a newer console: restart it from an up-to-date checkout. Seed ${seed}.`;
   function replayRun(screen, spec, key, seed) {
     const status = screen.status();
-    if (!status || visit2.replayed === screen.address) return;
-    visit2.replayed = screen.address;
+    if (!status || visit.replayed === screen.address) return;
+    visit.replayed = screen.address;
     const rule = ruleStatusOf(status, spec.file, key);
     if (rule?.outcome !== "broken") {
       startSimulation(screen.repo, spec, [], NOT_BROKEN);
@@ -3828,7 +3831,7 @@ ${rule.key}`;
     const rule = screen.params.get("rule") ?? void 0;
     const replay = screen.params.get("replay") ?? void 0;
     const trying = screen.params.get("try") === "1" || replay !== void 0 && rule !== void 0;
-    const picked = visit2.picked === screen.address;
+    const picked = visit.picked === screen.address;
     const panel = trying ? tryPanel(screen, spec, rule, replay) : null;
     if (panel && screen.arriving && !picked) panel.setAttribute("data-scroll-start", "");
     return h("div", { class: "rules" }, panel, storyList(screen, spec, rule, screen.arriving && (!trying || picked)));
@@ -4347,7 +4350,7 @@ ${rule.key}`;
           { class: `story-row tone-${tested ? "ok" : "muted"}`, "data-story-line": String(story.line) },
           h("span", { class: "story-mark", "aria-hidden": "true" }, tested ? "\u2713" : "\u25CB"),
           h("span", { class: "story-name" }, storyName(story.title), listed ? h("span", { class: "sr-only" }, tested ? " (tested)" : " (not tested yet)") : null),
-          h("span", { class: "muted" }, plural2(story.rules.length, "rule")),
+          h("span", { class: "muted" }, plural(story.rules.length, "rule")),
           h("span", { class: "story-tests" }, listed ? files.length ? `cited by ${files.join(", ")}` : "no test yet" : "")
         );
       }));
@@ -4400,7 +4403,7 @@ ${rule.key}`;
     const section = h(
       "section",
       { class: "panel coverage-registry" },
-      h("header", { class: "coverage-head" }, h("h2", null, "Checks in the registry"), h("span", { class: "muted small" }, registry2.present ? `.agent-configs/specs.toml \xB7 ${plural2(registry2.entries.length, "entry", "entries")}` : "No spec registry")),
+      h("header", { class: "coverage-head" }, h("h2", null, "Checks in the registry"), h("span", { class: "muted small" }, registry2.present ? `.agent-configs/specs.toml \xB7 ${plural(registry2.entries.length, "entry", "entries")}` : "No spec registry")),
       h("p", { class: "muted small" }, `Specs in ${config.specDir}/ \xB7 mode ${config.mode} (${config.source})`),
       registry2.issues.length ? h("ul", { class: "issue-list" }, registry2.issues.map((issue) => h("li", null, pill("error", "error"), ` ${issue}`))) : null,
       entries,
@@ -4447,9 +4450,9 @@ ${rule.key}`;
     if (watching) return;
     watching = true;
     window.addEventListener("hashchange", () => {
-      visit2.landed = void 0;
-      visit2.replayed = void 0;
-      visit2.acted = void 0;
+      visit.landed = void 0;
+      visit.replayed = void 0;
+      visit.acted = void 0;
     }, true);
   }
   function entriesOf(payload, status) {
@@ -4508,7 +4511,7 @@ ${rule.key}`;
     const state = h("p", { class: "spec-state", "data-spec-state": "" });
     const review = h("a", { class: "secondary-button", href: specHref({ spec: entry?.file, view: "review" }), "data-focus": "review", "data-review-count": "" });
     const edit = entry ? h("a", { class: "secondary-button", href: specHref({ spec: entry.file, view: "source" }), "data-focus": "edit-source" }, hasSourceDraft(repo, entry.file) ? "Edit source \xB7 unsaved" : "Edit source") : null;
-    const meta = entry ? [entry.file, spec ? plural2(spec.lines, "line") : "", spec?.owner ? `owner ${spec.owner}` : ""].filter(Boolean).join(" \xB7 ") : "No literate specs yet";
+    const meta = entry ? [entry.file, spec ? plural(spec.lines, "line") : "", spec?.owner ? `owner ${spec.owner}` : ""].filter(Boolean).join(" \xB7 ") : "No literate specs yet";
     const root = h(
       "header",
       { class: "spec-head" },
@@ -4527,7 +4530,7 @@ ${spec.file}`, spec.intro) : null)
       }
       const waiting2 = waitingCount2(screen);
       review.hidden = !waiting2;
-      review.textContent = waiting2 ? `Review ${plural2(waiting2, "change")}` : "Review";
+      review.textContent = waiting2 ? `Review ${plural(waiting2, "change")}` : "Review";
     };
     paint();
     return { root, paint };
@@ -4622,11 +4625,11 @@ ${spec.file}`, spec.intro) : null)
     const sign = h("button", { class: "primary-button", type: "button", "data-focus": "sign-off", disabled: !all.length && payload.review.lockPresent, onclick: () => void signOff(payload) }, "Sign off");
     return [
       backLink(screen),
-      h("div", { class: "review-title" }, h("h2", null, all.length ? `Review ${plural2(all.length, "change")}` : "Review"), sign),
+      h("div", { class: "review-title" }, h("h2", null, all.length ? `Review ${plural(all.length, "change")}` : "Review"), sign),
       h(
         "div",
         { class: "review" },
-        h("p", { class: "review-count" }, payload.review.lockPresent ? `${plural2(all.length, "change")} in this repository ${all.length === 1 ? "awaits" : "await"} sign-off${entry ? `; ${mine} in this spec` : ""}.` : "No spec/lock.json yet: the first sign-off creates it."),
+        h("p", { class: "review-count" }, payload.review.lockPresent ? `${plural(all.length, "change")} in this repository ${all.length === 1 ? "awaits" : "await"} sign-off${entry ? `; ${mine} in this spec` : ""}.` : "No spec/lock.json yet: the first sign-off creates it."),
         findings,
         h("div", { class: "review-terminal" }, h("p", { class: "muted small" }, "In a terminal:"), commandLine(inRepo(payload.repo, "agentctl review")))
       )
@@ -4647,12 +4650,12 @@ ${spec.file}`, spec.intro) : null)
   function afterMount(root, screen) {
     window.setTimeout(() => {
       if (!root.isConnected) return;
-      visit2.landed = screen.address;
-      if (visit2.picked === screen.address) visit2.picked = void 0;
+      visit.landed = screen.address;
+      if (visit.picked === screen.address) visit.picked = void 0;
       root.querySelector("[data-scroll-start]")?.scrollIntoView({ block: "start" });
       const action = screen.params.get("do");
-      if ((action === "edit" || action === "signoff") && visit2.acted !== screen.address) {
-        visit2.acted = screen.address;
+      if ((action === "edit" || action === "signoff") && visit.acted !== screen.address) {
+        visit.acted = screen.address;
         rewriteAddress((query) => query.delete("do"));
         carryOut(root, screen, action);
       }
@@ -4698,7 +4701,7 @@ ${spec.file}`, spec.intro) : null)
       replay: tab === "rules" ? text2("replay") : void 0,
       try: tab === "rules" ? text2("try") : void 0
     }));
-    const screen = { repo, payload, entry, params, status: () => current, address, arriving: visit2.landed !== address };
+    const screen = { repo, payload, entry, params, status: () => current, address, arriving: visit.landed !== address };
     const failed2 = asked2.status === "rejected" ? loadFailure(
       "The status of this repository did not load.",
       asked2.reason,

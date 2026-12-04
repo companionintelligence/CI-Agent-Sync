@@ -9,6 +9,7 @@ import { clearJobs, currentRepo, shownSpec, store, toggleDrawer } from "./store.
 import { askRunCheck } from "./views/home.ts";
 import { askNewSpec } from "./views/new-spec.ts";
 import { runOperation, type Operation } from "./views/operate.ts";
+import { followAgain } from "./views/spec-common.ts";
 import { checkToolsAgain, toolsProbing } from "./views/toolchains.ts";
 
 type Kind = "go" | "do" | "copy";
@@ -43,6 +44,11 @@ function visit(address: string): () => void {
   return () => {
     window.location.hash = address.replace(/^#/u, "");
   };
+}
+
+/** As visit, for Try it and Replay: an address already open is drawn anew, as their links do. */
+function revisit(address: string): () => void {
+  return () => (window.location.hash === address ? followAgain(address) : visit(address)());
 }
 
 function go(label: string, detail: string, address: string): Item {
@@ -143,12 +149,12 @@ function doItems(): Item[] {
   if (current) {
     list.push(
       act("Edit source", current.title, visit(href("spec", { spec: current.file, view: "source" }))),
-      act("Try it", current.title, visit(href("spec", { spec: current.file, tab: "rules", try: "1", rule: rule ?? undefined }))),
+      act("Try it", current.title, revisit(href("spec", { spec: current.file, tab: "rules", rule: rule ?? undefined, try: "1" }))),
     );
   }
   if (onSpec) {
     for (const problem of status?.problems ?? []) {
-      if (problem.kind === "rule" && problem.seed && problem.spec === current?.file) list.push(act("Replay", problem.title, visit(problem.route)));
+      if (problem.kind === "rule" && problem.seed && problem.spec === current?.file) list.push(act("Replay", problem.title, revisit(problem.route)));
     }
   }
   list.push(act("Link skills", "Asks first", visit(href("setup", { section: "agents", do: "link" }))));

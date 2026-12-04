@@ -57,10 +57,13 @@ export function addressOf(repo: string, href: string): string {
  */
 export const visit: { landed?: string; replayed?: string; acted?: string; picked?: string } = {};
 
-/** Following a link to the address on screen changes nothing for the browser: visit it anew. */
-export function followAgain(href: string, event: Event): void {
+/**
+ * Following a link to the address on screen changes nothing for the browser: visit it anew.
+ * The palette, which has no link to stop, calls it without an event.
+ */
+export function followAgain(href: string, event?: Event): void {
   if (window.location.hash !== href) return;
-  event.preventDefault();
+  event?.preventDefault();
   visit.landed = undefined;
   visit.replayed = undefined;
   visit.acted = undefined;

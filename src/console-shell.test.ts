@@ -1222,6 +1222,18 @@ async function paletteChecks(): Promise<void> {
   assert(page.location.hash === "#/setup?section=operate" && page.asked("GET /api/check/doctor") === 1, `Run doctor went to ${page.location.hash} and asked ${page.asked("GET /api/check/doctor")} times`);
 }
 
+/** The palette's Replay runs again on the address already open, as the rule's Replay link does. */
+async function paletteReplayChecks(): Promise<void> {
+  const page = await openConsole({ repo: "demo-broken", answers: { "/api/console/specs": oneSpec("demo-broken") } });
+  const broken = fixture("status-demo-broken").problems.find((problem: any) => problem.kind === "rule" && problem.seed);
+  const replays = () => page.requests.filter((request) => request.line.startsWith("GET /api/console/replay?")).length;
+  await page.go(broken.route);
+  assert(replays() === 1, `following the replay address asked ${replays()} times`);
+  await page.press("k", { metaKey: true });
+  await page.click(paletteItem(page, "Do", "Replay"));
+  assert(address(page.location.hash) === address(broken.route) && replays() === 2, `the palette's Replay asked ${replays()} times at ${page.location.hash}`);
+}
+
 /**
  * A live event redraws what draws the status (Home, the workflow phases, the Problems tab),
  * never an editor, the review or the prototype frame. Coming back into view asks again.
@@ -1318,6 +1330,7 @@ export async function consoleShellChecks(): Promise<void> {
   await dotRepaintChecks();
   await setupChecks();
   await paletteChecks();
+  await paletteReplayChecks();
   await liveScopeChecks();
   await reviewSpecChecks();
   await specLoadingChecks();
