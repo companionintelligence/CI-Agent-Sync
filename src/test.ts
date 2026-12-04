@@ -1743,7 +1743,7 @@ async function main(): Promise<void> {
   skipped.push(...(await worktreeChecks()));
   skipped.push(...(await toolchainSetupChecks()));
   skipped.push(...managedFileChecks());
-  skipped.push(...ciTemplateChecks());
+  skipped.push(...(await ciTemplateChecks()));
   skipped.push(...(await blueprintChecks()));
   skipped.push(...(await hubModeChecks()));
   assert(!safeDetail('{"apiKey":"not-for-output"}').includes("not-for-output"), "structured secret detail was not redacted");

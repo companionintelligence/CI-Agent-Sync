@@ -1,13 +1,14 @@
 // The spec-check workflow template (integrations/ci/spec-check.yml) and `agentctl ci init`.
 // Returns notes for what it could not run on this machine.
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { CI_TEMPLATE_FILE, CI_WORKFLOW, ciTemplate, ciTemplateFrom } from "./ci-init.ts";
 import { ROOT, commandPath, runCommand } from "./core.ts";
 import { MANIFEST_FILE, readManifest, sha256Text } from "./managed-files.ts";
+import { setupStatus } from "./repo-status.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -254,14 +255,32 @@ function ciInitChecks(repo: string): void {
   assert(cli("--triggers", "sometimes").exitCode === 2, "an unknown --triggers value was accepted");
 }
 
-export function ciTemplateChecks(): string[] {
+/** A workflow folder that leads into .git: nothing is written or called applied, and the setup says why. */
+async function ciPlaceChecks(dir: string): Promise<string[]> {
+  if (process.platform === "win32") return ["a workflow folder reached through a link (Windows needs a privilege to make one)"];
+  const repo = join(dir, "placed");
+  mkdirSync(join(repo, ".git", "hooks"), { recursive: true });
+  symlinkSync(join(".git", "hooks"), join(repo, ".github"));
+  const cli = (...args: string[]) => runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "ci", "init", "--repo", repo, ...args], { cwd: ROOT, timeoutMs: 60_000 });
+  for (const args of [[], ["--apply"]]) {
+    const run = cli(...args);
+    assert(run.exitCode === 1 && run.stdout.includes("leads into .git") && run.stdout.includes("Nothing was written.") && !run.stdout.includes("Applied") && !run.stdout.includes("Commit "), `ci init ${args.join(" ")} answered ${run.exitCode}: ${run.stdout}${run.stderr}`);
+  }
+  const json = JSON.parse(cli("--apply", "--json").stdout) as { problem?: string; next_steps: string[] };
+  assert(json.problem?.startsWith(`${CI_WORKFLOW} is under`) && json.problem.includes("leads into .git") && json.next_steps.length === 0 && readdirSync(join(repo, ".git", "hooks")).length === 0, `ci init --json answered ${JSON.stringify(json)}`);
+  const step = (await setupStatus(repo, { id: "r", name: "r", display: "~/r" }, { probe: () => Promise.resolve([]) })).steps.find((item) => item.label === "Add the CI check")!;
+  assert(step.state === "error" && step.detail.includes("leads into .git"), `the setup says of the workflow: ${JSON.stringify(step)}`);
+  return [];
+}
+
+export async function ciTemplateChecks(): Promise<string[]> {
   templateChecks();
   storeWorkflowChecks();
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ci-template-")));
   try {
     const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir)];
     ciInitChecks(dir);
-    return notes;
+    return [...notes, ...(await ciPlaceChecks(dir))];
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

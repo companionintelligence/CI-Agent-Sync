@@ -68,6 +68,12 @@ export type ManagedOp = {
   readonly record: boolean;
 };
 
+/** Kept because its place cannot be read or written at all, whatever is in it. */
+export const isRefused = (op: ManagedOp): boolean => op.status === "kept" && op.observed === null;
+
+/** The reason for a refused operation, naming its file once. */
+export const refusalOf = (op: ManagedOp): string => (op.detail.startsWith(`${op.target.path} `) ? op.detail : `${op.target.path}: ${op.detail}`);
+
 export function sha256Text(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }

@@ -10,6 +10,7 @@ import { basename, join, resolve } from "node:path";
 import { planCiInit } from "./ci-init.ts";
 import { CHECK_STAGES, isRepoId, linkRefusal, readOnlyReason, repoPath, repoRef, toolchainProbe, workspaceRepos } from "./console-api.ts";
 import { ROOT, labelFor, parseArgs } from "./core.ts";
+import { isRefused, refusalOf } from "./managed-files.ts";
 import { prototypesAt } from "./prototypes.ts";
 import { SEED } from "./quint-ir.ts";
 import { SPEC_CONFIG_FILES, unreadable } from "./repo-paths.ts";
@@ -957,7 +958,10 @@ const CI_RESULTS = {
 function ciResult(path: string): StepResult {
   try {
     const plan = planCiInit(path);
-    return plan.problem ? failure(plan.problem) : CI_RESULTS[plan.ops[0].status];
+    const [op] = plan.ops;
+    // A workflow whose place cannot be used has no local edits: nothing is there to keep.
+    if (!plan.problem && isRefused(op)) return failure(refusalOf(op));
+    return plan.problem ? failure(plan.problem) : CI_RESULTS[op.status];
   } catch (error) {
     return failure(error);
   }

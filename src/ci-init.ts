@@ -11,7 +11,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ROOT, parseArgs } from "./core.ts";
-import { MANIFEST_FILE, STATUS_ICON, applyManaged, diffManaged, planManaged, readManifest, writeManifest, type FileTarget, type ManagedOp, type Manifest } from "./managed-files.ts";
+import { MANIFEST_FILE, STATUS_ICON, applyManaged, diffManaged, isRefused, planManaged, readManifest, refusalOf, writeManifest, type FileTarget, type ManagedOp, type Manifest } from "./managed-files.ts";
 
 export const CI_TEMPLATE = "ci-spec-check";
 /** The same template with the pull_request and push triggers the owner chose. */
@@ -118,16 +118,21 @@ export function ciCommand(args: string[]): number {
   }
   const apply = parsed.flags.has("--apply");
   const { ops, problem } = apply ? applyCiInit(plan) : { ops: plan.ops, problem: plan.problem };
-  // A write that was planned but did not happen is a failure; a kept edit is not.
-  const failed = Boolean(problem) || ops.some((op, index) => op.status === "kept" && plan.ops[index].status !== "kept");
-  const steps = nextSteps(plan.triggers);
+  // A place the workflow cannot go, such as a folder that leads out of the repository, and a
+  // write that was planned but did not happen are failures; a kept edit is not.
+  const refused = plan.ops.find(isRefused);
+  const failed = Boolean(problem) || refused !== undefined || ops.some((op, index) => op.status === "kept" && plan.ops[index].status !== "kept");
+  const nothing = refused !== undefined || (failed && ops.every((op) => op.status === "kept"));
+  const steps = nothing ? [] : nextSteps(plan.triggers);
+  const said = problem ?? (refused ? refusalOf(refused) : undefined);
   if (parsed.flags.has("--json")) {
     const view = ops.map((op) => ({ kind: "workflow", path: op.target.path, status: op.status, detail: op.detail, template: op.target.template, version: op.target.version }));
-    process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "ci-init", applied: apply, repo, triggers: plan.triggers, ...(problem ? { problem } : {}), ops: view, next_steps: steps }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "ci-init", applied: apply, repo, triggers: plan.triggers, ...(said ? { problem: said } : {}), ops: view, next_steps: steps }, null, 2)}\n`);
   } else {
     if (problem) console.error(`${problem}; fix it, then run the command again`);
     for (const op of ops) console.log(`${STATUS_ICON[op.status] ?? "·"} workflow ${op.target.path}: ${op.detail}`);
-    console.log(apply ? "Applied. Next:" : "Plan only (no changes); pass --apply to write. After that:");
+    if (nothing) console.log("Nothing was written. Fix what stands in the way, then run the command again.");
+    else console.log(apply ? "Applied. Next:" : "Plan only (no changes); pass --apply to write. After that:");
     for (const step of steps) console.log(`  - ${step}`);
   }
   return failed ? 1 : 0;
