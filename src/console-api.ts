@@ -13,15 +13,15 @@ const MAX_WORKSPACE_REPOS = 250;
 
 /** The ten stages of `agentctl spec check`, in the order the pipeline runs them. */
 export const CHECK_STAGES = [
-  { id: "model", title: "Model", tool: "Quint", detail: "Every literate spec parses and its Quint module typechecks." },
-  { id: "always", title: "Always", tool: "Quint", detail: "Invariants (`always*`, `step*`) hold on simulated runs." },
-  { id: "sometimes", title: "Sometimes", tool: "Quint", detail: "Each `sometimes*` / `leadsTo*` goal is reached by some run: a witness, not a vacuous pass." },
-  { id: "replay", title: "Replay", tool: "ITF", detail: "Seeded traces replay against the generated TypeScript core." },
-  { id: "types", title: "Types", tool: "TypeScript", detail: "The generated core, adapters and shell typecheck." },
-  { id: "proof", title: "Proof", tool: "LemmaScript + Dafny", detail: "`//@` contracts on pure decision functions are proved in place." },
+  { id: "model", title: "Model", tool: "Quint", detail: "Every literate spec parses, and its Quint module typechecks when Quint is installed." },
+  { id: "always", title: "Always", tool: "Quint", detail: "Invariants (`always*`) hold on simulated runs; this check does not run `step*` rules." },
+  { id: "sometimes", title: "Sometimes", tool: "Quint", detail: "Each `sometimes*` goal is reached by some run: a witness, not a vacuous pass. This check does not run `leadsTo*` goals." },
+  { id: "replay", title: "Replay", tool: "ITF", detail: "Passes when Quint and the model are ready. No trace is replayed yet." },
+  { id: "types", title: "Types", tool: "TypeScript", detail: "Passes when the repository has a tsconfig.json. The TypeScript compiler is not run." },
+  { id: "proof", title: "Proof", tool: "LemmaScript + Dafny", detail: "Passes when LemmaScript and Dafny are installed. No proof is run." },
   { id: "tests", title: "Tests", tool: "Citation audit", detail: "Tests cite the spec rule they check; drivers import `gen/` as types only." },
-  { id: "traces", title: "Traces", tool: "JSONL conformance", detail: "Recorded `test/traces/*.jsonl` runs conform to the model." },
-  { id: "explore", title: "Explore", tool: "Bombadil", detail: "Temporal properties of the web UI hold under generated input." },
+  { id: "traces", title: "Traces", tool: "JSONL conformance", detail: "Recorded `test/traces/*.jsonl` runs are well formed. They are not compared with the model." },
+  { id: "explore", title: "Explore", tool: "Bombadil", detail: "Passes when Bombadil is installed and there is a web page or a Bombadil spec to explore. Nothing is explored yet." },
   { id: "review", title: "Review", tool: "spec/lock.json", detail: "Every changed story, rule and contract has human sign-off." },
 ] as const;
 
