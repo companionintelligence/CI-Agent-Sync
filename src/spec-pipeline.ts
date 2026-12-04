@@ -1074,7 +1074,7 @@ export async function runSpecPipeline(
       stages.push({ stage: "replay", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
     } else {
       const notRun = rulesNotRun(synthesizedEntries);
-      for (const rule of [...notRun.always, ...notRun.sometimes]) checks.push({ id: `unrun.${rule.module}.${rule.decl}`, status: "skipped", detail: `${rule.kind} rule: this check does not run it` });
+      for (const rule of [...notRun.always, ...notRun.sometimes]) checks.push({ id: `unrun.${rule.module}.${rule.decl}`, status: "skipped", detail: `not run by this check (${rule.kind})` });
       const firing: Firing = new Map();
       /** A stage's outcome, its reason ending in the rules of its kind that no run checks. */
       const outcome = (stage: "always" | "sometimes", status: StageOutcome["status"], reason: string): StageOutcome => ({ stage, status, reason: [reason, namedNotRun(notRun[stage])].filter(Boolean).join("; ") });
@@ -1360,7 +1360,7 @@ export const STAGE_FIXES: Readonly<Record<StageName, { readonly error: string; r
 
 const UNSTEPPED_FIX = "No run checks these invariants or goals on the whole model. Declare `pure val initial: State = ...` and transitions that take the state first, and give every other transition parameter a type the step can pick: int, bool, str, a record or tuple of those, or a sum type without payloads.";
 
-const NEVER_FIRED_FIX = "An event no run takes is checked against nothing. Loosen its guard, add the events that reach the state it needs, or give its parameters values the step picks (see skills/quint-spec).";
+const NEVER_FIRED_FIX = "An event no run takes is checked against nothing. Loosen its guard, or add the events that reach the state it needs. The step picks each int from -1, 0, 1 and 5, and each str from \"a\", \"b\" and strings the spec compares with == or !=.";
 const NO_STEP_FIX = "No run took a step, so only the initial state was checked. Check the guards of the events: at least one has to be enabled in the initial state.";
 const NO_RESULT_FIX = "Quint ended without saying what it checked. Compare its version with the pin (`agentctl spec toolchains`), then run the check again.";
 const AT_START_FIX = "A goal that holds at the start is reached without a step, so it shows nothing about the events. Name a state that only the events reach.";

@@ -156,7 +156,7 @@ A stage passes only on what it ran:
 | Stage | What runs |
 | --- | --- |
 | model | Quint typechecks each spec's module. Skipped without Quint, or when no spec has Quint. |
-| always, sometimes | Quint simulates each `always*` invariant and `sometimes*` goal on the whole model, 200 samples of up to 10 steps. Skipped when there is none. A run that takes no step is an error. A goal that holds in the initial state, a result Quint does not state and an event no run fires are warnings. `step*`, `leadsTo*`, `law*` and `refines*` rules, and invariants or goals over more than the state, are listed and not run. |
+| always, sometimes | Quint simulates each `always*` invariant and `sometimes*` goal on the whole model, 200 samples of up to 10 steps. The step picks each `int` from -1, 0, 1 and 5, and each `str` from `"a"`, `"b"` and up to six strings the spec compares with `==` or `!=`. Skipped when there is none to run. A broken invariant or a run that takes no step is an error. A goal that no run reaches or that holds in the initial state, a run whose result Quint does not state, and an event no run fires are warnings. `step*`, `leadsTo*`, `law*` and `refines*` rules, and invariants or goals over more than the state, are listed and not run. |
 | tests | The citations in the test files. No test is run. |
 | traces | Each `test/traces/*.jsonl` file is well formed; one with no step after its initial state is a warning. No trace is compared with the model. |
 | review | The specs against `spec/lock.json`. |
