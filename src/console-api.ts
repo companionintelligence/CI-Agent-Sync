@@ -330,6 +330,20 @@ export function readOnlyReason(repo: string, target = "."): string | undefined {
   return top === ROOT ? SELF_READ_ONLY : REPO_READ_ONLY;
 }
 
+/**
+ * Why skills cannot be linked into the checkout at `repo`, whose harness folders and CLAUDE.md
+ * are made in its top folder: `reason` is what linking answers, `step` how the checklist's line
+ * ends. A read-only checkout (readOnlyReason, asked about its spec folder `specDir` too) is
+ * refused in the words of every other write. With only the top folder shut, specs can still be
+ * written and signed off, so the words are about linking alone.
+ */
+export function linkRefusal(repo: string, specDir: string): { reason: string; step: string } | undefined {
+  const top = readOnlyReason(repo);
+  if (top === undefined) return undefined;
+  if (readOnlyReason(repo, specDir) !== undefined) return { reason: top, step: "this repository is read-only here" };
+  return { reason: "The top folder of this repository takes no writes, so skills cannot be linked into it.", step: "the top folder of this repository takes no writes" };
+}
+
 /** The action's refusal when `target` cannot be written. 403 for a save, since there a 409 means the file changed. */
 function readOnlyRefusal(kind: string, path: string, target: string, status: 403 | 409 = 409): { status: number; body: Yaml } | undefined {
   const reason = readOnlyReason(path, target);
@@ -504,11 +518,12 @@ export async function skillLinks(id: string | null, agents: string[], guardrails
   // No agent ticked links nothing rather than the defaults.
   const problem = selectionProblem({ agents });
   if (problem) return { status: 400, body: { kind: "skills-link", status: "error", message: `Choose the agents to link: ${problem}` } };
-  const readOnly = readOnlyReason(path);
-  if (apply && readOnly) return { status: 409, body: { kind: "skills-link", status: "error", message: readOnly } };
+  const { loadXConfig } = await import("./spec-literate.ts");
+  const refused = linkRefusal(path, loadXConfig(path).config.specDir)?.reason;
+  if (apply && refused) return { status: 409, body: { kind: "skills-link", status: "error", message: refused } };
   const plan = planLinks(path, { agents, guardrails });
   const ops = apply ? applyLinks(plan) : plan.ops;
-  return { status: 200, body: { kind: "skills-link", status: ops.some((op) => op.status === "kept") ? "warn" : "ok", applied: apply, agents: plan.agents, skills: plan.skills, ...(readOnly ? { read_only: readOnly } : {}), ops: ops.map(({ target: _target, ...op }) => op) } };
+  return { status: 200, body: { kind: "skills-link", status: ops.some((op) => op.status === "kept") ? "warn" : "ok", applied: apply, agents: plan.agents, skills: plan.skills, ...(refused ? { read_only: refused } : {}), ops: ops.map(({ target: _target, ...op }) => op) } };
 }
 
 /** What a mode adds to the console's actions. After New app writes `target`, it may change the answer. */

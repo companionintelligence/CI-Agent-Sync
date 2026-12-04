@@ -8,7 +8,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { planCiInit } from "./ci-init.ts";
-import { CHECK_STAGES, isRepoId, readOnlyReason, repoPath, repoRef, toolchainProbe, workspaceRepos } from "./console-api.ts";
+import { CHECK_STAGES, isRepoId, linkRefusal, readOnlyReason, repoPath, repoRef, toolchainProbe, workspaceRepos } from "./console-api.ts";
 import { ROOT, labelFor, parseArgs } from "./core.ts";
 import { prototypesAt } from "./prototypes.ts";
 import { SEED } from "./quint-ir.ts";
@@ -16,7 +16,7 @@ import { parseRecord, scrubber } from "./run-events.ts";
 import { MAX_RECORD_BYTES, canonicalRepo, processAlive, runLogPath, stateDir, type RunRecord, type RunRule } from "./run-log.ts";
 import { planLinks } from "./skill-links.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
-import { findLiterateSpecFiles, loadLiterateSpecs, type LiterateIssue, type LiterateRule, type LiterateSpec, type QuintRole } from "./spec-literate.ts";
+import { findLiterateSpecFiles, loadLiterateSpecs, loadXConfig, type LiterateIssue, type LiterateRule, type LiterateSpec, type QuintRole } from "./spec-literate.ts";
 import { diffAgainstLock, type ReviewFinding } from "./spec-lock.ts";
 import { CHECK_SAMPLES, CHECK_STEPS, STAGES, STAGE_FIXES, analyzeAndSynthesizeQuintModule, checksState, judgedDigests, nextStep, ruleCitations, stageFix, type StageName, type StageOutcome } from "./spec-pipeline.ts";
 import { REGISTRY_FILE } from "./spec-registry.ts";
@@ -887,7 +887,8 @@ function agentsResult(path: string): StepResult {
     if (pending.length) {
       const skills = new Set(pending.filter((op) => op.kind === "link").map((op) => basename(op.path))).size;
       const words = skills ? `${plural(skills, "skill")} to link for ${names}` : `${plural(pending.length, "link file")} to update for ${names}`;
-      return { state: "todo", detail: readOnlyReason(path) ? `${words}, but this repository is read-only here` : words };
+      const refused = linkRefusal(path, loadXConfig(path).config.specDir);
+      return { state: "todo", detail: refused ? `${words}, but ${refused.step}` : words };
     }
     // Your own file or link at a path stays: that is never an error.
     const keptPaths = plan.ops.filter((op) => op.status === "kept").length;

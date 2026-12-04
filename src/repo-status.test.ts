@@ -1389,6 +1389,7 @@ function setWritable(dir: string, writable: boolean): void {
 const tree = (dir: string): string => (readdirSync(dir, { recursive: true }) as string[]).sort().map((entry) => `${entry}${lstatSync(join(dir, entry)).isFile() ? `\n${readFileSync(join(dir, entry), "utf8")}` : ""}`).join("\n");
 
 const READ_ONLY = "This repository is read-only to CI Agent Sync, so nothing in it can be written or signed off here.";
+const TOP_SHUT = "The top folder of this repository takes no writes, so skills cannot be linked into it.";
 
 /**
  * A repository the console cannot write into, as one bound read-only in the Hub image: no step
@@ -1410,7 +1411,10 @@ async function readOnlyChecks(ws: string): Promise<string[]> {
   const partly = repoStatus(repo, ref("demo-notes"), options);
   setWritable(join(repo, "spec"), true);
   assert(!("read_only" in partly), `a checkout with only spec/ shut reads as read-only: ${partly.read_only}`);
+  const topShut = join(root, "top-shut");
+  cpSync(repo, topShut, { recursive: true });
   for (const dir of [repo, empty]) setWritable(dir, false);
+  chmodSync(topShut, lstatSync(topShut).mode & ~0o222);
   try {
     const before = tree(root);
     const status = repoStatus(repo, ref("demo-notes"), options);
@@ -1421,12 +1425,25 @@ async function readOnlyChecks(ws: string): Promise<string[]> {
     assert(bare.read_only === READ_ONLY && bare.next.label === "New app" && bare.next.route === "#/new" && !bare.next.action && !bare.next.command && bare.steps[2].detail === "Read-only here", `a read-only repository without specs asks ${JSON.stringify([bare.next, bare.steps[2]])}`);
     const agents = (await setupStatus(repo, ref("demo-notes"), { ...options, probe: async () => [] })).steps[1];
     assert(agents.state === "todo" && agents.detail === "23 skills to link for Claude Code and Codex, but this repository is read-only here", `the agents step says ${agents.detail}`);
+    // With only its top folder shut, a checkout is not read-only: linking, which starts there, is
+    // refused in words about linking, and nothing says the rest cannot be written.
+    assert(!("read_only" in repoStatus(topShut, ref("top-shut"), options)), "a checkout with only its top folder shut reads as read-only");
+    const linking = (await setupStatus(topShut, ref("top-shut"), { ...options, probe: async () => [] })).steps[1];
+    assert(linking.state === "todo" && linking.detail === "23 skills to link for Claude Code and Codex, but the top folder of this repository takes no writes", `the agents step of a checkout with only its top folder shut says ${linking.detail}`);
 
     const server = await startConsole({ CI_ROOT: root, CI_AGENT_SYNC_STATE: state });
     try {
       const { port } = server;
       const token = /<meta name="agent-atlas-token" content="([A-Za-z0-9_-]{43})" \/>/u.exec((await get(port, "/")).text)?.[1] ?? "";
       const read = async (path: string): Promise<Record<string, any>> => (await get(port, path)).body as Record<string, any>;
+      const refused = async (name: string, body: Record<string, unknown>, code: number, message: string): Promise<void> => {
+        const answer = await fetch(`http://127.0.0.1:${port}/api/action/${name}`, { method: "POST", headers: { "content-type": "application/json", origin: `http://127.0.0.1:${port}`, [TOKEN_HEADER]: token }, body: JSON.stringify({ ...body, confirm: true }) });
+        const said = (await answer.json()) as { kind?: string; status?: string; message?: string };
+        assert(answer.status === code && said.kind === name && said.status === "error" && said.message === message, `${name} on ${String(body.repo)} answered ${answer.status} ${JSON.stringify(said)}`);
+      };
+      const topPlan = await read("/api/console/link-plan?repo=top-shut&agents=claude");
+      assert(topPlan.read_only === TOP_SHUT && topPlan.status === "ok", `the link plan of a checkout with only its top folder shut says ${JSON.stringify([topPlan.read_only, topPlan.status])}`);
+      await refused("skills-link", { repo: "top-shut", agents: ["claude"] }, 409, TOP_SHUT);
       const plan = await read("/api/console/link-plan?repo=demo-notes&agents=claude");
       assert(plan.read_only === READ_ONLY && plan.status === "ok", `the link plan says ${JSON.stringify([plan.read_only, plan.status])}`);
       const file = encodeURIComponent(FILE);
@@ -1443,17 +1460,14 @@ async function readOnlyChecks(ws: string): Promise<string[]> {
         ["spec-save", { repo: "demo-notes", file: FILE, content: `${source.content}\n`, base: source.base }, 403],
         ["spec-rule-save", { repo: "demo-notes", file: FILE, rule: key, content: `${rule.content}\n`, base: rule.base }, 403],
         ["prototype-notes", { repo: "demo-notes", notes: [], base: prototypes.base }, 403],
-      ] as const) {
-        const answer = await fetch(`http://127.0.0.1:${port}/api/action/${name}`, { method: "POST", headers: { "content-type": "application/json", origin: `http://127.0.0.1:${port}`, [TOKEN_HEADER]: token }, body: JSON.stringify({ ...body, confirm: true }) });
-        const said = (await answer.json()) as { kind?: string; status?: string; message?: string };
-        assert(answer.status === code && said.kind === name && said.status === "error" && said.message === READ_ONLY, `${name} on a read-only repository answered ${answer.status} ${JSON.stringify(said)}`);
-      }
+      ] as const) await refused(name, body, code, READ_ONLY);
     } finally {
       server.stop();
     }
     assert(tree(root) === before, "a refused write changed a read-only repository");
   } finally {
     for (const dir of [repo, empty]) setWritable(dir, true);
+    chmodSync(topShut, lstatSync(topShut).mode | 0o200);
   }
   return [];
 }

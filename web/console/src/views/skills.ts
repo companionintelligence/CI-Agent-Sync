@@ -60,8 +60,8 @@ function skillCard(skill: Skill, focused: boolean): HTMLElement {
 
 /**
  * "Link skills into this repository?", then the links. With `onlyIfNeeded` (an address that
- * asks), nothing opens unless the plan has something to create or upgrade and the repository
- * can be written.
+ * asks), nothing opens unless the plan has something to create or upgrade and linking is not
+ * refused.
  */
 export async function askLinkSkills(repo: string = store.repo, options: { onlyIfNeeded?: boolean; onOpen?: () => void } = {}): Promise<void> {
   const choice = choiceFor(repo);
@@ -90,7 +90,7 @@ async function linkPanel(repo: string): Promise<HTMLElement> {
   const display = store.repos.find((item) => item.id === repo)?.display ?? ".";
   const out = h("div", { class: "link-plan" });
   const apply = h("button", { class: "primary-button", type: "button", "data-focus": "link-skills", onclick: () => void askLinkSkills(repo) }, "Link skills");
-  // Why a read-only repository takes no links, shown with the button off.
+  // Why the repository takes no links, shown with the button off.
   const refused = h("p", { class: "check-notice tone-warn" });
   refused.hidden = true;
   const show = (result: LinkResult) => {
