@@ -20,6 +20,7 @@ pub mod http;
 pub mod launch;
 pub mod line_diff;
 pub mod live;
+pub mod review;
 pub mod status;
 pub mod store;
 pub mod terminal;
