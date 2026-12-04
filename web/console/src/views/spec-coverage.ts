@@ -11,6 +11,11 @@ import { loadFailure, plural, ruleStatusOf, specStatusOf, storyName, type Screen
 
 // ── stories and tests ──────────────────────────────────────────────────────────────
 
+/** The comment that cites a rule in a test, one line safe to paste: control characters but tabs (line breaks included), line and paragraph separators and bidi overrides become U+FFFD. A tab in the heading stays, as a citation is matched against the heading as written. */
+function citation(file: string, heading: string): string {
+  return `// ${file}, "${heading}"`.replace(/[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu, "\ufffd");
+}
+
 /** The rows, the count and, while a rule has no test, how to cite it. */
 function paintStories(section: HTMLElement, status: RepoStatus | undefined, spec: LiterateSpec): void {
   const listed = specStatusOf(status, spec.file);
@@ -36,7 +41,7 @@ function paintStories(section: HTMLElement, status: RepoStatus | undefined, spec
   if (cite && cite.dataset.drawn !== (uncited?.heading ?? "")) {
     cite.dataset.drawn = uncited?.heading ?? "";
     cite.hidden = !uncited;
-    mount(cite, uncited ? [h("p", { class: "muted small" }, "To cite a rule, put this comment in the test that checks it:"), commandLine(`// ${spec.file}, "${uncited.heading}"`)] : null);
+    mount(cite, uncited ? [h("p", { class: "muted small" }, "To cite a rule, put this comment in the test that checks it:"), commandLine(citation(spec.file, uncited.heading))] : null);
   }
 }
 

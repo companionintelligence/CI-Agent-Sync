@@ -4350,6 +4350,9 @@ ${rule.key}`;
   }
 
   // web/console/src/views/spec-coverage.ts
+  function citation(file, heading) {
+    return `// ${file}, "${heading}"`.replace(/[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu, "\uFFFD");
+  }
   function paintStories(section, status, spec) {
     const listed = specStatusOf(status, spec.file);
     const count = section.querySelector("[data-tested-count]");
@@ -4374,7 +4377,7 @@ ${rule.key}`;
     if (cite && cite.dataset.drawn !== (uncited?.heading ?? "")) {
       cite.dataset.drawn = uncited?.heading ?? "";
       cite.hidden = !uncited;
-      mount(cite, uncited ? [h("p", { class: "muted small" }, "To cite a rule, put this comment in the test that checks it:"), commandLine(`// ${spec.file}, "${uncited.heading}"`)] : null);
+      mount(cite, uncited ? [h("p", { class: "muted small" }, "To cite a rule, put this comment in the test that checks it:"), commandLine(citation(spec.file, uncited.heading))] : null);
     }
   }
   function stories(screen, spec) {

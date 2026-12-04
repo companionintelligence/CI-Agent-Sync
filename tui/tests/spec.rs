@@ -154,6 +154,37 @@ fn e_and_q_reach_the_rules_from_a_problem() {
     assert!(console.writes().is_empty(), "{:?}", console.writes());
 }
 
+/// A rule's heading may hold anything. The comment that cites it is copied as one line with
+/// control characters, line breaks and bidi overrides replaced; tabs stay, as a citation is
+/// matched against the heading as written.
+#[test]
+fn a_copied_citation_carries_no_control_characters() {
+    let (mut app, _rx) = app_with("status-untested.json");
+    let mut specs: SpecsPayload = fixture("specs.json");
+    let spec = &mut specs.specs[0];
+    for rule in spec.rules.iter_mut().chain(spec.stories.iter_mut().flat_map(|story| story.rules.iter_mut())) {
+        rule.heading.push_str(" \u{1b}[2J\r\u{2028}\u{9b}\u{202e}\tend");
+    }
+    shell(&mut app, ShellMsg::Specs { repo: "demo-notes".into(), serial: 0, result: Ok(specs) });
+    press(&mut app, '2');
+    assert_eq!(app.route().param("tab"), Some("rules"));
+    let copied = |app: &mut App| {
+        screen(app, 120, 36);
+        press(app, 'y');
+        let copied = app.take_clipboard();
+        assert_eq!(copied.len(), 1, "{copied:?}");
+        copied[0].clone()
+    };
+    let safe = " \u{fffd}[2J\u{fffd}\u{fffd}\u{fffd}\u{fffd}\tend\"";
+    let rule = copied(&mut app);
+    assert!(rule.starts_with("// spec/notes/index.md, \"A note can be added") && rule.ends_with(safe), "{rule:?}");
+    press(&mut app, ']');
+    assert_eq!(app.route().param("tab"), Some("coverage"));
+    shows(&mut app, 120, 36, &["To cite a rule, put this comment"]);
+    let uncited = copied(&mut app);
+    assert!(uncited.starts_with("// spec/notes/index.md, \"") && uncited.ends_with(safe), "{uncited:?}");
+}
+
 #[test]
 fn the_rules_tab_shows_each_rule_and_its_details() {
     let (mut app, _rx) = app_with("status-demo-broken.json");

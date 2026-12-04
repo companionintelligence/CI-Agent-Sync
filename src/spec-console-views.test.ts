@@ -1224,6 +1224,22 @@ async function specProblemChecks(bundle: string): Promise<void> {
 
 const GLYPHS: Record<RuleOutcome, string> = { holds: "✓", broken: "✗", unreached: "!", unchecked: "○" };
 
+/** The comment that cites a rule is one line safe to paste, whatever its heading holds: controls, line separators and bidi overrides are replaced, tabs kept. */
+async function specCitationChecks(bundle: string): Promise<void> {
+  const hostile = structuredClone(fixture<RepoStatus>("status-demo-broken.json")) as Mutable<RepoStatus>;
+  const rule = hostile.specs[0].rule_status[0];
+  rule.heading += " \u001b[2J\r\u2028\u009b\u202e\tend";
+  rule.cited_by = [];
+  const page = await openDemo(bundle, { status: () => hostile });
+  try {
+    await follow(page, address({ spec: SPEC, tab: "coverage" }));
+    const comment = textOf(page.document.body, "[data-cite] code");
+    assert(comment.startsWith(`// ${SPEC}, "`) && comment.endsWith(" \ufffd[2J\ufffd\ufffd\ufffd\ufffd\tend\""), `the citation to copy is ${JSON.stringify(comment)}`);
+  } finally {
+    await page.close();
+  }
+}
+
 /** Each rule card shows the last check's outcome, why, who cites it, and a rule= address lands once. */
 async function specRuleChecks(bundle: string): Promise<void> {
   const broken = fixture<RepoStatus>("status-demo-broken.json");
@@ -1571,6 +1587,7 @@ export async function specConsoleViewChecks(): Promise<void> {
     await specTabChecks(bundle);
     await specProblemChecks(bundle);
     await specRuleChecks(bundle);
+    await specCitationChecks(bundle);
     await specReplayChecks(bundle);
     await specRepaintChecks(bundle);
     await specSignOffChecks(bundle);

@@ -19,7 +19,7 @@ use crate::status::{RuleOutcome, RuleStatus};
 use crate::text;
 use crate::theme::Tone;
 use crate::views::spec::rule_edit::{self, Place};
-use crate::views::spec::{graph, rule_params, sim, tab_route, Pane, Params, Screen, Tab};
+use crate::views::spec::{citation, graph, rule_params, sim, tab_route, Pane, Params, Screen, Tab};
 use crate::views::{Command, Ctx, Handled, Hint, RenderCtx};
 use crate::widgets::page::{hanging, with_right, Page, PageBuilder, Selector};
 use crate::widgets;
@@ -448,7 +448,7 @@ impl RulesTab {
         };
         let rule = key.and_then(|key| rules(screen).find(|rule| rule.key == key));
         match (rule, screen.file()) {
-            (Some(rule), Some(file)) => ctx.copy(format!("// {file}, \"{}\"", rule.heading)),
+            (Some(rule), Some(file)) => ctx.copy(citation(file, &rule.heading)),
             _ => ctx.toast(Tone::Info, "Choose a rule to copy the comment that cites it."),
         }
     }

@@ -57,6 +57,13 @@ pub fn clean(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// `text` as one line that is safe to paste into a file or a shell: control characters but
+/// tabs (line breaks included), line and paragraph separators and bidi overrides become
+/// U+FFFD.
+pub fn one_line(text: &str) -> String {
+    text.chars().map(|c| if c == '\n' || matches!(c, '\u{2028}' | '\u{2029}') || unsafe_char(c) { '\u{FFFD}' } else { c }).collect()
+}
+
 /// [`clean`], owned: for building `Span`s and `Line`s that outlive the payload.
 pub fn owned(text: &str) -> String {
     clean(text).into_owned()
