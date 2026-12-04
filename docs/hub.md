@@ -54,6 +54,19 @@ The app runs the image, publishes port 18802, mounts one volume at `/data`,
 turns the Hub login on and asks for one setting, the sign-in key. The Hub writes
 the host names and proxy addresses below into the app's environment itself.
 
+The CI Marketplace listing passes `HUB_TRUSTED_PROXY_CIDRS` to the app in its
+compose file too, though the Hub's env file already hands it over: CI Hub
+restarts a running app whose list holds an address Traefik has left only when the
+app's compose file names the variable, and the restart writes the list again. Up
+to Hub 0.3.14 the list holds Traefik's address on the network the apps share,
+which Docker can change when Traefik is recreated. From 0.3.15 it holds
+Traefik's fixed address on the app's own network, which changes when the Hub
+moves the app to another subnet; do not count on the Hub restarting the app for
+that. While the list is wrong, the sign-in limit sees everyone who comes through
+Traefik as one address, so five failed sign-ins in 15 minutes, by anyone, block
+them all. Restarting the app from the Hub rewrites the list and clears a sign-in
+lockout.
+
 ## Settings
 
 | Variable or flag | What it does |
