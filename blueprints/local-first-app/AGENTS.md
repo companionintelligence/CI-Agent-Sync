@@ -31,6 +31,6 @@ links its skills into this project.
 | Run the app | `npm run dev` |
 | Unit tests | `npm test` |
 | Types | `npm run typecheck` |
-| All 10 stages | `agentctl spec check --repo .` |
+| 10-stage check | `agentctl spec check --repo .` |
 | CI gate | `agentctl spec check --repo . --frozen` |
 | CI workflow upgrade | `agentctl skills upgrade --repo .` |

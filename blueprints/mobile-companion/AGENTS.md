@@ -40,6 +40,6 @@ links its skills into this project.
 | Run the companion | `npm run dev`, then type `pair`, `devices` or `revoke <id>` |
 | Unit, HTTP and service worker tests | `npm test` |
 | Types | `npm run typecheck` |
-| All 10 stages | `agentctl spec check --repo .` |
+| 10-stage check | `agentctl spec check --repo .` |
 | CI gate | `agentctl spec check --repo . --frozen` |
 | CI workflow upgrade | `agentctl skills upgrade --repo .` |
