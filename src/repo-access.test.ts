@@ -2,6 +2,7 @@
 // ledger, check registry, link folders and workflow folder are not used through a symbolic link
 // that leads outside the repository or into .git, and the answer says which.
 
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -147,6 +148,38 @@ function linkChecks(root: string): void {
   assert(readdirSync(join(workflow, ".git", "hooks")).length === 0, "a workflow was written into .git");
 }
 
+/** `agentctl review` and `agentctl accept` do nothing where a file of theirs is not in its place. */
+function shortVerbChecks(root: string): void {
+  const away = join(root, "away-verbs");
+  const ran = (repo: string, ...args: string[]) => spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), ...args, "--repo", repo], { encoding: "utf8", timeout: 120_000 });
+  const refuses = (repo: string, why: string, ...args: string[]) => {
+    const result = ran(repo, ...args);
+    assert(result.status === 1 && result.stdout.includes(`${why}, so nothing was done`), `agentctl ${args.join(" ")} answered ${result.status}: ${result.stdout}${result.stderr}`);
+  };
+
+  const ledger = notesRepo(join(root, "verbs-ledger"));
+  assert(writeLockFile(ledger).ok, "the notes could not be signed off");
+  linkAway(ledger, "spec/lock.json", join(away, "lock.json"));
+  const signed = readFileSync(join(away, "lock.json"), "utf8");
+  for (const args of [["review"], ["accept"], ["accept", "--apply"]]) refuses(ledger, "spec/lock.json leads outside the repository", ...args);
+  assert(readFileSync(join(away, "lock.json"), "utf8") === signed, "a ledger outside the repository was written");
+
+  const moved = notesRepo(join(root, "verbs-folder"));
+  write(join(moved, "docs", "lock.json"), "{}\n");
+  symlinkSync(join("..", "docs", "lock.json"), join(moved, "spec", "lock.json"));
+  refuses(moved, "spec/lock.json leads out of spec/", "accept", "--apply");
+  assert(readFileSync(join(moved, "docs", "lock.json"), "utf8") === "{}\n", "the ledger was written outside the spec folder");
+
+  const framed = join(root, "verbs-record");
+  mkdirSync(join(framed, ".git"), { recursive: true });
+  write(join(framed, "spec", "later.md"), "---\nid: later\ntitle: Later\nkind: protocol\nstatus: planned\n---\n## Stories\n- **S1** Some day.\n");
+  write(join(away, "listed.txt"), "kept\n");
+  symlinkSync(join(away, "listed.txt"), join(framed, "listed.txt"));
+  const record = { schema_version: 1, id: "later", files: { "listed.txt": "0".repeat(64) }, commit: "0".repeat(40), checks: [], accepted_by: "A Reviewer", accepted_at: "2026-01-01T00:00:00.000Z" };
+  write(join(framed, ".agent-configs", "acceptance", "later.json"), `${JSON.stringify(record)}\n`);
+  refuses(framed, "listed.txt leads outside the repository", "review", "--json");
+}
+
 export async function repoAccessChecks(): Promise<string[]> {
   if (process.platform === "win32") return ["symbolic links out of a repository (Windows needs a privilege to make them)"];
   const root = mkdtempSync(join(tmpdir(), "agent-sync-access-"));
@@ -154,6 +187,7 @@ export async function repoAccessChecks(): Promise<string[]> {
     pathChecks(root);
     await readChecks(root);
     linkChecks(root);
+    shortVerbChecks(root);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

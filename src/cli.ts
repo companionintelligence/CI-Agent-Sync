@@ -170,8 +170,10 @@ async function agentctlCommand(args: string[]): Promise<number> {
         console.error(decoderLoadProblem(error));
         return 1;
       }
-      // `agentctl review` and `agentctl accept` are `spec review` and `spec accept`.
-      return verification.specCommand(target === "spec" ? args : [target, ...args]);
+      if (target === "spec") return verification.specCommand(args);
+      // `agentctl review` and `agentctl accept` are `spec review` and `spec accept`, run only on
+      // files that are in the repository.
+      return (await import("./short-verbs.ts")).shortSpecCommand(target as "review" | "accept", args);
     }
     case "status":
     case "setup": {
