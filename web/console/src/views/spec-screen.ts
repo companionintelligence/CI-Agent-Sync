@@ -11,7 +11,7 @@
 // its counts, outcomes and citations in place (onStatus), so a live check never rebuilds an
 // editor, the simulator, unsaved text or the prototype frame.
 
-import { commandLine, confirmDialog, emptyState, h, mount, prose, pill, toast, type Child } from "../dom.ts";
+import { commandLine, confirmDialog, emptyState, h, keepFocus, mount, prose, pill, toast, type Child } from "../dom.ts";
 import { ApiError, api, type SpecsPayload } from "../api.ts";
 import { emit, loadSpecs, store, track } from "../store.ts";
 import { forgetStatus, inRepo, loadStatus, onStatus, peekStatus, type RepoStatus } from "../status.ts";
@@ -385,11 +385,15 @@ export async function specView(params: URLSearchParams): Promise<Child> {
   if (store.repo !== repo) return loading();
 
   const repaint = (status: RepoStatus): void => {
+    const first = !current;
     current = status;
     failed?.remove();
     for (const part of painted) part.paint();
     if (entry?.spec) paintRules(root, status, entry.file);
     paintCoverage(root, status, entry?.spec);
+    // Problems drawn without a status could not name them: draw them now there is one.
+    const panel = first && tab === "problems" ? root.querySelector<HTMLElement>("#spec-panel") : null;
+    if (panel) keepFocus(panel, () => mount(panel, problemsTab(screen)));
   };
   listen(root, repo, repaint);
   // A status that arrived while the screen was being built.

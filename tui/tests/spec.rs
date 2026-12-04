@@ -3,7 +3,7 @@
 
 mod common;
 
-use agent_atlas_tui::api::{ApiError, SpecsPayload};
+use agent_atlas_tui::api::{ApiError, SpecIssue, SpecsPayload};
 use agent_atlas_tui::app::{App, Msg, Route, ShellMsg, ViewId};
 use agent_atlas_tui::live::{CheckEvent, LiveEvent};
 use agent_atlas_tui::status::{RepoStatus, SetupStatus};
@@ -277,6 +277,31 @@ fn a_status_that_does_not_load_still_shows_the_spec() {
     for (width, height) in SIZES {
         shows(&mut app, width, height, &["✗ The status of this repository did not load.", "No such route", "Restart the console: `./bin/agent-atlas --open`.", "r tries again.", "Notes", "Rules", "v review 9"]);
     }
+}
+
+/// Without a status the problems are unknown: the specs' load issues still show, and nothing
+/// claims there is nothing to fix.
+#[test]
+fn problems_are_unknown_while_the_status_does_not_load() {
+    let failed = || ShellMsg::Status { repo: "demo-notes".into(), serial: 0, result: Err(ApiError { status: 500, message: "The status could not be read.".into(), body: None }) };
+    let (mut app, _rx) = ready_app();
+    shell(&mut app, failed());
+    press(&mut app, '2');
+    press(&mut app, '[');
+    assert_eq!(app.route().param("tab"), Some("problems"));
+    for (width, height) in SIZES {
+        let all = shows(&mut app, width, height, &["✗ The status of this repository did not load.", "Problems are unknown until the status loads."]);
+        assert!(!all.contains("Nothing to fix"), "{all}");
+    }
+    let (mut app, _rx) = ready_app();
+    let mut specs: SpecsPayload = fixture("specs.json");
+    specs.issues.push(SpecIssue { file: "spec/notes/index.md".into(), path: String::new(), message: "A rule has no Quint block.".into(), line: Some(31) });
+    shell(&mut app, ShellMsg::Specs { repo: "demo-notes".into(), serial: 0, result: Ok(specs) });
+    shell(&mut app, failed());
+    press(&mut app, '2');
+    assert_eq!(app.route().param("tab"), Some("problems"));
+    let all = shows(&mut app, 120, 36, &["Other problems are unknown until the status loads.", "A rule has no Quint block.", "Line 31."]);
+    assert!(!all.contains("Nothing to fix"), "{all}");
 }
 
 #[test]

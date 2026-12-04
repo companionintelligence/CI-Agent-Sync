@@ -1519,6 +1519,34 @@ async function specLoadFailureChecks(bundle: string): Promise<void> {
     await noStatus.close();
   }
 
+  // Without a status the problems are unknown: the specs' load issues still show, nothing
+  // claims there is nothing to fix, and a status that arrives later draws the tab again.
+  let answering = false;
+  const issue = { file: SPEC, path: "", message: "A rule has no Quint block.", line: 31 };
+  const unknown = await openDemo(bundle, { status: () => broken, answers: (url) => (url.pathname === "/api/console/status" && !answering ? missing(url) : url.pathname === "/api/console/specs" ? { body: { ...demoPayload(broken), issues: [issue] } } : undefined) });
+  try {
+    const body = unknown.document.body;
+    await follow(unknown, address({ spec: SPEC, tab: "problems" }));
+    const text = textOf(body, ".problems");
+    assert(text.includes("Other problems are unknown until the status loads.") && text.includes("A rule has no Quint block.") && !text.includes("Nothing to fix"), `Problems without a status reads ${text}`);
+    answering = true;
+    await unknown.views.loadStatus("demo-broken");
+    await settle();
+    const known = textOf(body, ".problems");
+    assert(!known.includes("unknown until") && body.querySelectorAll("article.problem").length === broken.problems.length, `Problems did not draw again from the status: ${known}`);
+  } finally {
+    await unknown.close();
+  }
+  const clean = fixture<RepoStatus>("status-demo-notes.json");
+  const silent = await openDemo(bundle, { status: () => clean, answers: (url) => (url.pathname === "/api/console/status" ? missing(url) : undefined) });
+  try {
+    await follow(silent, address({ spec: SPEC, tab: "problems" }));
+    const text = textOf(silent.document.body, ".problems");
+    assert(text.includes("Problems are unknown until the status loads.") && !text.includes("Nothing to fix") && !text.includes("Other problems"), `Problems without a status reads ${text}`);
+  } finally {
+    await silent.close();
+  }
+
   const noSpecs = await openDemo(bundle, { status: () => broken, answers: (url) => (url.pathname === "/api/console/specs" ? { status: 500, body: { status: "error", message: "The specs could not be read." } } : undefined) });
   try {
     await follow(noSpecs, address({ spec: SPEC }));

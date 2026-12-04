@@ -3101,7 +3101,8 @@ ${problem.id}`;
     const { mine, shared } = problemsOf(screen);
     const status = screen.status();
     const parts = [];
-    if (screen.entry ? !mine.length : !shared.length) parts.push(h("p", { class: "problems-none" }, screen.entry ? "Nothing to fix in this spec." : "Nothing to fix in this repository."));
+    if (!status) parts.push(h("p", { class: "muted problems-unknown" }, `${mine.length || shared.length ? "Other problems" : "Problems"} are unknown until the status loads.`));
+    else if (screen.entry ? !mine.length : !shared.length) parts.push(h("p", { class: "problems-none" }, screen.entry ? "Nothing to fix in this spec." : "Nothing to fix in this repository."));
     if (!mine.length && !shared.length && status) parts.push(lastCheck2(screen, status));
     parts.push(mine.map((problem) => problemCard(screen, problem)));
     if (shared.length) {
@@ -4756,11 +4757,14 @@ ${spec.file}`, spec.intro) : null)
     }
     if (store.repo !== repo) return loading();
     const repaint = (status) => {
+      const first = !current;
       current = status;
       failed2?.remove();
       for (const part of painted) part.paint();
       if (entry?.spec) paintRules(root, status, entry.file);
       paintCoverage(root, status, entry?.spec);
+      const panel = first && tab === "problems" ? root.querySelector("#spec-panel") : null;
+      if (panel) keepFocus(panel, () => mount(panel, problemsTab(screen)));
     };
     listen(root, repo, repaint);
     const latest = current && peekStatus(repo);
