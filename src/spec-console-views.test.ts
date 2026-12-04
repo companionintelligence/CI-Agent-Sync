@@ -473,7 +473,6 @@ function install(values: Record<string, unknown>): () => void {
 type Views = {
   specView(params: URLSearchParams): Promise<unknown>;
   fromLegacy(params: URLSearchParams): URLSearchParams;
-  specPending(): unknown;
   hasSourceDraft(repo: string, file: string): boolean;
   chooseRepo(id: string): void;
   store: { repo: string; repos: unknown[] };
@@ -484,7 +483,7 @@ type Views = {
 };
 
 const ENTRY = [
-  'export { fromLegacy, specPending, specView } from "./web/console/src/views/spec-screen.ts";',
+  'export { fromLegacy, specView } from "./web/console/src/views/spec-screen.ts";',
   'export { hasSourceDraft } from "./web/console/src/views/source-editor.ts";',
   'export { chooseRepo, store } from "./web/console/src/store.ts";',
   'export { forgetStatus, loadStatus } from "./web/console/src/status.ts";',
@@ -1071,7 +1070,6 @@ async function specTabChecks(bundle: string): Promise<void> {
   const page = await openDemo(bundle, { status: () => broken });
   try {
     const body = page.document.body;
-    assert((page.views.specPending() as FakeElement).textContent === "Loading…", "the screen has nothing to show while it loads");
     await follow(page, address({ spec: SPEC }));
     assert(queryOf(page.window.location.hash).tab === "problems" && page.window.replaced.length === 1, `a spec with problems did not open on Problems and name it in the address: ${page.window.location.hash}`);
     assert(JSON.stringify(tabLabels(body)) === JSON.stringify(["Problems 2", "Rules", "Coverage"]), `the tabs read ${JSON.stringify(tabLabels(body))}`);

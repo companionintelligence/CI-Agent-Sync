@@ -323,11 +323,6 @@ function listen(root: HTMLElement, repo: string, repaint: (status: RepoStatus) =
 
 const loading = (): HTMLElement => h("div", { class: "loading" }, "Loading…");
 
-/** What the screen shows before a repository's first data arrives, for a shell that asks. */
-export function specPending(): HTMLElement {
-  return h("div", { class: "view spec-screen" }, loading());
-}
-
 export async function specView(params: URLSearchParams): Promise<Child> {
   watchAddress();
   const repo = store.repo;
