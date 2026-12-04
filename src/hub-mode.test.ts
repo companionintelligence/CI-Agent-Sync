@@ -909,6 +909,9 @@ async function containerChecks(dir: string): Promise<string[]> {
   const texts = [...notice.matchAll(/`(?:(?:docker|\/opt\/toolchains)\/licenses\/([^`]+)|([\w-]+(?:\.[\w-]+)*\.txt))`/gu)].map((match) => match[1] ?? match[2]);
   assert(texts.length >= 3 && texts.every((file) => new RegExp(`> /opt/toolchains/licenses/${file.replaceAll(".", "\\.")}(?![\\w.+-])`, "u").test(writes) || existsSync(join(ROOT, "docker", "licenses", file))), `the image would lack a licence text NOTICE.md names: ${texts.join(", ")}`);
   assert(dockerfile.includes("cp docker/licenses/* /opt/toolchains/licenses/"), "the image does not copy docker/licenses/");
+  // Checks, simulations, replays and sign-off make temporary folders: the docs do not promise
+  // that /data is the only place written.
+  assert(!/writes? only under\s+`?\/data/u.test(`${guide}\n${dockerfile}`) && /need a writable\s+`\/tmp`/u.test(guide) && /writable \/tmp/u.test(dockerfile), "docs/hub.md or the Dockerfile does not say that checks need a writable /tmp");
 
   // The health check passes against a Hub mode server's /healthz, and fails when nothing answers.
   const healthcheck = join(ROOT, "docker", "healthcheck.mjs");

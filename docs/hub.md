@@ -206,8 +206,9 @@ while it is built. Both are owned by root.
 [NOTICE.md](https://github.com/companionintelligence/CI-Agent-Sync/blob/main/NOTICE.md)
 lists what the image redistributes, as far as it has been found, the parts
 inside those programs included, and where each licence text is or that the image
-does not have it yet. The console runs as user 1000 and writes only under
-`/data`:
+does not have it yet. The console runs as user 1000. Checks, simulations,
+replays and sign-off need a writable `/tmp`; with a read-only root file system, a
+tmpfs there is enough. What the console saves is under `/data`:
 
 | Folder | Holds |
 | --- | --- |
