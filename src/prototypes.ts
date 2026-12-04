@@ -235,7 +235,8 @@ function plainPage(status: number, message: string, consoleOrigin: string): Page
 
 /**
  * GET /api/console/prototype: one prototype as a sandboxed page, for a frame only. `dest` is the
- * request's Sec-Fetch-Dest. Errors are plain text in the same sandbox.
+ * request's Sec-Fetch-Dest. Errors are plain text in the same sandbox. Without a console origin
+ * (Hub mode, when the frame named no allowed parent) the page gets no comment script.
  */
 export function prototypePageAt(repo: string, name: unknown, consoleOrigin: string, dest?: string): Page {
   if (dest !== undefined && !FRAME_DESTINATIONS.has(dest)) return plainPage(403, "A prototype opens only in the console's Prototypes lens", consoleOrigin);
@@ -247,7 +248,8 @@ export function prototypePageAt(repo: string, name: unknown, consoleOrigin: stri
   } catch (error) {
     return plainPage(403, `prototype/${file.name}.html cannot be read${errorCode(error)}`, consoleOrigin);
   }
-  return { status: 200, type: "text/html; charset=utf-8", body: injectCommentScript(html, commentScript(consoleOrigin)), headers: prototypeHeaders(consoleOrigin) };
+  const body = consoleOrigin ? injectCommentScript(html, commentScript(consoleOrigin)) : html;
+  return { status: 200, type: "text/html; charset=utf-8", body, headers: prototypeHeaders(consoleOrigin) };
 }
 
 /**
