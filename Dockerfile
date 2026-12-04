@@ -30,9 +30,11 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean -
 
 # Quint (with Apalache and its Rust evaluator), Dafny and Bombadil, installed as the console's
 # user and checked against the sha256 pins in integrations/verification/toolchains.yaml. Dafny has
-# no linux-arm64 release, so only the amd64 image has it. Only the install script and the pins go
-# in, so a change elsewhere reuses these layers. Quint's releases carry no licence text, so the
-# Apache-2.0 and TLC texts come from Apalache's jar; NOTICE.md lists what the image redistributes.
+# no linux-arm64 release, so only the amd64 image has it. The stage builds on base, so a change to
+# package.json or package-lock.json, a version bump included, downloads and installs them again, as
+# a change to the install script or the pins does; a change to the store's other files reuses these
+# layers. Quint's releases carry no licence text, so the Apache-2.0 and TLC texts come from
+# Apalache's jar; NOTICE.md lists what the image redistributes.
 FROM base AS toolchains
 COPY scripts/setup-toolchains.sh scripts/toolchain-pins.mjs scripts/
 COPY integrations/verification/toolchains.yaml integrations/verification/
