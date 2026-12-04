@@ -62,10 +62,16 @@ function focusKey(element: Element): string {
   return [element.tagName, element.getAttribute("href") ?? "", label ?? (element.textContent ?? "").trim()].join("\n");
 }
 
+/** Whether the element is on the page and neither it nor a part around it is hidden. */
+function shown(element: Element): boolean {
+  return element.isConnected && !element.closest("[hidden]");
+}
+
 /**
  * Redraw a container without dropping keyboard focus to the page: the control that had focus
- * gets it back once the redraw has replaced it. When that control is gone, or cannot take
- * focus because it is now disabled, the container takes it (it needs tabindex="-1").
+ * gets it back once the redraw has replaced it. When that control is gone, hidden, or cannot
+ * take focus because it is now disabled, the nearest part around it that is still shown and
+ * has a tabindex takes it, and failing that the container (it needs tabindex="-1").
  */
 export function keepFocus(container: HTMLElement, redraw: () => void): void {
   const active = document.activeElement;
@@ -74,14 +80,17 @@ export function keepFocus(container: HTMLElement, redraw: () => void): void {
     return;
   }
   const key = focusKey(active);
-  const peers = () => Array.from(container.querySelectorAll<HTMLElement>(active.tagName)).filter((item) => focusKey(item) === key);
+  const peers = () => Array.from(container.querySelectorAll<HTMLElement>(active.tagName)).filter((item) => focusKey(item) === key && shown(item));
   const index = peers().indexOf(active as HTMLElement);
+  const around: HTMLElement[] = [];
+  for (let part = active.parentElement; part && part !== container; part = part.parentElement) around.push(part);
   redraw();
-  if (active.isConnected) return;
+  if (shown(active)) return;
   const found = peers();
   const target = found[Math.min(index, found.length - 1)];
   target?.focus({ preventScroll: true });
-  if (!target || document.activeElement !== target) container.focus({ preventScroll: true });
+  if (target && document.activeElement === target) return;
+  (around.find((part) => part.hasAttribute("tabindex") && shown(part)) ?? container).focus({ preventScroll: true });
 }
 
 /** Inline `code` spans inside otherwise plain text, safely. */

@@ -71,6 +71,9 @@ class FakeNode extends Emitter {
     while (node.parentNode) node = node.parentNode;
     return node === this.ownerDocument.documentElement;
   }
+  get parentElement(): FakeElement | null {
+    return this.parentNode;
+  }
   get textContent(): string {
     return "";
   }
@@ -1362,6 +1365,67 @@ async function reviewSpecChecks(): Promise<void> {
   assert(page.element(".crumb-screen")?.textContent === "Spec" && !page.document.querySelectorAll("a[data-spec]").some((link) => link.getAttribute("aria-current") === "page"), `Review of the repository's own changes names ${page.element(".crumb-screen")?.textContent} and marks a spec`);
 }
 
+/**
+ * A newer status repaints the Spec screen in place. A control it removes or hides hands the
+ * keyboard to the part of the screen around it, never to the page.
+ */
+async function specRepaintFocusChecks(): Promise<void> {
+  const key = "Story: Keep notes on this machine / The notebook never holds more than its limit";
+  let status = fixture("status-demo-broken");
+  let down = false;
+  const page = await openConsole({ repo: "demo-broken", answers: { "/api/console/specs": oneSpec("demo-broken"), "/api/console/status": () => (down ? new Refused(500, { status: "error", message: "The status could not be read." }) : status) } });
+  let run = 0;
+  /** A check ends elsewhere, and the status it leaves behind repaints the screen. */
+  const heard = async (change: () => void) => {
+    change();
+    run += 1;
+    page.stream().send("check.finished", finished("demo-broken", `repaint-${run}`));
+    await settle();
+  };
+  const focus = (element: FakeElement | null | undefined, what: string) => {
+    assert(element, `there is no ${what}`);
+    element.focus();
+    assert(page.document.activeElement === element, `${what} did not take focus`);
+  };
+  const moved = (to: FakeElement | null, what: string) => assert(to && page.document.activeElement === to, `${what}: focus went to ${describe(page.document.activeElement)}`);
+  const rule = () => status.specs[0].rule_status.find((item: any) => item.key === key);
+  const card = () => page.document.getElementById(`rule-${encodeURIComponent(key)}`);
+
+  for (const hash of ["#/spec?tab=rules", "#/spec?view=split"]) {
+    await heard(() => (status = fixture("status-demo-broken")));
+    await page.go(hash);
+    focus(page.focusKey(`replay:${key}`), `${hash}: Replay`);
+    await heard(() => Object.assign(rule(), { outcome: "holds", why: "", seed: undefined }));
+    moved(card(), `${hash}: once the rule held, with its Replay gone`);
+  }
+
+  await heard(() => (status = fixture("status-demo-broken")));
+  await page.go("#/spec?tab=rules");
+  focus(page.focusKey("review"), "Review 9 changes");
+  await heard(() => {
+    status.counts.signoff.waiting = 0;
+    status.specs[0].waiting = 0;
+  });
+  assert(page.focusKey("review")?.hidden, "Review is offered with nothing waiting");
+  moved(page.element(".spec-head"), "once nothing waited, with Review hidden");
+
+  await heard(() => {
+    status = fixture("status-demo-broken");
+    rule().cited_by = [];
+  });
+  await page.go("#/spec?tab=coverage");
+  focus(page.element(".cite")?.querySelector("button"), "the citation's Copy");
+  await heard(() => (rule().cited_by = ["test/notes.test.ts"]));
+  moved(page.element(".coverage-stories"), "once a test cited the rule, with the citation gone");
+
+  await heard(() => (down = true));
+  await page.go("#/spec?tab=rules");
+  focus(page.focusKey("load-again"), "Try again");
+  await heard(() => (down = false));
+  assert(!page.element(".load-failure"), "the status loaded, and the failure notice stayed");
+  moved(page.element(".spec-screen"), "once the status loaded, with Try again gone");
+}
+
 /** Before a repository's specs arrive, the Spec screen says it is loading, not the last screen. */
 async function specLoadingChecks(): Promise<void> {
   let release: (value: unknown) => void = () => undefined;
@@ -1397,5 +1461,6 @@ export async function consoleShellChecks(): Promise<void> {
   await liveScopeChecks();
   await notesSaveChecks();
   await reviewSpecChecks();
+  await specRepaintFocusChecks();
   await specLoadingChecks();
 }

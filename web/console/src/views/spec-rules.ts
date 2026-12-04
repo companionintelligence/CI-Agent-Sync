@@ -159,6 +159,8 @@ function ruleCard(screen: Screen, spec: LiterateSpec, rule: Rule, marked: string
     body: () => ruleBody(screen, spec.file, rule),
   });
   card.setAttribute("data-rule", rule.key);
+  // The card takes focus when a repaint removes a control in it, such as Replay once the rule holds.
+  card.setAttribute("tabindex", "-1");
   if (land && marked === rule.key) card.setAttribute("data-scroll-target", "");
   return card;
 }

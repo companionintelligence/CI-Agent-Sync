@@ -51,6 +51,9 @@
     const label = element.getAttribute("aria-label");
     return [element.tagName, element.getAttribute("href") ?? "", label ?? (element.textContent ?? "").trim()].join("\n");
   }
+  function shown(element) {
+    return element.isConnected && !element.closest("[hidden]");
+  }
   function keepFocus(container, redraw) {
     const active = document.activeElement;
     if (!active || active === container || !container.contains(active)) {
@@ -58,14 +61,17 @@
       return;
     }
     const key = focusKey(active);
-    const peers = () => Array.from(container.querySelectorAll(active.tagName)).filter((item) => focusKey(item) === key);
+    const peers = () => Array.from(container.querySelectorAll(active.tagName)).filter((item) => focusKey(item) === key && shown(item));
     const index = peers().indexOf(active);
+    const around = [];
+    for (let part = active.parentElement; part && part !== container; part = part.parentElement) around.push(part);
     redraw();
-    if (active.isConnected) return;
+    if (shown(active)) return;
     const found = peers();
     const target = found[Math.min(index, found.length - 1)];
     target?.focus({ preventScroll: true });
-    if (!target || document.activeElement !== target) container.focus({ preventScroll: true });
+    if (target && document.activeElement === target) return;
+    (around.find((part) => part.hasAttribute("tabindex") && shown(part)) ?? container).focus({ preventScroll: true });
   }
   function prose(text2) {
     return text2.split(/(`[^`]+`)/u).filter(Boolean).map((part) => part.startsWith("`") && part.endsWith("`") ? h("code", null, part.slice(1, -1)) : part);
@@ -1295,13 +1301,13 @@ ${href2}`;
     const input = h("input", { type: "search", placeholder: "Go to, do or copy\u2026", "aria-label": "Search", autocomplete: "off" });
     const list = h("ul", { class: "palette-list", role: "listbox" });
     let selected = 0;
-    let shown = all;
+    let shown2 = all;
     const draw = () => {
       const query = input.value.trim().toLowerCase();
-      shown = all.filter((item) => !query || `${KIND_LABELS[item.kind]} ${item.label} ${item.detail}`.toLowerCase().includes(query));
-      selected = Math.min(selected, Math.max(shown.length - 1, 0));
+      shown2 = all.filter((item) => !query || `${KIND_LABELS[item.kind]} ${item.label} ${item.detail}`.toLowerCase().includes(query));
+      selected = Math.min(selected, Math.max(shown2.length - 1, 0));
       list.replaceChildren(
-        ...shown.map(
+        ...shown2.map(
           (item, index) => h(
             "li",
             { role: "option", class: index === selected ? "selected" : "", "aria-selected": index === selected ? "true" : "false", onclick: (event) => choose(index, event.currentTarget) },
@@ -1313,7 +1319,7 @@ ${href2}`;
       );
     };
     const choose = (index, element) => {
-      const item = shown[index];
+      const item = shown2[index];
       if (!item) return;
       if (item.kind === "copy") {
         item.run(element?.querySelector("small") ?? void 0);
@@ -1323,7 +1329,7 @@ ${href2}`;
       item.run();
     };
     const move = (step) => {
-      selected = Math.max(0, Math.min(selected + step, shown.length - 1));
+      selected = Math.max(0, Math.min(selected + step, shown2.length - 1));
       draw();
       list.children[selected]?.scrollIntoView({ block: "nearest" });
     };
@@ -2504,13 +2510,13 @@ ${href2}`;
     if (!added && !removed) return h("div", { class: "diff" }, legend, h("p", { class: "diff-same muted small" }, options.empty ?? "No line differs: only line endings or the final line break changed."));
     const hunks = diffHunks(lines, options.context ?? 3);
     const body = h("div", { class: "diff-body", role: "group", "aria-label": `Changes: ${removed} removed, ${added} added` });
-    let shown = 0;
+    let shown2 = 0;
     for (const hunk of hunks) {
       if (hunk.skippedBefore) body.appendChild(unchanged(hunk.skippedBefore));
       for (const line2 of hunk.lines) body.appendChild(lineRow(line2));
-      shown += hunk.skippedBefore + hunk.lines.length;
+      shown2 += hunk.skippedBefore + hunk.lines.length;
     }
-    if (lines.length > shown) body.appendChild(unchanged(lines.length - shown));
+    if (lines.length > shown2) body.appendChild(unchanged(lines.length - shown2));
     return h("div", { class: "diff" }, legend, body);
   }
 
@@ -3293,7 +3299,7 @@ ${problem.id}`;
     }
     const open2 = depth < OPEN_DEPTH !== ctx.sim.toggled.has(path);
     const kids = children(node, path);
-    const shown = kids.slice(0, MEMBERS);
+    const shown2 = kids.slice(0, MEMBERS);
     const details = h(
       "details",
       { class: "sim-branch", open: open2 },
@@ -3301,8 +3307,8 @@ ${problem.id}`;
       h(
         "div",
         { class: "sim-children" },
-        shown.map((child) => ctx.budget.left > 0 ? treeNode(child.label, child.node, child.path, depth + 1, ctx) : null),
-        kids.length > shown.length || ctx.budget.left <= 0 ? h("p", { class: "muted small" }, `Not all of it is shown: ${kids.length} in all.`) : null
+        shown2.map((child) => ctx.budget.left > 0 ? treeNode(child.label, child.node, child.path, depth + 1, ctx) : null),
+        kids.length > shown2.length || ctx.budget.left <= 0 ? h("p", { class: "muted small" }, `Not all of it is shown: ${kids.length} in all.`) : null
       )
     );
     details.addEventListener("toggle", () => {
@@ -3677,11 +3683,11 @@ ${spec.file}`;
   function paintOutcome(mark, status, file, key) {
     const outcome = ruleStatusOf(status, file, key)?.outcome ?? "unchecked";
     if (mark.dataset.outcome === outcome) return;
-    const shown = OUTCOMES[outcome];
+    const shown2 = OUTCOMES[outcome];
     mark.dataset.outcome = outcome;
-    mark.className = `rule-outcome tone-${shown.tone}`;
-    mark.setAttribute("title", shown.label);
-    mount(mark, h("span", { "aria-hidden": "true" }, shown.glyph), h("span", { class: "sr-only" }, shown.label));
+    mark.className = `rule-outcome tone-${shown2.tone}`;
+    mark.setAttribute("title", shown2.label);
+    mount(mark, h("span", { "aria-hidden": "true" }, shown2.glyph), h("span", { class: "sr-only" }, shown2.label));
   }
   function paintWhy(line2, status, file, key) {
     const rule = ruleStatusOf(status, file, key);
@@ -3754,6 +3760,7 @@ ${rule.key}`;
       body: () => ruleBody(screen, spec.file, rule)
     });
     card2.setAttribute("data-rule", rule.key);
+    card2.setAttribute("tabindex", "-1");
     if (land && marked === rule.key) card2.setAttribute("data-scroll-target", "");
     return card2;
   }
@@ -4380,7 +4387,7 @@ ${rule.key}`;
   function stories(screen, spec) {
     const section = h(
       "section",
-      { class: "panel coverage-stories" },
+      { class: "panel coverage-stories", tabindex: "-1" },
       h("header", { class: "coverage-head" }, h("h2", null, "Stories and tests"), h("span", { class: "muted small", "data-tested-count": "" })),
       spec.stories.length ? h("ul", { class: "story-rows" }) : h("p", { class: "muted" }, "No stories yet."),
       h("div", { class: "cite", "data-cite": "", "data-drawn": "none yet" })
@@ -4528,7 +4535,7 @@ ${rule.key}`;
     const meta = entry ? [entry.file, spec ? plural(spec.lines, "line") : "", spec?.owner ? `owner ${spec.owner}` : ""].filter(Boolean).join(" \xB7 ") : "No literate specs yet";
     const root = h(
       "header",
-      { class: "spec-head" },
+      { class: "spec-head", tabindex: "-1" },
       h("h1", null, entry?.title ?? payload.repo.name),
       h("div", { class: "head-actions" }, edit, review),
       h("div", { class: "spec-summary" }, h("p", { class: entry ? "spec-meta muted" : "muted" }, meta), state, spec?.intro ? intro(`${repo}
@@ -4538,9 +4545,9 @@ ${spec.file}`, spec.intro) : null)
       const listed = entry ? specStatusOf(screen.status(), entry.file) : void 0;
       state.hidden = !listed;
       if (listed) {
-        const shown = STATES3[listed.state];
-        state.className = `spec-state tone-${shown.tone}`;
-        mount(state, h("span", { class: "state-glyph", "aria-hidden": "true" }, shown.glyph), h("span", null, listed.label));
+        const shown2 = STATES3[listed.state];
+        state.className = `spec-state tone-${shown2.tone}`;
+        mount(state, h("span", { class: "state-glyph", "aria-hidden": "true" }, shown2.glyph), h("span", null, listed.label));
       }
       const waiting2 = waitingCount2(screen);
       review.hidden = !waiting2;
@@ -4726,7 +4733,7 @@ ${spec.file}`, spec.intro) : null)
       },
       asked2.reason instanceof ApiError && asked2.reason.status === 404 ? h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".") : null
     ) : null;
-    const root = h("div", { class: "view spec-screen" });
+    const root = h("div", { class: "view spec-screen", tabindex: "-1" });
     const painted = [];
     if (layout) {
       mount(root, failed2, layout === "review" || !entry ? reviewView(screen) : await editView(screen, entry, layout));
@@ -4740,8 +4747,10 @@ ${spec.file}`, spec.intro) : null)
     if (store.repo !== repo) return loading();
     const repaint = (status) => {
       current = status;
-      failed2?.remove();
-      for (const part of painted) part.paint();
+      keepFocus(root, () => {
+        failed2?.remove();
+        for (const part of painted) part.paint();
+      });
       if (entry?.spec) paintRules(root, status, entry.file);
       paintCoverage(root, status, entry?.spec);
     };
@@ -4886,12 +4895,12 @@ ${spec.title}`).join("\n\n");
     }
     for (const link2 of shell.sidebar.querySelectorAll("[data-repo]")) paintEntry(link2, repoLook(link2.getAttribute("data-repo")));
     const specs = new Map(pickedSpecs().map((spec) => [spec.file, spec]));
-    const shown = id === "spec" ? specOnScreen(params)?.file : void 0;
+    const shown2 = id === "spec" ? specOnScreen(params)?.file : void 0;
     for (const link2 of shell.sidebar.querySelectorAll("[data-spec]")) {
       const file = link2.getAttribute("data-spec");
       const spec = specs.get(file);
       if (spec) paintEntry(link2, SPEC_MARKS[spec.state]);
-      if (file === shown) link2.setAttribute("aria-current", "page");
+      if (file === shown2) link2.setAttribute("aria-current", "page");
       else link2.removeAttribute("aria-current");
     }
   }

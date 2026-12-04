@@ -11,7 +11,7 @@
 // its counts, outcomes and citations in place (onStatus), so a live check never rebuilds an
 // editor, the simulator, unsaved text or the prototype frame.
 
-import { commandLine, confirmDialog, emptyState, h, mount, prose, pill, toast, type Child } from "../dom.ts";
+import { commandLine, confirmDialog, emptyState, h, keepFocus, mount, prose, pill, toast, type Child } from "../dom.ts";
 import { ApiError, api, type SpecsPayload } from "../api.ts";
 import { emit, loadSpecs, store, track } from "../store.ts";
 import { forgetStatus, inRepo, loadStatus, onStatus, peekStatus, type RepoStatus } from "../status.ts";
@@ -140,9 +140,10 @@ function header(screen: Screen): Painted {
   const review = h("a", { class: "secondary-button", href: specHref({ spec: entry?.file, view: "review" }), "data-focus": "review", "data-review-count": "" });
   const edit = entry ? h("a", { class: "secondary-button", href: specHref({ spec: entry.file, view: "source" }), "data-focus": "edit-source" }, hasSourceDraft(repo, entry.file) ? "Edit source · unsaved" : "Edit source") : null;
   const meta = entry ? [entry.file, spec ? plural(spec.lines, "line") : "", spec?.owner ? `owner ${spec.owner}` : ""].filter(Boolean).join(" · ") : "No literate specs yet";
+  // The header takes focus when a repaint hides the control in it that had it.
   const root = h(
     "header",
-    { class: "spec-head" },
+    { class: "spec-head", tabindex: "-1" },
     h("h1", null, entry?.title ?? payload.repo.name),
     h("div", { class: "head-actions" }, edit, review),
     h("div", { class: "spec-summary" }, h("p", { class: entry ? "spec-meta muted" : "muted" }, meta), state, spec?.intro ? intro(`${repo}\n${spec.file}`, spec.intro) : null),
@@ -372,7 +373,8 @@ export async function specView(params: URLSearchParams): Promise<Child> {
       asked.reason instanceof ApiError && asked.reason.status === 404 ? h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".") : null,
     )
     : null;
-  const root = h("div", { class: "view spec-screen" });
+  // The screen takes focus when a repaint removes the control that had it (keepFocus).
+  const root = h("div", { class: "view spec-screen", tabindex: "-1" });
   const painted: Painted[] = [];
   if (layout) {
     mount(root, failed, layout === "review" || !entry ? reviewView(screen) : await editView(screen, entry, layout));
@@ -388,8 +390,10 @@ export async function specView(params: URLSearchParams): Promise<Child> {
 
   const repaint = (status: RepoStatus): void => {
     current = status;
-    failed?.remove();
-    for (const part of painted) part.paint();
+    keepFocus(root, () => {
+      failed?.remove();
+      for (const part of painted) part.paint();
+    });
     if (entry?.spec) paintRules(root, status, entry.file);
     paintCoverage(root, status, entry?.spec);
   };
