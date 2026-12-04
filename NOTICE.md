@@ -46,7 +46,9 @@ licence texts are in backquotes there, each written as one of these:
 | Bombadil 0.8.0 | MIT | not yet in the image |
 | Rust crates and C libraries compiled into Bombadil, among them Boa, Oxc, Tokio, rustls and AWS-LC | each its own | not yet in the image |
 | Manrope, JetBrains Mono and Archivo Black, the console's fonts | OFL-1.1 | not yet in the image |
-| Node.js, npm, Corepack, Yarn 1 and the store's npm dependencies | MIT and others | `/usr/local/LICENSE`, and each package's folder |
+| Node.js, npm, Corepack, Yarn 1 and the store's npm dependencies | MIT and others | `/usr/local/LICENSE`, and each package's folder, but for what the next two rows list |
+| The packages inside npm 10.9.9 that have no licence file: @npmcli/agent, @sigstore/verify, eastasianwidth, err-code, imurmurhash, spdx-exceptions and spdx-license-ids | ISC, Apache-2.0, MIT, CC-BY-3.0 and CC0-1.0 | not yet in the image |
+| The libraries bundled into the scripts of Yarn 1.22.22 and Corepack 0.36.0, among them clipanion, debug and semver, most without their licence texts | each its own | not yet in the image |
 | Debian bookworm packages, git among them | each its own, some GPL | `/usr/share/doc/<package>/copyright` |
 
 Add each text marked as not yet in the image to `docker/licenses/`, name the file

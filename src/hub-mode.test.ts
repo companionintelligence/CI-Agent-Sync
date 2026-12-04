@@ -889,7 +889,7 @@ async function containerChecks(dir: string): Promise<string[]> {
   // The pins name what is installed, not what those programs carry inside them. A row of
   // NOTICE.md names each of these, so nothing is published before its licence text is in the image.
   const listed = notice.split("\n").filter((line) => line.startsWith("|")).slice(2).map((line) => line.split("|")[1].trim());
-  const carried = [/^Deno /u, /^rusty_v8 /u, /^V8 /u, /\bICU\b/u, /SQLite/u, /sweet-monads/u, /crates compiled into the Quint Rust evaluator/u, /NOTICE file of Apalache/u, /^Z3,/u, /^cvc5 /u, /GMP/u, /^zstd-jni /u, /^logback /u, /Netty/u, /Jetty/u, /Guava/u, /notices of that \.NET runtime/u, /OmniSharp/u, /\bBoa\b/u, /Manrope/u, /Yarn/u];
+  const carried = [/^Deno /u, /^rusty_v8 /u, /^V8 /u, /\bICU\b/u, /SQLite/u, /sweet-monads/u, /crates compiled into the Quint Rust evaluator/u, /NOTICE file of Apalache/u, /^Z3,/u, /^cvc5 /u, /GMP/u, /^zstd-jni /u, /^logback /u, /Netty/u, /Jetty/u, /Guava/u, /notices of that \.NET runtime/u, /OmniSharp/u, /\bBoa\b/u, /Manrope/u, /Yarn/u, /@sigstore\/verify/u, /bundled into the scripts of Yarn/u];
   const unlisted = carried.filter((name) => !listed.some((program) => name.test(program)));
   assert(unlisted.length === 0, `NOTICE.md has no row naming ${unlisted.map((name) => name.source).join(", ")}`);
   const writes = dockerfile.replace(/(^|\s)#.*$/gmu, "");
