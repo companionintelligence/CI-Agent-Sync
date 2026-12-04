@@ -467,6 +467,8 @@ class ConsoleUnderTest {
   readonly requests: Request[] = [];
   /** The address bar's history: following a link adds an entry, replaceState does not. */
   readonly history: { state: unknown; length: number; replaceState(state: unknown, title: string, url: string): void };
+  /** Every address replaceState wrote, in order. */
+  readonly rewrites: string[] = [];
   readonly location: { hash: string; href: string };
   /** The pages the console sent the browser to (location.href). */
   readonly visited: string[] = [];
@@ -495,6 +497,7 @@ class ConsoleUnderTest {
         assert(url.startsWith("#"), `replaceState was given ${url}, not a hash`);
         this.state = state;
         page.fragment = url;
+        page.rewrites.push(url);
       },
     };
     this.location = {
@@ -569,6 +572,7 @@ class ConsoleUnderTest {
       URLSearchParams,
       TextEncoder,
       HashChangeEvent: FakeEvent,
+      HTMLElement: FakeElement,
       EventSource,
       fetch: async (path: string, init: { method?: string; body?: string } = {}) => {
         const sent = init.body ? JSON.parse(init.body) : undefined;
@@ -885,22 +889,43 @@ async function worktreeCommandChecks(): Promise<void> {
 async function redirectChecks(): Promise<void> {
   const rows = fixture("redirects") as { from: string; to: string }[];
   const titles: Record<string, string> = { home: "Home", spec: "Spec", setup: "Setup", new: "New app" };
-  const page = await openConsole();
-  for (const row of rows) {
-    const before = page.history.length;
-    await page.go(row.from);
-    assert(address(page.location.hash) === address(row.to), `${JSON.stringify(row.from)} went to ${page.location.hash}, not ${row.to}`);
-    assert(page.history.length === before + 1, `following ${JSON.stringify(row.from)} added ${page.history.length - before} history entries, not one: the redirect was not made in place`);
-    const [screen, query = ""] = row.to.slice(2).split("?");
-    const crumb = page.element(".crumb-screen")?.textContent;
-    assert(crumb === titles[screen], `${JSON.stringify(row.from)} shows ${crumb}, not ${titles[screen]}`);
-    const content = page.content();
-    assert(!content.textContent.includes("could not load"), `${JSON.stringify(row.from)} drew: ${content.textContent.slice(0, 200)}`);
-    if (screen === "home") assert(content.querySelector(".view")?.className.includes("home"), `${JSON.stringify(row.from)} did not draw Home`);
-    if (screen === "new") assert(content.querySelector("h1")?.textContent === "Start a privacy-first app", `${JSON.stringify(row.from)} did not draw New app`);
-    if (screen === "setup") {
-      const section = new URLSearchParams(query).get("section");
-      assert(content.querySelector(".view")?.className.includes("setup") && (!section || content.querySelector(`#setup-${section}`)), `${JSON.stringify(row.from)} did not draw Setup's ${section} section`);
+  // Once in a repository without specs, and once in one with a spec, where the old lenses are
+  // that spec's tabs and views.
+  for (const spec of [false, true]) {
+    const page = await openConsole(spec ? { repo: "demo-notes", answers: { "/api/console/specs": oneSpec("demo-notes") } } : {});
+    for (const row of rows) {
+      const before = page.history.length;
+      const written = page.rewrites.length;
+      await page.go(row.from);
+      const redirect = page.rewrites[written];
+      assert(redirect !== undefined && address(redirect) === address(row.to), `${JSON.stringify(row.from)} was redirected to ${redirect}, not ${row.to}`);
+      assert(page.history.length === before + 1, `following ${JSON.stringify(row.from)} added ${page.history.length - before} history entries, not one: the redirect was not made in place`);
+      const [screen, query = ""] = row.to.slice(2).split("?");
+      const named = new URLSearchParams(query);
+      const content = page.content();
+      assert(!content.textContent.includes("could not load"), `${JSON.stringify(row.from)} drew: ${content.textContent.slice(0, 200)}`);
+      // The Spec screen then writes the tab it chose into an address that names no tab, when it
+      // draws tabs: Edit source needs a spec, and Review covers a repository without one.
+      const view = named.get("view");
+      const tabbed = screen === "spec" && !(view === "review" || (view && spec));
+      let shown = row.to;
+      if (tabbed && !named.has("tab")) {
+        const tab = content.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-focus")?.slice("tab:".length);
+        assert(tab, `${JSON.stringify(row.from)} drew no selected tab: ${content.textContent.slice(0, 200)}`);
+        shown = `${row.to}${query ? "&" : "?"}tab=${tab}`;
+      }
+      assert(address(page.location.hash) === address(shown), `${JSON.stringify(row.from)} went to ${page.location.hash}, not ${shown}`);
+      if (screen === "spec") assert(Boolean(content.querySelector('[role="tablist"]')) === tabbed && content.querySelector(".view")?.className.includes("spec-screen"), `${JSON.stringify(row.from)} did not draw the Spec screen${tabbed ? "'s tabs" : ""}`);
+      const crumb = page.element(".crumb-screen")?.textContent;
+      // The Spec screen's crumb is its spec.
+      const title = screen === "spec" && spec ? "Notes" : titles[screen];
+      assert(crumb === title, `${JSON.stringify(row.from)} shows ${crumb}, not ${title}`);
+      if (screen === "home") assert(content.querySelector(".view")?.className.includes("home"), `${JSON.stringify(row.from)} did not draw Home`);
+      if (screen === "new") assert(content.querySelector("h1")?.textContent === "Start a privacy-first app", `${JSON.stringify(row.from)} did not draw New app`);
+      if (screen === "setup") {
+        const section = named.get("section");
+        assert(content.querySelector(".view")?.className.includes("setup") && (!section || content.querySelector(`#setup-${section}`)), `${JSON.stringify(row.from)} did not draw Setup's ${section} section`);
+      }
     }
   }
 }

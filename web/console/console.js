@@ -4446,22 +4446,6 @@ ${rule.key}`;
       visit2.acted = void 0;
     }, true);
   }
-  function fromLegacy(params) {
-    const next = new URLSearchParams(params);
-    const lens = next.get("lens");
-    if (lens === null) return next;
-    next.delete("lens");
-    const set = (key, value) => {
-      if (!next.has(key)) next.set(key, value);
-    };
-    if (lens === "stories") set("tab", "rules");
-    else if (lens === "states") {
-      set("tab", "rules");
-      set("try", "1");
-    } else if (lens === "split" || lens === "source" || lens === "review") set("view", lens);
-    else if (lens === "prototypes") set("tab", "coverage");
-    return next;
-  }
   function entriesOf(payload, status) {
     const loaded = new Map(payload.specs.map((spec) => [spec.file, spec]));
     const listed = (status?.specs ?? []).map((item) => ({ file: item.file, title: item.title || item.module, spec: loaded.get(item.file) }));
@@ -4744,21 +4728,10 @@ ${spec.file}`, spec.intro) : null)
     return root;
   }
 
-  // web/console/src/views/specs.ts
-  var specsView = (params) => specView(fromLegacy(params));
-
   // web/console/src/main.ts
-  var LEGACY_LENS = /* @__PURE__ */ new Map([["rules", "stories"], ["coverage", "prototypes"], ["problems", "stories"]]);
-  function specAdapter(params) {
-    const legacy = new URLSearchParams(params);
-    const lens = params.get("view") ?? (params.get("try") === "1" ? "states" : LEGACY_LENS.get(params.get("tab") ?? ""));
-    for (const name of ["view", "tab", "try", "do"]) legacy.delete(name);
-    if (lens) legacy.set("lens", lens);
-    return specsView(legacy);
-  }
   var SCREENS = {
     home: { title: "Home", render: homeView, pending: homePending },
-    spec: { title: "Spec", render: specAdapter },
+    spec: { title: "Spec", render: specView },
     setup: { title: "Setup", render: setupView, pending: setupPending },
     new: { title: "New app", render: () => newAppView() }
   };

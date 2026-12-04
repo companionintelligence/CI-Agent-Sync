@@ -165,7 +165,7 @@ kbd { border: 1px solid var(--border); border-radius: 3px; padding: 0 .3rem; bac
 .lede { max-width: 44rem; margin: .45rem 0 0; color: var(--muted-foreground); font-size: .95rem; }
 .head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .inline-select { display: inline-flex; align-items: center; gap: .45rem; color: var(--muted-foreground); font-size: .8rem; }
-.inline-select select, .lens-tabs select { min-height: 2.1rem; border: 1px solid var(--field-edge); border-radius: var(--radius-control); padding: 0 .45rem; background: var(--card); }
+.inline-select select { min-height: 2.1rem; border: 1px solid var(--field-edge); border-radius: var(--radius-control); padding: 0 .45rem; background: var(--card); }
 
 .panel { display: grid; gap: .85rem; border: 1px solid var(--border); border-radius: var(--radius-card); padding: 1.1rem 1.2rem; background: var(--card); box-shadow: var(--shadow-sm); }
 .panel-head h2 { font-size: 1.08rem; font-weight: 700; }
@@ -716,12 +716,6 @@ a.step-link:hover strong { color: var(--link-hover); text-decoration: underline;
 .palette-list .palette-kind { text-transform: none; }
 
 /* ---- narrow screens ---- */
-@media (max-width: 1180px) {
-  .spec-layout { grid-template-columns: minmax(0, 1fr); }
-  .spec-rail { position: static; display: flex; flex-wrap: wrap; gap: .25rem; max-height: none; }
-  .spec-rail a { grid-template-columns: .55rem auto; }
-}
-
 @media (max-width: 1080px) {
   .split { grid-template-columns: minmax(0, 1fr); }
   .split > .states { position: static; }
@@ -734,8 +728,6 @@ a.step-link:hover strong { color: var(--link-hover); text-decoration: underline;
   .sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--sidebar-border); }
   .repos { flex: none; min-height: 0; overflow: visible; }
   .blueprint-grid { grid-template-columns: minmax(0, 1fr); }
-  .spec-layout { grid-template-columns: minmax(0, 1fr); }
-  .spec-rail { position: static; max-height: none; }
   .topbar { position: static; flex-wrap: wrap; }
   .topbar-actions { flex: 1 1 auto; flex-wrap: wrap; }
 }

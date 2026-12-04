@@ -21,18 +21,8 @@ import { askNewSpec } from "./views/new-spec.ts";
 import { setupPending, setupView } from "./views/setup.ts";
 import { askLinkSkills } from "./views/skills.ts";
 import { newAppView } from "./views/blueprints.ts";
+import { specView } from "./views/spec-screen.ts";
 import { DOT_LABELS, dotOf, type RepoDot, type SpecState } from "../../../src/status-contract.ts";
-
-// MERGE: replace this adapter with `import { specView } from "./views/spec-screen.ts"`.
-import { specsView } from "./views/specs.ts";
-const LEGACY_LENS = new Map([["rules", "stories"], ["coverage", "prototypes"], ["problems", "stories"]]);
-function specAdapter(params: URLSearchParams): Promise<Child> {
-  const legacy = new URLSearchParams(params);
-  const lens = params.get("view") ?? (params.get("try") === "1" ? "states" : LEGACY_LENS.get(params.get("tab") ?? ""));
-  for (const name of ["view", "tab", "try", "do"]) legacy.delete(name);
-  if (lens) legacy.set("lens", lens);
-  return specsView(legacy);
-}
 
 type Screen = {
   readonly title: string;
@@ -43,7 +33,7 @@ type Screen = {
 
 const SCREENS: Readonly<Record<ScreenId, Screen>> = {
   home: { title: "Home", render: homeView, pending: homePending },
-  spec: { title: "Spec", render: specAdapter },
+  spec: { title: "Spec", render: specView },
   setup: { title: "Setup", render: setupView, pending: setupPending },
   new: { title: "New app", render: () => newAppView() },
 };
