@@ -9,6 +9,7 @@ import { ApiError, act, get, type Rule } from "../api.ts";
 import { currentRepo, emit, store, track } from "../store.ts";
 import { forgetStatus } from "../status.ts";
 import { diffView } from "../diff-view.ts";
+import { holdsUnsaved } from "../hub.ts";
 import { lineDiff } from "../../../../src/line-diff.ts";
 
 type RuleSource = { status: string; file: string; rule: string; line: number; base: string; content: string; eol: "crlf" | "lf" };
@@ -27,6 +28,8 @@ function draftKey(repo: string, file: string, rule: string): string {
 function dirty(draft: Draft): boolean {
   return draft.text !== draft.loaded;
 }
+
+holdsUnsaved(() => [...drafts.values()].some(dirty));
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

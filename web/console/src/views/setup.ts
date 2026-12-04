@@ -6,6 +6,7 @@
 import { commandLine, emptyState, h, type Child } from "../dom.ts";
 import { ApiError } from "../api.ts";
 import { href } from "../routes.ts";
+import { HUB_PRIVACY_NOTE, inHub, restartHelp } from "../hub.ts";
 import { forgetSetup, inRepo, loadSetup, peekSetup, type SetupStatus } from "../status.ts";
 import { currentRepo, emit, store } from "../store.ts";
 import { harnessesSection } from "./agents.ts";
@@ -116,7 +117,7 @@ function checklistFailed(error: unknown): HTMLElement {
     { class: "empty error" },
     h("strong", null, "The checklist did not load."),
     h("p", null, error instanceof Error ? error.message : String(error)),
-    missing ? h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".") : null,
+    missing ? restartHelp() : null,
     h("button", { class: "secondary-button", type: "button", "data-focus": "retry", onclick: () => { forgetSetup(); emit(); } }, "Try again"),
   );
 }
@@ -188,6 +189,6 @@ export async function setupView(params: URLSearchParams): Promise<Child> {
     setup ? checklist(setup, open) : checklistFailed(problem),
     more(open),
     body,
-    h("div", { class: "quiet-note" }, h("strong", null, "Privacy boundary. "), "This console listens on loopback only. Credential values stay in 1Password, native sessions stay in each app, and every write needs your confirmation and the page token."),
+    h("div", { class: "quiet-note" }, h("strong", null, "Privacy boundary. "), inHub() ? HUB_PRIVACY_NOTE : "This console listens on loopback only. Credential values stay in 1Password, native sessions stay in each app, and every write needs your confirmation and the page token."),
   );
 }

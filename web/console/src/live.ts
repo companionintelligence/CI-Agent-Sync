@@ -8,6 +8,7 @@
 
 import { h, toast } from "./dom.ts";
 import { TAB_ID, type CheckEvent } from "./api.ts";
+import { chipLead, guardStream } from "./hub.ts";
 import { LiveLink, STREAM_EVENTS, type Channel, type LiveState, type StreamEvent } from "./live-link.ts";
 import { resolveHash } from "./routes.ts";
 import { forgetSetup, forgetStatus, loadStatus } from "./status.ts";
@@ -183,7 +184,8 @@ let link: LiveLink | undefined;
 
 function begin(): void {
   link?.stop();
-  link = new LiveLink({ connect: openStream, ...sharing(), onState: setState, onEvent: dispatch });
+  // Hub mode: a failed stream probes the session, and an ended one leaves for sign-in.
+  link = new LiveLink({ connect: guardStream(openStream), ...sharing(), onState: setState, onEvent: dispatch });
   link.start();
   link.setHidden(document.hidden);
 }
@@ -233,7 +235,7 @@ export function liveChip(place: string): HTMLElement {
         ? "Connecting to the live check events."
         : "Live updates stopped; retrying with a growing delay.";
     chip.className = `local-chip live-${live.state}`;
-    chip.title = `This console answers on 127.0.0.1 only. ${detail}`;
+    chip.title = `${chipLead("This console answers on 127.0.0.1 only.")} ${detail}`;
     label.textContent = `${place} · ${word}`;
   };
   paint();

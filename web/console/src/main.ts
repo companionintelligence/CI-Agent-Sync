@@ -16,6 +16,7 @@ import { forgetSetup, loadSetup, loadStatus, onStatus, peekSetup, peekStatus, sh
 import { boot, chooseRepo, clearJobs, currentRepo, emit, shownSpec, store, subscribe, toggleDrawer, type Job, type Scope } from "./store.ts";
 import { configurePalette, openPalette, paletteKeys } from "./palette.ts";
 import { liveChip, startLive } from "./live.ts";
+import { HUB_OFFLINE_HELP, chipPlace, inHub, restoreAfterSignIn, signOutControl } from "./hub.ts";
 import { askRunCheck, homePending, homeView, SPEC_MARKS } from "./views/home.ts";
 import { askNewSpec } from "./views/new-spec.ts";
 import { setupPending, setupView } from "./views/setup.ts";
@@ -174,9 +175,10 @@ function sidebarContent(id: ScreenId): Child[] {
       h(
         "div",
         { class: "side-meta" },
-        liveChip(runtime?.desktop ? "Desktop" : "Loopback"),
+        liveChip(chipPlace(runtime?.desktop ? "Desktop" : "Loopback")),
         h("button", { class: "ghost-button theme", type: "button", title: "Change theme", "data-focus": "nav:theme", onclick: () => cycleTheme() }, themeName(localStorage.getItem(THEME_KEY) || "system")),
         runtime ? h("small", { title: `Node ${runtime.node} on ${runtime.platform}` }, `v${runtime.version}`) : null,
+        signOutControl(),
       ),
     ),
   ];
@@ -468,7 +470,8 @@ function show(key: string, view: Child): void {
 async function renderView(): Promise<void> {
   const content = shell.content;
   if (store.error) {
-    mount(content, h("div", { class: "empty error" }, h("strong", null, "The console server did not answer"), h("p", null, store.error), h("p", null, "Start it with ", h("code", null, "./bin/agent-atlas --open"), " and reload.")));
+    const help = inHub() ? h("p", null, HUB_OFFLINE_HELP) : h("p", null, "Start it with ", h("code", null, "./bin/agent-atlas --open"), " and reload.");
+    mount(content, h("div", { class: "empty error" }, h("strong", null, "The console server did not answer"), h("p", null, store.error), help));
     return;
   }
   if (!store.catalog) {
@@ -522,6 +525,8 @@ function schedule(scope: Scope): void {
 
 const app = document.getElementById("app");
 if (app) {
+  // First, before anything reads the address: back from signing in, the one the session ended on.
+  restoreAfterSignIn();
   mount(app, shell.sidebar, h("div", { class: "workspace" }, shell.topbar, shell.content), shell.drawer);
   applyTheme(localStorage.getItem(THEME_KEY) || "system");
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(localStorage.getItem(THEME_KEY) || "system"));

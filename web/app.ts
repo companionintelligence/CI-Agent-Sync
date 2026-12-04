@@ -159,6 +159,11 @@ function renderReadySummary() {
 
 async function request(url, options = {}) {
   const response = await fetch(url, { headers: { Accept: "application/json", "Content-Type": "application/json" }, ...options });
+  // Only Hub mode answers 401: the session ended, so sign in again.
+  if (response.status === 401) {
+    window.location.assign("/signin");
+    throw new Error("Sign in required");
+  }
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.message || `Request failed (${response.status})`);
   return payload;
@@ -261,8 +266,12 @@ function wireEvents() {
 
 initTheme();
 wireEvents();
-// The Hub mode server stamps its pages: the console is then not on this machine's loopback.
-if (document.querySelector('meta[name="agent-atlas-hub"]')) text("#place-label", "HUB");
+// The Hub mode server stamps its pages: the console is then not on this machine's loopback,
+// and the finish step names this page's address instead of the command that starts it there.
+if (document.querySelector('meta[name="agent-atlas-hub"]')) {
+  text("#place-label", "HUB");
+  text("#reopen-command", `${window.location.origin}/setup`);
+}
 request("/api/overview")
   .then((payload) => {
     state.overview = payload;

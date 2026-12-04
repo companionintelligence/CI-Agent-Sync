@@ -11,6 +11,7 @@ import { ApiError, api, type LiterateSpec } from "../api.ts";
 import { emit, store, track } from "../store.ts";
 import { forgetStatus } from "../status.ts";
 import { diffView } from "../diff-view.ts";
+import { holdsUnsaved } from "../hub.ts";
 import { lineDiff } from "../../../../src/line-diff.ts";
 
 /** Unsaved text, with the file text it started from (LF line endings) and that text's hash. */
@@ -18,6 +19,7 @@ type Draft = { text: string; loaded: string; base: string };
 
 /** Drafts by repo and file, so a redraw or a move elsewhere never loses what someone typed. */
 const drafts = new Map<string, Draft>();
+holdsUnsaved(() => [...drafts.values()].some((draft) => draft.text !== draft.loaded));
 
 function draftKey(repo: string, file: string): string {
   return `${repo}\u0000${file}`;

@@ -8,12 +8,20 @@ own sign-in. It is opt-in and chosen at startup, with `--hub` or
 
 ## What it is
 
-- The console: the same pages, API and fixed set of actions, writing into the
-  repositories of its own workspace.
+- The console: the same screens (Home, a repository's Spec, Setup and New app;
+  see [the console](agent-atlas.md#the-console)), the portable config wizard,
+  the same API and fixed set of actions, writing into the repositories of its
+  own workspace.
 - Console only. There is no web terminal, no shell in the browser and no
   WebSocket proxy.
 - One sign-in key, not user accounts. Whoever has the key has the whole console,
   including everything it writes.
+
+The live chip at the foot of the left column reads Hub instead of Loopback, with
+Sign out below it. When a session ends, the page goes to the sign-in page, and
+signing in returns to the screen it was on. While a spec's editor or a prototype
+note holds unsaved text, the page stays instead and offers the sign-in in a new
+tab.
 
 ## Run it
 
@@ -120,18 +128,24 @@ shorter than 24 characters, or as a sign-in that fails with the key as typed.
   sessions keep working. The limit is checked before the key. The address is the
   connecting one, or, when that is a proxy in `HUB_TRUSTED_PROXY_CIDRS`, the
   nearest address in `X-Forwarded-For` outside those ranges.
-- **Sessions.** A session lasts at most 12 hours, ends after an hour without a
-  request (the live event stream, however often the page reopens it, and the
-  page's check of its session after the stream drops do not count) and works
-  only on the host name it started on. At most 32 live at once; the least
-  recently used one makes room. Signing out ends it and closes its event stream,
-  and a restart ends all. The cookie is `HttpOnly` and `SameSite=Strict`, and
-  over HTTPS it is `__Host-agent-sync` and `Secure`.
+- **Sessions.** A session lasts at most 12 hours, ends after an hour without
+  activity and works only on the host name it started on. Activity is opening or
+  reloading a page, and what the console asks within five seconds of a click,
+  tap or key press. What the console asks by itself does not count: its reloads
+  after a live check event, a reconnect or coming back into view, its check of
+  its session, the live event stream, however often the page reopens it, and its
+  static files. So a tab nobody uses is signed out after an hour, on any screen.
+  Any other `/api/` request, as a script holding the cookie would make, counts.
+  At most 32 sessions live at once; the least recently used one makes room.
+  Signing out ends it and closes its event stream, and a restart ends all. The
+  cookie is `HttpOnly` and `SameSite=Strict`, and over HTTPS it is
+  `__Host-agent-sync` and `Secure`.
 - **The key.** The console compares a key it is given, in constant time, against
   an HMAC of its own, never logs it, and takes it out of its environment before
   it starts anything. The text the key was read from can stay in the console's
   memory until that memory is used again.
-- **Prototypes.** A prototype may be framed only by the console's own address.
+- **Prototypes.** A prototype, on a spec's Coverage tab, may be framed only by
+  the console's own address.
 
 The Hub's own login is only a first layer. It sits only on the routes through
 the Hub's proxy and admits any member of the Hub, not particular people for this
@@ -209,12 +223,13 @@ to the console, such as `--quiet`. The entry point already sets `--bind`,
 
 ### The workspace starts empty
 
-The "this store" entry in the console is the image's own copy of the store,
-read-only and without git history. New app copies a blueprint into a new folder
-under `/data/repos` and starts a git repository there with `core.filemode
-false`, so the console lists it and can check it. The console has no terminal
-and cannot commit: installing packages, running the tests and committing take a
-shell in the container, on the Hub machine:
+The "CI-Agent-Sync (this store)" entry under Repositories in the console's left
+column is the image's own copy of the store, read-only and without git history.
+New app, at the foot of that column, copies a blueprint into a new folder under
+`/data/repos` and starts a git repository there with `core.filemode false`, so
+the console lists it and can check it. The console has no terminal and cannot
+commit: installing packages, running the tests and committing take a shell in
+the container, on the Hub machine:
 
 ```sh
 docker exec -it -e CI_AGENT_SYNC_KEY= -w /data/repos/<name> <container> sh
@@ -222,12 +237,16 @@ docker exec -it -e CI_AGENT_SYNC_KEY= -w /data/repos/<name> <container> sh
 
 `-e CI_AGENT_SYNC_KEY=` keeps the sign-in key out of that shell and of what it
 runs, such as package install scripts. A blueprint's dev server listens on the
-container's own loopback, so nothing outside the container reaches it.
+container's own loopback, so nothing outside the container reaches it. The
+commands the console shows to copy, such as `agentctl spec check` below Home's
+Run check, name a launcher the image does not have; run them in that shell as
+[What the image leaves out](#what-the-image-leaves-out) says.
 
 To check a repository you already have, bind its folder under `/data/repos` with
 the Hub's per-app override. It must be owned by user 1000, or git refuses it,
-and may be read-only. Skills linked into a repository point into the image, so
-those links dangle outside the container.
+and may be read-only. Skills linked into a repository, as from Setup's Connect
+your agents, point into the image, so those links dangle outside the
+container.
 
 The CI Hub releases checked, 0.2.77 and 0.3.17 to 0.3.19, make the files in the
 app's data folder readable, writable and executable (`chmod a+rwx`) as they
@@ -239,7 +258,8 @@ there yourself, run `git config core.filemode false`, or for a new one
 
 ### What the image leaves out
 
-- Ruby, so the fleet and Marketplace checks answer 503.
+- Ruby, so the fleet smoke and Marketplace audit checks, under Setup's Operate,
+  answer 503.
 - Zsh, so there is no `./bin/agentctl` launcher. Run the same commands as
   `node --experimental-strip-types --no-warnings /opt/ci-agent-sync/src/cli.ts agentctl ...`.
 - Java. The console's checks run without it; on the command line, the `step`

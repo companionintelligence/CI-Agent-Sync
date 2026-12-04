@@ -17,6 +17,7 @@ import { refreshDots, store, track } from "../store.ts";
 import { loadStatus } from "../status.ts";
 import { COMMENT_MODE_MESSAGE, NOTE_LIMITS, NOTES_FILE, isCommentPoint, mergeNotes, validateNotes, type CommentPoint, type PrototypeNote } from "../../../../src/prototype-notes.ts";
 import { specHref } from "./spec-common.ts";
+import { framedBy, holdsUnsaved } from "../hub.ts";
 
 type PrototypeEntry = { name: string; file: string; bytes: number; modified: string; title?: string; question?: string };
 type PrototypesPayload = { status: string; repo: string; folder: boolean; prototypes: PrototypeEntry[]; skipped: number; notes: PrototypeNote[]; base: string; issue?: string };
@@ -43,6 +44,8 @@ const editorOf = new WeakMap<Element, string>();
 function editKey(repo: string, id: string): string {
   return `${repo}\u0000${id}`;
 }
+
+holdsUnsaved(() => edits.size > 0 || Boolean(pending?.draft.trim()) || [...working.values()].some((state) => !same(state.notes, state.loaded)));
 
 /** A frame the tab built and what to do with a point from it. */
 type FrameTarget = { frame: HTMLIFrameElement; onPoint: (point: CommentPoint) => void };
@@ -149,8 +152,9 @@ export function notesPrompt(name: string, open: number): string {
   ].join("\n");
 }
 
+/** The frame's address names this console as the one its comment script posts to, which Hub mode needs. */
 function frameUrl(repo: string, name: string): string {
-  return `/api/console/prototype?repo=${encodeURIComponent(repo)}&name=${encodeURIComponent(name)}`;
+  return framedBy(`/api/console/prototype?repo=${encodeURIComponent(repo)}&name=${encodeURIComponent(name)}`);
 }
 
 /** The prototype notes of `repo`, the repository the Spec screen shows; `params` is the screen's hash query. */

@@ -7,6 +7,7 @@ import { commandLine, confirmDialog, h, pill, prose, statusTone, toast, type Chi
 import { ApiError } from "../api.ts";
 import { ago, forgetStatus, inRepo, loadStatus, peekStatus, type RepoStatus } from "../status.ts";
 import { href, resolveHash } from "../routes.ts";
+import { restartHelp } from "../hub.ts";
 import { emit, runChecks, store } from "../store.ts";
 import { askNewSpec } from "./new-spec.ts";
 import type { CheckInfo, Count, SpecStatus, StepState } from "../../../../src/status-contract.ts";
@@ -288,7 +289,7 @@ function failed(id: string, error: unknown): HTMLElement {
       { class: "empty error" },
       h("strong", null, "The status of this repository did not load."),
       h("p", null, error instanceof Error ? error.message : String(error)),
-      missing ? h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".") : null,
+      missing ? restartHelp() : null,
       h("button", { class: "secondary-button", type: "button", "data-focus": "retry", onclick: () => { forgetStatus(id); emit(); } }, "Try again"),
     ),
   );

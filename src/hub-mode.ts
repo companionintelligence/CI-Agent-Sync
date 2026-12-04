@@ -24,7 +24,7 @@ export const SIGN_IN_PATH = "/signin";
 export const SIGN_OUT_PATH = "/signout";
 const HEALTH_PATH = "/healthz";
 const RUNTIME_PATH = "/api/console/runtime";
-/** Marks the page's own check of its session (web/console/src/hub.ts), which is not activity. */
+/** Marks a request the page makes by itself (web/console/src/hub.ts), which is not activity. */
 export const PROBE_HEADER = "x-agent-sync-probe";
 /** Added to each page that carries the token, so its script knows Hub mode before the runtime answers. */
 export const HUB_META = '<meta name="agent-atlas-hub" content="1" />';
@@ -670,9 +670,12 @@ export function createHubServer(atlas: ConsoleServer, options: HubOptions): HubS
     const authority = parseAuthority(request.headers.host) as Authority;
     if (url.pathname === SIGN_IN_PATH) return answer(await signIn(request, response, method, authority));
     if (url.pathname === SIGN_OUT_PATH && method === "POST") return answer(signOut(request, response));
-    // The page reopens the live stream and probes its session by itself, so neither is activity:
-    // a tab nobody uses must still be signed out after an hour.
-    const activity = url.pathname !== EVENTS_PATH && request.headers[PROBE_HEADER] === undefined;
+    // Activity is what the person does: opening or reloading a page, and what the console asks
+    // soon after a click or a key press. The live stream, what the page asks by itself
+    // (PROBE_HEADER: its session probe and its reloads after live events, a reconnect or coming
+    // back into view) and the console's files, which a redraw may load again, are not: a tab
+    // nobody uses must be signed out after an hour.
+    const activity = url.pathname !== EVENTS_PATH && request.headers[PROBE_HEADER] === undefined && (url.pathname.startsWith("/api/") || isNavigation(method, request.headers));
     const session = presented(request.headers).find((id) => sessions.use(id, hostKey(authority), activity));
     if (session === undefined) return answer(signInNeeded(method, url, request.headers));
     const check: Check = (verb, pathname, headers) => hubActionRefusal(verb, pathname, headers, options.token, atlas);

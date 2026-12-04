@@ -4,6 +4,7 @@ import { commandBlock, commandLine, confirmDialog, copy, emptyState, h, pill, pr
 import { api, type Blueprint } from "../api.ts";
 import { href } from "../routes.ts";
 import { emit, reloadRepos, store, track } from "../store.ts";
+import { HUB_NEXT_STEPS_LEAD, inHub } from "../hub.ts";
 
 /** A prompt a person pastes into any agent to start from a blueprint with the store's skills. */
 function agentPrompt(blueprint: Blueprint): string {
@@ -34,10 +35,12 @@ async function scaffoldFlow(blueprint: Blueprint): Promise<void> {
   if (!ok || !input.value.trim()) return;
   try {
     const result = await track(`Scaffold ${blueprint.id}`, () => api.scaffold(blueprint.id, input.value.trim()));
-    toast(result.message, "ok");
+    // Hub mode answers "warn" when git could not start a repository in the new folder.
+    toast(result.message, result.status === "warn" ? "warn" : "ok");
     const steps = result.next_steps.join("\n");
-    await confirmDialog("App created", h("div", null, h("p", null, `${result.files.length} files in `, h("code", null, result.target), ". Next, in a terminal:"), commandBlock(steps, "Next steps")), "Done");
-    // The new folder is listed once it is a git checkout; its first next step makes it one.
+    await confirmDialog("App created", h("div", null, h("p", null, `${result.files.length} files in `, h("code", null, result.target), `. ${inHub() ? HUB_NEXT_STEPS_LEAD : "Next, in a terminal:"}`), commandBlock(steps, "Next steps")), "Done");
+    // The new folder is listed once it is a git checkout; its first next step makes it one, and
+    // Hub mode's server has made it one already.
     await reloadRepos();
     emit();
   } catch (error) {

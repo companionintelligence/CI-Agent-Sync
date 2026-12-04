@@ -14,6 +14,7 @@
 import { commandLine, confirmDialog, emptyState, h, keepFocus, mount, prose, pill, takeLanding, toast, type Child } from "../dom.ts";
 import { ApiError, api, type SpecsPayload } from "../api.ts";
 import { emit, loadSpecs, store, track } from "../store.ts";
+import { restartHelp } from "../hub.ts";
 import { forgetStatus, inRepo, loadStatus, onStatus, peekStatus, type RepoStatus } from "../status.ts";
 import type { SpecState } from "../../../../src/status-contract.ts";
 import { draftCount } from "./rule-editor.ts";
@@ -374,7 +375,7 @@ export async function specView(params: URLSearchParams): Promise<Child> {
         forgetStatus(repo);
         emit();
       },
-      asked.reason instanceof ApiError && asked.reason.status === 404 ? h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".") : null,
+      asked.reason instanceof ApiError && asked.reason.status === 404 ? restartHelp() : null,
     )
     : null;
   // The screen takes focus when a repaint removes the control that had it (keepFocus).

@@ -17,6 +17,7 @@
 
 import { commandLine, h, mount, pill, type Child } from "../dom.ts";
 import { TOKEN, type LiterateSpec } from "../api.ts";
+import { asRequest, signedOut } from "../hub.ts";
 
 type SimNode =
   | { kind: "bool"; value: boolean }
@@ -117,7 +118,9 @@ function base64url(text: string): string {
 async function fetchSimulation(repo: string, spec: string, history: Move[]): Promise<{ status: number; body: Simulation }> {
   const query = new URLSearchParams({ repo, spec });
   if (history.length) query.set("history", base64url(JSON.stringify(history)));
-  const response = await fetch(`/api/console/simulate?${query.toString()}`, { headers: { accept: "application/json", "x-agent-atlas-token": TOKEN }, cache: "no-store" });
+  const response = await fetch(`/api/console/simulate?${query.toString()}`, { headers: asRequest({ accept: "application/json", "x-agent-atlas-token": TOKEN }), cache: "no-store" });
+  // Hub mode: an ended session leaves for sign-in.
+  if (signedOut(response)) return { status: response.status, body: { status: "error", message: "Sign in required" } };
   const text = await response.text();
   try {
     return { status: response.status, body: JSON.parse(text) as Simulation };

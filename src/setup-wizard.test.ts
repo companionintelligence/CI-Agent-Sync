@@ -18,11 +18,12 @@ type Sent = { url: string; method: string; headers: Record<string, string>; body
 
 /**
  * Runs web/app.js on a page with one fake element per selector; each id must be in index.html.
- * A Hub mode page carries the server's stamp.
+ * A Hub mode page carries the server's stamp; `answers` gives a request another status.
  */
-function wizard(hub = false) {
+function wizard(hub = false, answers: (url: string) => number = () => 200) {
   const html = read("web/index.html");
   const sent: Sent[] = [];
+  const assigned: string[] = [];
   const dialogs: string[] = [];
   let focused = "";
   const elements = new Map<string, ReturnType<typeof fakeElement>>();
@@ -53,15 +54,19 @@ function wizard(hub = false) {
     return found;
   };
   const dialog = (message: string) => { dialogs.push(String(message)); return false; };
-  const window = { confirm: dialog, alert: dialog, prompt: dialog, localStorage: { getItem: () => null, setItem() {} }, matchMedia: () => ({ matches: false, addEventListener() {} }), scrollTo() {}, setTimeout };
+  const location = { origin: "https://console.example.test", assign: (url: string) => void assigned.push(url) };
+  const window = { confirm: dialog, alert: dialog, prompt: dialog, location, localStorage: { getItem: () => null, setItem() {} }, matchMedia: () => ({ matches: false, addEventListener() {} }), scrollTo() {}, setTimeout };
   const fetch = async (url: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}) => {
     sent.push({ url, method: options.method ?? "GET", headers: options.headers ?? {}, ...(options.body === undefined ? {} : { body: options.body }) });
-    return { ok: true, status: 200, json: async () => (url === "/api/overview" ? { harnesses: [], profiles: [] } : { status: "ok" }) };
+    const status = answers(url);
+    // Hub mode's 401 for a request of the wizard (src/hub-mode.ts).
+    if (status === 401) return { ok: false, status, json: async () => ({ error: "Sign in required", signIn: "/signin" }) };
+    return { ok: true, status, json: async () => (url === "/api/overview" ? { harnesses: [], profiles: [] } : { status: "ok" }) };
   };
   const query = (selector: string) => (selector === 'meta[name="agent-atlas-hub"]' && !hub ? null : element(selector));
   const document = { documentElement: element(":root"), querySelector: query, querySelectorAll: () => [], createElement: (tag: string) => fakeElement(tag) };
   runInNewContext(read("web/app.js"), { window, document, fetch, confirm: dialog, alert: dialog, prompt: dialog, setTimeout, console });
-  return { element, sent, dialogs, focused: () => focused, posts: () => sent.filter((request) => request.method === "POST") };
+  return { element, sent, assigned, dialogs, focused: () => focused, posts: () => sent.filter((request) => request.method === "POST") };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -104,4 +109,26 @@ export async function setupWizardChecks(): Promise<void> {
   const onHub = wizard(true);
   await settle();
   assert(onHub.element("#place-label").textContent === "HUB" && page.element("#place-label").textContent === "", `the header says "${onHub.element("#place-label").textContent}" in Hub mode and was rewritten to "${page.element("#place-label").textContent}" on loopback`);
+  // The finish step names the command on loopback and the page's address in Hub mode.
+  assert(read("web/index.html").includes('<code id="reopen-command">./bin/agent-atlas --open</code>'), "the finish step does not name the loopback command");
+  assert(onHub.element("#reopen-command").textContent === "https://console.example.test/setup" && page.element("#reopen-command").textContent === "", `the finish step says "${onHub.element("#reopen-command").textContent}" in Hub mode`);
+
+  // A session that ended sends the wizard to sign in, on loading and on a confirmed action.
+  const ended = wizard(true, () => 401);
+  await settle();
+  assert(ended.assigned.join() === "/signin" && ended.element("#loading-banner").textContent.includes("Sign in required"), `a 401 on loading went to "${ended.assigned.join()}", saying "${ended.element("#loading-banner").textContent}"`);
+  for (const name of ["render", "backup"]) {
+    const lapsed = wizard(true, (url) => (url.startsWith("/api/action/") ? 401 : 200));
+    await settle();
+    lapsed.element(`#${name}-button`).fire("click");
+    lapsed.element(`#${name}-confirm-yes`).fire("click");
+    await settle();
+    assert(lapsed.assigned.join() === "/signin" && lapsed.element(`#${name}-status`).textContent === "Sign in required", `${name}: a 401 went to "${lapsed.assigned.join()}", saying "${lapsed.element(`#${name}-status`).textContent}"`);
+  }
+  const preview = wizard(true, (url) => (url.startsWith("/api/check/") ? 401 : 200));
+  await settle();
+  preview.element("#backup-plan-button").fire("click");
+  await settle();
+  assert(preview.assigned.join() === "/signin", `a 401 on the backup preview went to "${preview.assigned.join()}"`);
+  assert(page.assigned.length === 0 && onHub.assigned.length === 0, "a working page went to sign in");
 }

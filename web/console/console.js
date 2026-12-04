@@ -248,6 +248,234 @@
     return { id, params, redirect: href(id, params) };
   }
 
+  // web/console/src/hub.ts
+  var SIGN_IN_PATH = "/signin";
+  var SIGN_OUT_PATH = "/signout";
+  var RUNTIME_PATH = "/api/console/runtime";
+  var PROBE_HEADER = "x-agent-sync-probe";
+  var ACTIVITY_MS = 5e3;
+  var HUB_STAMP = 'meta[name="agent-atlas-hub"]';
+  var PLACE_KEY = "ci-agent-sync.console.place";
+  var SESSION_CHANNEL = "ci-agent-sync.console.session";
+  var SESSION_ENDED = "session-ended";
+  var MAX_PLACE = 2e3;
+  var PROBE_TIMEOUT_MS = 1e4;
+  var HUB_PRIVACY_NOTE = "This console runs as a CI Hub app behind its own sign-in. It never shows credential values, and every write needs your confirmation and the page token.";
+  var HUB_OFFLINE_HELP = "Check in the CI Hub that CI Agent Sync is running, then reload this page.";
+  var HUB_NEXT_STEPS_LEAD = "Next, in a shell in the app's container (the console has none):";
+  var HUB_RESTART_HELP = "Restart CI Agent Sync in the CI Hub, then reload this page.";
+  var INPUTS = ["pointerdown", "keydown", "click"];
+  var sessionTabs;
+  function otherTabs() {
+    if (!sessionTabs && typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(SESSION_CHANNEL);
+      sessionTabs = {
+        post: (message3) => channel.postMessage(message3),
+        listen: (receive) => channel.addEventListener("message", (event) => receive(event.data))
+      };
+    }
+    return sessionTabs;
+  }
+  function browser() {
+    return {
+      location: window.location,
+      history: window.history,
+      get sessionStorage() {
+        return window.sessionStorage;
+      },
+      fetch: (path, init) => window.fetch(path, init),
+      addEventListener: (type, listener, capture) => window.addEventListener(type, listener, capture),
+      get tabs() {
+        return otherTabs();
+      }
+    };
+  }
+  var hub;
+  var leaving = false;
+  function isHub(runtime) {
+    return Boolean(runtime) && runtime.hub === true;
+  }
+  function noteRuntime(runtime) {
+    if (isHub(runtime)) hub = true;
+    return inHub();
+  }
+  function inHub() {
+    hub ?? (hub = typeof document !== "undefined" && document.querySelector(HUB_STAMP) !== null);
+    return hub;
+  }
+  var acted = Number.NEGATIVE_INFINITY;
+  function asRequest(headers, now = Date.now()) {
+    if (!inHub()) return headers;
+    const since = now - acted;
+    return since >= 0 && since < ACTIVITY_MS ? headers : { ...headers, [PROBE_HEADER]: "1" };
+  }
+  var isPlace = (value) => value.startsWith("#/") && value.length > 2 && value.length <= MAX_PLACE;
+  function keep(page, hash) {
+    try {
+      if (isPlace(hash)) page.sessionStorage.setItem(PLACE_KEY, hash);
+      else page.sessionStorage.removeItem(PLACE_KEY);
+    } catch {
+    }
+  }
+  function take(page) {
+    try {
+      const place = page.sessionStorage.getItem(PLACE_KEY);
+      page.sessionStorage.removeItem(PLACE_KEY);
+      return place !== null && isPlace(place) ? place : void 0;
+    } catch {
+      return void 0;
+    }
+  }
+  var holders = [];
+  function holdsUnsaved(check2) {
+    holders.push(check2);
+  }
+  var unsaved = () => holders.some((check2) => check2());
+  var notice;
+  function showEnded() {
+    if (notice) return;
+    let host = document.getElementById("toasts");
+    if (!host) {
+      host = h("div", { id: "toasts", class: "toasts", "aria-live": "polite" });
+      document.body.appendChild(host);
+    }
+    notice = h(
+      "div",
+      { class: "toast tone-warn session-ended", role: "alert" },
+      h("strong", null, "Your session ended. "),
+      "Your unsaved text is still on this page. ",
+      h("a", { href: SIGN_IN_PATH, target: "_blank", rel: "noopener" }, "Sign in in a new tab"),
+      ", then come back and save. If the console has restarted, saving asks you to reload the page: copy your text first."
+    );
+    host.appendChild(notice);
+  }
+  function clearEnded() {
+    notice?.remove();
+    notice = void 0;
+  }
+  function leaveForSignIn(page = browser()) {
+    if (leaving) return true;
+    if (unsaved()) {
+      showEnded();
+      return false;
+    }
+    clearEnded();
+    leaving = true;
+    keep(page, page.location.hash);
+    page.location.assign(SIGN_IN_PATH);
+    return true;
+  }
+  function signedOut(response, page) {
+    if (response.status !== 401) return false;
+    leaveForSignIn(page);
+    return true;
+  }
+  function restoreAfterSignIn(page = browser()) {
+    for (const type of INPUTS) page.addEventListener(type, (event) => {
+      if (event.isTrusted) acted = Date.now();
+    }, true);
+    page.addEventListener("pageshow", (event) => {
+      if (event.persisted) leaving = false;
+    });
+    page.tabs?.listen((message3) => {
+      if (message3 !== SESSION_ENDED || !inHub()) return;
+      void sessionEnded(page).then((ended) => {
+        if (ended) leaveForSignIn(page);
+      });
+    });
+    page.addEventListener("focus", () => {
+      if (notice) void probe(page).then((status) => {
+        if (status === 200) clearEnded();
+      });
+    });
+    page.addEventListener("beforeunload", (event) => {
+      if (!inHub() || !unsaved()) return;
+      event.preventDefault?.();
+      setTimeout(() => {
+        leaving = false;
+      }, 0);
+    });
+    const place = take(page);
+    if (place !== void 0 && ["", "#", "#/"].includes(page.location.hash)) page.history.replaceState(page.history.state ?? null, "", place);
+  }
+  async function probe(page) {
+    try {
+      const response = await page.fetch(RUNTIME_PATH, { headers: { accept: "application/json", [PROBE_HEADER]: "1" }, cache: "no-store", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+      return response.status;
+    } catch {
+      return void 0;
+    }
+  }
+  async function sessionEnded(page = browser()) {
+    return await probe(page) === 401;
+  }
+  function guardStream(connect, page) {
+    return (handlers) => {
+      let closed2 = false;
+      let probing2 = false;
+      let stream;
+      stream = connect({
+        ...handlers,
+        open: () => {
+          clearEnded();
+          handlers.open();
+        },
+        error: () => {
+          if (closed2 || probing2) return;
+          if (!inHub()) {
+            handlers.error();
+            return;
+          }
+          probing2 = true;
+          stream?.close();
+          const at = page ?? browser();
+          void sessionEnded(at).then((ended) => {
+            probing2 = false;
+            if (ended) {
+              if (leaveForSignIn(at)) return;
+              at.tabs?.post(SESSION_ENDED);
+            }
+            if (!closed2) handlers.error();
+          });
+        }
+      });
+      return {
+        close: () => {
+          closed2 = true;
+          stream?.close();
+        }
+      };
+    };
+  }
+  function chipPlace(place) {
+    return inHub() ? "Hub" : place;
+  }
+  function chipLead(loopback) {
+    return inHub() ? "Signed in through the CI Hub." : loopback;
+  }
+  function restartHelp() {
+    return inHub() ? h("p", null, HUB_RESTART_HELP) : h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".");
+  }
+  function signOutControl(page) {
+    if (!inHub()) return null;
+    return h(
+      "form",
+      {
+        method: "post",
+        action: SIGN_OUT_PATH,
+        class: "sign-out",
+        onsubmit: () => {
+          leaving = true;
+          keep(page ?? browser(), "");
+        }
+      },
+      h("button", { type: "submit", class: "link-button", "data-focus": "sign-out" }, "Sign out")
+    );
+  }
+  function framedBy(src, page = browser()) {
+    return `${src}${src.includes("?") ? "&" : "?"}parent=${encodeURIComponent(page.location.origin)}`;
+  }
+
   // web/console/src/api.ts
   var TOKEN = document.querySelector('meta[name="agent-atlas-token"]')?.content ?? "";
   var TAB_ID = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -258,6 +486,7 @@
     }
   };
   async function readJson(response) {
+    if (signedOut(response)) throw new ApiError("Sign in required", response.status);
     const text2 = await response.text();
     let body;
     try {
@@ -270,19 +499,20 @@
     return body;
   }
   async function get(path) {
-    const response = await fetch(path, { headers: { accept: "application/json" }, cache: "no-store" });
+    const response = await fetch(path, { headers: asRequest({ accept: "application/json" }), cache: "no-store" });
     return readJson(response);
   }
   async function act(name, body = {}) {
     const response = await fetch(`/api/action/${name}`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-agent-atlas-token": TOKEN },
+      headers: asRequest({ "content-type": "application/json", "x-agent-atlas-token": TOKEN }),
       body: JSON.stringify({ ...body, confirm: true })
     });
     return readJson(response);
   }
   async function runCheck(kind) {
-    const response = await fetch(`/api/check/${kind}`, { headers: { accept: "application/json" }, cache: "no-store" });
+    const response = await fetch(`/api/check/${kind}`, { headers: asRequest({ accept: "application/json" }), cache: "no-store" });
+    if (signedOut(response)) throw new ApiError("Sign in required", response.status);
     const text2 = await response.text();
     let body;
     try {
@@ -395,7 +625,8 @@
   }
   async function fetchReplay(repo, spec, property, seed) {
     const query = new URLSearchParams({ repo, spec, property, seed });
-    const response = await fetch(`/api/console/replay?${query.toString()}`, { headers: { accept: "application/json", "x-agent-atlas-token": TOKEN }, cache: "no-store" });
+    const response = await fetch(`/api/console/replay?${query.toString()}`, { headers: asRequest({ accept: "application/json", "x-agent-atlas-token": TOKEN }), cache: "no-store" });
+    signedOut(response);
     const text2 = await response.text();
     let body;
     try {
@@ -503,7 +734,11 @@
     store.dots = dotsOf(payload.repos);
   }
   async function boot() {
-    const [catalog, repos, runtime] = await Promise.all([api.catalog(), api.repos(), api.runtime().catch(() => void 0)]);
+    const noted = api.runtime().then((runtime2) => {
+      noteRuntime(runtime2);
+      return runtime2;
+    }).catch(() => void 0);
+    const [catalog, repos, runtime] = await Promise.all([api.catalog(), api.repos(), noted]);
     store.catalog = catalog;
     store.runtime = runtime;
     takeRepos(repos);
@@ -812,8 +1047,8 @@
     const { last } = check2;
     if (!last) return h("p", null, check2.state === "stopped" ? "The last check stopped before it finished." : "Not checked yet.");
     const line2 = `Last check ${ago(last.at)} ${where(last.source)} \xB7 ${last.summary} \xB7 ${(last.duration_ms / 1e3).toFixed(1)} s${last.frozen ? " \xB7 Frozen" : ""}`;
-    const notice = check2.state === "stopped" ? "A newer check stopped before it finished." : check2.stale ? "The specs changed since this check." : "";
-    return [h("p", null, line2), notice ? h("p", { class: "check-notice tone-warn" }, notice) : null];
+    const notice2 = check2.state === "stopped" ? "A newer check stopped before it finished." : check2.stale ? "The specs changed since this check." : "";
+    return [h("p", null, line2), notice2 ? h("p", { class: "check-notice tone-warn" }, notice2) : null];
   }
   function testLines(status) {
     const { tests } = status.check;
@@ -860,7 +1095,7 @@
         { class: "empty error" },
         h("strong", null, "The status of this repository did not load."),
         h("p", null, error instanceof Error ? error.message : String(error)),
-        missing ? h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".") : null,
+        missing ? restartHelp() : null,
         h("button", { class: "secondary-button", type: "button", "data-focus": "retry", onclick: () => {
           forgetStatus(id);
           emit();
@@ -1068,7 +1303,7 @@ ${href2}`;
   }
 
   // web/console/src/views/toolchains.ts
-  var probe;
+  var probe2;
   var probing = false;
   function toolsProbing() {
     return probing;
@@ -1083,7 +1318,7 @@ ${href2}`;
       await checklist2.catch(report);
       if (probeTable) {
         const result = await track("Probe toolchains", () => api.toolchains(), (value) => `${value.checks.filter((check2) => check2.status === "ok").length} of ${value.checks.length} installed`);
-        probe = result.checks;
+        probe2 = result.checks;
       }
     } catch (error) {
       report(error);
@@ -1100,14 +1335,14 @@ ${href2}`;
   };
   function toolsSection() {
     const catalog = store.catalog;
-    const byId = new Map((probe ?? []).map((check2) => [check2.id.replace(/^toolchain\./u, ""), check2]));
+    const byId = new Map((probe2 ?? []).map((check2) => [check2.id.replace(/^toolchain\./u, ""), check2]));
     const probeButton = h("button", {
       class: "primary-button",
       type: "button",
       "data-focus": "probe",
       disabled: probing,
       onclick: () => void checkToolsAgain(store.repo, true)
-    }, probing ? "Probing\u2026" : probe ? "Probe again" : "Probe this machine");
+    }, probing ? "Probing\u2026" : probe2 ? "Probe again" : "Probe this machine");
     const rings = ["adopt", "trial", "assess", "hold"];
     return {
       title: `Toolchains \xB7 ${catalog.toolchains.length}`,
@@ -1746,7 +1981,7 @@ ${href2}`;
   var link;
   function begin() {
     link?.stop();
-    link = new LiveLink({ connect: openStream, ...sharing(), onState: setState, onEvent: dispatch });
+    link = new LiveLink({ connect: guardStream(openStream), ...sharing(), onState: setState, onEvent: dispatch });
     link.start();
     link.setHidden(document.hidden);
   }
@@ -1783,7 +2018,7 @@ ${href2}`;
       const word = live.state === "live" ? "Live" : live.state === "connecting" ? "Connecting" : "Offline";
       const detail = live.state === "live" ? "Checks started in a terminal or another tab show up here as they run." : live.state === "connecting" ? "Connecting to the live check events." : "Live updates stopped; retrying with a growing delay.";
       chip.className = `local-chip live-${live.state}`;
-      chip.title = `This console answers on 127.0.0.1 only. ${detail}`;
+      chip.title = `${chipLead("This console answers on 127.0.0.1 only.")} ${detail}`;
       label.textContent = `${place} \xB7 ${word}`;
     };
     paint();
@@ -2274,7 +2509,7 @@ ${href2}`;
       { class: "empty error" },
       h("strong", null, "The checklist did not load."),
       h("p", null, error instanceof Error ? error.message : String(error)),
-      missing ? h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".") : null,
+      missing ? restartHelp() : null,
       h("button", { class: "secondary-button", type: "button", "data-focus": "retry", onclick: () => {
         forgetSetup();
         emit();
@@ -2339,7 +2574,7 @@ ${href2}`;
       setup2 ? checklist(setup2, open2) : checklistFailed(problem),
       more(open2),
       body,
-      h("div", { class: "quiet-note" }, h("strong", null, "Privacy boundary. "), "This console listens on loopback only. Credential values stay in 1Password, native sessions stay in each app, and every write needs your confirmation and the page token.")
+      h("div", { class: "quiet-note" }, h("strong", null, "Privacy boundary. "), inHub() ? HUB_PRIVACY_NOTE : "This console listens on loopback only. Credential values stay in 1Password, native sessions stay in each app, and every write needs your confirmation and the page token.")
     );
   }
 
@@ -2371,9 +2606,9 @@ ${href2}`;
     if (!ok || !input.value.trim()) return;
     try {
       const result = await track(`Scaffold ${blueprint.id}`, () => api.scaffold(blueprint.id, input.value.trim()));
-      toast(result.message, "ok");
+      toast(result.message, result.status === "warn" ? "warn" : "ok");
       const steps = result.next_steps.join("\n");
-      await confirmDialog("App created", h("div", null, h("p", null, `${result.files.length} files in `, h("code", null, result.target), ". Next, in a terminal:"), commandBlock(steps, "Next steps")), "Done");
+      await confirmDialog("App created", h("div", null, h("p", null, `${result.files.length} files in `, h("code", null, result.target), `. ${inHub() ? HUB_NEXT_STEPS_LEAD : "Next, in a terminal:"}`), commandBlock(steps, "Next steps")), "Done");
       await reloadRepos();
       emit();
     } catch (error) {
@@ -2573,6 +2808,7 @@ ${href2}`;
   function dirty(draft) {
     return draft.text !== draft.loaded;
   }
+  holdsUnsaved(() => [...drafts.values()].some(dirty));
   function message(error) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -2674,20 +2910,20 @@ ${href2}`;
       }
     };
     const noticeView = (draft) => {
-      const notice = draft.notice;
-      if (!notice) return null;
+      const notice2 = draft.notice;
+      if (!notice2) return null;
       const copyButton = h("button", { class: "ghost-button", type: "button", onclick: () => copy(draft.text, copyButton) }, "Copy my text");
       return h(
         "div",
-        { class: `rule-notice tone-${notice.tone}`, role: notice.tone === "info" ? "status" : "alert" },
-        h("p", null, notice.message),
-        notice.conflict ? h(
+        { class: `rule-notice tone-${notice2.tone}`, role: notice2.tone === "info" ? "status" : "alert" },
+        h("p", null, notice2.message),
+        notice2.conflict ? h(
           "div",
           { class: "row wrap" },
           h("button", { class: "secondary-button", type: "button", onclick: () => void reload(true) }, "Keep my text"),
           h("button", { class: "secondary-button", type: "button", onclick: () => void reload(false) }, "Use the file's version"),
           copyButton
-        ) : notice.tone === "error" ? h("div", { class: "row wrap" }, copyButton) : null
+        ) : notice2.tone === "error" ? h("div", { class: "row wrap" }, copyButton) : null
       );
     };
     const editor = (draft, marker) => {
@@ -2752,13 +2988,13 @@ ${href2}`;
       const discard = h("button", { class: "ghost-button", type: "button", onclick: () => {
         drafts.delete(key);
         item.remove();
-        if (!list.children.length) notice.remove();
+        if (!list.children.length) notice2.remove();
       } }, "Discard");
       const item = h("li", { class: "row wrap" }, h("strong", null, draft.heading), dirty(draft) ? pill("unsaved draft", "warn") : null, copyButton, discard);
       list.appendChild(item);
     }
-    const notice = h("div", { class: "rule-notice tone-warn", role: "status" }, h("p", null, "These rules are no longer in the file under the same heading, so their editors closed. Copy your text and paste it into the rule where it belongs."), list);
-    return notice;
+    const notice2 = h("div", { class: "rule-notice tone-warn", role: "status" }, h("p", null, "These rules are no longer in the file under the same heading, so their editors closed. Copy your text and paste it into the rule where it belongs."), list);
+    return notice2;
   }
 
   // src/review-findings.ts
@@ -2915,6 +3151,7 @@ ${href2}`;
 
   // web/console/src/views/source-editor.ts
   var drafts2 = /* @__PURE__ */ new Map();
+  holdsUnsaved(() => [...drafts2.values()].some((draft) => draft.text !== draft.loaded));
   function draftKey2(repo, file) {
     return `${repo}\0${file}`;
   }
@@ -2935,7 +3172,7 @@ ${href2}`;
       return draft !== void 0 && draft.base !== source.base;
     };
     const status = h("span", { class: "muted small" });
-    const notice = h("div", { class: "source-notice-slot" });
+    const notice2 = h("div", { class: "source-notice-slot" });
     const area = h("textarea", {
       class: "source-editor",
       spellcheck: "false",
@@ -2967,7 +3204,7 @@ ${href2}`;
     function drawNotice() {
       const draft = drafts2.get(key);
       if (!draft || !stale()) {
-        mount(notice);
+        mount(notice2);
         return;
       }
       const changes2 = h("div", { class: "source-file-changes", hidden: true }, diffView(lineDiff(draft.loaded, loaded), { removed: "when you started", added: "in the file now" }, { empty: "Only line endings or the final line break changed in the file." }));
@@ -2979,7 +3216,7 @@ ${href2}`;
       });
       const copyButton = h("button", { class: "ghost-button", type: "button", onclick: () => copy(area.value, copyButton) }, "Copy my text");
       mount(
-        notice,
+        notice2,
         h(
           "div",
           { class: "rule-notice tone-warn", role: "alert" },
@@ -3043,7 +3280,7 @@ ${href2}`;
       }
     }
     describe();
-    return h("div", { class: "source" }, notice, h("div", { class: "source-bar" }, status, h("div", { class: "row" }, discard, save)), area);
+    return h("div", { class: "source" }, notice2, h("div", { class: "source-bar" }, status, h("div", { class: "row" }, discard, save)), area);
   }
 
   // web/console/src/views/spec-problems.ts
@@ -3245,7 +3482,8 @@ ${problem.id}`;
   async function fetchSimulation(repo, spec, history) {
     const query = new URLSearchParams({ repo, spec });
     if (history.length) query.set("history", base64url(JSON.stringify(history)));
-    const response = await fetch(`/api/console/simulate?${query.toString()}`, { headers: { accept: "application/json", "x-agent-atlas-token": TOKEN }, cache: "no-store" });
+    const response = await fetch(`/api/console/simulate?${query.toString()}`, { headers: asRequest({ accept: "application/json", "x-agent-atlas-token": TOKEN }), cache: "no-store" });
+    if (signedOut(response)) return { status: response.status, body: { status: "error", message: "Sign in required" } };
     const text2 = await response.text();
     try {
       return { status: response.status, body: JSON.parse(text2) };
@@ -3635,7 +3873,7 @@ ${spec.file}`;
       if (line2.textContent !== status.textContent || !status.firstChild) mount(status, [...line2.childNodes]);
     };
     const draw = () => {
-      const keep = focusKey2(host);
+      const keep2 = focusKey2(host);
       const result = sim.result;
       title.textContent = headline2(sim);
       back.disabled = sim.history.length === 0;
@@ -3668,7 +3906,7 @@ ${spec.file}`;
       mount(body, sections);
       busy2();
       markGraph(frame, sim);
-      if (keep) restoreFocus(host, keep, status);
+      if (keep2) restoreFocus(host, keep2, status);
     };
     host.addEventListener("click", (event) => {
       if (busyNow() && event.target?.closest("[data-sim-action]")) event.stopImmediatePropagation();
@@ -3872,7 +4110,7 @@ ${rule.key}`;
     window.location.hash = href2;
   }
   var NOT_BROKEN = "This rule is not broken on the last check, so there is nothing to replay.";
-  var needsNewerConsole = (seed) => `Replay needs a newer console: restart it from an up-to-date checkout. Seed ${seed}.`;
+  var needsNewerConsole = (seed) => `Replay needs a newer console: ${inHub() ? "update CI Agent Sync in the CI Hub" : "restart it from an up-to-date checkout"}. Seed ${seed}.`;
   function replayRun(screen, spec, key, seed) {
     const status = screen.status();
     if (!status || visit.replayed === screen.address) return;
@@ -4016,6 +4254,7 @@ ${rule.key}`;
   function editKey(repo, id) {
     return `${repo}\0${id}`;
   }
+  holdsUnsaved(() => edits.size > 0 || Boolean(pending?.draft.trim()) || [...working.values()].some((state) => !same(state.notes, state.loaded)));
   var frames = /* @__PURE__ */ new Set();
   var listening = false;
   function onMessage(event) {
@@ -4090,7 +4329,7 @@ ${rule.key}`;
     ].join("\n");
   }
   function frameUrl(repo, name) {
-    return `/api/console/prototype?repo=${encodeURIComponent(repo)}&name=${encodeURIComponent(name)}`;
+    return framedBy(`/api/console/prototype?repo=${encodeURIComponent(repo)}&name=${encodeURIComponent(name)}`);
   }
   async function prototypesLens(repo, params) {
     const payload = await get(`/api/console/prototypes?repo=${encodeURIComponent(repo)}`);
@@ -4325,18 +4564,18 @@ ${rule.key}`;
     };
     const drawFooter = () => {
       const counts = changes(state);
-      const unsaved = counts.added + counts.changed + counts.removed;
+      const unsaved2 = counts.added + counts.changed + counts.removed;
       const open2 = state.loaded.filter((note) => note.prototype === name && note.status === "open").length;
       const prompt = notesPrompt(name, open2);
       const copyButton = h("button", {
         class: "secondary-button",
         type: "button",
-        disabled: unsaved > 0 || open2 === 0,
-        title: unsaved ? "Save the notes first: an agent reads the file" : open2 ? void 0 : "No open notes on this prototype in the file",
+        disabled: unsaved2 > 0 || open2 === 0,
+        title: unsaved2 ? "Save the notes first: an agent reads the file" : open2 ? void 0 : "No open notes on this prototype in the file",
         onclick: () => copy(prompt, copyButton)
       }, "Copy prompt");
-      const discard = h("button", { class: "secondary-button", type: "button", disabled: !unsaved, onclick: async () => {
-        if (!await confirmDialog("Discard unsaved notes?", h("p", null, `${unsaved} unsaved change${unsaved === 1 ? "" : "s"} to the notes are dropped.`), "Discard", "danger")) return;
+      const discard = h("button", { class: "secondary-button", type: "button", disabled: !unsaved2, onclick: async () => {
+        if (!await confirmDialog("Discard unsaved notes?", h("p", null, `${unsaved2} unsaved change${unsaved2 === 1 ? "" : "s"} to the notes are dropped.`), "Discard", "danger")) return;
         state.notes = clone(state.loaded);
         for (const [key, edit] of edits) if (edit.repo === repo) edits.delete(key);
         draw();
@@ -4347,8 +4586,8 @@ ${rule.key}`;
         h(
           "div",
           { class: "proto-save-bar" },
-          h("span", { class: "muted small", "aria-live": "polite" }, unsaved ? `${unsaved} unsaved change${unsaved === 1 ? "" : "s"} \xB7 ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed` : `Saved in ${NOTES_FILE}`),
-          h("div", { class: "row wrap" }, discard, h("button", { class: "primary-button", type: "button", disabled: !unsaved || Boolean(state.issue), onclick: () => void save() }, "Save notes"), copyButton)
+          h("span", { class: "muted small", "aria-live": "polite" }, unsaved2 ? `${unsaved2} unsaved change${unsaved2 === 1 ? "" : "s"} \xB7 ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed` : `Saved in ${NOTES_FILE}`),
+          h("div", { class: "row wrap" }, discard, h("button", { class: "primary-button", type: "button", disabled: !unsaved2 || Boolean(state.issue), onclick: () => void save() }, "Save notes"), copyButton)
         )
       ));
     };
@@ -4800,7 +5039,7 @@ ${spec.file}`, spec.intro) : null)
         forgetStatus(repo);
         emit();
       },
-      asked2.reason instanceof ApiError && asked2.reason.status === 404 ? h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".") : null
+      asked2.reason instanceof ApiError && asked2.reason.status === 404 ? restartHelp() : null
     ) : null;
     const root = h("div", { class: "view spec-screen", tabindex: "-1" });
     const painted = [];
@@ -4949,9 +5188,10 @@ ${spec.file}`, spec.intro) : null)
         h(
           "div",
           { class: "side-meta" },
-          liveChip(runtime?.desktop ? "Desktop" : "Loopback"),
+          liveChip(chipPlace(runtime?.desktop ? "Desktop" : "Loopback")),
           h("button", { class: "ghost-button theme", type: "button", title: "Change theme", "data-focus": "nav:theme", onclick: () => cycleTheme() }, themeName(localStorage.getItem(THEME_KEY) || "system")),
-          runtime ? h("small", { title: `Node ${runtime.node} on ${runtime.platform}` }, `v${runtime.version}`) : null
+          runtime ? h("small", { title: `Node ${runtime.node} on ${runtime.platform}` }, `v${runtime.version}`) : null,
+          signOutControl()
         )
       )
     ];
@@ -5178,7 +5418,8 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
   async function renderView() {
     const content = shell.content;
     if (store.error) {
-      mount(content, h("div", { class: "empty error" }, h("strong", null, "The console server did not answer"), h("p", null, store.error), h("p", null, "Start it with ", h("code", null, "./bin/agent-atlas --open"), " and reload.")));
+      const help = inHub() ? h("p", null, HUB_OFFLINE_HELP) : h("p", null, "Start it with ", h("code", null, "./bin/agent-atlas --open"), " and reload.");
+      mount(content, h("div", { class: "empty error" }, h("strong", null, "The console server did not answer"), h("p", null, store.error), help));
       return;
     }
     if (!store.catalog) {
@@ -5224,6 +5465,7 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
   }
   var app = document.getElementById("app");
   if (app) {
+    restoreAfterSignIn();
     mount(app, shell.sidebar, h("div", { class: "workspace" }, shell.topbar, shell.content), shell.drawer);
     applyTheme(localStorage.getItem(THEME_KEY) || "system");
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(localStorage.getItem(THEME_KEY) || "system"));

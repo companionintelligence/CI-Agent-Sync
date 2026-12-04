@@ -8,6 +8,7 @@ import { ApiError, type LiterateSpec, type Rule } from "../api.ts";
 import { emit } from "../store.ts";
 import { fetchReplay, type RepoStatus } from "../status.ts";
 import { stateGraphSvg } from "../graph.ts";
+import { inHub } from "../hub.ts";
 import { editableRule, strayDrafts } from "./rule-editor.ts";
 import { awaitSimulation, simulatorDock, startSimulation } from "./simulator.ts";
 import { addressOf, byData, citationsCut, disclosure, followAgain, ruleStatusOf, specHref, specStatusOf, storyName, visit, type Screen } from "./spec-common.ts";
@@ -235,7 +236,7 @@ export function pickRule(screen: Screen, href: string, within: () => Element | n
 }
 
 const NOT_BROKEN = "This rule is not broken on the last check, so there is nothing to replay.";
-const needsNewerConsole = (seed: string): string => `Replay needs a newer console: restart it from an up-to-date checkout. Seed ${seed}.`;
+const needsNewerConsole = (seed: string): string => `Replay needs a newer console: ${inHub() ? "update CI Agent Sync in the CI Hub" : "restart it from an up-to-date checkout"}. Seed ${seed}.`;
 
 /**
  * Replay the run that broke a rule, once per visit to the address. Only a broken rule has a run

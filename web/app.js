@@ -148,6 +148,10 @@
   }
   async function request(url, options = {}) {
     const response = await fetch(url, { headers: { Accept: "application/json", "Content-Type": "application/json" }, ...options });
+    if (response.status === 401) {
+      window.location.assign("/signin");
+      throw new Error("Sign in required");
+    }
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.message || `Request failed (${response.status})`);
     return payload;
@@ -240,7 +244,10 @@
   }
   initTheme();
   wireEvents();
-  if (document.querySelector('meta[name="agent-atlas-hub"]')) text("#place-label", "HUB");
+  if (document.querySelector('meta[name="agent-atlas-hub"]')) {
+    text("#place-label", "HUB");
+    text("#reopen-command", `${window.location.origin}/setup`);
+  }
   request("/api/overview").then((payload) => {
     state.overview = payload;
     renderAgents(payload.harnesses || []);

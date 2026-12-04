@@ -6,7 +6,7 @@
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -608,8 +608,10 @@ async function serverChecks(dir: string): Promise<void> {
     server.hub.sessions.sweep();
     await within(quiet.ended, 5_000, "the stream of an expired session ending");
 
-    // Reopening the live stream and probing the session are the page's own doing, not activity.
+    // Reopening the live stream, what the page asks by itself and the console's files, which a
+    // redraw may load again, are not activity; opening a page of the console is.
     const unattended = await session(port, { key });
+    const image = { "sec-fetch-dest": "image", "sec-fetch-mode": "no-cors", accept: "image/avif,image/svg+xml,image/*,*/*;q=0.8" };
     for (let step = 1; step < 4; step += 1) {
       server.advance(SESSION_IDLE_MS / 4);
       const reopened = await openStream(port, { host: TUNNEL, cookie: unattended });
@@ -617,10 +619,18 @@ async function serverChecks(dir: string): Promise<void> {
       await reopened.waitFor("event: ready");
       reopened.close();
       const probed = await get("/api/console/runtime", { cookie: unattended, [PROBE_HEADER]: "1" });
-      assert(reopened.status === 200 && probed.status === 200, `an unattended session ended after ${step * 15} minutes`);
+      const files = await Promise.all([get("/assets/ci-common/logo-mark.svg", { cookie: unattended, ...image }), get("/console/console.js", { cookie: unattended, "sec-fetch-dest": "script" })]);
+      assert(reopened.status === 200 && probed.status === 200 && files.every((file) => file.status === 200), `an unattended session ended after ${step * 15} minutes`);
     }
     server.advance(SESSION_IDLE_MS / 4);
-    assert((await get("/api/console/runtime", { cookie: unattended })).status === 401, "reopening the stream or probing kept an unattended session alive");
+    assert((await get("/api/console/runtime", { cookie: unattended })).status === 401, "reopening the stream, probing or loading the console's files kept an unattended session alive");
+    for (const [label, path, headers] of [["opening a page", "/", navigation], ["a request after a click", "/api/console/runtime", {}]] as Array<[string, string, Record<string, string>]>) {
+      const used = await session(port, { key });
+      server.advance(SESSION_IDLE_MS - 1_000);
+      assert((await get(path, { cookie: used, ...headers })).status === 200, `${label} was refused`);
+      server.advance(SESSION_IDLE_MS - 1_000);
+      assert((await get("/api/console/runtime", { cookie: used, [PROBE_HEADER]: "1" })).status === 200, `${label} did not renew the session`);
+    }
 
     // At most 32 sessions: a new one ends the least recently seen, and its streams.
     const oldest = await session(port, { key });
@@ -1388,8 +1398,9 @@ function fakePage(hash = "") {
   const requests: string[] = [];
   const sent: Record<string, string>[] = [];
   const shows: Array<(event: { persisted?: boolean }) => void> = [];
-  const listening: Record<string, Array<(event: { persisted?: boolean; preventDefault?(): void }) => void>> = {};
-  const fire = (type: string, event: { persisted?: boolean; preventDefault?(): void } = {}) => { for (const listener of listening[type] ?? []) listener(event); };
+  type Seen = { persisted?: boolean; isTrusted?: boolean; preventDefault?(): void };
+  const listening: Record<string, Array<(event: Seen) => void>> = {};
+  const fire = (type: string, event: Seen = {}) => { for (const listener of listening[type] ?? []) listener(event); };
   const state = { probe: 200 as number | Error, blocked: false };
   const location = { hash, origin: PUBLIC_ORIGIN, assign: (url: string) => void assigned.push(url) };
   const storage = {
@@ -1410,7 +1421,7 @@ function fakePage(hash = "") {
       if (state.probe instanceof Error) throw state.probe;
       return { status: state.probe };
     },
-    addEventListener: (type: "pageshow" | "focus" | "beforeunload", listener: (event: { persisted?: boolean; preventDefault?(): void }) => void) => {
+    addEventListener: (type: string, listener: (event: Seen) => void) => {
       (listening[type] ??= []).push(listener);
       if (type === "pageshow") shows.push(listener);
     },
@@ -1440,6 +1451,9 @@ async function clientChecks(dir: string): Promise<void> {
     assert(loopback.noteRuntime({ status: "ok", desktop: false }) === false && !loopback.inHub(), "a loopback runtime is read as Hub mode");
     for (const other of [undefined, null, "hub", { hub: "true" }, { hub: 1 }]) assert(!loopback.isHub(other), `${JSON.stringify(other)} is read as Hub mode`);
     assert(loopback.chipPlace("Loopback") === "Loopback" && loopback.chipLead("This console answers on 127.0.0.1 only.") === "This console answers on 127.0.0.1 only." && loopback.signOutControl() === null, "loopback shows Hub mode");
+    const plain = { accept: "application/json" };
+    assert(loopback.asRequest(plain) === plain, "a loopback request is marked");
+    assert((loopback.restartHelp() as FakeElement).textContent === "Restart the console: ./bin/agent-atlas --open.", `loopback's restart help is "${(loopback.restartHelp() as FakeElement).textContent}"`);
     const quiet = fakePage();
     let passed = 0;
     let closed = 0;
@@ -1468,7 +1482,10 @@ async function clientChecks(dir: string): Promise<void> {
     const hub = await load();
     assert(hub.noteRuntime({ status: "ok", hub: true }) === true && hub.inHub(), "Hub mode is not read from the runtime");
     assert(hub.chipPlace("Loopback") === "Hub" && hub.chipLead("This console answers on 127.0.0.1 only.") === "Signed in through the CI Hub.", "the chip does not say Hub");
-    assert(!/loopback|127\.0\.0\.1/iu.test(`${hub.HUB_PRIVACY_NOTE} ${hub.HUB_OFFLINE_HELP}`), "Hub mode's words speak of loopback");
+    assert(!/loopback|127\.0\.0\.1|agent-atlas/iu.test(`${hub.HUB_PRIVACY_NOTE} ${hub.HUB_OFFLINE_HELP} ${hub.HUB_RESTART_HELP}`), "Hub mode's words speak of loopback");
+    assert((hub.restartHelp() as FakeElement).textContent === hub.HUB_RESTART_HELP, `Hub mode's restart help is "${(hub.restartHelp() as FakeElement).textContent}"`);
+    // Before any click or key press, every request is the page's own.
+    assert(hub.asRequest(plain)[PROBE_HEADER] === "1" && !(PROBE_HEADER in plain), "a request with no click or key is not marked, or the caller's headers changed");
     const out = fakePage("#/specs");
     out.items.set(hub.PLACE_KEY, "#/old");
     const form = hub.signOutControl(out.page) as FakeElement;
@@ -1704,6 +1721,209 @@ async function followerTabChecks(load: () => Promise<any>, notes: () => number):
   }
 }
 
+/**
+ * The redesigned console in Hub mode. The routes it added sit behind the sign-in, and what its
+ * screens ask by themselves, with the console's own loaders against a Hub mode server on an
+ * injected clock, never keeps the session of an unattended tab alive; what a person's click or key
+ * asks does.
+ */
+async function redesignedConsoleChecks(dir: string): Promise<void> {
+  const workspace = join(dir, "screens");
+  mkdirSync(join(workspace, "demo", ".git"), { recursive: true });
+  const saved = { CI_ROOT: process.env.CI_ROOT, CI_AGENT_SYNC_STATE: process.env.CI_AGENT_SYNC_STATE };
+  process.env.CI_ROOT = workspace;
+  process.env.CI_AGENT_SYNC_STATE = join(dir, "screens-state");
+  const server = await rig(dir);
+  const { port, key, token } = server;
+  const get = (path: string, headers: Record<string, string> = {}) => call(port, "GET", path, { host: TUNNEL, ...headers });
+  const navigation = { accept: "text/html,application/xhtml+xml", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+  try {
+    const added = ["/api/console/status?repo=demo", "/api/console/setup?repo=demo", "/api/console/setup?repo=demo&fresh=1", "/api/console/replay?repo=demo&spec=demo&property=safe&seed=1", "/api/console/repos"];
+    const cookie = await session(port, { key });
+    for (const path of added) {
+      const refused = await get(path);
+      assert(refused.status === 401 && refused.text === '{"error":"Sign in required","signIn":"/signin"}', `${path} without a session answered ${refused.status}: ${refused.text.slice(0, 200)}`);
+      // The address behind extra slashes is refused to another site, and reaches no route from this one.
+      for (const target of [`//x/${path}`, `/./${path}`, `/%2e/${path}`, `/\\x/${path}`]) {
+        for (const site of ["cross-site", "same-site"]) {
+          const answer = await get(target, { ...navigation, "sec-fetch-site": site });
+          assert(answer.status === 403 && !answer.text.includes("/api/"), `a ${site} navigation to ${target} answered ${answer.status}: ${answer.text.slice(0, 200)}`);
+        }
+        const signedIn = await get(target, { cookie, "sec-fetch-site": "same-origin" });
+        assert(signedIn.status === 404 && signedIn.text === "Not found\n", `${target} with a session answered ${signedIn.status}: ${signedIn.text.slice(0, 200)}`);
+      }
+      assert((await get(path, { cookie, "sec-fetch-site": "cross-site" })).status === 403, `${path} answered another site`);
+    }
+    for (const path of added.slice(0, 3)) {
+      const answer = await get(path, { cookie, "sec-fetch-site": "same-origin" });
+      assert(answer.status === 200 && JSON.parse(answer.text).status === "ok", `${path} with a session answered ${answer.status}: ${answer.text.slice(0, 200)}`);
+    }
+    const dots = JSON.parse((await get("/api/console/repos", { cookie })).text).repos as Array<{ id: string; dot?: string }>;
+    assert(dots.some((repo) => repo.id === "demo" && typeof repo.dot === "string"), `the repositories carry no dots: ${JSON.stringify(dots)}`);
+    // Replay runs Quint, so it takes the page token, as in loopback.
+    const untokened = await get(added[3], { cookie, "sec-fetch-site": "same-origin" });
+    const tokened = await get(added[3], { cookie, "sec-fetch-site": "same-origin", [TOKEN_HEADER]: token });
+    assert(untokened.status === 403 && JSON.parse(untokened.text).message === "Reload the console page and try again" && ![401, 403].includes(tokened.status), `replay answered ${untokened.status} without the token and ${tokened.status} with it`);
+
+    await unattendedConsoleChecks(dir, server);
+  } finally {
+    await server.close();
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
+/**
+ * The console's own loaders (api.ts, status.ts), bundled, against `server`: every screen's reads,
+ * asked as a live event, a reconnect or the tab coming back asks them, leave an unattended session
+ * to end after its hour, and then the page goes to sign in. After a click or a key press they
+ * renew it.
+ */
+async function unattendedConsoleChecks(dir: string, server: Rig): Promise<void> {
+  const entry = ['export * from "./web/console/src/hub.ts";', 'export { api, get } from "./web/console/src/api.ts";', 'export { fetchReplay, forgetSetup, forgetStatus, loadSetup, loadStatus } from "./web/console/src/status.ts";'].join("\n");
+  const built = buildSync({ stdin: { contents: entry, resolveDir: ROOT, sourcefile: "console-loaders-entry.ts", loader: "ts" }, bundle: true, format: "esm", platform: "browser", target: "es2022", write: false, logLevel: "silent" });
+  const file = join(dir, "console-loaders.mjs");
+  writeFileSync(file, built.outputFiles[0].text);
+
+  const page = fakePage("#/home");
+  const shown = { ...fakeDocument(), querySelector: (selector: string) => (selector === STAMP ? {} : selector === 'meta[name="agent-atlas-token"]' ? { content: server.token } : null) };
+  let cookie = "";
+  const asked: Array<{ path: string; marked: boolean }> = [];
+  const fetchFromConsole = async (path: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) => {
+    asked.push({ path, marked: init.headers?.[PROBE_HEADER] === "1" });
+    const answer = await call(server.port, init.method ?? "GET", path, { host: TUNNEL, cookie, "sec-fetch-site": "same-origin", ...init.headers }, init.body);
+    return { status: answer.status, ok: answer.status >= 200 && answer.status < 300, statusText: String(answer.status), text: async () => answer.text };
+  };
+  // The page's clock and the server's move together.
+  const realNow = Date.now;
+  let later = 0;
+  const pass = (ms: number) => { later += ms; server.advance(ms); };
+  // Node's BroadcastChannel would keep the test process alive; this console has no other tab.
+  class QuietChannel { postMessage(): void {} addEventListener(): void {} }
+  const globals = { document: shown, window: page.page, fetch: fetchFromConsole, BroadcastChannel: QuietChannel };
+  const saved = Object.keys(globals).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  Date.now = () => realNow() + later;
+  try {
+    const ui = await import(pathToFileURL(file).href);
+    // As main.ts starts the shell: before anything else.
+    ui.restoreAfterSignIn();
+    // A read's answer: its status, or the error's.
+    const status = (work: Promise<unknown>): Promise<number> => work.then(() => 200, (error: { status?: number }) => error.status ?? 0);
+    const repo = "demo";
+    const spec = "spec/demo/index.md";
+    const reads: Array<[string, () => Promise<unknown>]> = [
+      ["the shell", () => Promise.all([ui.api.catalog(), ui.api.repos(), ui.api.runtime()])],
+      ["Home", () => { ui.forgetStatus(); return ui.loadStatus(repo); }],
+      ["Setup", () => { ui.forgetSetup(); return ui.loadSetup(repo); }],
+      ["Setup's tool check", () => ui.loadSetup(repo, true)],
+      ["Setup's skills", () => Promise.all([ui.api.skillsPlan(), ui.api.linkPlan(repo, [], false)])],
+      ["Setup's worktrees", () => ui.api.worktrees(repo)],
+      ["Setup's operations", () => ui.api.check("unknown")],
+      ["a spec", () => ui.api.specs(repo)],
+      ["its source", () => ui.api.specSource(repo, spec)],
+      ["its review", () => ui.get(`/api/console/review-diff?repo=${repo}`)],
+      ["its prototypes", () => ui.get(`/api/console/prototypes?repo=${repo}`)],
+      ["a replay", () => ui.fetchReplay(repo, "demo", "safe", "1")],
+      ["New app", () => ui.api.scaffoldPlan("local-first-app", "notes")],
+    ];
+    const everything = async (): Promise<number[]> => {
+      const answers: number[] = [];
+      for (const [, read] of reads) answers.push(await status(read()));
+      return answers;
+    };
+
+    // Unattended: a session no one clicks or types in, while every screen's reads run again and again.
+    cookie = await session(server.port, { key: server.key });
+    for (let step = 1; step < 4; step += 1) {
+      pass(SESSION_IDLE_MS / 4);
+      asked.length = 0;
+      const answers = await everything();
+      assert(!answers.includes(401) && asked.length >= reads.length, `after ${step * 15} minutes the reads answered ${answers.join()}`);
+      assert(asked.every((request) => request.marked), `a read with no click or key counted as activity: ${asked.filter((request) => !request.marked).map((request) => request.path).join()}`);
+    }
+    pass(SESSION_IDLE_MS / 4);
+    assert(page.assigned.length === 0, `the page left early, for ${page.assigned.join()}`);
+    const expired = await everything();
+    assert(expired.every((answer) => answer === 401) && page.assigned.join() === "/signin" && page.items.get(ui.PLACE_KEY) === "#/home", `after an hour unattended the reads answered ${expired.join()} and the page went to "${page.assigned.join()}"`);
+
+    // Attended: what a click or a key press asks renews the session; a script's own event does not.
+    // The page that left for sign-in loads again after it.
+    page.fire("pageshow", { persisted: true });
+    cookie = await session(server.port, { key: server.key });
+    for (const [type, event] of [["pointerdown", { isTrusted: true }], ["keydown", { isTrusted: true }], ["click", { isTrusted: true }]] as Array<[string, { isTrusted: boolean }]>) {
+      pass(SESSION_IDLE_MS - 60_000);
+      page.fire(type, event);
+      asked.length = 0;
+      assert(await status(ui.api.runtime()) === 200 && !asked[0].marked, `a read right after a ${type} was marked, or refused`);
+    }
+    pass(ui.ACTIVITY_MS);
+    asked.length = 0;
+    page.fire("keydown", { isTrusted: false });
+    assert(await status(ui.api.runtime()) === 200 && asked[0].marked, "a script's own event counted as the person's");
+    pass(SESSION_IDLE_MS - ui.ACTIVITY_MS - 1_000);
+    assert(await status(ui.api.runtime()) === 200, "the session ended before an hour after the last click");
+    pass(2_000);
+    assert(await status(ui.api.runtime()) === 401, "reads without a click kept the session an hour after the last one");
+  } finally {
+    Date.now = realNow;
+    for (const [name, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete (globalThis as Record<string, unknown>)[name];
+    }
+  }
+}
+
+/**
+ * Every request of the console says whether the person asked for it and acts on an ended session,
+ * its live stream is guarded, no path brings a browser dialog back, and the Hub hooks are wired
+ * into the shell.
+ */
+function consoleSourceChecks(): void {
+  const root = join(ROOT, "web", "console", "src");
+  const files = readdirSync(root, { recursive: true }).map(String).filter((file) => file.endsWith(".ts"));
+  const read = (file: string): string => readFileSync(join(root, file), "utf8");
+  let fetches = 0;
+  for (const file of files) {
+    const lines = read(file).split("\n");
+    for (const [at, line] of lines.entries()) {
+      assert(!/\b(?:confirm|alert|prompt)\s*\(/u.test(line), `${file}:${at + 1} opens a browser dialog, which the desktop app does not show`);
+      // hub.ts asks only its probe, which marks itself.
+      if (file === "hub.ts" || /^\s*(?:\/\/|\*)/u.test(line) || !/(?<![.\w])fetch\(/u.test(line)) continue;
+      fetches += 1;
+      const statement = lines.slice(at, at + 8).join("\n");
+      assert(statement.includes("asRequest("), `${file}:${at + 1} asks without saying whether the person asked (asRequest)`);
+      assert(/signedOut\(response\)|return readJson</u.test(statement), `${file}:${at + 1} goes on after the session ended`);
+    }
+    assert(file === "live.ts" || !/new EventSource\b/u.test(read(file)), `${file} opens a stream of its own`);
+  }
+  assert(fetches >= 5, `only ${fetches} requests were found`);
+  assert(!/\b(?:confirm|alert|prompt)\s*\(/u.test(readFileSync(join(ROOT, "web", "console", "console.js"), "utf8")), "the console's bundle opens a browser dialog");
+  const wired: Array<[string, RegExp]> = [
+    ["live.ts", /connect: guardStream\(openStream\)/u],
+    ["live.ts", /\$\{chipLead\("This console answers on 127\.0\.0\.1 only\."\)\}/u],
+    ["main.ts", /\nif \(app\) \{\n(?:\s*\/\/[^\n]*\n)*\s*restoreAfterSignIn\(\);/u],
+    ["main.ts", /liveChip\(chipPlace\(/u],
+    ["main.ts", /signOutControl\(\),/u],
+    ["main.ts", /inHub\(\) \? h\("p", null, HUB_OFFLINE_HELP\)/u],
+    ["store.ts", /noteRuntime\(runtime\)/u],
+    ["views/setup.ts", /inHub\(\) \? HUB_PRIVACY_NOTE :/u],
+    ["views/blueprints.ts", /inHub\(\) \? HUB_NEXT_STEPS_LEAD :/u],
+    ["views/blueprints.ts", /result\.status === "warn" \? "warn" : "ok"/u],
+    ["views/spec-rules.ts", /inHub\(\) \? "update CI Agent Sync in the CI Hub"/u],
+    ["views/prototypes.ts", /return framedBy\(`\/api\/console\/prototype\?/u],
+    ["views/prototypes.ts", /holdsUnsaved\(\(\) => edits\.size > 0 \|\| Boolean\(pending\?\.draft\.trim\(\)\)/u],
+    ["views/source-editor.ts", /holdsUnsaved\(\(\) => \[\.\.\.drafts\.values\(\)\]/u],
+    ["views/rule-editor.ts", /holdsUnsaved\(\(\) => \[\.\.\.drafts\.values\(\)\]\.some\(dirty\)\)/u],
+    ["views/home.ts", /missing \? restartHelp\(\) : null/u],
+    ["views/setup.ts", /missing \? restartHelp\(\) : null/u],
+    ["views/spec-screen.ts", /status === 404 \? restartHelp\(\) : null/u],
+  ];
+  for (const [file, hook] of wired) assert(hook.test(read(file)), `${file} lacks the Hub hook ${hook}`);
+}
+
 export async function hubModeChecks(): Promise<string[]> {
   hostChecks();
   proxyChecks();
@@ -1720,6 +1940,8 @@ export async function hubModeChecks(): Promise<string[]> {
     await gatewayChecks(dir);
     await baseUrlChecks(dir);
     await clientChecks(dir);
+    consoleSourceChecks();
+    await redesignedConsoleChecks(dir);
     const skipped = [...await newProjectChecks(dir), ...await containerChecks(dir), ...publishChecks(dir)];
     return [...skipped, ...await cliChecks(dir)];
   });

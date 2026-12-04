@@ -4,15 +4,21 @@
 // served, or the runtime, says it is Hub mode.
 //
 // Only dom.ts is imported, and no browser global is touched when this file loads, so the tests
-// bundle it and drive it with fakes. api.ts, live.ts, main.ts and the prototype view call it.
+// bundle it and drive it with fakes. The console's fetches (api.ts, status.ts, the simulator),
+// its live stream, shell, editors and prototype view call it.
 
 import { h } from "./dom.ts";
 
 export const SIGN_IN_PATH = "/signin";
 export const SIGN_OUT_PATH = "/signout";
 const RUNTIME_PATH = "/api/console/runtime";
-/** Tells the server the probe is the page's own, not activity (PROBE_HEADER in src/hub-mode.ts). */
+/**
+ * Tells the server a request is the page's own, not activity (PROBE_HEADER in src/hub-mode.ts):
+ * the probe of its session, and whatever it asks without a recent click or key press.
+ */
 export const PROBE_HEADER = "x-agent-sync-probe";
+/** How long after a click, tap or key press what the page asks counts as the person's doing. */
+export const ACTIVITY_MS = 5_000;
 /** The meta tag the Hub mode server adds to the pages it serves (HUB_META in src/hub-mode.ts). */
 export const HUB_STAMP = 'meta[name="agent-atlas-hub"]';
 /** The sessionStorage key of the console address to return to after signing in. */
@@ -29,6 +35,12 @@ export const HUB_PRIVACY_NOTE = "This console runs as a CI Hub app behind its ow
 export const HUB_OFFLINE_HELP = "Check in the CI Hub that CI Agent Sync is running, then reload this page.";
 /** Leads into New app's next steps, which the console cannot run itself. */
 export const HUB_NEXT_STEPS_LEAD = "Next, in a shell in the app's container (the console has none):";
+/** Where a loopback console says to restart it from a terminal. */
+export const HUB_RESTART_HELP = "Restart CI Agent Sync in the CI Hub, then reload this page.";
+
+/** What a person does on the page; a screen reader's activation arrives as a click alone. */
+const INPUTS = ["pointerdown", "keydown", "click"] as const;
+type Input = (typeof INPUTS)[number];
 
 /** What one tab of this console posts, its other tabs receive. */
 export type Tabs = { post(message: unknown): void; listen(receive: (message: unknown) => void): void };
@@ -40,7 +52,7 @@ export type HubPage = {
   /** Reading it may throw where storage is blocked. */
   readonly sessionStorage: { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void };
   fetch(path: string, init: RequestInit): Promise<{ status: number }>;
-  addEventListener(type: "pageshow" | "focus" | "beforeunload", listener: (event: { persisted?: boolean; preventDefault?(): void }) => void): void;
+  addEventListener(type: "pageshow" | "focus" | "beforeunload" | Input, listener: (event: { persisted?: boolean; isTrusted?: boolean; preventDefault?(): void }) => void, capture?: boolean): void;
   /** The console's other tabs; undefined where the browser has no way to reach them. */
   readonly tabs?: Tabs;
 };
@@ -67,7 +79,7 @@ function browser(): HubPage {
       return window.sessionStorage;
     },
     fetch: (path, init) => window.fetch(path, init),
-    addEventListener: (type, listener) => window.addEventListener(type, listener as EventListener),
+    addEventListener: (type, listener, capture) => window.addEventListener(type, listener as EventListener, capture),
     get tabs() {
       return otherTabs();
     },
@@ -96,6 +108,20 @@ export function noteRuntime(runtime: unknown): boolean {
 export function inHub(): boolean {
   hub ??= typeof document !== "undefined" && document.querySelector(HUB_STAMP) !== null;
   return hub;
+}
+
+/** When the person last clicked, tapped or pressed a key on this page. */
+let acted = Number.NEGATIVE_INFINITY;
+
+/**
+ * The headers of one request of the page. In Hub mode a request with no click, tap or key press
+ * just before it, such as a reload after a live event, a reconnect or the tab coming back into
+ * view, is marked as the page's own, so it never keeps the session of an unattended tab alive.
+ */
+export function asRequest(headers: Record<string, string>, now: number = Date.now()): Record<string, string> {
+  if (!inHub()) return headers;
+  const since = now - acted;
+  return since >= 0 && since < ACTIVITY_MS ? headers : { ...headers, [PROBE_HEADER]: "1" };
 }
 
 const isPlace = (value: string): boolean => value.startsWith("#/") && value.length > 2 && value.length <= MAX_PLACE;
@@ -189,9 +215,12 @@ export function signedOut(response: { status: number }, page?: HubPage): boolean
  * Call once at start, before the console reads location.hash: back from signing in, it restores
  * the address the session ended on. A page brought back from the back-forward cache may leave
  * again. In Hub mode, leaving a page with unsaved text asks first, and a tab told that another
- * stayed after its session ended checks its own.
+ * stayed after its session ended checks its own. It also notes the person's clicks and key
+ * presses (asRequest).
  */
 export function restoreAfterSignIn(page: HubPage = browser()): void {
+  // Captured, so a handler that stops an event does not hide it; a script's own events are not the person's.
+  for (const type of INPUTS) page.addEventListener(type, (event) => { if (event.isTrusted) acted = Date.now(); }, true);
   page.addEventListener("pageshow", (event) => {
     if (event.persisted) leaving = false;
   });
@@ -288,6 +317,11 @@ export function chipPlace(place: string): string {
 /** The first sentence of the live chip's title. */
 export function chipLead(loopback: string): string {
   return inHub() ? "Signed in through the CI Hub." : loopback;
+}
+
+/** How to restart this console, shown when its answer looks like that of an older one. */
+export function restartHelp(): HTMLElement {
+  return inHub() ? h("p", null, HUB_RESTART_HELP) : h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".");
 }
 
 /** In Hub mode, a "Sign out" button that posts to /signout; null on loopback. */

@@ -7,6 +7,7 @@
 // /api/console/replay) runs Quint, so it carries the page token, as the simulator does.
 
 import { ApiError, get, TOKEN } from "./api.ts";
+import { asRequest, signedOut } from "./hub.ts";
 import type { RepoStatus, ReplayPayload, SetupStatus } from "../../../src/status-contract.ts";
 
 export type { RepoStatus, ReplayPayload, SetupStatus } from "../../../src/status-contract.ts";
@@ -111,7 +112,9 @@ export function forgetSetup(): void {
 /** The run that broke a property, as simulator moves. Quint runs, so the page token goes with it. */
 export async function fetchReplay(repo: string, spec: string, property: string, seed: string): Promise<ReplayPayload> {
   const query = new URLSearchParams({ repo, spec, property, seed });
-  const response = await fetch(`/api/console/replay?${query.toString()}`, { headers: { accept: "application/json", "x-agent-atlas-token": TOKEN }, cache: "no-store" });
+  const response = await fetch(`/api/console/replay?${query.toString()}`, { headers: asRequest({ accept: "application/json", "x-agent-atlas-token": TOKEN }), cache: "no-store" });
+  // Hub mode: an ended session leaves for sign-in; its 401 is an error below either way.
+  signedOut(response);
   const text = await response.text();
   let body: { status?: string; message?: string };
   try {

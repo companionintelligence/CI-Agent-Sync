@@ -1,5 +1,9 @@
-// The console's only door to the control plane: same-origin fetches to the loopback server.
-// Reads are plain GETs; a local action carries the page token and an explicit confirmation.
+// The console's only door to the control plane: same-origin fetches to the console server.
+// Reads are plain GETs; a local action carries the page token and an explicit confirmation. In
+// Hub mode an ended session leaves for sign-in, and a request the page makes by itself is marked
+// so (hub.ts).
+
+import { asRequest, signedOut } from "./hub.ts";
 
 export type Status = "ok" | "warn" | "error" | "info" | "skipped" | "not-installed";
 
@@ -81,7 +85,7 @@ export type LinkResult = { kind: string; status: string; applied: boolean; agent
 export type ScaffoldResult = { kind: string; status: string; applied: boolean; target: string; files: string[]; next_steps: string[]; message: string };
 export type ToolchainCheck = { id: string; status: Status; detail: string; ring?: string; pinned?: string; minimum?: string; version?: string };
 export type PlanRow = { skill: string; harness: string; status: string; action: string };
-export type Runtime = { name: string; version: string; node: string; platform: string; started_at: string; desktop: boolean; shell?: "desktop" | "tui" | "none" };
+export type Runtime = { name: string; version: string; node: string; platform: string; started_at: string; desktop: boolean; shell?: "desktop" | "tui" | "none"; hub?: boolean };
 export type ActionResult = { kind?: string; status: string; message?: string; data?: unknown };
 /** A live check event from /api/console/events. The repository is a scan id, never a path. */
 export type CheckEvent = { type: "check.started" | "check.finished"; run: string; repo: string; at: string; source: "cli" | "console"; tab?: string; frozen?: boolean; status?: "ok" | "error" | "stopped"; stages?: StageOutcome[]; next?: { stage?: string; action: string }; duration_ms?: number };
@@ -102,6 +106,8 @@ export class ApiError extends Error {
 }
 
 async function readJson<T>(response: Response): Promise<T> {
+  // Only Hub mode answers 401, and its body has no status that would make this throw.
+  if (signedOut(response)) throw new ApiError("Sign in required", response.status);
   const text = await response.text();
   let body: unknown;
   try {
@@ -115,7 +121,7 @@ async function readJson<T>(response: Response): Promise<T> {
 }
 
 export async function get<T>(path: string): Promise<T> {
-  const response = await fetch(path, { headers: { accept: "application/json" }, cache: "no-store" });
+  const response = await fetch(path, { headers: asRequest({ accept: "application/json" }), cache: "no-store" });
   return readJson<T>(response);
 }
 
@@ -123,7 +129,7 @@ export async function get<T>(path: string): Promise<T> {
 export async function act<T>(name: string, body: Record<string, unknown> = {}): Promise<T> {
   const response = await fetch(`/api/action/${name}`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-agent-atlas-token": TOKEN },
+    headers: asRequest({ "content-type": "application/json", "x-agent-atlas-token": TOKEN }),
     body: JSON.stringify({ ...body, confirm: true }),
   });
   return readJson<T>(response);
@@ -134,7 +140,8 @@ export type CheckResult = { kind: string; status: string; data?: unknown; messag
 
 /** The server answers 503 when a check found a problem; the body is still the outcome. */
 async function runCheck(kind: string): Promise<CheckResult> {
-  const response = await fetch(`/api/check/${kind}`, { headers: { accept: "application/json" }, cache: "no-store" });
+  const response = await fetch(`/api/check/${kind}`, { headers: asRequest({ accept: "application/json" }), cache: "no-store" });
+  if (signedOut(response)) throw new ApiError("Sign in required", response.status);
   const text = await response.text();
   let body: CheckResult | undefined;
   try {

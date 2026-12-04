@@ -3,6 +3,7 @@
 // that came from a repository is stored. Each repository's status is status.ts's to keep.
 
 import { api, type Catalog, type Repo, type Runtime, type SpecsPayload, type StageRun } from "./api.ts";
+import { noteRuntime } from "./hub.ts";
 import { forgetStatus, peekStatus } from "./status.ts";
 import { DOT_LABELS, type RepoDotFields } from "../../../src/status-contract.ts";
 
@@ -75,7 +76,9 @@ function takeRepos(payload: { root: string; repos: Repo[] }): void {
 }
 
 export async function boot(): Promise<void> {
-  const [catalog, repos, runtime] = await Promise.all([api.catalog(), api.repos(), api.runtime().catch(() => undefined)]);
+  // Noted before the sidebar draws the runtime, so it already knows whether this is Hub mode.
+  const noted = api.runtime().then((runtime) => { noteRuntime(runtime); return runtime; }).catch(() => undefined);
+  const [catalog, repos, runtime] = await Promise.all([api.catalog(), api.repos(), noted]);
   store.catalog = catalog;
   store.runtime = runtime;
   takeRepos(repos);
