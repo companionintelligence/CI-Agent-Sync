@@ -205,9 +205,13 @@
       updateAgentCount();
     });
     $$("[data-copy]").forEach((button) => button.addEventListener("click", () => copyText(button.dataset.copy.replaceAll("\\n", "\n"))));
-    $("#render-button").addEventListener("click", () => runAction("/api/action/render", "#render-status", "Portable artifacts generated under local/rendered."));
+    $("#render-button").addEventListener("click", () => {
+      if (window.confirm("Write the portable agent config under local/rendered in this store? The files an earlier render wrote there are replaced.")) runAction("/api/action/render", "#render-status", "Portable artifacts generated under local/rendered.");
+    });
     $("#backup-plan-button").addEventListener("click", previewBackup);
-    $("#backup-button").addEventListener("click", () => runAction("/api/action/backup", "#backup-status", "Redacted backup created."));
+    $("#backup-button").addEventListener("click", () => {
+      if (window.confirm("Copy the agent config files here, with secrets redacted, into a new folder under local/backups in this store?")) runAction("/api/action/backup", "#backup-status", "Redacted backup created.");
+    });
     $("#start-over").addEventListener("click", () => {
       state.step = 1;
       state.rendered = false;
