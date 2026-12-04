@@ -1158,7 +1158,13 @@ impl App {
     }
 
     fn live_started(&mut self, event: CheckEvent) {
-        if self.own(&event) || self.remote_runs.contains_key(&event.run) {
+        if self.own(&event) {
+            // This console's own run has its job already; the status now says it is running.
+            self.forget_status(&event.repo);
+            self.dots_due = true;
+            return;
+        }
+        if self.remote_runs.contains_key(&event.run) {
             return;
         }
         let job = self.add_job(format!("Check in {}", where_from(&event)), &event.repo);
@@ -1358,6 +1364,8 @@ impl App {
             Command::Refresh => {
                 let view = self.route.view;
                 self.ctx_effects(view, |view, ctx| view.refresh(ctx));
+                // The repository list too: a new app is listed once it is a git repository.
+                self.dots_due = true;
             }
             Command::Activity => self.toggle(Overlay::Activity(ScrollView::new())),
             Command::Help => self.toggle(Overlay::Help(ScrollView::new())),
@@ -1374,7 +1382,13 @@ impl App {
                     self.theme = Theme::new(self.theme.mode, scheme);
                 }
             }
-            Command::Quint => self.store.quint = !self.store.quint,
+            Command::Quint => {
+                self.store.quint = !self.store.quint;
+                // Quint shows with the rules, so go to them from elsewhere on the Spec screen.
+                if let Some(route) = views::spec::quint_route(&self.store, &self.route) {
+                    self.navigate(route);
+                }
+            }
             Command::Quit => self.request_quit(),
         }
     }

@@ -20,7 +20,7 @@ pub(crate) fn items(app: &App) -> Vec<PaletteItem> {
     for view in &app.views {
         items.extend(view.commands(store));
     }
-    items.extend(console());
+    items.extend(console(store));
     items.extend(copy(store));
     items
 }
@@ -198,13 +198,15 @@ fn actions(store: &Store, route: &Route) -> Vec<PaletteItem> {
     items
 }
 
-fn console() -> Vec<PaletteItem> {
+fn console(store: &Store) -> Vec<PaletteItem> {
     let item = |title: &str, detail: &str, command: Command| PaletteItem::new("Console", title, detail, PaletteAction::Command(command));
+    // Quitting stops only a console this terminal started, never one it was pointed at.
+    let leaving = if store.own_console { "Stops the console this terminal started" } else { "The console keeps running" };
     vec![
         item("Refresh this screen", "Load what it shows again", Command::Refresh),
         item("Help", "Every key", Command::Help),
         item("Choose a repository", "Every checkout in the workspace", Command::PickRepo),
-        item("Quit", "Stops the console this terminal started", Command::Quit),
+        item("Quit", leaving, Command::Quit),
     ]
 }
 

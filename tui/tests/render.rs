@@ -6,11 +6,13 @@
 
 mod common;
 
-use agent_atlas_tui::app::{Failure, Focus, Route, ShellMsg, ViewId};
+use agent_atlas_tui::app::{Failure, Focus, Msg, Route, ShellMsg, ViewId};
+use agent_atlas_tui::live::{CheckEvent, LiveEvent};
 use agent_atlas_tui::store::JobStatus;
 use common::*;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::Color;
+use serde_json::json;
 
 #[test]
 fn draws_the_chrome_at_both_sizes() {
@@ -164,6 +166,35 @@ fn the_palette_goes_does_and_copies() {
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.take_clipboard(), vec!["./bin/agentctl doctor --json".to_string()]);
     shows(&mut app, 120, 36, &["Copied: ./bin/agentctl doctor --json"]);
+
+    // Quitting stops only a console this terminal started.
+    for (own, words) in [(false, "The console keeps running"), (true, "Stops the console this terminal started")] {
+        app.store.own_console = own;
+        ctrl(&mut app, 'k');
+        typed(&mut app, "quit");
+        shows(&mut app, 120, 36, &[words]);
+        key(&mut app, KeyCode::Esc);
+    }
+}
+
+#[test]
+fn this_consoles_own_check_and_a_refresh_load_again() {
+    let console = FakeConsole::start();
+    let (mut app, rx) = connected(&console);
+    // `r` loads the repository list again too.
+    let asked = console.asked("/api/console/repos").len();
+    press(&mut app, 'r');
+    settle(&mut app, &rx, |app| {
+        app.update(Msg::Tick);
+        console.asked("/api/console/repos").len() > asked
+    });
+
+    // The event of a run this console started loads its status again, without a second job.
+    console.status("demo-notes", "status-running.json");
+    let started: CheckEvent = serde_json::from_value(json!({"type": "check.started", "run": "r1", "repo": "demo-notes", "at": "2026-12-03T21:57:40Z", "source": "console", "tab": app.store.tab_id})).expect("an event");
+    app.update(Msg::Live(Box::new(LiveEvent::Started(started))));
+    wait_for(&mut app, &rx, "Checking…");
+    assert!(app.store.jobs.is_empty(), "{:?}", app.store.jobs);
 }
 
 #[test]

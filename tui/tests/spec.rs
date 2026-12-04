@@ -106,6 +106,33 @@ fn a_broken_spec_opens_on_its_problems() {
 }
 
 #[test]
+fn e_and_q_reach_the_rules_from_a_problem() {
+    let console = FakeConsole::start();
+    let (mut app, rx) = connected(&console);
+    console.status("demo-notes", "status-demo-broken.json");
+    press(&mut app, 'r');
+    wait_for(&mut app, &rx, "Fix 2 problems");
+    press(&mut app, '2');
+    wait_for(&mut app, &rx, "Broke on a simulated run.");
+    assert!(footer(&mut app, 120, 36).starts_with("Enter replay · [ ] tabs · e edit · t try"), "{}", footer(&mut app, 120, 36));
+
+    // e edits the selected problem's rule; Esc closes the editor, then goes back.
+    press(&mut app, 'e');
+    assert_eq!((app.route().param("tab"), app.route().param("rule")), (Some("rules"), Some(BROKEN_RULE)));
+    settle(&mut app, &rx, |app| footer(app, 120, 36).starts_with("Ctrl-S save rule"));
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.route().param("tab"), Some("problems"));
+
+    // Quint shows with the rules, so Q goes there.
+    press(&mut app, 'Q');
+    assert!(app.store.quint);
+    assert_eq!(app.route().param("tab"), Some("rules"));
+    settle(&mut app, &rx, |app| footer(app, 120, 36).contains("Q hide Quint"));
+    assert!(console.writes().is_empty(), "{:?}", console.writes());
+}
+
+#[test]
 fn the_rules_tab_shows_each_rule_and_its_details() {
     let (mut app, _rx) = app_with("status-demo-broken.json");
     press(&mut app, '2');

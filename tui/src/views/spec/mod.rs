@@ -299,6 +299,16 @@ pub enum Part {
     Review,
 }
 
+/// Where Quint shows when the Spec address on screen draws no rules: its Rules tab.
+pub fn quint_route(store: &Store, route: &Route) -> Option<Route> {
+    if route.view != ViewId::Spec {
+        return None;
+    }
+    let params = Params::from_route(route);
+    let loaded = screen(store, &params)?;
+    (!matches!(loaded.part(), Part::Tab(Tab::Rules) | Part::Split)).then(|| tab_route(loaded.file(), Tab::Rules))
+}
+
 /// What the screen draws with, once the specs and the status are in (or the status failed).
 pub fn screen<'a>(store: &'a Store, params: &'a Params) -> Option<Screen<'a>> {
     let payload = store.current_specs().ready()?;
@@ -859,6 +869,9 @@ impl View for SpecView {
         match part {
             Part::Tab(tab) => {
                 hints.push(("[ ]", "tabs"));
+                if tab == Tab::Problems && self.problems.offers_edit(&loaded) {
+                    hints.push(("e", "edit"));
+                }
                 if loaded.spec().is_some() {
                     hints.push(("t", "try"));
                 }

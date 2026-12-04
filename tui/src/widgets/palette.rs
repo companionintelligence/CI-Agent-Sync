@@ -52,19 +52,22 @@ pub enum PaletteOutcome {
     Chosen(PaletteItem),
 }
 
-/// How well `item` matches `query`: every word must appear; a title that starts with the query
-/// ranks first, then one that contains it. Lower is better.
+/// How well `item` matches `query`: every word must appear; a title that starts with the query,
+/// or a query that names the group and then starts the title ("do try it"), ranks first, then a
+/// title that contains it. Lower is better.
 pub fn score(query: &str, item: &PaletteItem) -> Option<u32> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return Some(10);
     }
     let title = item.title.to_lowercase();
-    let haystack = format!("{} {} {}", title, item.group.to_lowercase(), item.detail.to_lowercase());
+    let group = item.group.to_lowercase();
+    let haystack = format!("{} {} {}", title, group, item.detail.to_lowercase());
     if !query.split_whitespace().all(|word| haystack.contains(word)) {
         return None;
     }
-    Some(if title.starts_with(&query) { 0 } else if title.contains(&query) { 1 } else { 2 })
+    let grouped = query.strip_prefix(&group).and_then(|rest| rest.strip_prefix(' '));
+    Some(if title.starts_with(&query) || grouped.is_some_and(|rest| title.starts_with(rest)) { 0 } else if title.contains(&query) { 1 } else { 2 })
 }
 
 pub struct Palette {
@@ -212,5 +215,17 @@ mod tests {
         assert_eq!(score("ready set", item), Some(2));
         assert_eq!(score("set", item), Some(0));
         assert_eq!(score("nothing", item), None);
+    }
+
+    #[test]
+    fn a_group_and_title_rank_first() {
+        // Every word of "do try it" is also somewhere in this entry, its path included.
+        let repo = PaletteItem::new("Go to", "Repository · demo-registry", "/tmp/rd-ckcdOf/demo-registry", PaletteAction::Repo("demo-registry".into()));
+        let try_it = PaletteItem::new("Do", "Try it", "Notes", PaletteAction::Command(Command::Help));
+        assert_eq!(score("do try it", &repo), Some(2));
+        assert_eq!(score("Do Try it", &try_it), Some(0));
+        let mut palette = Palette::new(vec![repo, try_it]);
+        palette.paste("do try it");
+        assert_eq!(palette.matches()[0].title, "Try it");
     }
 }

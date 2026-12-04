@@ -254,6 +254,17 @@ impl ProblemsTab {
         }
     }
 
+    /// The spec file and rule of the selected problem, when it is about one.
+    fn selected_rule(&self, screen: &Screen<'_>, content: &Content) -> Option<(String, String)> {
+        let problem = self.selected_problem(screen, content).filter(|problem| matches!(problem.kind, ProblemKind::Rule | ProblemKind::Goal))?;
+        Some((problem.spec.clone()?, problem.rule.clone()?))
+    }
+
+    /// Whether `e` edits a rule from here.
+    pub fn offers_edit(&self, screen: &Screen<'_>) -> bool {
+        self.selected_rule(screen, &content(screen)).is_some()
+    }
+
     fn copy(&self, screen: &Screen<'_>, content: &Content, ctx: &mut Ctx<'_>) {
         let command = match self.selected(screen, content) {
             Some(Item::Waiting(..)) => Some("agentctl review".to_string()),
@@ -287,7 +298,7 @@ impl Pane for ProblemsTab {
         let content = content(screen);
         let list = items(screen, &content);
         let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-        let rule = || self.selected_problem(screen, &content).filter(|problem| matches!(problem.kind, ProblemKind::Rule | ProblemKind::Goal)).and_then(|problem| Some((problem.spec.clone()?, problem.rule.clone()?)));
+        let rule = || self.selected_rule(screen, &content);
         match key.code {
             KeyCode::Enter => match self.page.current(&list) {
                 Some(item) => self.activate(&item, screen, &content, ctx),
@@ -296,6 +307,10 @@ impl Pane for ProblemsTab {
             KeyCode::Char('y') if plain => self.copy(screen, &content, ctx),
             KeyCode::Char('o') if plain => match rule() {
                 Some((spec, rule)) => ctx.navigate(rule_params(&spec, &rule).route()),
+                None => return Handled::No,
+            },
+            KeyCode::Char('e') if plain => match rule() {
+                Some((spec, rule)) => ctx.navigate(rule_params(&spec, &rule).route().with("do", "edit")),
                 None => return Handled::No,
             },
             KeyCode::Char('t') if plain => match rule() {
