@@ -717,6 +717,11 @@ a.step-link:hover strong { color: var(--link-hover); text-decoration: underline;
 /* The palette's kinds are words: Go to, Do, Copy. */
 .palette-list .palette-kind { text-transform: none; }
 
+/* ---- long names ---- */
+/* A folder, spec or rule name with no break in it wraps rather than push past its box. */
+.view-head > div, .drawer-head > div, .setup-title > *, .story > header h3, .finding-list li.finding > * { min-width: 0; }
+.view-head h1, .view-head p, .drawer-head h2, .section-lede, .setup-title p, .setup-scope, .panel-head h3, .next-row p, .spec-row-words strong, .story > header h3, .spec-intro summary, .finding-list li.finding { overflow-wrap: anywhere; }
+
 /* ---- narrow screens ---- */
 @media (max-width: 1080px) {
   .split { grid-template-columns: minmax(0, 1fr); }
