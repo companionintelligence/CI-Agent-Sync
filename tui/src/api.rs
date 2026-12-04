@@ -1356,9 +1356,11 @@ impl Client {
         self.get_text(&format!("/api/console/prototype?{}", query(&[("repo", repo), ("name", name)])), "text/html")
     }
 
-    /// The address of a prototype for a browser on this machine (the sandboxed page).
+    /// The address of a prototype for a browser on this machine: its place under Coverage in
+    /// the web console. The prototype's own page (`/api/console/prototype`) is refused to a
+    /// browser that opens it directly.
     pub fn prototype_url(&self, repo: &str, name: &str) -> String {
-        format!("{}/api/console/prototype?{}", self.origin.url(), query(&[("repo", repo), ("name", name)]))
+        format!("{}/#/spec?{}", self.origin.url(), query(&[("repo", repo), ("tab", "coverage"), ("proto", name)]))
     }
 
     /// Replay `history` on one spec's state machine (it runs Quint, so it carries the token).

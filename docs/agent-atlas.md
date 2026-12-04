@@ -318,10 +318,11 @@ when nothing unsaved is held.
 It has the browser console's screens, Home, Spec (Problems, Rules, Coverage), Setup and New app,
 with the repositories on the left, and shows the same status as the web console and
 `agentctl status`. `1` to `4` pick a screen, `/` opens the command palette and `?` lists every
-key. Every write asks first, with Cancel focused. A terminal cannot show a prototype page: Coverage gives its address to open in a
-browser. Narrower than 60 columns the left column hides and `w` picks the repository; the console
-needs at least 40 columns by 12 rows, and below that it only quits. `NO_COLOR` keeps every mark,
-so no meaning rests on colour.
+key. Every write asks first, with Cancel focused. A terminal cannot show a prototype page:
+Coverage gives each prototype's address in the web console, to open in a browser. Narrower than
+60 columns the left column hides and `w` picks the repository; the console needs at least 40
+columns by 12 rows, and below that it only quits. `NO_COLOR` keeps every mark, so no meaning
+rests on colour.
 
 On a spec's Rules tab, `e` edits the selected rule, `t` opens Try it to step through the state
 machine, and Enter on a broken rule replays it. `s` edits the whole file, `v` reads the changes

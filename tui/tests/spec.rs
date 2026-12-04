@@ -349,7 +349,8 @@ fn the_panes_load_what_they_show_from_the_console() {
     shows(&mut app, 120, 36, &["Notes home  prototype/home.html", "Open in a browser: http://127.0.0.1:", "1 open · 1 done"]);
     press(&mut app, 'y');
     let copied = app.take_clipboard();
-    assert!(copied.len() == 1 && copied[0].ends_with("/api/console/prototype?repo=demo-notes&name=home"), "{copied:?}");
+    // The web console's own page: the prototype's page refuses a browser that opens it directly.
+    assert!(copied.len() == 1 && copied[0].ends_with("/#/spec?repo=demo-notes&tab=coverage&proto=home"), "{copied:?}");
     press(&mut app, 'v');
     wait_for(&mut app, &rx, "▸ Changes since sign-off · 0 removed, 5 added");
     shows(&mut app, 120, 36, &["There is no spec/lock.json yet", "! new Title, introduction and links"]);

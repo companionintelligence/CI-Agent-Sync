@@ -1,7 +1,8 @@
 //! The Coverage tab: the spec's stories against the tests that cite their rules, the checks in
 //! the repository's registry with their last results, and the notes on its prototypes, edited
-//! here ([`notes`](crate::views::spec::notes)). A terminal cannot show a prototype: each has an
-//! address to open in a browser on this machine (copied, never opened from here).
+//! here ([`notes`](crate::views::spec::notes)). A terminal cannot show a prototype: each has the
+//! address of its place in the web console, to open in a browser on this machine (copied, never
+//! opened from here).
 
 use std::any::Any;
 use std::collections::BTreeSet;
