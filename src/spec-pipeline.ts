@@ -925,9 +925,9 @@ const WITNESS_LINES = /^(?:Warning: --witnesses is deprecated.*|Observations:|.+
 
 /**
  * The events each module's runs took, whether a run that explored every sample was among
- * them, and whether a passing run came without counts.
+ * them, whether a passing run came without counts, and whether a run ended without a result.
  */
-type Firing = Map<string, { readonly entry: LaidOutModule; readonly taken: Set<string>; explored: boolean; uncounted: boolean }>;
+type Firing = Map<string, { readonly entry: LaidOutModule; readonly taken: Set<string>; explored: boolean; uncounted: boolean; unfinished: boolean }>;
 
 /**
  * Simulate one property, counting the runs that took each event and keeping the variable that
@@ -947,11 +947,12 @@ async function simulateProperty(quintBin: string, entry: LaidOutModule, args: Re
   const run = readRun(result, output);
   const counts = witnessCounts(output);
   if (fired) {
-    const module = firing.get(entry.absQnt) ?? { entry, taken: new Set<string>(), explored: false, uncounted: false };
+    const module = firing.get(entry.absQnt) ?? { entry, taken: new Set<string>(), explored: false, uncounted: false, unfinished: false };
     for (const event of entry.synth.events) if ((counts.get(watched(fired, event.name)) ?? 0) > 0) module.taken.add(event.name);
     // A run that broke the property stopped early, so only one that passed shows what none takes.
     if (run.found === "passed" && counts.size) module.explored = true;
     else if (run.found === "passed" && entry.synth.events.length) module.uncounted = true;
+    if (run.found !== "passed" && run.found !== "violation") module.unfinished = true;
     firing.set(entry.absQnt, module);
   }
   return { run, output: output.replace(WITNESS_LINES, ""), exitCode: result.exitCode };
@@ -1204,6 +1205,8 @@ export async function runSpecPipeline(
         const unstarted: string[] = [];
         const atStart: string[] = [];
         const silent: string[] = [];
+        /** A goal each module's runs reached. */
+        const reached = new Map<string, (typeof sometimesTargets)[number]>();
         for (const target of sometimesTargets) {
           // Verbosity 3 prints the witness, whose length says whether any step reached it.
           const { run, output, exitCode } = await simulateProperty(quintBin, target, ["--verbosity=3", `--invariant=${target.invName}`], firing);
@@ -1211,6 +1214,7 @@ export async function runSpecPipeline(
           const found = (status: PropertyOutcome["status"], detail: string) => properties.push({ spec: target.spec.file, module: target.spec.moduleName, decl: target.name, kind: "sometimes", status, detail });
           const note = (status: "warn" | "error", detail: string) => checks.push({ id: `sometimes.${label}`, status, detail });
           if (run.found === "violation") {
+            reached.set(target.absQnt, target);
             // Negated invariant violated => witness reached. A witness of one state took no step.
             if (quintExecution(output).length === 1) {
               found("holds", AT_START);
@@ -1237,6 +1241,22 @@ export async function runSpecPipeline(
             found("error", run.line ?? `exit ${exitCode}`);
             sometimesErrors.push(label);
             note("error", `${run.line ?? `exit ${exitCode}`}: ${hideHome(safeDetail(output, 500))}`);
+          }
+        }
+        // A run stops where it reaches its goal, so a module whose runs all did says nothing of the
+        // events none takes, or whether it steps at all. One run with no goal explores every sample.
+        for (const target of reached.values()) {
+          const module = firing.get(target.absQnt);
+          if (!module || module.explored || module.uncounted || module.unfinished) continue;
+          const { run, output, exitCode } = await simulateProperty(quintBin, target, ["--invariant=true"], firing);
+          const label = target.spec.moduleName;
+          if (run.found === "no-step") {
+            unstarted.push(label);
+            checks.push({ id: `sometimes.${label}`, status: "error", detail: `${NO_STEP}: every run stopped in the initial state, so no event of ${label} was taken; check the guards of the events` });
+          } else if (run.found !== "passed") {
+            const why = run.found === "timeout" ? "timed out after 60 s" : run.found === "unknown" ? run.why : `${run.line ?? `exit ${exitCode}`}: ${hideHome(safeDetail(output, 500))}`;
+            silent.push(label);
+            checks.push({ id: `sometimes.${label}`, status: "warn", detail: `the run that counts events ${why}, so it is not known which events of ${label} are taken` });
           }
         }
         const errors = [sometimesErrors.length ? `sometimes check failed: ${sometimesErrors.join(", ")}` : undefined, unstarted.length ? `${NO_STEP} for ${unstarted.join(", ")}` : undefined].filter(Boolean);

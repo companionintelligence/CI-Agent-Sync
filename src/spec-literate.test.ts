@@ -538,6 +538,12 @@ async function modelRunChecks(): Promise<void> {
   // An event no run takes is named: nothing was checked after it.
   const unfired = await pipelineOf('pure val admins: Set[str] = Set("root")\npure def canPromote(s: State, by: str): bool = admins.contains(by)\npure def promote(s: State, by: str): State = { count: s.count + 2 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0');
   assert(stage(unfired, "always").status === "warn" && stage(unfired, "always").reason.startsWith("no simulated run fired probe.promote; 1 always invariant(s) held"), `an event no run takes reads ${JSON.stringify(stage(unfired, "always"))}`);
+
+  // A module whose runs all stop at a goal is run once more to the end: events and steps are still judged.
+  const goalsOnly = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure def canReset(s: State): bool = s.count > 1000\npure def reset(s: State): State = { count: 0 }\npure def sometimesTwo(s: State): bool = s.count == 2");
+  assert(stage(goalsOnly, "sometimes").status === "warn" && stage(goalsOnly, "sometimes").reason.startsWith("no simulated run fired probe.reset; 1 sometimes witness(es) reached") && goalsOnly.checks.some((check) => check.id === "event.probe.reset"), `an event no goal run takes reads ${JSON.stringify(stage(goalsOnly, "sometimes"))}`);
+  const stuckGoals = await pipelineOf("pure def canBump(s: State): bool = false\npure def bump(s: State): State = { count: s.count + 1 }\npure def sometimesZero(s: State): bool = s.count == 0");
+  assert(stage(stuckGoals, "sometimes").status === "error" && stage(stuckGoals, "sometimes").reason.startsWith("no step was taken for probe") && stuckGoals.checks.some((check) => check.id === "sometimes.probe" && check.status === "error"), `a stuck model with a goal at its start reads ${JSON.stringify(stage(stuckGoals, "sometimes"))}`);
   assert(unfired.checks.some((check) => check.id === "event.probe.promote" && check.status === "warn") && !unfired.checks.some((check) => check.id === "event.probe.bump"), `the events read ${JSON.stringify(unfired.checks.map((check) => check.id))}`);
   assert(nextStep(unfired.stages.map((item) => (item.stage === "review" ? { ...item, status: "ok" as const } : item))).action.startsWith("An event no run takes"), "an event no run takes did not get its own fix");
 
