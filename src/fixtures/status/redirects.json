@@ -1,0 +1,98 @@
+[
+  {
+    "from": "",
+    "to": "#/home"
+  },
+  {
+    "from": "#/",
+    "to": "#/home"
+  },
+  {
+    "from": "#/overview",
+    "to": "#/home"
+  },
+  {
+    "from": "#/pipeline",
+    "to": "#/home?details=check"
+  },
+  {
+    "from": "#/pipeline?phase=spec",
+    "to": "#/setup?section=workflows&phase=spec"
+  },
+  {
+    "from": "#/specs",
+    "to": "#/spec"
+  },
+  {
+    "from": "#/specs?spec=spec%2Fnotes%2Findex.md",
+    "to": "#/spec?spec=spec%2Fnotes%2Findex.md"
+  },
+  {
+    "from": "#/specs?lens=stories",
+    "to": "#/spec?tab=rules"
+  },
+  {
+    "from": "#/specs?spec=spec%2Fnotes%2Findex.md&lens=stories&rule=Story%3A+Keep+notes+on+this+machine+%2F+The+notebook+never+holds+more+than+its+limit",
+    "to": "#/spec?spec=spec%2Fnotes%2Findex.md&tab=rules&rule=Story%3A+Keep+notes+on+this+machine+%2F+The+notebook+never+holds+more+than+its+limit"
+  },
+  {
+    "from": "#/specs?spec=spec%2Fnotes%2Findex.md&lens=states",
+    "to": "#/spec?spec=spec%2Fnotes%2Findex.md&tab=rules&try=1"
+  },
+  {
+    "from": "#/specs?spec=spec%2Fnotes%2Findex.md&lens=split",
+    "to": "#/spec?spec=spec%2Fnotes%2Findex.md&view=split"
+  },
+  {
+    "from": "#/specs?spec=spec%2Fnotes%2Findex.md&lens=source",
+    "to": "#/spec?spec=spec%2Fnotes%2Findex.md&view=source"
+  },
+  {
+    "from": "#/specs?lens=review",
+    "to": "#/spec?view=review"
+  },
+  {
+    "from": "#/specs?spec=spec%2Fnotes%2Findex.md&lens=review&rule=Story%3A+Keep+notes+on+this+machine+%2F+The+notebook+never+holds+more+than+its+limit",
+    "to": "#/spec?spec=spec%2Fnotes%2Findex.md&view=review&rule=Story%3A+Keep+notes+on+this+machine+%2F+The+notebook+never+holds+more+than+its+limit"
+  },
+  {
+    "from": "#/specs?lens=prototypes&proto=home",
+    "to": "#/spec?tab=coverage&proto=home"
+  },
+  {
+    "from": "#/blueprints",
+    "to": "#/new"
+  },
+  {
+    "from": "#/toolchains",
+    "to": "#/setup?section=tools"
+  },
+  {
+    "from": "#/skills",
+    "to": "#/setup?section=skills"
+  },
+  {
+    "from": "#/skills?skill=bug-review",
+    "to": "#/setup?section=skills&skill=bug-review"
+  },
+  {
+    "from": "#/agents",
+    "to": "#/setup?section=harnesses"
+  },
+  {
+    "from": "#/workflows",
+    "to": "#/setup?section=workflows"
+  },
+  {
+    "from": "#/operate",
+    "to": "#/setup?section=operate"
+  },
+  {
+    "from": "#/worktrees",
+    "to": "#/setup?section=worktrees"
+  },
+  {
+    "from": "#/nowhere",
+    "to": "#/home"
+  }
+]
