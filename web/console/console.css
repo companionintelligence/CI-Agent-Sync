@@ -625,7 +625,7 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .palette-kind.kind-view { background: color-mix(in srgb, var(--primary) 14%, transparent); color: var(--primary); }
 .palette footer { border-top: 1px solid var(--border); padding: .45rem .9rem; color: var(--muted-foreground); font-family: var(--mono); font-size: .64rem; }
 .toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 60; display: grid; gap: .5rem; width: min(24rem, calc(100vw - 2rem)); }
-.toast { border: 1px solid var(--border); border-left: 3px solid var(--tone); border-radius: var(--radius-card); padding: .65rem .8rem; background: var(--popover); box-shadow: var(--shadow-md); font-size: .84rem; }
+.toast { border: 1px solid var(--border); border-left: 3px solid var(--tone); border-radius: var(--radius-card); padding: .65rem .8rem; background: var(--popover); box-shadow: var(--shadow-md); font-size: .84rem; overflow-wrap: anywhere; }
 
 /* ---- Home, Setup, New app ---- */
 /* A state as a glyph in its tone, so it never rests on colour alone. */

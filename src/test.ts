@@ -1655,7 +1655,7 @@ function consoleStyleChecks(): void {
   assert(declared(".dialog-body", "overflow-wrap").includes("anywhere"), "long names in a dialog do not wrap");
   assert(declared(".dialog .command pre", "white-space").includes("pre-wrap") && declared(".dialog .command pre", "overflow-wrap").includes("anywhere"), "a dialog's commands do not wrap");
   // A folder, spec or rule name with no break in it wraps, and the box around it may shrink.
-  for (const selector of [".view-head h1", ".view-head p", ".drawer-head h2", ".section-lede", ".setup-title p", ".setup-scope", ".panel-head h3", ".next-row p", ".spec-row-words strong", ".story > header h3", ".spec-intro summary", ".finding-list li.finding"]) assert(declared(selector, "overflow-wrap").includes("anywhere"), `a long unbroken name in ${selector} does not wrap`);
+  for (const selector of [".view-head h1", ".view-head p", ".drawer-head h2", ".section-lede", ".setup-title p", ".setup-scope", ".panel-head h3", ".next-row p", ".spec-row-words strong", ".story > header h3", ".spec-intro summary", ".finding-list li.finding", ".toast"]) assert(declared(selector, "overflow-wrap").includes("anywhere"), `a long unbroken name in ${selector} does not wrap`);
   for (const selector of [".view-head > div", ".drawer-head > div", ".setup-title > *", ".story > header h3", ".finding-list li.finding > *"]) assert(declared(selector, "min-width").includes("0"), `${selector} cannot shrink below a long name`);
   // A diff line wraps, indentation kept, so a change at the end of a long line is in view.
   assert(declared(".diff-line", "grid-template-columns").includes("2.6rem 2.6rem 1.2rem minmax(0, 1fr)"), `a diff line's text column grows past the box: ${JSON.stringify(declared(".diff-line", "grid-template-columns"))}`);
