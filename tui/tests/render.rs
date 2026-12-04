@@ -1,12 +1,13 @@
 //! The console drawn with ratatui's TestBackend at 80x24 and 120x36, from the shared status
 //! fixtures (src/fixtures/status/) and the API fixtures (tests/fixtures/): the chrome, Home,
 //! every Setup section, New app, the overlays, the left column, keys and clicks, and the
-//! starting and error screens. No console runs here: the app gets the fixtures as if its
-//! background requests had answered.
+//! starting and error screens. Mostly no console runs: the app gets the fixtures as if its
+//! background requests had answered. The test of the last keys talks to the fake console.
 
 mod common;
 
 use agent_atlas_tui::app::{Failure, Focus, Route, ShellMsg, ViewId};
+use agent_atlas_tui::store::JobStatus;
 use common::*;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::Color;
@@ -336,6 +337,47 @@ fn the_spec_screen_moves_between_its_tabs_and_views() {
     assert_eq!(app.route().param("view"), Some("source"));
     key(&mut app, KeyCode::Esc);
     assert_eq!(app.route().param("try"), Some("1"));
+}
+
+#[test]
+fn the_remaining_keys_open_move_probe_copy_clear_and_quit() {
+    let console = FakeConsole::start();
+    let (mut app, rx) = connected(&console);
+    // `:` opens the palette, as `/` and Ctrl+K do.
+    press(&mut app, ':');
+    assert_eq!(app.overlay_name(), Some("palette"));
+    key(&mut app, KeyCode::Esc);
+    // Shift+Tab goes between the screen and the left column, as Tab does.
+    key(&mut app, KeyCode::BackTab);
+    assert_eq!(app.focus(), Focus::Sidebar);
+    key(&mut app, KeyCode::BackTab);
+    assert_eq!(app.focus(), Focus::Main);
+    // Setup: p probes the tools again.
+    press(&mut app, '3');
+    press(&mut app, 'p');
+    settle(&mut app, &rx, |_| console.asked("/api/console/setup").iter().any(|request| request.query("fresh") == Some("1")));
+    // After a check, Activity has a job: p copies the sync prompt, x the Codex command and C
+    // clears what has finished.
+    press(&mut app, 'c');
+    press(&mut app, 'y');
+    settle(&mut app, &rx, |app| app.store.jobs.iter().any(|job| job.status != JobStatus::Running));
+    press(&mut app, 'a');
+    app.take_clipboard();
+    press(&mut app, 'p');
+    press(&mut app, 'x');
+    let copied = app.take_clipboard();
+    assert_eq!(copied.len(), 2, "{copied:?}");
+    assert!(copied[0].starts_with("Bring the code and the literate specs"), "{}", copied[0]);
+    assert!(copied[1].starts_with("codex exec -C ~/devel/ci/demo-notes -s workspace-write 'Bring the code"), "{}", copied[1]);
+    press(&mut app, 'C');
+    assert!(app.store.jobs.is_empty(), "{:?}", app.store.jobs);
+    // Ctrl+C quits, from an overlay too.
+    ctrl(&mut app, 'c');
+    assert_eq!(app.overlay_name(), None);
+    assert!(app.should_quit());
+    let (mut app, _rx) = ready_app();
+    ctrl(&mut app, 'c');
+    assert!(app.should_quit());
 }
 
 #[test]

@@ -1604,6 +1604,13 @@ impl App {
     }
 
     fn overlay_key(&mut self, key: KeyEvent) {
+        // Ctrl+C quits from the overlays that only show things; a dialog or the palette takes it
+        // as Cancel.
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') && matches!(self.overlays.last(), Some(Overlay::Help(_) | Overlay::Activity(_) | Overlay::Repos(_))) {
+            self.overlays.pop();
+            self.request_quit();
+            return;
+        }
         let Some(top) = self.overlays.last_mut() else {
             return;
         };
