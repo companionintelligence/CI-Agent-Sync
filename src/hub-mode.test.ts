@@ -1468,6 +1468,9 @@ async function clientChecks(dir: string): Promise<void> {
     handlers?.error();
     await settle();
     assert(passed === 1 && closed === 0 && quiet.requests.length === 0 && quiet.assigned.length === 0, "on loopback a stream error did not pass straight through");
+    let framed = 0;
+    loopback.reloadFrame(() => { framed += 1; }, quiet.page);
+    assert(framed === 1 && quiet.requests.length === 0, "loopback asked about a session before reloading a frame");
 
     // A page the Hub mode server stamped is Hub mode's before, and without, the runtime.
     shown.stamped = true;
@@ -1650,8 +1653,26 @@ async function clientChecks(dir: string): Promise<void> {
     stream?.error();
     await settle();
     assert(between.assigned.length === 0 && errors === 1 && between.pauses.join() === String(raced.RECHECK_MS) && between.requests.length === 2, `one 401 between two cookies went to "${between.assigned.join()}" after ${between.requests.length} probes and ${errors} errors`);
+    // Reload on a prototype asks about the session first: after it ended, the frame would load
+    // the sign-in page, which refuses to be framed, so the prototype on screen stays.
     shown.body.childNodes = [];
-    await followerTabChecks(load, () => elements(shown.body, (found) => found.className.split(" ").includes("session-ended")).length);
+    const notes = () => elements(shown.body, (found) => found.className.split(" ").includes("session-ended")).length;
+    for (const [unsaved, answers] of [[false, [200, 503, new Error("offline"), 401]], [true, [401]]] as const) {
+      const framing = await load();
+      framing.noteRuntime({ hub: true });
+      if (unsaved) framing.holdsUnsaved(() => true);
+      for (const answer of answers) {
+        const page = fakePage("#/spec?repo=demo&tab=coverage");
+        page.state.probe = answer;
+        let loaded = 0;
+        framing.reloadFrame(() => { loaded += 1; }, page.page);
+        await settle();
+        const over = answer === 401;
+        assert(loaded === (over ? 0 : 1) && page.assigned.join() === (over && !unsaved ? "/signin" : "") && notes() === (unsaved ? 1 : 0), `reloading a frame after a probe answering ${answer}${unsaved ? " with unsaved text" : ""} loaded it ${loaded} times and went to "${page.assigned.join()}" with ${notes()} notes`);
+      }
+    }
+    shown.body.childNodes = [];
+    await followerTabChecks(load, notes);
   } finally {
     if (saved) Object.defineProperty(globalThis, "document", saved);
     else delete (globalThis as { document?: unknown }).document;
@@ -2036,6 +2057,7 @@ function consoleSourceChecks(): void {
     ["views/blueprints.ts", /result\.status === "warn" \? "warn" : "ok"/u],
     ["views/spec-rules.ts", /inHub\(\) \? "update CI Agent Sync in the CI Hub"/u],
     ["views/prototypes.ts", /return framedBy\(`\/api\/console\/prototype\?/u],
+    ["views/prototypes.ts", /onclick: \(\) => reloadFrame\(\(\) => \{ frame\.src = frameUrl\(repo, name\); \}\) \}, "Reload"/u],
     ["views/prototypes.ts", /holdsUnsaved\(\(\) => edits\.size > 0 \|\| Boolean\(pending\?\.draft\.trim\(\)\)/u],
     ["views/source-editor.ts", /holdsUnsaved\(\(\) => \[\.\.\.drafts\.values\(\)\]/u],
     ["views/rule-editor.ts", /holdsUnsaved\(\(\) => \[\.\.\.drafts\.values\(\)\]\.some\(dirty\)\)/u],

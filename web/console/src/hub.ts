@@ -341,6 +341,22 @@ export function guardStream<T extends { open(): void; error(): void }>(connect: 
   };
 }
 
+/**
+ * Loads a prototype's frame again. In Hub mode the session is asked about first: after it has
+ * ended the frame would load the sign-in page, which refuses to be framed, and stay broken. So the
+ * prototype on screen stays while the page leaves for sign-in, or says why it stays.
+ */
+export function reloadFrame(load: () => void, page?: HubPage): void {
+  if (!inHub()) {
+    load();
+    return;
+  }
+  void sessionEnded(page).then((ended) => {
+    if (ended) leaveForSignIn(page);
+    else load();
+  });
+}
+
 /** The live chip's place: "Hub" in Hub mode, else `place`. */
 export function chipPlace(place: string): string {
   return inHub() ? "Hub" : place;

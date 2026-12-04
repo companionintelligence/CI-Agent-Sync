@@ -17,7 +17,7 @@ import { refreshDots, store, track } from "../store.ts";
 import { loadStatus } from "../status.ts";
 import { COMMENT_MODE_MESSAGE, NOTE_LIMITS, NOTES_FILE, isCommentPoint, mergeNotes, validateNotes, type CommentPoint, type PrototypeNote } from "../../../../src/prototype-notes.ts";
 import { specHref } from "./spec-common.ts";
-import { framedBy, holdsUnsaved } from "../hub.ts";
+import { framedBy, holdsUnsaved, reloadFrame } from "../hub.ts";
 
 type PrototypeEntry = { name: string; file: string; bytes: number; modified: string; title?: string; question?: string };
 type PrototypesPayload = { status: string; repo: string; folder: boolean; prototypes: PrototypeEntry[]; skipped: number; notes: PrototypeNote[]; base: string; issue?: string };
@@ -465,7 +465,7 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
         { class: "row wrap" },
         modeButton,
         // No "open in a tab": a prototype on a page of its own could navigate that page anywhere.
-        h("button", { class: "secondary-button", type: "button", onclick: () => { frame.src = frameUrl(repo, name); } }, "Reload"),
+        h("button", { class: "secondary-button", type: "button", onclick: () => reloadFrame(() => { frame.src = frameUrl(repo, name); }) }, "Reload"),
       ),
     ),
     hint,

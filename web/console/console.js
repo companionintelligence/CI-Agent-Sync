@@ -459,6 +459,16 @@
       };
     };
   }
+  function reloadFrame(load2, page) {
+    if (!inHub()) {
+      load2();
+      return;
+    }
+    void sessionEnded(page).then((ended) => {
+      if (ended) leaveForSignIn(page);
+      else load2();
+    });
+  }
   function chipPlace(place) {
     return inHub() ? "Hub" : place;
   }
@@ -4654,9 +4664,9 @@ ${rule.key}`;
           { class: "row wrap" },
           modeButton,
           // No "open in a tab": a prototype on a page of its own could navigate that page anywhere.
-          h("button", { class: "secondary-button", type: "button", onclick: () => {
+          h("button", { class: "secondary-button", type: "button", onclick: () => reloadFrame(() => {
             frame.src = frameUrl(repo, name);
-          } }, "Reload")
+          }) }, "Reload")
         )
       ),
       hint,
