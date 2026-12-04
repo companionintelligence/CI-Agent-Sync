@@ -20,18 +20,18 @@
     },
     {
       "stage": "replay",
-      "status": "ok",
-      "reason": "trace replay checks ready"
+      "status": "skipped",
+      "reason": "this check replays no trace against the code"
     },
     {
       "stage": "types",
-      "status": "ok",
-      "reason": "mode=typescript; tsconfig.json present"
+      "status": "skipped",
+      "reason": "this check does not run tsc (mode=typescript; tsconfig.json present)"
     },
     {
       "stage": "proof",
       "status": "skipped",
-      "reason": "lsc not installed"
+      "reason": "this check runs no proof (lsc not installed)"
     },
     {
       "stage": "tests",

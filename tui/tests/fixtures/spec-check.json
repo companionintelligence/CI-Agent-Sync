@@ -12,7 +12,7 @@
     {
       "stage": "always",
       "status": "ok",
-      "reason": "2 always invariant(s) verified (200 samples, 10 steps)"
+      "reason": "2 always invariant(s) held (200 samples of up to 10 steps); some runs stopped early, after as few as 4 step(s)"
     },
     {
       "stage": "sometimes",
@@ -21,18 +21,18 @@
     },
     {
       "stage": "replay",
-      "status": "ok",
-      "reason": "trace replay checks ready"
+      "status": "skipped",
+      "reason": "this check replays no trace against the code"
     },
     {
       "stage": "types",
-      "status": "ok",
-      "reason": "mode=typescript; tsconfig.json present"
+      "status": "skipped",
+      "reason": "this check does not run tsc (mode=typescript; tsconfig.json present)"
     },
     {
       "stage": "proof",
       "status": "skipped",
-      "reason": "lsc not installed"
+      "reason": "this check runs no proof (lsc not installed)"
     },
     {
       "stage": "tests",

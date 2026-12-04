@@ -24,37 +24,37 @@
       "id": "model",
       "title": "Model",
       "tool": "Quint",
-      "detail": "Every literate spec parses, and its Quint module typechecks when Quint is installed."
+      "detail": "Every literate spec parses and Quint typechecks its module. Without Quint, or Quint in a spec, the stage is skipped."
     },
     {
       "id": "always",
       "title": "Always",
       "tool": "Quint",
-      "detail": "Invariants (`always*`) hold on simulated runs; this check does not run `step*` rules."
+      "detail": "Invariants (`always*`) hold on simulated runs that take steps; with none to run, the stage is skipped. An event no run takes is a warning. `step*`, `leadsTo*`, `law*` and `refines*` rules are listed, not run."
     },
     {
       "id": "sometimes",
       "title": "Sometimes",
       "tool": "Quint",
-      "detail": "Each `sometimes*` goal is reached by some run: a witness, not a vacuous pass. This check does not run `leadsTo*` goals."
+      "detail": "Each `sometimes*` goal is reached by a simulated run past the initial state; with none to run, the stage is skipped."
     },
     {
       "id": "replay",
       "title": "Replay",
       "tool": "ITF",
-      "detail": "Passes when Quint and the model are ready. No trace is replayed yet."
+      "detail": "Skipped: this check replays no trace against the code."
     },
     {
       "id": "types",
       "title": "Types",
       "tool": "TypeScript",
-      "detail": "Passes when the repository has a tsconfig.json. The TypeScript compiler is not run."
+      "detail": "Skipped: this check does not run the TypeScript compiler."
     },
     {
       "id": "proof",
       "title": "Proof",
       "tool": "LemmaScript + Dafny",
-      "detail": "Passes when LemmaScript and Dafny are installed. No proof is run."
+      "detail": "Skipped: this check runs no proof."
     },
     {
       "id": "tests",
@@ -66,13 +66,13 @@
       "id": "traces",
       "title": "Traces",
       "tool": "JSONL conformance",
-      "detail": "Recorded `test/traces/*.jsonl` runs are well formed. They are not compared with the model."
+      "detail": "Recorded `test/traces/*.jsonl` runs are well formed, and one with no step after its initial state is a warning. They are not compared with the model."
     },
     {
       "id": "explore",
       "title": "Explore",
       "tool": "Bombadil",
-      "detail": "Passes when Bombadil is installed and there is a web page or a Bombadil spec to explore. Nothing is explored yet."
+      "detail": "Skipped: this check runs no exploration. The reason names the web pages and Bombadil specs it found."
     },
     {
       "id": "review",

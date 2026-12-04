@@ -44,7 +44,7 @@ fn draws_the_chrome_at_both_sizes() {
 #[test]
 fn home_shows_the_next_step() {
     let (mut app, _rx) = ready_app();
-    shows(&mut app, 80, 24, &["✓ Write     1 spec, 6 rules", "✓ Check     6 of 6 rules hold", "● Sign off  9 changes waiting", "▶ Review 9 changes", "Read each change, then sign off.", "Rules     6 of 6 hold · 2 by definition", "Stories   2 of 2 tested", "Sign-off  9 changes waiting · Never signed off", "Notes     1 open on the prototype · 1 done", "6 passed · 1 warning"]);
+    shows(&mut app, 80, 24, &["✓ Write     1 spec, 6 rules", "✓ Check     6 of 6 rules hold", "● Sign off  9 changes waiting", "▶ Review 9 changes", "Read each change, then sign off.", "Rules     6 of 6 hold · 2 by definition", "Stories   2 of 2 tested", "Sign-off  9 changes waiting · Never signed off", "Notes     1 open on the prototype · 1 done", "4 passed · 1 warning"]);
     assert_eq!(footer(&mut app, 80, 24), "Enter review · c check · d details · / search · ? help · q quit");
     shows(&mut app, 120, 36, &["~/devel/ci/demo-notes", "✓ Write", "cd ~/devel/ci/demo-notes && agentctl review", "y copy", "spec/notes/index.md", "Last check", "d details"]);
     assert_eq!(footer(&mut app, 120, 36), "Enter review · c check · d details · y copy · / search · w repo · a activity · ? help · q quit");
@@ -56,7 +56,7 @@ fn home_shows_the_next_step() {
 fn home_opens_the_check_details_the_review_and_a_spec() {
     let (mut app, _rx) = ready_app();
     press(&mut app, 'd');
-    shows(&mut app, 120, 36, &["Check details", "6 passed · 1 warning · 3 skipped", "Model", "Sometimes", "d hide details"]);
+    shows(&mut app, 120, 36, &["Check details", "4 passed · 1 warning · 5 skipped", "Model", "Sometimes", "d hide details"]);
     shows(&mut app, 80, 24, &["Check details", "Model"]);
     key(&mut app, KeyCode::Esc);
     let all = text(&mut app, 120, 36);
