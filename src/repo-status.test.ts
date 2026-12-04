@@ -492,9 +492,25 @@ function recordSizeChecks(ws: string): void {
   const kept = JSON.parse(lines[1]) as RunRecord;
   assert(kept.status === "error" && kept.stages?.length === 10 && kept.next?.stage === "always" && kept.typechecked === true && kept.fingerprint === "0123456789abcdef" && kept.samples === 200, "a long record lost its base fields");
   const rules = kept.rules ?? [];
-  assert(rules.length >= 20 && rules.length < 60 && kept.rules_cut === true && (kept.checks?.length ?? 0) <= 20, `a long record kept ${rules.length} rules and ${kept.checks?.length} checks`);
+  assert(rules.length >= 20 && rules.length < 60 && kept.rules_cut === true && (kept.checks?.length ?? 0) < 40, `a long record kept ${rules.length} rules and ${kept.checks?.length} checks`);
   assert(rules.every((rule) => rule.spec && rule.decl && rule.kind === "always" && rule.status === "broken" && rule.detail === "" && !rule.seed), "a long record dropped rules before their details and seeds");
+  assert(kept.check_totals?.ok === 20 && kept.check_totals?.error === 20, `a long record lost its registry totals: ${JSON.stringify(kept.check_totals)}`);
   manyFailures(ws);
+  manyRegistryResults(ws);
+}
+
+/** Registry results are all counted, kept as lines or not. */
+function manyRegistryResults(ws: string): void {
+  for (const [passed, failed, kept] of [[25, 25, 25], [300, 300, 50]] as const) {
+    const repo = storeShaped(join(ws, `registry-${failed}`));
+    const dir = join(ws, "state", `registry-${failed}`);
+    const checks = Array.from({ length: passed + failed }, (_, index) => ({ id: `spec.entry-${index}`, status: index < failed ? "error" : "ok", detail: "failed with exit 1: ".repeat(4), command: "npm test -- --run entry" }));
+    beginRun(repo, { source: "cli", dir }).finish({ status: "error", checks, fingerprint: specFingerprint(repo) });
+    const status = repoStatus(repo, ref("registry"), { stateDir: dir, now: NOW });
+    assert(status.check.last?.summary === `${passed} passed · ${failed} failed`, `the registry summary reads ${status.check.last?.summary}`);
+    assert(status.next.label === `Fix ${failed} problems` && status.problems.length === kept && status.steps[1].detail === `${failed} problems`, `${failed} failed entries read ${status.next.label}, ${status.problems.length} listed, ${status.steps[1].detail}`);
+    assert(readFileSync(runLogPath(dir), "utf8").split("\n").every((line) => Buffer.byteLength(`${line}\n`) <= MAX_RECORD_BYTES), "a registry record is longer than a line may be");
+  }
 }
 
 /** One story of `count` rules, each an invariant. */

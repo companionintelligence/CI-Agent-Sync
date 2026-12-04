@@ -161,18 +161,26 @@ function stageLines(record: RunRecord, clean: Clean): StageLine[] {
   });
 }
 
-/** A record's registry results. An entry that did not run (planned, or its tool missing) reads as skipped. */
+/** An entry that did not run (planned, or its tool missing) reads as skipped. */
+const testStatus = (value: unknown): StageStatus => (value === "ok" || value === "warn" || value === "error" ? value : "skipped");
+
+/** A record's registry results. */
 function testLines(record: RunRecord, clean: Clean): TestLine[] {
   const checks = Array.isArray(record.checks) ? record.checks : [];
   return checks.flatMap((check) => {
     if (!check || typeof check.id !== "string") return [];
-    const status: StageStatus = check.status === "ok" || check.status === "warn" || check.status === "error" ? check.status : "skipped";
-    return [{ id: clean(check.id, 120), status, detail: clean(check.detail, 200), ...(typeof check.command === "string" && check.command ? { command: clean(check.command, 200) } : {}) }];
+    return [{ id: clean(check.id, 120), status: testStatus(check.status), detail: clean(check.detail, 200), ...(typeof check.command === "string" && check.command ? { command: clean(check.command, 200) } : {}) }];
   });
 }
 
-function summaryOf(statuses: ReadonlyArray<StageStatus>): string {
-  const count = (status: StageStatus): number => statuses.filter((item) => item === status).length;
+/** How many registry results of a status the run had, or the lines kept when it kept them all. */
+function testCount(record: RunRecord, lines: ReadonlyArray<TestLine>, status: StageStatus): number {
+  const totals = record.check_totals;
+  if (!totals || typeof totals !== "object") return lines.filter((line) => line.status === status).length;
+  return Object.entries(totals).reduce((sum, [raw, count]) => sum + (testStatus(raw) === status && typeof count === "number" ? count : 0), 0);
+}
+
+function summaryOf(count: (status: StageStatus) => number): string {
   const parts = [[count("ok"), "passed"], [count("error"), "failed"], [count("warn"), count("warn") === 1 ? "warning" : "warnings"], [count("skipped"), "skipped"]] as const;
   return parts.filter(([n]) => n > 0).map(([n, words]) => `${n} ${words}`).join(" · ") || "Nothing ran";
 }
@@ -437,6 +445,8 @@ type Facts = {
   /** Some spec has Quint for the check to typecheck. */
   readonly typecheckable: boolean;
   readonly problems: ReadonlyArray<Problem>;
+  /** Failed registry results the record counted but had no line for. */
+  readonly unlisted: number;
   readonly counts: Counts;
   readonly stageLines: ReadonlyArray<StageLine>;
   readonly untestedSpec?: string;
@@ -458,10 +468,11 @@ function decide(facts: Facts): Row {
   const fix = (): Row => {
     const first = problems[0];
     const route = first.kind === "stage" || first.kind === "test" ? first.route : specRoute({ ...(first.spec ? { spec: first.spec } : {}), tab: "problems" });
+    const all = problems.length + facts.unlisted;
     return {
       state: "failing",
-      next: { id: "fix", label: `Fix ${plural(problems.length, "problem")}`, detail: first.title, route, command: "agentctl spec check" },
-      check: { state: "error", detail: plural(problems.length, "problem") },
+      next: { id: "fix", label: `Fix ${plural(all, "problem")}`, detail: first.title, route, command: "agentctl spec check" },
+      check: { state: "error", detail: plural(all, "problem") },
     };
   };
   const done = { state: "done" as const, detail: counts.rules.total ? `${counts.rules.hold} of ${counts.rules.total} rules hold` : "No failures" };
@@ -621,6 +632,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
   });
 
   const entries = !("missing" in registry) && (!registry.decoded.ok || (registry.decoded.registry.spec ?? []).length > 0);
+  const unlisted = testsStale || !history.tests ? 0 : Math.max(0, testCount(history.tests, tests, "error") - tests.filter((line) => line.status === "error").length);
   const facts: Facts = {
     history,
     stale,
@@ -629,6 +641,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     specs: loaded.specs.length,
     typecheckable: loaded.specs.some((spec) => spec.rules.some((rule) => rule.quintBlocks.length > 0)),
     problems,
+    unlisted,
     counts,
     stageLines: lines,
     untestedSpec: judged.find((item) => item.stories.some((story) => !story.tested))?.spec.file,
@@ -672,6 +685,7 @@ function checkInfo(history: History, stale: boolean, lines: ReadonlyArray<StageL
   let finished: CheckInfo["last"];
   if (last) {
     const staged = recordedStages(last).length > 0;
+    const registry = staged ? [] : testLines(last, clean);
     const next = agentNext(last, waiting, clean);
     finished = {
       run: clean(last.run, 64),
@@ -681,7 +695,7 @@ function checkInfo(history: History, stale: boolean, lines: ReadonlyArray<StageL
       status: last.status === "ok" ? "ok" : "error",
       duration_ms: typeof last.duration_ms === "number" && Number.isFinite(last.duration_ms) ? Math.max(0, Math.round(last.duration_ms)) : 0,
       stages: lines,
-      summary: summaryOf((staged ? lines : testLines(last, clean)).map((line) => line.status)),
+      summary: summaryOf((status) => (staged ? lines.filter((line) => line.status === status).length : testCount(last, registry, status))),
       skipped: staged ? lines.filter((line) => line.status === "skipped").map((line) => line.title) : [],
       ...(next ? { agent_next: next } : {}),
     };

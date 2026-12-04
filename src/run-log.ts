@@ -25,7 +25,8 @@ const MAX_ACTION = 2_000;
 const MAX_STAGES = 20;
 /** More than fit in one line: fitRecord keeps as many failed properties as the line holds. */
 const MAX_RULES = 500;
-const MAX_CHECKS = 20;
+/** More than fit in one line, as MAX_RULES. */
+const MAX_CHECKS = 500;
 // A rotation lock older than this was left by a process that died while rotating.
 const ROTATE_LOCK_STALE_MS = 5_000;
 
@@ -62,6 +63,8 @@ export type RunRecord = {
   /** Some failed properties are missing from `rules`: it held no more. */
   rules_cut?: boolean;
   checks?: RunCheck[];
+  /** How many registry results the run had, by status, when `checks` holds only some. */
+  check_totals?: Record<string, number>;
   /** The model stage ran Quint's typecheck and it passed. */
   typechecked?: boolean;
   /** src/spec-fingerprint.ts: what the check looked at. */
@@ -124,27 +127,58 @@ function logRules(properties: ReadonlyArray<RunRule>): { rules: RunRule[]; rules
   return { rules, ...(failed.length > rules.length ? { rules_cut: true } : {}) };
 }
 
-/** Registry results as the log keeps them: errors first, one line of each detail. */
-function logChecks(checks: ReadonlyArray<RunCheck>): RunCheck[] {
+function totalsOf(checks: ReadonlyArray<RunCheck>): Record<string, number> {
+  const totals: Record<string, number> = {};
+  for (const check of checks) {
+    const status = clip(check.status, 20);
+    totals[status] = (totals[status] ?? 0) + 1;
+  }
+  return totals;
+}
+
+/** Registry results as the log keeps them: errors first, one line of each detail, and the totals when not all are kept. */
+function logChecks(checks: ReadonlyArray<RunCheck>): { checks: RunCheck[]; check_totals?: Record<string, number> } {
   const ordered = [...checks.filter((check) => check.status === "error"), ...checks.filter((check) => check.status !== "error")];
-  return ordered.slice(0, MAX_CHECKS).map((check) => ({ id: clip(check.id, 120), status: clip(check.status, 20), detail: clip(String(check.detail ?? "").split("\n")[0], 200), ...(check.command ? { command: clip(check.command, 200) } : {}) }));
+  const kept = ordered.slice(0, MAX_CHECKS).map((check) => ({ id: clip(check.id, 120), status: clip(check.status, 20), detail: clip(String(check.detail ?? "").split("\n")[0], 200), ...(check.command ? { command: clip(check.command, 200) } : {}) }));
+  return { checks: kept, ...(kept.length < ordered.length ? { check_totals: totalsOf(ordered) } : {}) };
 }
 
 const recordBytes = (record: RunRecord): number => Buffer.byteLength(`${JSON.stringify(record)}\n`, "utf8");
 
 /**
  * A finished record that fits in one line (MAX_RECORD_BYTES). The status counts every failed
- * property by its spec, declaration, kind and status, so their details go first, from the end,
- * then registry results, then the seeds, and only then whole properties. What is left, the base
- * record, is always written; only text no check writes could still make it too long, and then
- * its words are cut shorter.
+ * property by its spec, declaration, kind and status, so, each from the end: property details
+ * go first, then the words of passing registry results, then those of failing ones, then the
+ * seeds, then whole registry results (their totals stay), and only then whole properties. What
+ * is left, the base record, is always written; only text no check writes could still make it
+ * too long, and then its words are cut shorter.
  */
 export function fitRecord(record: RunRecord, limit: number = MAX_RECORD_BYTES): RunRecord {
-  const fitted: RunRecord = { ...record, ...(record.checks ? { checks: [...record.checks] } : {}), ...(record.rules ? { rules: record.rules.map((rule) => ({ ...rule })) } : {}) };
+  const fitted: RunRecord = { ...record, ...(record.checks ? { checks: record.checks.map((check) => ({ ...check })) } : {}), ...(record.rules ? { rules: record.rules.map((rule) => ({ ...rule })) } : {}) };
   const rules = fitted.rules ?? [];
-  for (let at = rules.length - 1; at >= 0 && recordBytes(fitted) > limit; at -= 1) rules[at].detail = "";
-  while (recordBytes(fitted) > limit && fitted.checks?.length) fitted.checks.pop();
-  for (let at = rules.length - 1; at >= 0 && recordBytes(fitted) > limit; at -= 1) delete rules[at].seed;
+  const checks = fitted.checks ?? [];
+  const shed = <T>(items: T[], trim: (item: T) => void): void => {
+    for (let at = items.length - 1; at >= 0 && recordBytes(fitted) > limit; at -= 1) trim(items[at]);
+  };
+  shed(rules, (rule) => {
+    rule.detail = "";
+  });
+  shed(checks, (check) => {
+    if (check.status === "error") return;
+    check.detail = "";
+    delete check.command;
+  });
+  shed(checks, (check) => {
+    check.detail = clip(check.detail, 60);
+    delete check.command;
+  });
+  shed(rules, (rule) => {
+    delete rule.seed;
+  });
+  while (recordBytes(fitted) > limit && checks.length) {
+    fitted.check_totals ??= totalsOf(checks);
+    checks.pop();
+  }
   while (recordBytes(fitted) > limit && rules.length) {
     rules.pop();
     fitted.rules_cut = true;
@@ -290,7 +324,7 @@ export function beginRun(repo: string, options: { source: "cli" | "console"; tab
         ...(next ? { next } : {}),
         duration_ms: Date.now() - started,
         ...(outcome.rules ? logRules(outcome.rules) : {}),
-        ...(outcome.checks ? { checks: logChecks(outcome.checks) } : {}),
+        ...(outcome.checks ? logChecks(outcome.checks) : {}),
         ...(outcome.typechecked !== undefined ? { typechecked: outcome.typechecked } : {}),
         ...(outcome.fingerprint ? { fingerprint: outcome.fingerprint } : {}),
         ...(outcome.samples !== undefined ? { samples: outcome.samples } : {}),
