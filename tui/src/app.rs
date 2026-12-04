@@ -287,6 +287,9 @@ pub enum ShellMsg {
     Repos { serial: u64, result: ApiResult<Repos> },
     Checked { repo: String, job: u64, result: ApiResult<StageRun> },
     SpecCreated { repo: String, job: u64, result: ApiResult<ActionResult> },
+    /// The console page read again: None while it carries the same token; else a client for
+    /// the restarted console, and what it serves.
+    Reread(ApiResult<Option<(Arc<Client>, Boot)>>),
 }
 
 impl ShellMsg {
@@ -300,6 +303,7 @@ impl ShellMsg {
             ShellMsg::Repos { .. } => "Repos",
             ShellMsg::Checked { .. } => "Checked",
             ShellMsg::SpecCreated { .. } => "SpecCreated",
+            ShellMsg::Reread(_) => "Reread",
         }
     }
 }
@@ -610,6 +614,35 @@ pub(crate) enum Hit {
     ConfirmYes,
 }
 
+/// Where the console serves the workspace and each repository from: drafts are kept by
+/// repository id, and belong to these folders.
+#[derive(Default)]
+struct Served {
+    root: String,
+    /// Repository id to the folder shown for it.
+    folders: HashMap<String, String>,
+}
+
+impl Served {
+    fn of(list: &Repos) -> Served {
+        let mut served = Served { root: list.root.clone(), folders: HashMap::new() };
+        served.add(list);
+        served
+    }
+
+    /// Keep the folder of each repository first seen now.
+    fn add(&mut self, list: &Repos) {
+        for repo in &list.repos {
+            self.folders.entry(repo.id.clone()).or_insert_with(|| repo.display.clone());
+        }
+    }
+
+    /// Whether `list` is of another workspace, or serves a known id from another folder.
+    fn moved(&self, list: &Repos) -> bool {
+        list.root != self.root || list.repos.iter().any(|repo| self.folders.get(&repo.id).is_some_and(|folder| *folder != repo.display))
+    }
+}
+
 /// What quitting would stop, as the questions about it name it.
 pub(crate) fn stopping_name(jobs: &[&Job]) -> Option<&'static str> {
     match jobs {
@@ -670,6 +703,9 @@ pub struct App {
     dots_in_flight: bool,
     /// The live stream has been ready once: when it is again, events may have been missed.
     live_seen: bool,
+    /// The console page is being read again, to see whether the console restarted.
+    rereading: bool,
+    served: Served,
     clipboard: Vec<String>,
     /// Ctrl-L asked for every cell of the next frame.
     repaint: bool,
@@ -715,6 +751,8 @@ impl App {
             dots_due: false,
             dots_in_flight: false,
             live_seen: false,
+            rereading: false,
+            served: Served::default(),
             clipboard: Vec::new(),
             repaint: false,
             too_small: false,
@@ -848,6 +886,9 @@ impl App {
             }
             Msg::JobDone { id, status, message } => self.finish_job(id, status, message),
         }
+        if self.tasks.client.as_ref().is_some_and(|client| client.take_stale()) {
+            self.reread_console();
+        }
     }
 
     fn on_tick(&mut self) {
@@ -893,6 +934,7 @@ impl App {
             }
             ShellMsg::Connected(Err(failure)) => self.phase = Phase::Failed(failure),
             ShellMsg::Booted(Ok(boot)) => {
+                self.served = Served::of(&boot.repos);
                 self.store.catalog = Some(boot.catalog);
                 self.store.workspace_root = boot.repos.root;
                 self.store.repos = boot.repos.repos;
@@ -943,7 +985,81 @@ impl App {
             }
             ShellMsg::Checked { repo, job, result } => self.check_done(repo, job, result),
             ShellMsg::SpecCreated { repo, job, result } => self.spec_created(repo, job, result),
+            ShellMsg::Reread(result) => {
+                self.rereading = false;
+                if let Ok(Some((client, boot))) = result {
+                    self.take_up(client, boot);
+                }
+            }
         }
+    }
+
+    // -- a console that restarted --
+
+    /// Read the console page again, off this thread: a console that restarted at this address
+    /// has a new token, and refuses every write sent with the old one.
+    fn reread_console(&mut self) {
+        if self.rereading || self.phase != Phase::Ready {
+            return;
+        }
+        let Some(client) = self.tasks.client.clone() else {
+            return;
+        };
+        self.rereading = true;
+        let tx = self.tasks.tx.clone();
+        thread::spawn(move || {
+            let result = (|| -> ApiResult<Option<(Arc<Client>, Boot)>> {
+                if client.console_page_ok()? {
+                    return Ok(None);
+                }
+                let client = Client::connect(client.origin().clone())?;
+                let boot = Boot { catalog: client.catalog()?, repos: client.repos()?, runtime: client.runtime().ok() };
+                Ok(Some((Arc::new(client), boot)))
+            })();
+            let _ = tx.send(Msg::Shell(Box::new(ShellMsg::Reread(result))));
+        });
+    }
+
+    /// Use the restarted console from now on. Nothing it refused is sent again, and an open
+    /// question about a write is dropped, to be asked again. While there are drafts, a console
+    /// that serves their repository ids from other folders is not taken up: they would be
+    /// saved there.
+    fn take_up(&mut self, client: Arc<Client>, boot: Boot) {
+        let moved = self.served.moved(&boot.repos);
+        if moved && !self.unsaved().is_empty() {
+            self.toast(Tone::Warn, "The console now serves another workspace. Copy or discard your unsaved text, then try again.");
+            return;
+        }
+        self.tasks.client = Some(client);
+        if moved {
+            // Nothing shown is about these folders: start again, at Home.
+            self.overlays.clear();
+            self.views = views::all();
+            self.history.clear();
+            self.route = Route::new(ViewId::Home);
+            self.focus = Focus::Main;
+            self.side = Side::default();
+            self.toast(Tone::Warn, "The console now serves another workspace.");
+            self.on_shell(ShellMsg::Booted(Ok(boot)));
+            return;
+        }
+        let asked = self.overlays.len();
+        self.overlays.retain(|overlay| !matches!(overlay, Overlay::Confirm(dialog) if dialog.writes_on_yes()));
+        let words = if self.overlays.len() < asked { "The console restarted. Ask again." } else { "Reconnected to the restarted console." };
+        self.store.catalog = Some(boot.catalog);
+        self.store.runtime = boot.runtime;
+        self.repos_loaded(Ok(boot.repos));
+        // What was loaded before may have changed; other repositories load when chosen.
+        let repo = self.store.repo.clone();
+        self.store.specs.retain(|id, _| *id == repo);
+        self.store.statuses.retain(|id, _| *id == repo);
+        self.specs_serials.retain(|id, _| *id == repo);
+        self.status_serials.retain(|id, _| *id == repo);
+        self.store.probing = false;
+        self.load_specs(&repo, true);
+        self.load_status(&repo, true);
+        self.load_setup(true, false);
+        self.toast(Tone::Info, words);
     }
 
     // -- loading --
@@ -1020,6 +1136,7 @@ impl App {
     fn repos_loaded(&mut self, result: ApiResult<Repos>) {
         self.dots_in_flight = false;
         if let Ok(list) = result {
+            self.served.add(&list);
             let picked = self.store.current_repo().cloned();
             self.store.workspace_root = list.root;
             self.store.repos = list.repos;
@@ -1273,6 +1390,8 @@ impl App {
             self.load_status(&repo, true);
             self.load_specs(&repo, true);
             self.dots_due = true;
+            // The stream was down: the console may have restarted.
+            self.reread_console();
         }
         self.live_seen = true;
     }

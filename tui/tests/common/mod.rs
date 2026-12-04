@@ -151,6 +151,16 @@ pub fn settle(app: &mut App, rx: &Receiver<Msg>, mut done: impl FnMut(&mut App) 
     }
 }
 
+/// Hand the app what arrives for a moment.
+pub fn drain(app: &mut App, rx: &Receiver<Msg>) {
+    let until = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < until {
+        if let Ok(message) = rx.recv_timeout(Duration::from_millis(20)) {
+            app.update(message);
+        }
+    }
+}
+
 /// [`settle`] until the screen at 120x36 holds `wanted`.
 pub fn wait_for(app: &mut App, rx: &Receiver<Msg>, wanted: &str) {
     settle(app, rx, |app| text(app, 120, 36).contains(wanted));
@@ -241,6 +251,17 @@ struct State {
     status: HashMap<String, String>,
     /// Paths that are asked and never answered.
     held: HashSet<String>,
+    /// How many times the console has restarted, which gives it a new page token.
+    restarts: u32,
+}
+
+impl State {
+    fn token(&self) -> String {
+        match self.restarts {
+            0 => PAGE_TOKEN.to_string(),
+            restarts => format!("{PAGE_TOKEN}-{restarts}"),
+        }
+    }
 }
 
 /// A console on an ephemeral loopback port. Its threads end with the test process.
@@ -276,6 +297,12 @@ impl FakeConsole {
     /// Answer `path` with `status` and `body` from now on.
     pub fn answer(&self, path: &str, status: u16, body: impl Into<String>) {
         self.lock().answers.insert(path.to_string(), (status, body.into()));
+    }
+
+    /// As if the console stopped and started again: it has a new page token, and refuses a
+    /// request that carries an old one.
+    pub fn restart(&self) {
+        self.lock().restarts += 1;
     }
 
     /// Take requests to `path` from now on and never answer them, as for work still running.
@@ -330,7 +357,7 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
                 length = value.parse().unwrap_or(0);
             }
             if name.eq_ignore_ascii_case(TOKEN_HEADER) {
-                token = value == PAGE_TOKEN;
+                token = value == state.lock().expect("the fake console").token();
             }
         }
     }
@@ -369,8 +396,14 @@ fn answer(request: &Request, state: &State) -> (u16, &'static str, String) {
     if let Some((status, body)) = state.answers.get(path) {
         return (*status, "application/json", body.clone());
     }
+    // As the server: a local action and a read that runs a tool need the page's token.
+    let reads_with_token = matches!(path, "/api/console/simulate" | "/api/console/replay");
+    if !request.token && (reads_with_token || (request.method == "POST" && path.starts_with("/api/action/"))) {
+        let words = if reads_with_token { "Reload the console page and try again" } else { "Reload the wizard page and try again" };
+        return (403, "application/json", format!(r#"{{"status":"error","message":"{words}"}}"#));
+    }
     if path == "/" {
-        let page = format!("<!doctype html><html><head><meta name=\"agent-atlas-token\" content=\"{PAGE_TOKEN}\"></head><body></body></html>");
+        let page = format!("<!doctype html><html><head><meta name=\"agent-atlas-token\" content=\"{}\"></head><body></body></html>", state.token());
         return (200, "text/html", page);
     }
     let repo = request.query("repo").unwrap_or_default();

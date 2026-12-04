@@ -3,9 +3,6 @@
 
 mod common;
 
-use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
-
 use agent_atlas_tui::api::{ApiError, SpecsPayload};
 use agent_atlas_tui::app::{App, Msg, Route, ShellMsg, ViewId};
 use agent_atlas_tui::live::{CheckEvent, LiveEvent};
@@ -46,16 +43,6 @@ fn down_to(app: &mut App, hint: &str) {
         screen(app, 120, 36);
     }
     panic!("no row offers {hint:?}\n{}", text(app, 120, 36));
-}
-
-/// Hand the app what arrives for a moment.
-fn drain(app: &mut App, rx: &Receiver<Msg>) {
-    let until = Instant::now() + Duration::from_millis(300);
-    while Instant::now() < until {
-        if let Ok(message) = rx.recv_timeout(Duration::from_millis(20)) {
-            app.update(message);
-        }
-    }
 }
 
 #[test]

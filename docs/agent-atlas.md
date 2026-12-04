@@ -310,7 +310,10 @@ instead. That console runs in a session of its own, so nothing it runs (1Passwor
 say) can ask a question on this screen or read your keys; `Ctrl-L` draws the screen again if
 something else writes on it. `--url` attaches to a console that already runs on this machine
 (loopback addresses only) and leaves it running. It reads the page's token into memory, sends it
-only with writes and the reads that need it, and never prints or stores it.
+only with writes and the reads that need it, and never prints or stores it. When that console
+restarts, it reads the new token once the live updates return or a request is refused, and never
+sends a refused write again; a console that came back with another workspace is taken up only
+when nothing unsaved is held.
 
 It has the browser console's screens, Home, Spec (Problems, Rules, Coverage), Setup and New app,
 with the repositories on the left, and shows the same status as the web console and
