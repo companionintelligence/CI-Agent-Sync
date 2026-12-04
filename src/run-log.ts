@@ -23,6 +23,8 @@ export const MAX_RECORD_BYTES = 32 * 1024;
 const MAX_REASON = 600;
 const MAX_ACTION = 2_000;
 const MAX_STAGES = 20;
+const MAX_RULES = 30;
+const MAX_CHECKS = 20;
 // A rotation lock older than this was left by a process that died while rotating.
 const ROTATE_LOCK_STALE_MS = 5_000;
 
@@ -31,6 +33,10 @@ export type RunEventType = "check.started" | "check.finished";
 export type RunStatus = "ok" | "error" | "stopped";
 export type RunStage = { stage: string; status: string; reason: string };
 export type RunNext = { stage?: string; action: string };
+/** A property that did not hold (src/spec-pipeline.ts), with the seed that runs a broken one again. */
+export type RunRule = { spec: string; decl: string; kind: string; status: string; seed?: string; detail: string };
+/** A registry result of a terminal check of the whole registry (src/verification.ts). */
+export type RunCheck = { id: string; status: string; detail: string; command?: string };
 
 export type RunRecord = {
   v: 1;
@@ -49,6 +55,18 @@ export type RunRecord = {
   stages?: RunStage[];
   next?: RunNext;
   duration_ms?: number;
+  // What the repository status reads (src/repo-status.ts). Records written before it have none.
+  /** The properties that did not hold, in the order they ran. */
+  rules?: RunRule[];
+  /** Some failed properties are missing from `rules`: it held no more. */
+  rules_cut?: boolean;
+  checks?: RunCheck[];
+  /** The model stage ran Quint's typecheck and it passed. */
+  typechecked?: boolean;
+  /** src/spec-fingerprint.ts: what the check looked at. */
+  fingerprint?: string;
+  samples?: number;
+  steps?: number;
 };
 
 /** The folder that holds the run log. */
@@ -96,6 +114,41 @@ export function logStages(stages: ReadonlyArray<{ stage: string; status: string;
 export function logNext(next: { stage?: string; action: string } | undefined): RunNext | undefined {
   if (!next || typeof next.action !== "string") return undefined;
   return { ...(next.stage ? { stage: clip(next.stage, 40) } : {}), action: clip(next.action, MAX_ACTION) };
+}
+
+/** The failures among a check's properties, as the log keeps them, and whether some did not fit. */
+function logRules(properties: ReadonlyArray<RunRule>): { rules: RunRule[]; rules_cut?: boolean } {
+  const failed = properties.filter((property) => property.status !== "holds");
+  const rules = failed.slice(0, MAX_RULES).map((rule) => ({ spec: clip(rule.spec, 200), decl: clip(rule.decl, 120), kind: clip(rule.kind, 20), status: clip(rule.status, 20), ...(rule.seed ? { seed: clip(rule.seed, 40) } : {}), detail: clip(rule.detail, 200) }));
+  return { rules, ...(failed.length > rules.length ? { rules_cut: true } : {}) };
+}
+
+/** Registry results as the log keeps them: errors first, one line of each detail. */
+function logChecks(checks: ReadonlyArray<RunCheck>): RunCheck[] {
+  const ordered = [...checks.filter((check) => check.status === "error"), ...checks.filter((check) => check.status !== "error")];
+  return ordered.slice(0, MAX_CHECKS).map((check) => ({ id: clip(check.id, 120), status: clip(check.status, 20), detail: clip(String(check.detail ?? "").split("\n")[0], 200), ...(check.command ? { command: clip(check.command, 200) } : {}) }));
+}
+
+const recordBytes = (record: RunRecord): number => Buffer.byteLength(`${JSON.stringify(record)}\n`, "utf8");
+
+/**
+ * A finished record that fits in one line (MAX_RECORD_BYTES): registry results go from the end
+ * first, then failed properties from the end. What is left, the base record, is always written;
+ * only text no check writes could still make it too long, and then its words are cut shorter.
+ */
+export function fitRecord(record: RunRecord, limit: number = MAX_RECORD_BYTES): RunRecord {
+  const fitted: RunRecord = { ...record, ...(record.checks ? { checks: [...record.checks] } : {}), ...(record.rules ? { rules: [...record.rules] } : {}) };
+  while (recordBytes(fitted) > limit && fitted.checks?.length) fitted.checks.pop();
+  while (recordBytes(fitted) > limit && fitted.rules?.length) {
+    fitted.rules.pop();
+    fitted.rules_cut = true;
+  }
+  for (const words of [200, 60, 10]) {
+    if (recordBytes(fitted) <= limit) break;
+    if (fitted.stages) fitted.stages = fitted.stages.map((stage) => ({ ...stage, reason: clip(stage.reason, words) }));
+    if (fitted.next) fitted.next = { ...fitted.next, action: clip(fitted.next.action, words) };
+  }
+  return fitted;
 }
 
 /**
@@ -182,7 +235,18 @@ export function readRuns(file: string): RunRecord[] {
   return records;
 }
 
-export type RunOutcome = { status: RunStatus; stages?: ReadonlyArray<{ stage: string; status: string; reason: string }>; next?: { stage?: string; action: string } };
+export type RunOutcome = {
+  status: RunStatus;
+  stages?: ReadonlyArray<{ stage: string; status: string; reason: string }>;
+  next?: { stage?: string; action: string };
+  /** What the check found for each property; the log keeps those that did not hold. */
+  rules?: ReadonlyArray<RunRule>;
+  checks?: ReadonlyArray<RunCheck>;
+  typechecked?: boolean;
+  fingerprint?: string;
+  samples?: number;
+  steps?: number;
+};
 export type RunHandle = { readonly id: string; finish(outcome: RunOutcome): void };
 
 const TAB_ID = /^[A-Za-z0-9_-]{8,64}$/u;
@@ -211,10 +275,22 @@ export function beginRun(repo: string, options: { source: "cli" | "console"; tab
       if (finished) return;
       finished = true;
       const next = logNext(outcome.next);
-      appendRun(
-        { ...base, type: "check.finished", at: new Date().toISOString(), status: outcome.status, stages: logStages(outcome.stages ?? []), ...(next ? { next } : {}), duration_ms: Date.now() - started },
-        { dir: options.dir },
-      );
+      const record: RunRecord = {
+        ...base,
+        type: "check.finished",
+        at: new Date().toISOString(),
+        status: outcome.status,
+        stages: logStages(outcome.stages ?? []),
+        ...(next ? { next } : {}),
+        duration_ms: Date.now() - started,
+        ...(outcome.rules ? logRules(outcome.rules) : {}),
+        ...(outcome.checks ? { checks: logChecks(outcome.checks) } : {}),
+        ...(outcome.typechecked !== undefined ? { typechecked: outcome.typechecked } : {}),
+        ...(outcome.fingerprint ? { fingerprint: outcome.fingerprint } : {}),
+        ...(outcome.samples !== undefined ? { samples: outcome.samples } : {}),
+        ...(outcome.steps !== undefined ? { steps: outcome.steps } : {}),
+      };
+      appendRun(fitRecord(record), { dir: options.dir });
     },
   };
 }

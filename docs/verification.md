@@ -171,6 +171,55 @@ The managed section sits between `<!-- agent-sync:specs:begin -->` and
 `CLAUDE.md` when they exist, creates `AGENTS.md` when neither does, appends the
 section when a file has no markers, and changes nothing outside them.
 
+## Where a repository stands
+
+`agentctl status` reads one repository and says where it stands in three steps,
+Write, Check and Sign off, with four counts, the problems and the next step:
+
+```sh
+./bin/agentctl status --repo ../demo-notes
+```
+
+```text
+demo-notes  ~/devel/ci/demo-notes
+
+  ✓ Write     1 spec, 6 rules
+  ✓ Check     6 of 6 rules hold
+  ● Sign off  9 changes waiting
+
+  Rules     6 of 6 hold · 2 by definition
+  Stories   2 of 2 tested
+  Sign-off  9 changes waiting · Never signed off
+  Notes     1 open on the prototype · 1 done
+
+  Last check 4 min ago in the console: 6 passed · 1 warning · 3 skipped
+
+Next: Review 9 changes
+  Read each change, then sign off.
+  agentctl review
+```
+
+Nothing runs. The status comes from the literate specs and their review ledger,
+the run log that checks write (from a terminal or the console), the test files
+that cite the rules, the prototype notes and the registry. A rule counted "by
+definition" holds because its model typechecks, not because a run found it true.
+A skipped stage is not a pass: with one skipped, the best a repository shows is
+"No failures", never "All green".
+
+| Command | What it does |
+| --- | --- |
+| `agentctl status [--repo DIR] [--json]` | The status of DIR, by default the current folder. It exits 0 whatever the state is, 1 when DIR is not a folder and 2 for a bad argument. `--json` prints the payload the console's `/api/console/status` route answers ([What the browser can see](agent-atlas.md#what-the-browser-can-see)). |
+| `agentctl setup [--repo DIR] [--json]` | The setup checklist: the verification tools on this machine, then your agents and the CI check in the repository, both optional. It runs version commands only and writes nothing; each open step names the command that does it. The exit codes are those of `status`. |
+| `agentctl review [--repo DIR] [--only IDS] [--json]` | `spec review`: what waits for sign-off, with literate specs, `//@` contracts and removed spec files. |
+| `agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]` | `spec accept`. Without `--apply` it changes nothing. For literate specs and `//@` contracts it runs the ten stages and, with `--apply`, records them in `spec/lock.json`; a frontmatter spec is named with `--only`. |
+| `agentctl open [--bind ADDRESS] [--port PORT]` | `atlas --open`: starts the loopback console and opens it in a browser. |
+
+The package's `agent-sync` command is `agentctl` under another name, except
+with no arguments: then it shows the status of the repository in the current
+folder. In a checkout it is `./bin/agent-sync`. With arguments it passes them on,
+so `agent-sync store …` still reaches the store commands. `agentctl` with no
+arguments prints its usage, as before.
+
 ## Gates
 
 | Status | Runs | A failure is |

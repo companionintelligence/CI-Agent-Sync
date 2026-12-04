@@ -297,7 +297,7 @@ export function repoIdResolver(ttlMs = 3_000, scan: () => { path: string; id: st
  * that is not a string reads as empty: the log is read as untrusted input, and String() of
  * an object such as {"toString":1} throws.
  */
-function scrubber(repo: string): (text: unknown, limit: number) => string {
+export function scrubber(repo: string): (text: unknown, limit: number) => string {
   // The longest folder is swapped first, so a repository under the home folder becomes `.`.
   const scrub = pathScrubber([
     [repo, "."],

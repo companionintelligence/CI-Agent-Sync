@@ -333,7 +333,7 @@ async function mapLimited<T, R>(items: ReadonlyArray<T>, limit: number, task: (i
 }
 
 /** The toolchains scripts/setup-toolchains.sh installs from their checksummed releases. */
-const SETUP_SCRIPT_TOOLCHAINS: ReadonlyArray<string> = ["quint", "dafny", "bombadil"];
+export const SETUP_SCRIPT_TOOLCHAINS: ReadonlyArray<string> = ["quint", "dafny", "bombadil"];
 const SETUP_HINT = "; to install the pinned release with its checksums checked, run ./scripts/setup-toolchains.sh install --apply in CI Agent Sync";
 
 /**
@@ -552,6 +552,21 @@ export async function checkEntries(options: CheckOptions): Promise<{ checks: Che
     if (acceptance !== undefined) checks.push(acceptance);
   }
   return { checks, selection };
+}
+
+/**
+ * What the run log keeps of a check of the whole registry (src/run-log.ts): each entry's own
+ * result, with its command, and every other registry, acceptance or toolchain line that failed.
+ */
+function recordedChecks(repo: string, checks: ReadonlyArray<Check>): Array<{ id: string; status: string; detail: string; command?: string }> {
+  const loaded = loadRegistry(repo);
+  const entries = "missing" in loaded || !loaded.decoded.ok ? [] : loaded.decoded.registry.spec ?? [];
+  return checks.flatMap((check) => {
+    const entry = typeof check.entry === "string" && check.id === `spec.${check.entry}` ? entries.find((item) => item.id === check.entry) : undefined;
+    const failure = check.status === "error" && /^(?:registry|acceptance|toolchains)(?:\.|$)/u.test(check.id);
+    if (!entry && !failure) return [];
+    return [{ id: check.id, status: check.status, detail: check.detail, ...(entry?.check ? { command: entry.check.join(" ") } : {}) }];
+  });
 }
 
 // ── init ────────────────────────────────────────────────────────────────────────────
@@ -823,11 +838,18 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
       // The run log lets an open console show this run as it starts and ends; writing the
       // log never fails the check (src/run-log.ts).
       const run = (await import("./run-log.ts")).beginCliRun(repo, { frozen: args.flags.has("--frozen") });
-      const { checks, selection } = await checkEntries({ repo, only: listValue(args, "--only"), tools: listValue(args, "--tool"), changedFrom: lastValue(args, "--changed-from") });
+      // What the check starts from, so a spec changed while it runs reads as changed since.
+      const fingerprint = (await import("./spec-fingerprint.ts")).specFingerprint(repo);
+      const only = listValue(args, "--only");
+      const tools = listValue(args, "--tool");
+      const changedFrom = lastValue(args, "--changed-from");
+      const { checks, selection } = await checkEntries({ repo, only, tools, changedFrom });
+      // Only a check of the whole registry says how every entry stands.
+      const registry = only.length === 0 && tools.length === 0 && changedFrom === undefined ? { checks: recordedChecks(repo, checks) } : {};
       const { loadLiterateSpecs } = await import("./spec-literate.ts");
       const lit = loadLiterateSpecs(repo);
       if (lit.specs.length > 0 || lit.issues.length > 0) {
-        const { freezeStages, nextStep, runSpecPipeline } = await import("./spec-pipeline.ts");
+        const { CHECK_SAMPLES, CHECK_STEPS, freezeStages, nextStep, runSpecPipeline } = await import("./spec-pipeline.ts");
         const pipeline = await runSpecPipeline(repo);
         // --frozen is the CI mode: an unaccepted spec change fails instead of waiting.
         const stages = args.flags.has("--frozen") ? freezeStages(pipeline.stages) : pipeline.stages;
@@ -839,11 +861,11 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
         const next = blocking ? { action: blocking.detail } : nextStep(stages);
         const code = report([...checks, ...stageChecks], { json, title: "Spec checks", extra: { selection, stages, next, frozen: args.flags.has("--frozen") } });
         if (!json) console.log(`next: ${next.action}`);
-        run.finish({ status: code === 0 ? "ok" : "error", stages, next });
+        run.finish({ status: code === 0 ? "ok" : "error", stages, next, rules: pipeline.properties, typechecked: pipeline.typechecked, fingerprint, samples: CHECK_SAMPLES, steps: CHECK_STEPS, ...registry });
         return code;
       }
       const code = report(checks, { json, title: "Spec checks", extra: { selection } });
-      run.finish({ status: code === 0 ? "ok" : "error" });
+      run.finish({ status: code === 0 ? "ok" : "error", fingerprint, ...registry });
       return code;
     }
     case "new": {

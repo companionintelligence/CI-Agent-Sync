@@ -963,6 +963,18 @@ export function describeQuintFailure(
 
 let running = 0;
 
+/**
+ * A place among the console's Quint runs, the simulator's and a replay's (src/spec-replay.ts),
+ * as the function that gives it back; undefined when all are taken.
+ */
+export function takeQuintSlot(): (() => void) | undefined {
+  if (running >= SIMULATION_LIMITS.concurrent) return undefined;
+  running += 1;
+  return () => {
+    running -= 1;
+  };
+}
+
 /** Replay `steps` with Quint. The caller has resolved `quint`; nothing is written outside a temporary folder. */
 export async function runSimulation(
   model: SimModel,
@@ -1096,8 +1108,8 @@ async function simulateOrThrow(repo: string, repoId: string, specId: unknown, hi
       },
     };
   }
-  if (running >= SIMULATION_LIMITS.concurrent) return failure(429, "Other simulations are running; try again in a moment.");
-  running += 1;
+  const release = takeQuintSlot();
+  if (!release) return failure(429, "Other simulations are running; try again in a moment.");
   try {
     const run = await runSimulation(model, decoded.steps, { quint, repo, loaded, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
     if (!run.ok) return failure(run.status, run.error, run.detail ? { detail: run.detail } : {});
@@ -1121,6 +1133,6 @@ async function simulateOrThrow(repo: string, repoId: string, specId: unknown, hi
       },
     };
   } finally {
-    running -= 1;
+    release();
   }
 }

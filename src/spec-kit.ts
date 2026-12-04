@@ -27,7 +27,7 @@ import { findSpecFiles, loadSpecs, type SpecDocument, type SpecIssue } from "./s
 import { isFrontmatterSpec, loadLiterateSpecs, loadXConfig, type LiterateSpec } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
 import { runSpecPipeline } from "./spec-pipeline.ts";
-import { QUINT_MISSING, QUINT_PINNED, loadModelIr, quintEnv, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
+import { QUINT_MISSING, QUINT_PINNED, SEED, loadModelIr, quintEnv, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
 import { HEADER_PREFIX, SPEC_GEN_VERSION, generate, plannedOutputs, type GenFile, type GenSources } from "./spec-gen.ts";
 import { DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, REGISTRY_FILE, parseRegistry } from "./spec-registry.ts";
 import { modelView, ruleChecks } from "./spec-rules.ts";
@@ -308,7 +308,7 @@ export async function genChecks(options: KitOptions & { check?: boolean; vibe?: 
 
 export const TRACES_MANIFEST = "manifest.json";
 const DROPPED_META = ["timestamp", "description"] as const;
-const SEED = /^(?:0x[0-9a-fA-F]{1,16}|\d{1,19})$/u;
+export { SEED };
 
 /** A fresh seed, written the way Quint prints one. */
 export function freshSeed(): string {
@@ -1210,9 +1210,11 @@ export function reviewChecks(options: KitOptions): ReviewResult {
       diffs.push({ id: spec.id, file, diff: hideHome(text) });
     }
   }
+  // The ledger covers literate specs, `//@` contracts and spec files removed since sign-off, so
+  // a repository that holds only contracts reports them here, as the console's Review does.
   const lit = loadLiterateSpecs(options.repo);
-  if (lit.specs.length > 0 || readLockFile(options.repo) !== undefined) {
-    const lockDiff = diffAgainstLock(options.repo);
+  const lockDiff = diffAgainstLock(options.repo);
+  if (lit.specs.length > 0 || readLockFile(options.repo) !== undefined || lockDiff.findings.length > 0) {
     if (lockDiff.findings.length === 0) {
       checks.push({ id: "review.lock", status: "ok", detail: "spec/lock.json matches all literate specs and contracts" });
     } else {
@@ -1241,7 +1243,14 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
   const only = options.only ?? [];
   const records: Record<string, unknown>[] = [];
   const lit = loadLiterateSpecs(options.repo);
-  if (only.length === 0 && (lit.specs.length > 0 || lit.issues.length > 0)) {
+  // The ledger path: literate specs, or changes the ledger holds in a repository without
+  // frontmatter specs, such as `//@` contracts alone, which the console signs off the same way.
+  const ledgerOnly = (): boolean => {
+    if (diffAgainstLock(options.repo).findings.length === 0) return false;
+    const frontmatter = selectSpecs(options.repo);
+    return frontmatter.specs.length === 0 && !frontmatter.checks.some((check) => check.status === "error");
+  };
+  if (only.length === 0 && (lit.specs.length > 0 || lit.issues.length > 0 || ledgerOnly())) {
     if (lit.issues.length > 0) {
       return { checks: lit.issues.map((i) => ({ id: `accept.${i.file}`, status: "error", detail: i.message })), records };
     }
@@ -1250,10 +1259,11 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
     if (failed.length > 0) {
       return { checks: pipeline.checks, records };
     }
+    const recorded = lit.specs.length > 0 ? `${lit.specs.length} spec(s)` : "the repository's contracts and removals";
     if (!options.apply) {
       const diff = diffAgainstLock(options.repo);
       return {
-        checks: [{ id: "accept.lock", status: "info", detail: `would record ${lit.specs.length} spec(s) into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write` }],
+        checks: [{ id: "accept.lock", status: "info", detail: `would record ${recorded} into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write` }],
         records,
       };
     }
@@ -1263,7 +1273,7 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
     }
     if (saved.lock) records.push(saved.lock as unknown as Record<string, unknown>);
     return {
-      checks: [{ id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${lit.specs.length} spec(s)` }],
+      checks: [{ id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${recorded}` }],
       records,
     };
   }

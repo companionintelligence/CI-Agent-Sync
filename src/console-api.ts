@@ -13,15 +13,15 @@ const MAX_WORKSPACE_REPOS = 250;
 
 /** The ten stages of `agentctl spec check`, in the order the pipeline runs them. */
 export const CHECK_STAGES = [
-  { id: "model", title: "Model", tool: "Quint", detail: "Every literate spec parses and its Quint module typechecks." },
-  { id: "always", title: "Always", tool: "Quint", detail: "Invariants (`always*`, `step*`) hold on simulated runs." },
-  { id: "sometimes", title: "Sometimes", tool: "Quint", detail: "Each `sometimes*` / `leadsTo*` goal is reached by some run: a witness, not a vacuous pass." },
-  { id: "replay", title: "Replay", tool: "ITF", detail: "Seeded traces replay against the generated TypeScript core." },
-  { id: "types", title: "Types", tool: "TypeScript", detail: "The generated core, adapters and shell typecheck." },
-  { id: "proof", title: "Proof", tool: "LemmaScript + Dafny", detail: "`//@` contracts on pure decision functions are proved in place." },
+  { id: "model", title: "Model", tool: "Quint", detail: "Every literate spec parses, and its Quint module typechecks when Quint is installed." },
+  { id: "always", title: "Always", tool: "Quint", detail: "Invariants (`always*`) hold on simulated runs; this check does not run `step*` rules." },
+  { id: "sometimes", title: "Sometimes", tool: "Quint", detail: "Each `sometimes*` goal is reached by some run: a witness, not a vacuous pass. This check does not run `leadsTo*` goals." },
+  { id: "replay", title: "Replay", tool: "ITF", detail: "Passes when Quint and the model are ready. No trace is replayed yet." },
+  { id: "types", title: "Types", tool: "TypeScript", detail: "Passes when the repository has a tsconfig.json. The TypeScript compiler is not run." },
+  { id: "proof", title: "Proof", tool: "LemmaScript + Dafny", detail: "Passes when LemmaScript and Dafny are installed. No proof is run." },
   { id: "tests", title: "Tests", tool: "Citation audit", detail: "Tests cite the spec rule they check; drivers import `gen/` as types only." },
-  { id: "traces", title: "Traces", tool: "JSONL conformance", detail: "Recorded `test/traces/*.jsonl` runs conform to the model." },
-  { id: "explore", title: "Explore", tool: "Bombadil", detail: "Temporal properties of the web UI hold under generated input." },
+  { id: "traces", title: "Traces", tool: "JSONL conformance", detail: "Recorded `test/traces/*.jsonl` runs are well formed. They are not compared with the model." },
+  { id: "explore", title: "Explore", tool: "Bombadil", detail: "Passes when Bombadil is installed and there is a web page or a Bombadil spec to explore. Nothing is explored yet." },
   { id: "review", title: "Review", tool: "spec/lock.json", detail: "Every changed story, rule and contract has human sign-off." },
 ] as const;
 
@@ -286,6 +286,11 @@ export function repoPath(id: string | null | undefined): string | null {
   return found ? found.path : null;
 }
 
+/** A repository as every payload names it: its scan id, its folder name and its path under ~. */
+export function repoRef(id: string | null | undefined, path: string): { id: string; name: string; display: string } {
+  return { id: id || "self", name: path === ROOT ? "CI-Agent-Sync" : basename(path), display: displayHome(path) };
+}
+
 // ── spec payloads (loaded on demand) ────────────────────────────────────────────────
 
 /** Literate specs, state graphs, lock review and the registry of one workspace repo. */
@@ -304,7 +309,7 @@ export async function specsPayload(id: string | null): Promise<{ status: number;
     status: 200,
     body: {
       status: "ok",
-      repo: { id: id || "self", name: path === ROOT ? "CI-Agent-Sync" : basename(path), display: displayHome(path) },
+      repo: repoRef(id, path),
       config: studio.config,
       specs: studio.specs.map(({ raw, ...spec }) => ({ ...spec, lines: raw.split("\n").length })),
       // A file the loader could not read is reported with the error's path: keep it relative.
@@ -315,10 +320,10 @@ export async function specsPayload(id: string | null): Promise<{ status: number;
   };
 }
 
-/** Probe every pinned toolchain (bounded `--version` calls; nothing is installed). */
-export async function toolchainProbe(): Promise<Yaml> {
+/** Probe every pinned toolchain, or those named (bounded `--version` calls; nothing is installed). */
+export async function toolchainProbe(only?: ReadonlyArray<string>): Promise<Yaml> {
   const verification = await import("./verification.ts");
-  const checks = await verification.toolchainsChecks({ repo: ROOT, timeoutMs: 5_000 });
+  const checks = await verification.toolchainsChecks({ repo: ROOT, only, timeoutMs: 5_000 });
   return { status: "ok", checks };
 }
 
@@ -330,14 +335,17 @@ export async function toolchainProbe(): Promise<Yaml> {
 export async function runStageCheck(id: string | null, tab?: string): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return { status: 404, body: { status: "error", message: "Pick a repository from the workspace list" } };
-  const [{ nextStep, runSpecPipeline }, { beginRun }] = await Promise.all([import("./spec-pipeline.ts"), import("./run-log.ts")]);
+  const [{ CHECK_SAMPLES, CHECK_STEPS, nextStep, runSpecPipeline }, { beginRun }, { specFingerprint }] = await Promise.all([import("./spec-pipeline.ts"), import("./run-log.ts"), import("./spec-fingerprint.ts")]);
   const started = Date.now();
   const run = beginRun(path, { source: "console", tab });
   try {
+    // What the check starts from, so a spec changed while it runs reads as changed since.
+    const fingerprint = specFingerprint(path);
     const result = await runSpecPipeline(path);
     const failed = result.stages.some((stage) => stage.status === "error");
     const next = nextStep(result.stages);
-    run.finish({ status: failed ? "error" : "ok", stages: result.stages, next });
+    // Registry checks are not the console's to run, so this record carries none.
+    run.finish({ status: failed ? "error" : "ok", stages: result.stages, next, rules: result.properties, typechecked: result.typechecked, fingerprint, samples: CHECK_SAMPLES, steps: CHECK_STEPS });
     return {
       status: 200,
       body: { kind: "spec-check", status: failed ? "error" : "ok", repo: id || "self", duration_ms: Date.now() - started, stages: result.stages, next },

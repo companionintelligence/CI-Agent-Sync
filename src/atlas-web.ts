@@ -81,7 +81,7 @@ const TOKEN_META = '<meta name="agent-atlas-token" content="" />';
 const LOOPBACK_NAMES = new Set(["127.0.0.1", "localhost", "::1"]);
 const OWN_FETCH_SITES = new Set(["same-origin", "none"]);
 /** Reads that run a tool, so only the page may start them: they need its token, as an action does. */
-const TOKEN_READS = new Set(["/api/console/simulate"]);
+const TOKEN_READS = new Set(["/api/console/simulate", "/api/console/replay"]);
 
 /** What a request must match to count as this wizard's own. */
 export type Boundary = { port: number; bind: string; allowRemote: boolean; token: string };
@@ -203,10 +203,23 @@ async function consoleRoute(url: URL): Promise<{ status: number; type: string; b
     if (name === "catalog") return { status: 200, type: JSON_TYPE, body: json(consoleCatalog(overviewPayload())) };
     if (name === "repos") {
       const { root, repos } = workspaceRepos();
-      return { status: 200, type: JSON_TYPE, body: json({ status: "ok", root, repos: repos.map(({ path: _path, ...repo }) => repo) }) };
+      const { repoDots } = await import("./repo-status.ts");
+      return { status: 200, type: JSON_TYPE, body: json({ status: "ok", root, repos: repoDots(repos).map(({ path: _path, ...repo }) => repo) }) };
     }
     if (name === "specs") {
       const result = await specsPayload(url.searchParams.get("repo"));
+      return { status: result.status, type: JSON_TYPE, body: json(result.body) };
+    }
+    // Loaded on demand, as the other payloads are: they read the spec registry's decoder.
+    if (name === "status" || name === "setup") {
+      const { setupRoute, statusRoute } = await import("./repo-status.ts");
+      const repo = url.searchParams.get("repo");
+      const result = name === "status" ? statusRoute(repo) : await setupRoute(repo, url.searchParams.get("fresh") === "1");
+      return { status: result.status, type: JSON_TYPE, body: json(result.body) };
+    }
+    if (name === "replay") {
+      const { replayRoute } = await import("./spec-replay.ts");
+      const result = await replayRoute(url.searchParams.get("repo"), url.searchParams.get("spec"), url.searchParams.get("property"), url.searchParams.get("seed"));
       return { status: result.status, type: JSON_TYPE, body: json(result.body) };
     }
     if (name === "spec-source") {
