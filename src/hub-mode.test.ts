@@ -827,6 +827,10 @@ function publishChecks(dir: string): string[] {
   const checkout = image.steps.find((each) => each.uses?.startsWith("actions/checkout@"));
   const verified = "${{ needs.verify.outputs.commit }}";
   assert(verify.steps.indexOf(record) === 1 && verify.outputs?.commit === "${{ steps.tag.outputs.commit }}" && checkout?.with?.ref === verified && resolve.env?.VERIFIED === verified, "the image job does not take the commit the verify job checked");
+  // The build pulls two images besides the Dockerfile's base: QEMU (run privileged) and BuildKit.
+  const given = (action: string, input: string) => String(image.steps.find((each) => each.uses?.startsWith(`${action}@`))?.with?.[input]);
+  const builders = [given("docker/setup-qemu-action", "image"), given("docker/setup-buildx-action", "driver-opts")];
+  assert(/^docker\.io\/tonistiigi\/binfmt:qemu-v[\d.]+@sha256:[0-9a-f]{64}$/u.test(builders[0]) && /^image=moby\/buildkit:v[\d.]+@sha256:[0-9a-f]{64}$/u.test(builders[1]), `the build's QEMU or BuildKit image is not pinned by digest: ${builders.join(", ")}`);
 
   if (process.platform === "win32") return ["hub: the publish workflow's scripts (bash)"];
   const lacking = ["bash", "jq"].filter((tool) => spawnSync(tool, ["--version"]).status !== 0);
