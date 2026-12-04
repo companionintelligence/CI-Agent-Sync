@@ -11,7 +11,7 @@
 // posts the clicked element; the console takes a message only from that frame's window and
 // only in the expected shape.
 
-import { confirmDialog, copy, emptyState, h, mount, pill, toast, type Child } from "../dom.ts";
+import { confirmDialog, copy, emptyState, h, keepFocus, mount, pill, toast, type Child } from "../dom.ts";
 import { ApiError, act, get } from "../api.ts";
 import { refreshDots, store, track } from "../store.ts";
 import { loadStatus } from "../status.ts";
@@ -183,7 +183,8 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
   stage.appendChild(markers);
   const composer = h("div", { class: "proto-composer-slot" });
   const notesList = h("div", { class: "proto-notes" });
-  const footer = h("div", { class: "proto-save" });
+  // The footer takes focus when a save or a discard leaves the button that had it disabled.
+  const footer = h("div", { class: "proto-save", tabindex: "-1" });
   const picker = h("nav", { class: "proto-picker", "aria-label": "Prototypes" });
   /** What had focus when the last draw began: the editor that had it takes it back. */
   let focusedAtDraw: Element | null = null;
@@ -394,13 +395,13 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
       for (const [key, edit] of edits) if (edit.repo === repo) edits.delete(key);
       draw();
     } }, "Discard");
-    mount(
+    keepFocus(footer, () => mount(
       footer,
       state.issue ? h("p", { class: "rule-notice tone-warn", role: "alert" }, state.issue) : null,
       h("div", { class: "proto-save-bar" },
         h("span", { class: "muted small", "aria-live": "polite" }, unsaved ? `${unsaved} unsaved change${unsaved === 1 ? "" : "s"} · ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed` : `Saved in ${NOTES_FILE}`),
         h("div", { class: "row wrap" }, discard, h("button", { class: "primary-button", type: "button", disabled: !unsaved || Boolean(state.issue), onclick: () => void save() }, "Save notes"), copyButton)),
-    );
+    ));
   };
 
   const drawNotes = () => {

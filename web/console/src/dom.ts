@@ -206,12 +206,17 @@ export function section(title: string, kicker: string | null, ...children: Child
   return h("section", { class: "panel" }, h("header", { class: "panel-head" }, kicker ? h("span", { class: "kicker" }, kicker) : null, h("h2", null, title)), ...children);
 }
 
-/** An in-page confirmation (no native dialog), resolved true only by the confirm button. */
+/**
+ * An in-page confirmation (no native dialog), resolved true only by the confirm button. As it
+ * closes, before the answer is acted on, the keyboard goes back to what asked (rememberFocus).
+ */
 export function confirmDialog(title: string, body: Child, confirmLabel = "Confirm", tone: "primary" | "danger" = "primary"): Promise<boolean> {
   return new Promise((resolveChoice) => {
+    const giveBack = rememberFocus();
     const finish = (value: boolean) => {
       backdrop.remove();
       window.removeEventListener("keydown", onKey);
+      giveBack();
       resolveChoice(value);
     };
     const onKey = (event: KeyboardEvent) => {

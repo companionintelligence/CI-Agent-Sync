@@ -1338,6 +1338,61 @@ async function paletteFocusChecks(): Promise<void> {
 }
 
 /**
+ * A confirm gives the keyboard back as it closes, to what asked or to what replaced that, so a
+ * cancelled or confirmed action never leaves it on the page's body.
+ */
+async function dialogFocusChecks(): Promise<void> {
+  let release: (value: unknown) => void = () => undefined;
+  const answer = new Promise((resolveAnswer) => {
+    release = resolveAnswer;
+  });
+  const page = await openConsole({ repo: "demo-notes", hash: "#/home?details=check", answers: { "/api/action/spec-check": () => answer } });
+  const at = (what: string, expected: FakeElement | null) => assert(expected && page.document.activeElement === expected, `${what}: focus is on ${describe(page.document.activeElement)}`);
+  const run = () => page.focusKey("details-run")!;
+  const ask = async () => {
+    run().focus();
+    await page.click(run());
+    assert(dialogTitle(page) === "Run the check?", `Run check asked ${dialogTitle(page)}`);
+  };
+
+  await ask();
+  await page.click(footerButton(page, "Cancel"));
+  at("after Cancel", run());
+  await ask();
+  await page.press("Escape");
+  at("after Esc", run());
+
+  await ask();
+  const before = run();
+  await page.visibility(true);
+  await page.visibility(false);
+  assert(!before.isConnected, "Home was not redrawn while the confirm was open");
+  await page.click(footerButton(page, "Cancel"));
+  at("after a redraw", run());
+
+  const search = page.focusKey("nav:search")!;
+  search.focus();
+  await page.press("k", { metaKey: true });
+  await page.click(paletteItem(page, "Do", "Run check"));
+  await page.click(footerButton(page, "Cancel"));
+  at("asked from the palette", page.focusKey("nav:search"));
+
+  // Confirmed: the check runs, and the keyboard stays on the page while its button waits.
+  await ask();
+  await page.click(footerButton(page, "Run check"));
+  assert(page.document.activeElement !== page.document.body, "a confirmed check left focus on the page's body");
+  release({ kind: "spec-check", status: "ok", repo: "demo-notes", duration_ms: 12, stages: [], next: { action: "Sign off the changes" } });
+  await settle();
+  assert(page.document.activeElement !== page.document.body, "the finished check left focus on the page's body");
+
+  // A confirm that a link opened with the page starts on Cancel, and closes onto the page.
+  const linked = await openConsole({ repo: "demo-notes", hash: "#/home?do=run-check" });
+  assert(linked.document.activeElement === footerButton(linked, "Cancel"), `a link's confirm has focus on ${describe(linked.document.activeElement)}`);
+  await linked.click(footerButton(linked, "Cancel"));
+  assert(linked.document.activeElement === linked.content(), `closing a link's confirm left focus on ${describe(linked.document.activeElement)}`);
+}
+
+/**
  * The prototype notes share Coverage's address, so the palette lands on them itself: when it
  * goes there, and again on the page already open, which it does not draw anew.
  */
@@ -1468,7 +1523,10 @@ async function notesSaveChecks(): Promise<void> {
   const frame = page.content().querySelector("iframe");
   assert(frame && counts() === "1 open · 0 done", `Coverage did not show the prototype and its note: ${counts()}`);
   await page.click(button(page.content().querySelector('li[data-note="n1"]'), "Mark done"));
-  await page.click(button(page.content().querySelector(".proto-save"), "Save notes"));
+  const footer = () => page.content().querySelector(".proto-save");
+  const saveNotes = button(footer(), "Save notes")!;
+  saveNotes.focus();
+  await page.click(saveNotes);
   assert(dialogTitle(page) === "Save the notes?", `saving the notes asked ${dialogTitle(page)}`);
   const dots = page.asked("GET /api/console/repos");
   await page.click(footerButton(page, "Save notes"));
@@ -1478,6 +1536,13 @@ async function notesSaveChecks(): Promise<void> {
   assert(counts() === "0 open · 1 done", `the note counts did not repaint after saving: ${counts()}`);
   assert(page.asked("GET /api/console/repos") === dots + 1, "saving the notes did not ask for the dots again");
   assert(page.document.scrolls.length === 1, `saving the notes scrolled again: ${JSON.stringify(page.document.scrolls)}`);
+  assert(page.document.activeElement === footer(), `saved, with Save notes disabled, focus is on ${describe(page.document.activeElement)}`);
+  await page.click(button(page.content().querySelector('li[data-note="n1"]'), "Reopen"));
+  const discard = button(footer(), "Discard")!;
+  discard.focus();
+  await page.click(discard);
+  await page.click(footerButton(page, "Discard"));
+  assert(page.document.activeElement === footer(), `after discarding, focus is on ${describe(page.document.activeElement)}`);
 }
 
 /**
@@ -1681,6 +1746,7 @@ export async function consoleShellChecks(): Promise<void> {
   await paletteChecks();
   await paletteNotesChecks();
   await paletteFocusChecks();
+  await dialogFocusChecks();
   await paletteReplayChecks();
   await operateCheckChecks();
   await liveScopeChecks();

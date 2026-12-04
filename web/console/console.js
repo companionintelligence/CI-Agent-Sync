@@ -151,9 +151,11 @@
   }
   function confirmDialog(title, body, confirmLabel = "Confirm", tone = "primary") {
     return new Promise((resolveChoice) => {
+      const giveBack = rememberFocus();
       const finish = (value) => {
         backdrop.remove();
         window.removeEventListener("keydown", onKey);
+        giveBack();
         resolveChoice(value);
       };
       const onKey = (event) => {
@@ -2976,6 +2978,7 @@ ${href2}`;
               area.value = loaded;
               drafts2.delete(key);
               describe();
+              area.focus({ preventScroll: true });
             } }, "Take the file's version"),
             copyButton
           ),
@@ -4088,7 +4091,7 @@ ${rule.key}`;
     stage.appendChild(markers);
     const composer = h("div", { class: "proto-composer-slot" });
     const notesList = h("div", { class: "proto-notes" });
-    const footer = h("div", { class: "proto-save" });
+    const footer = h("div", { class: "proto-save", tabindex: "-1" });
     const picker = h("nav", { class: "proto-picker", "aria-label": "Prototypes" });
     let focusedAtDraw = null;
     const postMode = () => frame.contentWindow?.postMessage({ type: COMMENT_MODE_MESSAGE, on: commentMode }, "*");
@@ -4310,7 +4313,7 @@ ${rule.key}`;
         for (const [key, edit] of edits) if (edit.repo === repo) edits.delete(key);
         draw();
       } }, "Discard");
-      mount(
+      keepFocus(footer, () => mount(
         footer,
         state.issue ? h("p", { class: "rule-notice tone-warn", role: "alert" }, state.issue) : null,
         h(
@@ -4319,7 +4322,7 @@ ${rule.key}`;
           h("span", { class: "muted small", "aria-live": "polite" }, unsaved ? `${unsaved} unsaved change${unsaved === 1 ? "" : "s"} \xB7 ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed` : `Saved in ${NOTES_FILE}`),
           h("div", { class: "row wrap" }, discard, h("button", { class: "primary-button", type: "button", disabled: !unsaved || Boolean(state.issue), onclick: () => void save() }, "Save notes"), copyButton)
         )
-      );
+      ));
     };
     const drawNotes = () => {
       const notes = visible();

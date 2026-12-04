@@ -917,6 +917,16 @@ async function crlfSourceLensChecks(bundle: string): Promise<void> {
     area = editor();
     assert(body.querySelector('.source-notice-slot [role="alert"]') === null && !buttonIn(body, "Save spec").disabled, "an undone edit of a CRLF spec still blocks Save as if the file had changed under it");
     assert(area.value === file.content.replace(/\r\n/gu, "\n") && !drafted(), "the source editor kept the old text of a CRLF spec instead of showing the file");
+
+    // Taking the file's version drops the notice with the button that asked: the editor takes
+    // the keyboard.
+    type(area, `${area.value}y`);
+    file = { content: first.replace("Keeps notes.", "Keeps all notes."), base: "hash-3" };
+    await show(page, params);
+    press(body.querySelector(".source-notice-slot"), "Take the file's version");
+    press(body.querySelector(".dialog footer"), "Take the file's version");
+    await settle();
+    assert(!drafted() && page.document.activeElement === editor(), `taking the file's version left focus on ${page.document.activeElement.tagName} ${page.document.activeElement.textContent.slice(0, 60)}`);
   } finally {
     await page.close();
   }
