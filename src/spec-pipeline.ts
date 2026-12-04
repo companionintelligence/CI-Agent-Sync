@@ -4,12 +4,12 @@
 // `.spec-cache/` fingerprinting.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { commandPath, runCommandAsync, safeDetail } from "./core.ts";
 import { quintEnv } from "./quint-ir.ts";
-import { loadLiterateSpecs, loadXConfig, sha256Hex, type LiterateSpec, type QuintDecl } from "./spec-literate.ts";
+import { loadLiterateSpecs, loadXConfig, sha256Hex, type LiterateRule, type LiterateSpec, type QuintDecl, type XConfig } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile } from "./spec-lock.ts";
 import { hideHome } from "./toolchains.ts";
 import { resolveInsideRepo, type Check } from "./verification.ts";
@@ -484,25 +484,12 @@ function expandSubdirRoots(repo: string, parentRel: string, suffix?: string): st
   return out;
 }
 
-/** Audit test files and drivers for spec/story citations and type-only `gen/` imports in drivers. */
-export function auditTestCitations(
-  repo: string,
-  specs: ReadonlyArray<LiterateSpec>,
-): { checkedFiles: number; citedFiles: number; issues: CitationIssue[] } {
-  const issues: CitationIssue[] = [];
-  const validSpecFiles = new Set(specs.map((s) => s.file));
-  const validRuleTitles = new Set<string>();
-  for (const spec of specs) {
-    for (const story of spec.stories) validRuleTitles.add(story.title);
-    for (const rule of spec.rules) {
-      validRuleTitles.add(rule.heading);
-      validRuleTitles.add(rule.key);
-    }
-  }
+/** A file the citation audit reads, from the repository root. A driver is checked for its gen/ imports only. */
+export type TestFile = { readonly rel: string; readonly driver: boolean };
 
-  const { config } = loadXConfig(repo);
-  let checkedFiles = 0;
-  let citedFiles = 0;
+/** The test and driver files of a repository: under test/ and tests/ first, then the workspace test folders. */
+export function testFiles(repo: string, config: XConfig = loadXConfig(repo).config): TestFile[] {
+  const found: TestFile[] = [];
   const visitedFiles = new Set<string>();
 
   const scanDir = (relDir: string, mode: "top-test" | "workspace-test"): void => {
@@ -527,34 +514,7 @@ export function auditTestCitations(
         : /\.(?:test|spec)\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/u.test(entry.name);
       if (!matches || visitedFiles.has(rel)) continue;
       visitedFiles.add(rel);
-
-      const content = readFileSync(join(repo, rel), "utf8");
-      const isDriver = mode === "top-test" && (rel.includes("/drivers/") || rel.startsWith("test/drivers/"));
-
-      if (isDriver) {
-        // Drivers must import `gen/` as types only (`import type ... from ".../gen/..."`).
-        for (const line of content.split(/\r?\n/u)) {
-          if (/^\s*import\s+(?!type\b)/u.test(line) && /["'][^"']*\/gen\/[^"']+["']/u.test(line)) {
-            issues.push({
-              file: rel,
-              reason: `driver must import gen/ as types only ("import type ..."), found runtime import`,
-            });
-          }
-        }
-        continue;
-      }
-
-      checkedFiles += 1;
-      // Check for citation comments like `// spec/foo.md, "Rule"` or `// @spec spec/foo.md`
-      const specRefs = [...content.matchAll(/spec\/[A-Za-z0-9_/-]+\.md/gu)].map((m) => m[0]);
-      if (specRefs.length > 0) {
-        citedFiles += 1;
-        for (const ref of specRefs) {
-          if (!validSpecFiles.has(ref) && !existsSync(join(repo, ref))) {
-            issues.push({ file: rel, reason: `cites missing spec "${ref}"` });
-          }
-        }
-      }
+      found.push({ rel, driver: mode === "top-test" && (rel.includes("/drivers/") || rel.startsWith("test/drivers/")) });
     }
   };
 
@@ -575,7 +535,113 @@ export function auditTestCitations(
   extraRoots.add("scripts");
 
   for (const root of [...extraRoots].sort()) scanDir(root, "workspace-test");
+  return found;
+}
+
+/** What a test says it checks: the spec files it names, and its comment lines that may cite a rule. */
+export function citationsIn(text: string): { readonly specs: string[]; readonly lines: string[] } {
+  return {
+    specs: [...text.matchAll(/spec\/[A-Za-z0-9_/-]+\.md/gu)].map((m) => m[0]),
+    lines: text.split(/\r?\n/u).filter((line) => line.includes("//") && line.includes('.md, "')).map((line) => line.trim()),
+  };
+}
+
+/** Audit test files and drivers for spec/story citations and type-only `gen/` imports in drivers. */
+export function auditTestCitations(
+  repo: string,
+  specs: ReadonlyArray<LiterateSpec>,
+): { checkedFiles: number; citedFiles: number; issues: CitationIssue[] } {
+  const issues: CitationIssue[] = [];
+  const validSpecFiles = new Set(specs.map((s) => s.file));
+  let checkedFiles = 0;
+  let citedFiles = 0;
+  for (const { rel, driver } of testFiles(repo)) {
+    const content = readFileSync(join(repo, rel), "utf8");
+    if (driver) {
+      // Drivers must import `gen/` as types only (`import type ... from ".../gen/..."`).
+      for (const line of content.split(/\r?\n/u)) {
+        if (/^\s*import\s+(?!type\b)/u.test(line) && /["'][^"']*\/gen\/[^"']+["']/u.test(line)) {
+          issues.push({
+            file: rel,
+            reason: `driver must import gen/ as types only ("import type ..."), found runtime import`,
+          });
+        }
+      }
+      continue;
+    }
+
+    checkedFiles += 1;
+    // Check for citation comments like `// spec/foo.md, "Rule"` or `// @spec spec/foo.md`
+    const specRefs = citationsIn(content).specs;
+    if (specRefs.length > 0) {
+      citedFiles += 1;
+      for (const ref of specRefs) {
+        if (!validSpecFiles.has(ref) && !existsSync(join(repo, ref))) {
+          issues.push({ file: rel, reason: `cites missing spec "${ref}"` });
+        }
+      }
+    }
+  }
   return { checkedFiles, citedFiles, issues };
+}
+
+// Bounds on reading test files for a rule's citations: the status asks on every request.
+const CITATION_FILES = 2_000;
+const CITATION_BYTES = 256 * 1024;
+const CITED_BY = 10;
+const CITATION_CACHE = 20_000;
+/** Each test file's citation lines, kept while its size and modification time stay the same. */
+const citationLines = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly lines: ReadonlyArray<string> }>();
+
+function headOf(path: string, bytes: number): string {
+  const fd = openSync(path, "r");
+  try {
+    const buffer = Buffer.alloc(bytes);
+    return buffer.subarray(0, readSync(fd, buffer, 0, bytes, 0)).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function citingLines(path: string): ReadonlyArray<string> {
+  let info;
+  try {
+    info = statSync(path);
+  } catch {
+    return [];
+  }
+  const known = citationLines.get(path);
+  if (known && known.size === info.size && known.mtimeMs === info.mtimeMs) return known.lines;
+  let lines: string[];
+  try {
+    lines = citationsIn(headOf(path, Math.min(info.size, CITATION_BYTES))).lines;
+  } catch {
+    return [];
+  }
+  if (citationLines.size >= CITATION_CACHE) citationLines.clear();
+  citationLines.set(path, { size: info.size, mtimeMs: info.mtimeMs, lines });
+  return lines;
+}
+
+/**
+ * The test files, from the repository root, that cite each rule as
+ * `// <spec file>, "<rule heading>"`, at most 10 per rule. Drivers are not tests.
+ */
+export function ruleCitations(repo: string, specs: ReadonlyArray<LiterateSpec>, config?: XConfig): Map<LiterateRule, string[]> {
+  const cited = new Map<LiterateRule, string[]>();
+  const wanted = specs.flatMap((spec) => spec.rules.map((rule) => ({ rule, comment: `// ${spec.file}, "${rule.heading}"` })));
+  if (wanted.length === 0) return cited;
+  const files = testFiles(repo, config).filter((file) => !file.driver).map((file) => file.rel).sort().slice(0, CITATION_FILES);
+  for (const rel of files) {
+    const lines = citingLines(join(repo, rel));
+    if (lines.length === 0) continue;
+    for (const { rule, comment } of wanted) {
+      if (!lines.some((line) => line.includes(comment))) continue;
+      const known = cited.get(rule) ?? [];
+      if (known.length < CITED_BY) cited.set(rule, [...known, rel]);
+    }
+  }
+  return cited;
 }
 
 function detectExploreTargets(repo: string): string[] {
