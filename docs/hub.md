@@ -189,8 +189,9 @@ The image holds the store at `/opt/ci-agent-sync` and Quint (with Apalache and
 its evaluator), Bombadil and, on amd64, Dafny under `/opt/toolchains`, each
 checked against the sha256 pins in `integrations/verification/toolchains.yaml`
 while it is built. Both are owned by root. [NOTICE.md](../NOTICE.md) lists what
-the image redistributes, and where each licence text is or that the image does
-not have it yet. The console runs as user 1000 and writes only under `/data`:
+the image redistributes, as far as it has been found, the parts inside those
+programs included, and where each licence text is or that the image does not have
+it yet. The console runs as user 1000 and writes only under `/data`:
 
 | Folder | Holds |
 | --- | --- |
@@ -257,10 +258,14 @@ pushes `ghcr.io/companionintelligence/ci-agent-sync` from a release tag. It runs
 only when dispatched.
 
 The workflow's `verify` job stops while a row of the table in
-[NOTICE.md](../NOTICE.md) names no licence text, as the rows for Z3, for Dafny
-with Boogie and for Bombadil do now, still says one is not yet in the image, or
-names one the image would not have. Before the first publish, add those texts to
-`docker/licenses/` and name each in backquotes in its row.
+[NOTICE.md](../NOTICE.md) names no licence text, still says one is not yet in the
+image, or names one the image would not have. Many rows do now, among them those
+for Deno, rusty_v8 and V8 inside Quint's binary, for cvc5 and other libraries in
+Apalache's jar, for Z3, for Dafny with Boogie, for Bombadil, for the Rust crates
+compiled into those binaries and for the console's fonts. Before the first
+publish, add the texts to `docker/licenses/`, name each in backquotes in its row
+and take the row's mark out. The table is not proven complete, and it says where
+a text alone may not be enough.
 
 1. Once: create the `ghcr` environment in the repository's settings, with
    required reviewers and `main` as its deployment branch. GitHub creates a

@@ -886,6 +886,12 @@ async function containerChecks(dir: string): Promise<string[]> {
   const installed = shipped.flatMap((tool) => [`${tool.id[0].toUpperCase()}${tool.id.slice(1)} ${tool.version}`, ...(tool.components ?? []).map((part) => `${part.name.replace(/^Quint R/u, "r")} ${part.version}`)]);
   const unnamed = installed.filter((program) => !notice.toLowerCase().includes(program.toLowerCase()));
   assert(installed.length === 5 && unnamed.length === 0, `NOTICE.md does not name what the image redistributes: ${unnamed.join(", ")}`);
+  // The pins name what is installed, not what those programs carry inside them. A row of
+  // NOTICE.md names each of these, so nothing is published before its licence text is in the image.
+  const listed = notice.split("\n").filter((line) => line.startsWith("|")).slice(2).map((line) => line.split("|")[1].trim());
+  const carried = [/^Deno /u, /^rusty_v8 /u, /^V8 /u, /\bICU\b/u, /SQLite/u, /sweet-monads/u, /crates compiled into the Quint Rust evaluator/u, /NOTICE file of Apalache/u, /^Z3,/u, /^cvc5 /u, /GMP/u, /^zstd-jni /u, /^logback /u, /Netty/u, /Jetty/u, /Guava/u, /notices of that \.NET runtime/u, /OmniSharp/u, /\bBoa\b/u, /Manrope/u, /Yarn/u];
+  const unlisted = carried.filter((name) => !listed.some((program) => name.test(program)));
+  assert(unlisted.length === 0, `NOTICE.md has no row naming ${unlisted.map((name) => name.source).join(", ")}`);
   const writes = dockerfile.replace(/(^|\s)#.*$/gmu, "");
   const texts = [...notice.matchAll(/`(?:(?:docker|\/opt\/toolchains)\/licenses\/([^`]+)|([\w-]+(?:\.[\w-]+)*\.txt))`/gu)].map((match) => match[1] ?? match[2]);
   assert(texts.length >= 3 && texts.every((file) => new RegExp(`> /opt/toolchains/licenses/${file.replaceAll(".", "\\.")}(?![\\w.+-])`, "u").test(writes) || existsSync(join(ROOT, "docker", "licenses", file))), `the image would lack a licence text NOTICE.md names: ${texts.join(", ")}`);
