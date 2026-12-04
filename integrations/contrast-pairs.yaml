@@ -98,7 +98,7 @@ pairs:
 
   # ---- pills and stage results in a tone (--tone-ink on the tone's 11% tint) ----
   - id: pill-ok-on-page
-    role: OK pills on the page (overview signals) and OK stage results in the stage rail
+    role: OK pills on the page and OK stage results under Check details
     kind: text
     set: { --tone: --success }
     fg: --tone-ink
@@ -134,19 +134,19 @@ pairs:
     fg: --tone-ink
     bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --background]
   - id: pill-ok-on-card
-    role: OK pills in panels, tables and cards; the top bar's pipeline headline after a clean run
+    role: OK pills in panels, tables and cards
     kind: text
     set: { --tone: --success }
     fg: --tone-ink
     bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --card]
   - id: pill-warn-on-card
-    role: Warning pills in panels, tables and cards; the pipeline headline with warnings
+    role: Warning pills in panels, tables and cards
     kind: text
     set: { --tone: --warning }
     fg: --tone-ink
     bg: ["color-mix(in srgb, var(--tone) 11%, transparent)", --card]
   - id: pill-error-on-card
-    role: Error and high-risk pills in panels, tables and cards; the pipeline headline after a failure
+    role: Error and high-risk pills in panels, tables and cards
     kind: text
     set: { --tone: --destructive }
     fg: --tone-ink
@@ -172,7 +172,7 @@ pairs:
 
   # ---- on cards and panels (--card) ----
   - id: card-text
-    role: Text in panels, cards, tables, the spec rail and the top bar's buttons; state names in the graph
+    role: Text in panels, cards, tables and the top bar's buttons; state names in the graph
     kind: text
     fg: --foreground
     bg: --card
@@ -197,12 +197,12 @@ pairs:
     fg: --link
     bg: --card
   - id: card-primary
-    role: Rule glyphs; the active lens tab's underline and checkbox ticks; the wizard's theme glyph
+    role: Rule glyphs, checkbox ticks and the wizard's theme glyph
     kind: text
     fg: --primary
     bg: --card
   - id: count-attention
-    role: The Review count when changes wait for sign-off
+    role: A warning count on a card; nothing draws one since Review moved to the Spec screen and Home
     kind: text
     fg: --warning
     bg: ["color-mix(in srgb, var(--warning) 18%, transparent)", --card]
@@ -212,22 +212,22 @@ pairs:
     fg: "color-mix(in srgb, var(--info) 75%, var(--foreground))"
     bg: ["color-mix(in srgb, var(--info) 18%, transparent)", --card]
   - id: ok-mark-on-card
-    role: OK status dots in the top bar and the spec rail
+    role: OK marks on cards, such as the simulator's glyphs and a reached goal
     kind: ui
     fg: --success
     bg: --card
   - id: warn-mark-on-card
-    role: Warning status dots in the top bar and the spec rail
+    role: Warning marks on cards, such as a goal's problem card and changed simulator values
     kind: ui
     fg: --warning
     bg: --card
   - id: error-mark-on-card
-    role: Failure status dots in the top bar and the spec rail
+    role: Failure marks on cards, such as a problem card's edge
     kind: ui
     fg: --destructive
     bg: --card
   - id: info-mark-on-card
-    role: Info status dots in the top bar and the spec rail
+    role: Info marks on cards, such as goal outlines in the graph
     kind: ui
     fg: --info
     bg: --card
@@ -271,12 +271,12 @@ pairs:
     fg: --muted-foreground
     bg: --muted
   - id: accent-text
-    role: Active chips and spec rail items, the palette selection and mode chips in the graph; wizard options under the pointer
+    role: Active chips and pressed switches, the palette selection and mode chips in the graph; wizard options under the pointer
     kind: text
     fg: --foreground
     bg: --accent
   - id: accent-muted-text
-    role: Small text in the selected rail item and palette row; option details under the pointer
+    role: Small text in the selected palette row; option details under the pointer
     kind: text
     fg: --muted-foreground
     bg: --accent
@@ -286,34 +286,34 @@ pairs:
     fg: --label-ink
     bg: --accent
   - id: rail-current-marker
-    role: The bar beside the selected spec in the spec rail; the wizard's theme glyph under the pointer
+    role: The edge of a pressed switch or chip on --accent; the wizard's theme glyph under the pointer
     kind: ui
     fg: --primary
     bg: --accent
   - id: ok-mark-on-accent
-    role: OK status dots in the selected or hovered spec rail item
+    role: OK marks on --accent, such as under the pointer in the simulator
     kind: ui
     fg: --success
     bg: --accent
   - id: warn-mark-on-accent
-    role: Warning status dots in the selected or hovered spec rail item
+    role: Warning marks on --accent
     kind: ui
     fg: --warning
     bg: --accent
   - id: error-mark-on-accent
-    role: Failure status dots in the selected or hovered spec rail item
+    role: Failure marks on --accent
     kind: ui
     fg: --destructive
     bg: --accent
   - id: info-mark-on-accent
-    role: Info status dots in the selected or hovered spec rail item
+    role: Info marks on --accent
     kind: ui
     fg: --info
     bg: --accent
 
   # ---- the sidebar ----
   - id: sidebar-text
-    role: Navigation links
+    role: The left column's repositories, specs and screen links
     kind: text
     fg: --sidebar-foreground
     bg: --sidebar
@@ -323,32 +323,32 @@ pairs:
     fg: --foreground
     bg: --sidebar
   - id: sidebar-muted-text
-    role: Group labels, the loopback chip and the theme button
+    role: The Repositories heading, an unchecked dot, the Setup count, the live chip and the theme button
     kind: text
     fg: --muted-foreground
     bg: --sidebar
   - id: sidebar-label-ink
-    role: The Workspace label above the repository picker
+    role: A label in --label-ink on the left column; nothing draws one since the repository list replaced the picker
     kind: text
     fg: --label-ink
     bg: --sidebar
   - id: sidebar-link
-    role: The footer link
+    role: The New spec link
     kind: text
     fg: --link
     bg: --sidebar
   - id: sidebar-hover
-    role: A navigation link under the pointer
+    role: A left column link under the pointer
     kind: text
     fg: --sidebar-foreground
     bg: --sidebar-accent
   - id: sidebar-current
-    role: The current view's navigation link
+    role: The picked repository, the current spec and the current screen's link
     kind: text
     fg: --foreground
     bg: --sidebar-accent
   - id: sidebar-current-marker
-    role: The bar beside the current view's link
+    role: The bar beside the picked repository, the current spec or the current screen
     kind: ui
     fg: --sidebar-primary
     bg: --sidebar-accent
@@ -357,6 +357,60 @@ pairs:
     kind: ui
     fg: --success
     bg: --sidebar
+
+  - id: sidebar-ok-dot
+    role: OK dots of repositories and specs in the left column
+    kind: ui
+    set: { --tone: --success }
+    fg: --tone-ink
+    bg: --sidebar
+  - id: sidebar-current-ok-dot
+    role: OK dots of the picked or hovered repository or spec
+    kind: ui
+    set: { --tone: --success }
+    fg: --tone-ink
+    bg: --sidebar-accent
+  - id: sidebar-warn-dot
+    role: Warning dots of repositories and specs in the left column
+    kind: ui
+    set: { --tone: --warning }
+    fg: --tone-ink
+    bg: --sidebar
+  - id: sidebar-current-warn-dot
+    role: Warning dots of the picked or hovered repository or spec
+    kind: ui
+    set: { --tone: --warning }
+    fg: --tone-ink
+    bg: --sidebar-accent
+  - id: sidebar-error-dot
+    role: Failure dots of repositories and specs in the left column
+    kind: ui
+    set: { --tone: --destructive }
+    fg: --tone-ink
+    bg: --sidebar
+  - id: sidebar-current-error-dot
+    role: Failure dots of the picked or hovered repository or spec
+    kind: ui
+    set: { --tone: --destructive }
+    fg: --tone-ink
+    bg: --sidebar-accent
+  - id: sidebar-info-dot
+    role: Info dots of repositories and specs in the left column
+    kind: ui
+    set: { --tone: --info }
+    fg: --tone-ink
+    bg: --sidebar
+  - id: sidebar-current-info-dot
+    role: Info dots of the picked or hovered repository or spec
+    kind: ui
+    set: { --tone: --info }
+    fg: --tone-ink
+    bg: --sidebar-accent
+  - id: sidebar-current-muted-dot
+    role: An unchecked dot of the picked or hovered repository or spec
+    kind: ui
+    fg: --muted-foreground
+    bg: --sidebar-accent
 
   # ---- buttons ----
   - id: primary-button
@@ -449,7 +503,7 @@ pairs:
     fg: --field-edge
     bg: --background
   - id: field-edge-on-card
-    role: Edges of fields filled with --card (the repository, harness and lens pickers, the rule editor and prototype note textareas) and of the source editor in the spec panel
+    role: Edges of fields filled with --card (the harness picker, the rule editor and prototype note textareas) and of the source editor in its panel
     kind: ui
     fg: --field-edge
     bg: --card
@@ -459,7 +513,7 @@ pairs:
     fg: --field-edge
     bg: --popover
   - id: field-edge-on-sidebar
-    role: The repository picker's edge against the sidebar
+    role: A field's edge against the left column; nothing draws a field there since the repository list replaced the picker
     kind: ui
     fg: --field-edge
     bg: --sidebar
