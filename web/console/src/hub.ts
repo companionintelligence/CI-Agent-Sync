@@ -32,7 +32,7 @@ export type HubPage = {
   /** Reading it may throw where storage is blocked. */
   readonly sessionStorage: { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void };
   fetch(path: string, init: RequestInit): Promise<{ status: number }>;
-  addEventListener(type: "pageshow", listener: (event: { persisted?: boolean }) => void): void;
+  addEventListener(type: "pageshow" | "focus" | "beforeunload", listener: (event: { persisted?: boolean; preventDefault?(): void }) => void): void;
 };
 
 function browser(): HubPage {
@@ -43,7 +43,7 @@ function browser(): HubPage {
       return window.sessionStorage;
     },
     fetch: (path, init) => window.fetch(path, init),
-    addEventListener: (type, listener) => window.addEventListener(type, listener),
+    addEventListener: (type, listener) => window.addEventListener(type, listener as EventListener),
   };
 }
 
@@ -94,15 +94,64 @@ function take(page: HubPage): string | undefined {
   }
 }
 
-/** Keep the open console address and go to the sign-in page, once. */
-export function leaveForSignIn(page: HubPage = browser()): void {
-  if (leaving) return;
+/** The editors' checks: true while one holds text that leaving the page would lose. */
+const holders: Array<() => boolean> = [];
+
+/**
+ * Each editor calls this once. While one holds unsaved text, an ended session keeps the page and
+ * says so, and in Hub mode the browser asks before the page is left.
+ */
+export function holdsUnsaved(check: () => boolean): void {
+  holders.push(check);
+}
+
+const unsaved = (): boolean => holders.some((check) => check());
+
+/** What stays on a page whose session ended while it holds unsaved text. */
+let notice: HTMLElement | undefined;
+
+function showEnded(): void {
+  if (notice) return;
+  let host = document.getElementById("toasts");
+  if (!host) {
+    host = h("div", { id: "toasts", class: "toasts", "aria-live": "polite" });
+    document.body.appendChild(host);
+  }
+  notice = h(
+    "div",
+    { class: "toast tone-warn session-ended", role: "alert" },
+    h("strong", null, "Your session ended. "),
+    "Your unsaved text is still on this page. ",
+    h("a", { href: SIGN_IN_PATH, target: "_blank", rel: "noopener" }, "Sign in in a new tab"),
+    ", then come back and save. If the console has restarted, saving asks you to reload the page: copy your text first.",
+  );
+  host.appendChild(notice);
+}
+
+function clearEnded(): void {
+  notice?.remove();
+  notice = undefined;
+}
+
+/**
+ * Keep the open console address and go to the sign-in page, once; true when the page leaves.
+ * While an editor holds unsaved text it stays instead, with a note that offers the sign-in in
+ * another tab: leaving would lose the text, and it is never parked in storage.
+ */
+export function leaveForSignIn(page: HubPage = browser()): boolean {
+  if (leaving) return true;
+  if (unsaved()) {
+    showEnded();
+    return false;
+  }
+  clearEnded();
   leaving = true;
   keep(page, page.location.hash);
   page.location.assign(SIGN_IN_PATH);
+  return true;
 }
 
-/** For get() and act(): a 401 means the session is over. Leaves for the sign-in page; true to stop there. */
+/** For get() and act(): a 401 means the session is over. Leaves for the sign-in page, or says why not; true to stop there. */
 export function signedOut(response: { status: number }, page?: HubPage): boolean {
   if (response.status !== 401) return false;
   leaveForSignIn(page);
@@ -111,38 +160,59 @@ export function signedOut(response: { status: number }, page?: HubPage): boolean
 
 /**
  * Call once at start, before the console reads location.hash: back from signing in, it restores
- * the address the session ended on. A page brought back from the back-forward cache may leave again.
+ * the address the session ended on. A page brought back from the back-forward cache may leave
+ * again. In Hub mode, leaving a page with unsaved text asks first.
  */
 export function restoreAfterSignIn(page: HubPage = browser()): void {
   page.addEventListener("pageshow", (event) => {
     if (event.persisted) leaving = false;
   });
+  // Back from signing in in another tab: the note goes once the session works again.
+  page.addEventListener("focus", () => {
+    if (notice) void probe(page).then((status) => { if (status === 200) clearEnded(); });
+  });
+  page.addEventListener("beforeunload", (event) => {
+    if (!inHub() || !unsaved()) return;
+    event.preventDefault?.();
+    // If the person stays, what asked to leave, such as Sign out, did not happen.
+    setTimeout(() => { leaving = false; }, 0);
+  });
   const place = take(page);
   if (place !== undefined && ["", "#", "#/"].includes(page.location.hash)) page.history.replaceState(page.history.state ?? null, "", place);
 }
 
-/** Whether the session is over: a probe of the runtime answers 401. */
-export async function sessionEnded(page: HubPage = browser()): Promise<boolean> {
+/** The status a probe of the runtime answers, or undefined when nothing answered. */
+async function probe(page: HubPage): Promise<number | undefined> {
   try {
     const response = await page.fetch(RUNTIME_PATH, { headers: { accept: "application/json", [PROBE_HEADER]: "1" }, cache: "no-store", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
-    return response.status === 401;
+    return response.status;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+/** Whether the session is over: a probe of the runtime answers 401. */
+export async function sessionEnded(page: HubPage = browser()): Promise<boolean> {
+  return (await probe(page)) === 401;
 }
 
 /**
  * For the live link's `connect`. In Hub mode a failed event stream is closed, so the browser stops
- * retrying it, and the session is probed: an ended one leaves for sign-in, anything else reaches the
- * link, which retries after its own delay. On loopback an error passes straight through.
+ * retrying it, and the session is probed: an ended one leaves for sign-in; anything else, or a page
+ * that stays for its unsaved text, reaches the link, which retries after its own delay. A stream
+ * that opens again takes the ended session's note away. On loopback an error passes straight through.
  */
-export function guardStream<T extends { error(): void }>(connect: (handlers: T) => { close(): void }, page?: HubPage): (handlers: T) => { close(): void } {
+export function guardStream<T extends { open(): void; error(): void }>(connect: (handlers: T) => { close(): void }, page?: HubPage): (handlers: T) => { close(): void } {
   return (handlers) => {
     let closed = false;
     let probing = false;
     let stream: { close(): void } | undefined;
     stream = connect({
       ...handlers,
+      open: () => {
+        clearEnded();
+        handlers.open();
+      },
       error: () => {
         if (closed || probing) return;
         if (!inHub()) {
@@ -154,8 +224,8 @@ export function guardStream<T extends { error(): void }>(connect: (handlers: T) 
         const at = page ?? browser();
         void sessionEnded(at).then((ended) => {
           probing = false;
-          if (ended) leaveForSignIn(at);
-          else if (!closed) handlers.error();
+          if (ended && leaveForSignIn(at)) return;
+          if (!closed) handlers.error();
         });
       },
     });

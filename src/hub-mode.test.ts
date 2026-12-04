@@ -847,9 +847,16 @@ type FakeElement = { tagName: string; className: string; attributes: Record<stri
 /** The selector of the stamp a Hub mode page carries: HUB_META, in the words a page asks it by. */
 const STAMP = 'meta[name="agent-atlas-hub"]';
 
+type FakeNode = FakeElement & { parent?: FakeNode; remove(): void };
+
+/** The elements under `root` that `found` picks. */
+function elements(root: FakeElement, found: (element: FakeElement) => boolean): FakeElement[] {
+  return root.childNodes.flatMap((child) => ("tagName" in child ? [...(found(child) ? [child] : []), ...elements(child, found)] : []));
+}
+
 function fakeDocument() {
-  const element = (tag: string): FakeElement => {
-    const node = {
+  const element = (tag: string): FakeNode => {
+    const node: FakeNode = {
       tagName: tag.toUpperCase(),
       className: "",
       attributes: {} as Record<string, string>,
@@ -857,12 +864,20 @@ function fakeDocument() {
       childNodes: [] as FakeElement["childNodes"],
       setAttribute(name: string, value: string) { node.attributes[name] = value; },
       addEventListener(type: string, listener: () => void) { node.listeners[type] = listener; },
-      appendChild(child: FakeElement) { node.childNodes.push(child); return child; },
+      appendChild(child: FakeNode) { node.childNodes.push(child); child.parent = node; return child; },
+      remove() { if (node.parent) node.parent.childNodes = node.parent.childNodes.filter((child) => child !== node); node.parent = undefined; },
       get textContent(): string { return node.childNodes.map((child) => child.textContent).join(""); },
-    };
+    } as FakeNode;
     return node;
   };
-  const doc = { stamped: false, createElement: element, createTextNode: (text: string) => ({ textContent: text }), querySelector: (selector: string) => (doc.stamped && selector === STAMP ? element("meta") : null) };
+  const doc = {
+    stamped: false,
+    body: element("body"),
+    createElement: element,
+    createTextNode: (text: string) => ({ textContent: text }),
+    querySelector: (selector: string) => (doc.stamped && selector === STAMP ? element("meta") : null),
+    getElementById: (id: string) => elements(doc.body, (found) => found.attributes.id === id)[0] ?? null,
+  };
   return doc;
 }
 
@@ -874,6 +889,8 @@ function fakePage(hash = "") {
   const requests: string[] = [];
   const sent: Record<string, string>[] = [];
   const shows: Array<(event: { persisted?: boolean }) => void> = [];
+  const listening: Record<string, Array<(event: { persisted?: boolean; preventDefault?(): void }) => void>> = {};
+  const fire = (type: string, event: { persisted?: boolean; preventDefault?(): void } = {}) => { for (const listener of listening[type] ?? []) listener(event); };
   const state = { probe: 200 as number | Error, blocked: false };
   const location = { hash, origin: PUBLIC_ORIGIN, assign: (url: string) => void assigned.push(url) };
   const storage = {
@@ -894,9 +911,12 @@ function fakePage(hash = "") {
       if (state.probe instanceof Error) throw state.probe;
       return { status: state.probe };
     },
-    addEventListener: (_type: "pageshow", listener: (event: { persisted?: boolean }) => void) => void shows.push(listener),
+    addEventListener: (type: "pageshow" | "focus" | "beforeunload", listener: (event: { persisted?: boolean; preventDefault?(): void }) => void) => {
+      (listening[type] ??= []).push(listener);
+      if (type === "pageshow") shows.push(listener);
+    },
   };
-  return { page, state, items, assigned, replaced, requests, sent, shows };
+  return { page, state, items, assigned, replaced, requests, sent, shows, fire };
 }
 
 /** The bundle of hub.ts and the live link it guards; each load is a page with fresh state. */
@@ -993,6 +1013,58 @@ async function clientChecks(dir: string): Promise<void> {
     cached.shows.at(-1)?.({ persisted: true });
     back.leaveForSignIn(cached.page);
     assert(cached.assigned.join() === "/signin", "a page back from the cache cannot leave again");
+
+    // While an editor holds unsaved text, an ended session keeps the page, which says so and offers
+    // the sign-in in another tab; nothing of the text is kept in storage.
+    const editing = await load();
+    editing.noteRuntime({ hub: true });
+    let dirty = true;
+    editing.holdsUnsaved(() => dirty);
+    const writing = fakePage("#/specs?repo=demo");
+    editing.restoreAfterSignIn(writing.page);
+    const ended = () => elements(shown.body, (found) => found.className.split(" ").includes("session-ended"));
+    assert(editing.signedOut({ status: 401 }, writing.page) && editing.signedOut({ status: 401 }, writing.page), "a 401 with unsaved text was not read as a signed-out session");
+    assert(writing.assigned.length === 0 && writing.items.size === 0, `a page with unsaved text went to ${writing.assigned.join()}, keeping ${[...writing.items.keys()].join()}`);
+    const [note] = ended();
+    const [signIn] = elements(note, (found) => found.tagName === "A");
+    assert(ended().length === 1 && note.attributes.role === "alert" && signIn.attributes.href === "/signin" && signIn.attributes.target === "_blank" && /copy your text/u.test(note.textContent), `the note is ${ended().length}: ${note?.textContent}`);
+    writing.state.probe = new Error("offline");
+    writing.fire("focus");
+    await settle();
+    assert(ended().length === 1, "an unreachable console took the note away");
+    writing.state.probe = 200;
+    writing.fire("focus");
+    await settle();
+    assert(ended().length === 0, "a working session left the note");
+    // The live link keeps retrying while the page stays, and a stream that opens takes the note away.
+    writing.state.probe = 401;
+    const retried: Array<{ open(): void; error(): void }> = [];
+    const kept = new editing.LiveLink({ connect: editing.guardStream((given: { open(): void; error(): void }) => { retried.push(given); return { close() {} }; }, writing.page), onState: () => {}, onEvent: () => {}, minDelayMs: 5, maxDelayMs: 5, random: () => 0 });
+    kept.start();
+    retried[0].error();
+    await sleep(40);
+    assert(retried.length === 2 && ended().length === 1 && writing.assigned.length === 0, `with unsaved text the link opened ${retried.length} streams and the page went to ${writing.assigned.join()}`);
+    retried[1].open();
+    assert(ended().length === 0, "an open stream left the note");
+    kept.stop();
+    // Signing out with unsaved text asks first; staying lets a later 401 act again.
+    (editing.signOutControl(writing.page) as FakeElement).listeners.submit();
+    let asked = false;
+    writing.fire("beforeunload", { preventDefault: () => { asked = true; } });
+    await settle();
+    dirty = false;
+    let clean = false;
+    writing.fire("beforeunload", { preventDefault: () => { clean = true; } });
+    assert(asked && !clean, `leaving asked ${asked ? "" : "not "}with unsaved text and ${clean ? "" : "not "}without`);
+    assert(editing.signedOut({ status: 401 }, writing.page) && writing.assigned.join() === "/signin" && ended().length === 0, `after staying, a 401 went to ${writing.assigned.join()}`);
+    // Loopback asks nothing.
+    const local = await load();
+    local.holdsUnsaved(() => true);
+    const typing = fakePage();
+    local.restoreAfterSignIn(typing.page);
+    let held = false;
+    typing.fire("beforeunload", { preventDefault: () => { held = true; } });
+    assert(!held, "loopback asks before leaving");
 
     // The live link: a failed stream is closed and the session probed; only an ended one leaves.
     const live = await load();
