@@ -3,8 +3,10 @@
 mod common;
 
 use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 use agent_atlas_tui::app::{App, Msg, Route, ViewId};
+use agent_atlas_tui::live::{CheckEvent, LiveEvent};
 use common::*;
 use ratatui::crossterm::event::KeyCode;
 use serde_json::{json, Value};
@@ -294,5 +296,48 @@ fn a_link_starts_editing_and_x_discards() {
     shows(&mut app, 120, 36, &["Discard your changes?", "The editor goes back to spec/notes/index.md as it is in the file now."]);
     press(&mut app, 'y');
     shows(&mut app, 120, 36, &["1 │ # Notes"]);
+    assert!(console.writes().is_empty(), "{:?}", console.writes());
+}
+
+/// A check finished in another terminal: the app loads demo-notes' specs and status again.
+fn checked_elsewhere(app: &mut App, rx: &Receiver<Msg>, console: &FakeConsole, run: &str) {
+    let specs = console.asked("/api/console/specs").len();
+    let finished: CheckEvent = serde_json::from_value(json!({"type": "check.finished", "run": run, "repo": "demo-notes", "at": "2026-12-03T10:00:00Z", "source": "cli", "status": "ok"})).expect("an event");
+    app.update(Msg::Live(Box::new(LiveEvent::Finished(finished))));
+    settle(app, rx, |_| console.asked("/api/console/specs").len() > specs);
+    // What it asked for comes in.
+    let until = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < until {
+        if let Ok(message) = rx.recv_timeout(Duration::from_millis(20)) {
+            app.update(message);
+        }
+    }
+}
+
+#[test]
+fn live_updates_leave_editors_and_questions_alone() {
+    let console = FakeConsole::start();
+    let (mut app, rx) = rules(&console);
+    edit_first(&mut app, &rx);
+    typed(&mut app, "zz");
+    checked_elsewhere(&mut app, &rx, &console, "r1");
+    shows(&mut app, 120, 36, &["zz### A note can be added", "unsaved changes"]);
+    assert!(footer(&mut app, 120, 36).starts_with("Ctrl-S save rule"), "{}", footer(&mut app, 120, 36));
+    ctrl(&mut app, 's');
+    checked_elsewhere(&mut app, &rx, &console, "r2");
+    assert_eq!(app.overlay_name(), Some("confirm"));
+    shows(&mut app, 120, 36, &["Save this rule?", "zz### A note"]);
+    key(&mut app, KeyCode::Esc);
+
+    // The source editor keeps the text and the keys.
+    key(&mut app, KeyCode::Esc);
+    press(&mut app, 'y');
+    press(&mut app, 's');
+    wait_for(&mut app, &rx, "1 │ # Notes");
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, "yy");
+    checked_elsewhere(&mut app, &rx, &console, "r3");
+    shows(&mut app, 120, 36, &["1  yy# Notes", "unsaved changes"]);
+    assert!(footer(&mut app, 120, 36).starts_with("Ctrl-S save spec"), "{}", footer(&mut app, 120, 36));
     assert!(console.writes().is_empty(), "{:?}", console.writes());
 }

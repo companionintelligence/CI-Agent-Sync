@@ -8,6 +8,7 @@ use std::fs;
 use std::sync::mpsc::Receiver;
 
 use agent_atlas_tui::app::{App, Msg, Route};
+use agent_atlas_tui::live::{CheckEvent, LiveEvent};
 use common::*;
 use ratatui::crossterm::event::KeyCode;
 use serde_json::{json, Value};
@@ -162,4 +163,28 @@ fn the_prompt_for_open_notes_is_copied_once_they_are_saved() {
     press(&mut app, 'p');
     shows(&mut app, 120, 36, &["Save the notes first"]);
     assert!(app.take_clipboard().is_empty());
+}
+
+#[test]
+fn a_check_elsewhere_keeps_the_note_text_and_the_question() {
+    let console = FakeConsole::start();
+    let (mut app, rx) = on_the_note(&console);
+    let finished = |app: &mut App, run: &str| {
+        let loads = console.asked("/api/console/prototypes").len();
+        let event: CheckEvent = serde_json::from_value(json!({"type": "check.finished", "run": run, "repo": "demo-notes", "at": "2026-12-03T10:00:00Z", "source": "cli", "status": "ok"})).expect("an event");
+        app.update(Msg::Live(Box::new(LiveEvent::Finished(event))));
+        settle(app, &rx, |_| console.asked("/api/console/prototypes").len() > loads);
+        settle(app, &rx, |app| !text(app, 120, 36).contains("Loading"));
+    };
+    key(&mut app, KeyCode::Enter);
+    typed(&mut app, " now");
+    finished(&mut app, "r1");
+    shows(&mut app, 120, 36, &["Edit note  prototype/home.html", "Make the button say Add a note now"]);
+    ctrl(&mut app, 's');
+    ctrl(&mut app, 's');
+    assert_eq!(app.overlay_name(), Some("confirm"));
+    finished(&mut app, "r2");
+    assert_eq!(app.overlay_name(), Some("confirm"));
+    key(&mut app, KeyCode::Esc);
+    shows(&mut app, 120, 36, &["Make the button say Add a note now", "1 unsaved change"]);
 }
