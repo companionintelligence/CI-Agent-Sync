@@ -1,6 +1,7 @@
 // Hub mode (src/hub-mode.ts): the host allowlist, the trusted proxies, the key, the rate limit
 // and the sessions on their own; then a Hub mode server on port 0, with an injected clock, for
-// every rule of its requests; then the CLI. Every test key is made here, at random.
+// every rule of its requests; the page's side (web/console/src/hub.ts) against fakes; and the CLI.
+// Every test key is made here, at random.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -10,6 +11,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { Writable } from "node:stream";
+import { pathToFileURL } from "node:url";
+import { buildSync } from "esbuild";
 import { HUB_CONSOLE, PAGE_POLICY, TOKEN_HEADER } from "./atlas-web.ts";
 import { ROOT, childEnv } from "./core.ts";
 import {
@@ -703,6 +706,184 @@ async function cliChecks(dir: string): Promise<string[]> {
   return skipped;
 }
 
+// ── the console page's side: web/console/src/hub.ts, bundled and run against fakes ──────────
+
+type FakeElement = { tagName: string; className: string; attributes: Record<string, string>; listeners: Record<string, () => void>; childNodes: Array<FakeElement | { textContent: string }>; textContent: string };
+
+function fakeDocument() {
+  const element = (tag: string): FakeElement => {
+    const node = {
+      tagName: tag.toUpperCase(),
+      className: "",
+      attributes: {} as Record<string, string>,
+      listeners: {} as Record<string, () => void>,
+      childNodes: [] as FakeElement["childNodes"],
+      setAttribute(name: string, value: string) { node.attributes[name] = value; },
+      addEventListener(type: string, listener: () => void) { node.listeners[type] = listener; },
+      appendChild(child: FakeElement) { node.childNodes.push(child); return child; },
+      get textContent(): string { return node.childNodes.map((child) => child.textContent).join(""); },
+    };
+    return node;
+  };
+  return { createElement: element, createTextNode: (text: string) => ({ textContent: text }) };
+}
+
+/** A page as hub.ts sees one; `probe` is what /api/console/runtime answers. */
+function fakePage(hash = "") {
+  const items = new Map<string, string>();
+  const assigned: string[] = [];
+  const replaced: string[] = [];
+  const requests: string[] = [];
+  const shows: Array<(event: { persisted?: boolean }) => void> = [];
+  const state = { probe: 200 as number | Error, blocked: false };
+  const location = { hash, origin: PUBLIC_ORIGIN, assign: (url: string) => void assigned.push(url) };
+  const storage = {
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => void items.set(key, value),
+    removeItem: (key: string) => void items.delete(key),
+  };
+  const page = {
+    location,
+    history: { state: null, replaceState: (_data: unknown, _unused: string, url: string) => { replaced.push(url); location.hash = url; } },
+    get sessionStorage() {
+      if (state.blocked) throw new Error("storage is blocked");
+      return storage;
+    },
+    fetch: async (path: string) => {
+      requests.push(path);
+      if (state.probe instanceof Error) throw state.probe;
+      return { status: state.probe };
+    },
+    addEventListener: (_type: "pageshow", listener: (event: { persisted?: boolean }) => void) => void shows.push(listener),
+  };
+  return { page, state, items, assigned, replaced, requests, shows };
+}
+
+/** The bundle of hub.ts and the live link it guards; each load is a page with fresh state. */
+async function clientBundle(dir: string): Promise<() => Promise<any>> {
+  const entry = ['export * from "./web/console/src/hub.ts";', 'export { LiveLink } from "./web/console/src/live-link.ts";'].join("\n");
+  const built = buildSync({ stdin: { contents: entry, resolveDir: ROOT, sourcefile: "hub-client-entry.ts", loader: "ts" }, bundle: true, format: "esm", platform: "browser", target: "es2022", write: false, logLevel: "silent" });
+  const file = join(dir, "hub-client.mjs");
+  writeFileSync(file, built.outputFiles[0].text);
+  let pages = 0;
+  return () => import(`${pathToFileURL(file).href}?page=${++pages}`);
+}
+
+async function clientChecks(dir: string): Promise<void> {
+  const load = await clientBundle(dir);
+  const settle = () => sleep(30);
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { value: fakeDocument(), configurable: true, writable: true });
+  try {
+    // On loopback nothing changes: the same words, no sign-out, errors straight to the live link.
+    const loopback = await load();
+    assert(loopback.noteRuntime({ status: "ok", desktop: false }) === false && !loopback.inHub(), "a loopback runtime is read as Hub mode");
+    for (const other of [undefined, null, "hub", { hub: "true" }, { hub: 1 }]) assert(!loopback.isHub(other), `${JSON.stringify(other)} is read as Hub mode`);
+    assert(loopback.chipPlace("Loopback") === "Loopback" && loopback.chipLead("This console answers on 127.0.0.1 only.") === "This console answers on 127.0.0.1 only." && loopback.signOutControl() === null, "loopback shows Hub mode");
+    const quiet = fakePage();
+    let passed = 0;
+    let closed = 0;
+    let handlers: { error(): void } | undefined;
+    loopback.guardStream((given: { error(): void }) => { handlers = given; return { close: () => { closed += 1; } }; }, quiet.page)({ open() {}, event() {}, error: () => { passed += 1; } });
+    handlers?.error();
+    await settle();
+    assert(passed === 1 && closed === 0 && quiet.requests.length === 0 && quiet.assigned.length === 0, "on loopback a stream error did not pass straight through");
+
+    // In Hub mode the chip and the sign-out say so.
+    const hub = await load();
+    assert(hub.noteRuntime({ status: "ok", hub: true }) === true && hub.inHub(), "Hub mode is not read from the runtime");
+    assert(hub.chipPlace("Loopback") === "Hub" && hub.chipLead("This console answers on 127.0.0.1 only.") === "Signed in through the CI Hub.", "the chip does not say Hub");
+    assert(!/loopback|127\.0\.0\.1/iu.test(`${hub.HUB_PRIVACY_NOTE} ${hub.HUB_OFFLINE_HELP}`), "Hub mode's words speak of loopback");
+    const out = fakePage("#/specs");
+    out.items.set(hub.PLACE_KEY, "#/old");
+    const form = hub.signOutControl(out.page) as FakeElement;
+    assert(form.tagName === "FORM" && form.attributes.method === "post" && form.attributes.action === "/signout" && (form.childNodes[0] as FakeElement).tagName === "BUTTON" && (form.childNodes[0] as FakeElement).attributes.type === "submit" && form.textContent === "Sign out", "the sign-out control is not a form posting to /signout");
+    assert(hub.framedBy("/api/console/prototype?repo=demo&name=flow", out.page) === `/api/console/prototype?repo=demo&name=flow&parent=${encodeURIComponent(PUBLIC_ORIGIN)}`, "the frame address does not name the console's origin");
+    // While signing out, a failing stream or request must not send the page elsewhere.
+    form.listeners.submit();
+    assert(hub.signedOut({ status: 401 }, out.page) && out.assigned.length === 0 && !out.items.has(hub.PLACE_KEY), "a 401 during sign-out moved the page, or kept an address");
+
+    // A 401 leaves once, keeping the open address; other statuses do nothing.
+    const first = await load();
+    const ending = fakePage("#/specs?repo=demo");
+    for (const status of [200, 403, 404, 429, 503]) assert(!first.signedOut({ status }, ending.page), `${status} was read as a signed-out session`);
+    assert(first.signedOut({ status: 401 }, ending.page) && first.signedOut({ status: 401 }, ending.page), "a 401 was not read as a signed-out session");
+    assert(JSON.stringify(ending.assigned) === '["/signin"]' && ending.items.get(first.PLACE_KEY) === "#/specs?repo=demo", `a 401 went to ${ending.assigned.join()} keeping ${ending.items.get(first.PLACE_KEY)}`);
+
+    // Back from signing in, the kept address is restored once, and only a console route.
+    const back = await load();
+    const returned = fakePage("");
+    returned.items.set(back.PLACE_KEY, "#/specs?repo=demo");
+    back.restoreAfterSignIn(returned.page);
+    assert(JSON.stringify(returned.replaced) === '["#/specs?repo=demo"]' && returned.items.size === 0, `the address restored is ${returned.replaced.join()}`);
+    for (const [hash, kept] of [["#/pipeline", "#/specs"], ["", "https://attacker.test/"], ["", "#javascript:alert(1)"], ["", `#/${"x".repeat(3_000)}`], ["", "#/"]]) {
+      const page = fakePage(hash);
+      page.items.set(back.PLACE_KEY, kept);
+      back.restoreAfterSignIn(page.page);
+      assert(page.replaced.length === 0 && page.items.size === 0, `${JSON.stringify(kept)} was restored over ${JSON.stringify(hash)}`);
+    }
+    const blocked = fakePage("#/specs");
+    blocked.state.blocked = true;
+    back.restoreAfterSignIn(blocked.page);
+    back.leaveForSignIn(blocked.page);
+    assert(blocked.assigned.join() === "/signin", "blocked storage stopped the sign-in");
+    // A page brought back from the back-forward cache may leave again.
+    const cached = fakePage("#/pipeline");
+    back.restoreAfterSignIn(cached.page);
+    back.leaveForSignIn(cached.page);
+    cached.shows.at(-1)?.({ persisted: false });
+    back.leaveForSignIn(cached.page);
+    assert(cached.assigned.length === 0, "a page left twice");
+    cached.shows.at(-1)?.({ persisted: true });
+    back.leaveForSignIn(cached.page);
+    assert(cached.assigned.join() === "/signin", "a page back from the cache cannot leave again");
+
+    // The live link: a failed stream is closed and the session probed; only an ended one leaves.
+    const live = await load();
+    live.noteRuntime({ hub: true });
+    const probe = fakePage("#/overview");
+    const streams: Array<{ error(): void; closed: boolean }> = [];
+    const connect = live.guardStream((given: { error(): void }) => {
+      const stream = { error: () => given.error(), closed: false };
+      streams.push(stream);
+      return { close: () => { stream.closed = true; } };
+    }, probe.page);
+    const states: string[] = [];
+    const link = new live.LiveLink({ connect, onState: (state: string) => states.push(state), onEvent: () => {}, minDelayMs: 5, maxDelayMs: 5, random: () => 0 });
+    link.start();
+    for (const answer of [200, 503, new Error("offline")]) {
+      probe.state.probe = answer;
+      const count = streams.length;
+      streams.at(-1)?.error();
+      assert(streams.at(count - 1)?.closed === true, "the failed stream was left to retry by itself");
+      await sleep(40);
+      assert(streams.length === count + 1 && probe.assigned.length === 0, `after a probe answering ${answer} the link opened ${streams.length - count} streams`);
+    }
+    assert(probe.requests.every((path) => path === "/api/console/runtime"), `the probe asked ${probe.requests.join()}`);
+    probe.state.probe = 401;
+    const count = streams.length;
+    streams.at(-1)?.error();
+    streams.at(-1)?.error();
+    await sleep(40);
+    assert(streams.length === count && probe.assigned.join() === "/signin" && probe.items.get(live.PLACE_KEY) === "#/overview", `an ended session opened ${streams.length - count} streams and went to ${probe.assigned.join()}`);
+    link.stop();
+    // A stream the link lets go of during the probe reports nothing afterwards.
+    const late = await load();
+    late.noteRuntime({ hub: true });
+    let reported = 0;
+    let given: { error(): void } | undefined;
+    const wrapped = late.guardStream((handlers: { error(): void }) => { given = handlers; return { close() {} }; }, fakePage().page)({ open() {}, event() {}, error: () => { reported += 1; } });
+    given?.error();
+    wrapped.close();
+    await settle();
+    assert(reported === 0, "a closed stream reported an error");
+    assert(await late.sessionEnded(Object.assign(fakePage().page, { fetch: async () => ({ status: 401 }) })) === true, "a 401 probe does not mean the session ended");
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "document", saved);
+    else delete (globalThis as { document?: unknown }).document;
+  }
+}
+
 export async function hubModeChecks(): Promise<string[]> {
   hostChecks();
   proxyChecks();
@@ -715,6 +896,7 @@ export async function hubModeChecks(): Promise<string[]> {
     await rateLimitChecks(dir);
     await perPortChecks(dir);
     await gatewayChecks(dir);
+    await clientChecks(dir);
     return cliChecks(dir);
   });
 }
