@@ -332,6 +332,10 @@
     holders.push(check2);
   }
   var unsaved = () => holders.some((check2) => check2());
+  function refusalSaid(status, message3) {
+    if (status !== 403 || !message3.startsWith("Reload ") || !inHub() || !unsaved()) return message3;
+    return `Copy your unsaved text first: reloading drops it. ${message3}`;
+  }
   var notice;
   function showEnded() {
     if (notice) return;
@@ -503,7 +507,7 @@
       throw new ApiError(strayAnswer(response, text2), response.status);
     }
     const record = body;
-    if (!response.ok && record.status === "error") throw new ApiError(record.message || response.statusText, response.status);
+    if (!response.ok && record.status === "error") throw new ApiError(refusalSaid(response.status, record.message || response.statusText), response.status);
     return body;
   }
   async function get(path) {
@@ -642,7 +646,7 @@
     } catch {
       throw new ApiError(strayAnswer(response, text2), response.status);
     }
-    if (!response.ok || body.status !== "ok") throw new ApiError(body.message || response.statusText, response.status);
+    if (!response.ok || body.status !== "ok") throw new ApiError(refusalSaid(response.status, body.message || response.statusText), response.status);
     return body;
   }
   function shellQuote(text2) {
@@ -3494,7 +3498,9 @@ ${problem.id}`;
     if (signedOut(response)) return { status: response.status, body: { status: "error", message: "Sign in required" } };
     const text2 = await response.text();
     try {
-      return { status: response.status, body: JSON.parse(text2) };
+      const body = JSON.parse(text2);
+      if (body.message) body.message = refusalSaid(response.status, body.message);
+      return { status: response.status, body };
     } catch {
       return { status: response.status, body: { status: "error", message: strayAnswer(response, text2) } };
     }

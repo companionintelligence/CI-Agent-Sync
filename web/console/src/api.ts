@@ -3,7 +3,7 @@
 // Hub mode an ended session leaves for sign-in, a request the page makes by itself is marked so,
 // and an answer the way to the console gave for it is said in words (hub.ts).
 
-import { asRequest, signedOut, strayAnswer } from "./hub.ts";
+import { asRequest, refusalSaid, signedOut, strayAnswer } from "./hub.ts";
 
 export type Status = "ok" | "warn" | "error" | "info" | "skipped" | "not-installed";
 
@@ -116,7 +116,7 @@ async function readJson<T>(response: Response): Promise<T> {
     throw new ApiError(strayAnswer(response, text), response.status);
   }
   const record = body as { status?: string; message?: string };
-  if (!response.ok && record.status === "error") throw new ApiError(record.message || response.statusText, response.status);
+  if (!response.ok && record.status === "error") throw new ApiError(refusalSaid(response.status, record.message || response.statusText), response.status);
   return body as T;
 }
 

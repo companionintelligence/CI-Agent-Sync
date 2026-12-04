@@ -164,6 +164,16 @@ export function holdsUnsaved(check: () => boolean): void {
 
 const unsaved = (): boolean => holders.some((check) => check());
 
+/**
+ * A refusal in the words the page shows. A console the Hub restarted refuses the token of a page
+ * loaded before with "Reload the console page and try again", and reloading drops what an editor
+ * holds unsaved, so in Hub mode a page holding some is told to copy it first.
+ */
+export function refusalSaid(status: number, message: string): string {
+  if (status !== 403 || !message.startsWith("Reload ") || !inHub() || !unsaved()) return message;
+  return `Copy your unsaved text first: reloading drops it. ${message}`;
+}
+
 /** What stays on a page whose session ended while it holds unsaved text. */
 let notice: HTMLElement | undefined;
 

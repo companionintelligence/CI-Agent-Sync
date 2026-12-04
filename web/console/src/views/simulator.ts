@@ -17,7 +17,7 @@
 
 import { commandLine, h, mount, pill, type Child } from "../dom.ts";
 import { TOKEN, type LiterateSpec } from "../api.ts";
-import { asRequest, signedOut, strayAnswer } from "../hub.ts";
+import { asRequest, refusalSaid, signedOut, strayAnswer } from "../hub.ts";
 
 type SimNode =
   | { kind: "bool"; value: boolean }
@@ -123,7 +123,9 @@ async function fetchSimulation(repo: string, spec: string, history: Move[]): Pro
   if (signedOut(response)) return { status: response.status, body: { status: "error", message: "Sign in required" } };
   const text = await response.text();
   try {
-    return { status: response.status, body: JSON.parse(text) as Simulation };
+    const body = JSON.parse(text) as Simulation;
+    if (body.message) body.message = refusalSaid(response.status, body.message);
+    return { status: response.status, body };
   } catch {
     return { status: response.status, body: { status: "error", message: strayAnswer(response, text) } };
   }

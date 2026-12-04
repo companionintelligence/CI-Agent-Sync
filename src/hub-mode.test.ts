@@ -1579,6 +1579,14 @@ async function clientChecks(dir: string): Promise<void> {
     writing.fire("beforeunload", { preventDefault: () => { clean = true; } });
     assert(asked && !clean, `leaving asked ${asked ? "" : "not "}with unsaved text and ${clean ? "" : "not "}without`);
     assert(editing.signedOut({ status: 401 }, writing.page) && writing.assigned.join() === "/signin" && ended().length === 0, `after staying, a 401 went to ${writing.assigned.join()}`);
+    // A console restarted by the Hub refuses this page's token and asks for a reload: while text
+    // is unsaved, copy it first. Other refusals, and loopback, are said as they come.
+    const reload = "Reload the console page and try again";
+    dirty = true;
+    assert(editing.refusalSaid(403, reload) === `Copy your unsaved text first: reloading drops it. ${reload}`, `a token refusal with unsaved text reads "${editing.refusalSaid(403, reload)}"`);
+    assert(editing.refusalSaid(409, reload) === reload && editing.refusalSaid(403, "Requests from another origin are refused") === "Requests from another origin are refused", "another refusal was reworded");
+    dirty = false;
+    assert(editing.refusalSaid(403, reload) === reload, "a page with nothing unsaved is told to copy it");
     // Loopback asks nothing.
     const local = await load();
     local.holdsUnsaved(() => true);
@@ -1587,6 +1595,7 @@ async function clientChecks(dir: string): Promise<void> {
     let held = false;
     typing.fire("beforeunload", { preventDefault: () => { held = true; } });
     assert(!held, "loopback asks before leaving");
+    assert(local.refusalSaid(403, "Reload the console page and try again") === "Reload the console page and try again", "loopback rewords a token refusal");
 
     // The live link: a failed stream is closed and the session probed; only an ended one leaves.
     const live = await load();
@@ -1791,6 +1800,7 @@ async function redesignedConsoleChecks(dir: string): Promise<void> {
     assert(untokened.status === 403 && JSON.parse(untokened.text).message === "Reload the console page and try again" && ![401, 403].includes(tokened.status), `replay answered ${untokened.status} without the token and ${tokened.status} with it`);
 
     await unattendedConsoleChecks(dir, server);
+    await staleTokenChecks(dir, server);
   } finally {
     await server.close();
     for (const [name, value] of Object.entries(saved)) {
@@ -1962,6 +1972,33 @@ async function unattendedConsoleChecks(dir: string, server: Rig): Promise<void> 
 }
 
 /**
+ * A restarted console refuses the token of a page loaded before it, with "Reload the console page
+ * and try again". Saving or replaying from such a page while an editor holds unsaved text also
+ * says to copy the text first.
+ */
+async function staleTokenChecks(dir: string, server: Rig): Promise<void> {
+  const load = await loadersBundle(dir);
+  const cookie = await session(server.port, { key: server.key });
+  const fetch = async (path: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) => {
+    const answer = await call(server.port, init.method ?? "GET", path, { host: TUNNEL, cookie, "sec-fetch-site": "same-origin", ...init.headers }, init.body);
+    return { status: answer.status, ok: answer.status >= 200 && answer.status < 300, statusText: String(answer.status), text: async () => answer.text };
+  };
+  const shown = { ...fakeDocument(), querySelector: (selector: string) => (selector === STAMP ? {} : selector === 'meta[name="agent-atlas-token"]' ? { content: "a-token-from-before-the-restart" } : null) };
+  await withGlobals({ document: shown, fetch }, async () => {
+    const ui = await load();
+    const refusalOf = (work: Promise<unknown>): Promise<string> => work.then(() => "no refusal", (error: Error) => error.message);
+    const save = () => refusalOf(ui.api.specSave("demo", "spec/demo/index.md", "# Demo\n", "0"));
+    const reload = "Reload the console page and try again";
+    const before = await save();
+    assert(before === reload, `saving with a stale token answered "${before}"`);
+    ui.holdsUnsaved(() => true);
+    const advised = `Copy your unsaved text first: reloading drops it. ${reload}`;
+    const after = [await save(), await refusalOf(ui.fetchReplay("demo", "demo", "safe", "1"))];
+    assert(after.every((message) => message === advised), `with unsaved text, saving and replaying answered "${after.join('" and "')}"`);
+  });
+}
+
+/**
  * Every request of the console says whether the person asked for it and acts on an ended session,
  * its live stream is guarded, no path brings a browser dialog back, and the Hub hooks are wired
  * into the shell.
@@ -2006,6 +2043,7 @@ function consoleSourceChecks(): void {
     ["views/setup.ts", /missing \? restartHelp\(\) : null/u],
     ["views/spec-screen.ts", /status === 404 \? restartHelp\(\) : null/u],
     ["views/simulator.ts", /message: strayAnswer\(response, text\)/u],
+    ["views/simulator.ts", /body\.message = refusalSaid\(response\.status, body\.message\);/u],
   ];
   for (const [file, hook] of wired) assert(hook.test(read(file)), `${file} lacks the Hub hook ${hook}`);
 }

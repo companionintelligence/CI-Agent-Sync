@@ -7,7 +7,7 @@
 // /api/console/replay) runs Quint, so it carries the page token, as the simulator does.
 
 import { ApiError, get, TOKEN } from "./api.ts";
-import { asRequest, signedOut, strayAnswer } from "./hub.ts";
+import { asRequest, refusalSaid, signedOut, strayAnswer } from "./hub.ts";
 import type { RepoStatus, ReplayPayload, SetupStatus } from "../../../src/status-contract.ts";
 
 export type { RepoStatus, ReplayPayload, SetupStatus } from "../../../src/status-contract.ts";
@@ -122,7 +122,7 @@ export async function fetchReplay(repo: string, spec: string, property: string, 
   } catch {
     throw new ApiError(strayAnswer(response, text), response.status);
   }
-  if (!response.ok || body.status !== "ok") throw new ApiError(body.message || response.statusText, response.status);
+  if (!response.ok || body.status !== "ok") throw new ApiError(refusalSaid(response.status, body.message || response.statusText), response.status);
   return body as ReplayPayload;
 }
 
