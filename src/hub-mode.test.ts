@@ -909,6 +909,9 @@ async function containerChecks(dir: string): Promise<string[]> {
   const texts = [...notice.matchAll(/`(?:(?:docker|\/opt\/toolchains)\/licenses\/([^`]+)|([\w-]+(?:\.[\w-]+)*\.txt))`/gu)].map((match) => match[1] ?? match[2]);
   assert(texts.length >= 3 && texts.every((file) => new RegExp(`> /opt/toolchains/licenses/${file.replaceAll(".", "\\.")}(?![\\w.+-])`, "u").test(writes) || existsSync(join(ROOT, "docker", "licenses", file))), `the image would lack a licence text NOTICE.md names: ${texts.join(", ")}`);
   assert(dockerfile.includes("cp docker/licenses/* /opt/toolchains/licenses/"), "the image does not copy docker/licenses/");
+  // A new named volume takes /data/repos from the image, so a folder bound under it does not
+  // leave Docker to make it as root.
+  assert(/^RUN install -d -o node -g node \/data \/data\/repos$/mu.test(dockerfile), "the image does not make /data/repos for the console's user");
   // Checks, simulations, replays and sign-off make temporary folders: the docs do not promise
   // that /data is the only place written.
   assert(!/writes? only under\s+`?\/data/u.test(`${guide}\n${dockerfile}`) && /need a writable\s+`\/tmp`/u.test(guide) && /writable \/tmp/u.test(dockerfile), "docs/hub.md or the Dockerfile does not say that checks need a writable /tmp");
@@ -961,6 +964,19 @@ async function containerChecks(dir: string): Promise<string[]> {
   rmSync(seen.key, { force: true });
   const keyless = await runScript("sh", [copy], cleanEnv({ PATH: path }));
   assert(keyless.code === 0 && !readFileSync(seen.args, "utf8").includes("--key-fd") && readFileSync(seen.args, "utf8").includes("18802"), `without a key the entry point ran node ${readFileSync(seen.args, "utf8")}`);
+  assert(!handed.output.includes("not writable") && !keyless.output.includes("not writable"), `a writable workspace is called unwritable: ${handed.output}${keyless.output}`);
+  if (process.getuid?.() === 0) return ["hub: the entry point's warning about an unwritable workspace (root writes anywhere)"];
+  // A /data/repos that Docker made as root for a folder bound under it: the console starts, and
+  // the log says New app cannot add to it.
+  const repos = join(dir, "data", "repos");
+  chmodSync(repos, 0o555);
+  rmSync(seen.args, { force: true });
+  try {
+    const locked = await runScript("sh", [copy], cleanEnv({ PATH: path, CI_AGENT_SYNC_KEY: key }));
+    assert(locked.code === 0 && existsSync(seen.args) && locked.output.includes(`${repos} is not writable by user ${process.getuid?.()}: New app cannot add a project there.`), `with an unwritable workspace the entry point exited ${locked.code} saying ${locked.output}`);
+  } finally {
+    chmodSync(repos, 0o755);
+  }
   return [];
 }
 

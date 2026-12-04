@@ -62,8 +62,9 @@ RUN find . \( -type d ! -perm -005 -o -type f ! -perm -004 \) -exec chmod a+rX {
   && cp docker/licenses/* /opt/toolchains/licenses/ \
   && ln -s /data/local local
 # What the console keeps is under /data, the one volume; checks also need a writable /tmp.
-# Making /data here, owned by the console's user, gives a new named volume the same owner.
-RUN install -d -o node -g node /data
+# Making /data and its workspace here, owned by the console's user, gives a new named volume the
+# same owner, also when a folder is bound under /data/repos. A folder bound at /data gets neither.
+RUN install -d -o node -g node /data /data/repos
 
 # The version in package.json; src/hub-mode.test.ts holds the two together.
 ARG VERSION=0.2.1

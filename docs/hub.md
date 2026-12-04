@@ -251,6 +251,13 @@ and may be read-only. Skills linked into a repository, as from Setup's Connect
 your agents, point into the image, so those links dangle outside the
 container.
 
+Add that override once the app has run. When the app's data folder is still
+empty, as after a Reset in the Hub, which keeps the override, Docker on Linux
+creates `/data/repos` for the bound folder as root: New app then fails with
+`EACCES`, and the container's log says `/data/repos` is not writable. To
+recover, on the Hub machine give the `repos` folder in the app's data folder to
+user 1000 (`chown 1000:1000`) and restart the app.
+
 The CI Hub releases checked, 0.2.77 and 0.3.17 to 0.3.19, make the files in the
 app's data folder readable, writable and executable (`chmod a+rwx`) as they
 prepare the app. Git in a repository under `/data/repos` then reports each file
