@@ -606,7 +606,7 @@ function runScript(command: string, args: string[], env: NodeJS.ProcessEnv): Pro
   }), 20_000, `${command} ${args.join(" ")}`);
 }
 
-/** The image: Dockerfile and docker/. Building it needs Docker. */
+/** The image (Dockerfile, docker/) and the workflow that publishes it. Building it needs Docker. */
 async function containerChecks(dir: string): Promise<string[]> {
   const dockerfile = readFileSync(join(ROOT, "Dockerfile"), "utf8");
   const { version } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string };
@@ -621,6 +621,10 @@ async function containerChecks(dir: string): Promise<string[]> {
   for (const line of ["USER 1000:1000", "EXPOSE 18802", 'ENTRYPOINT ["/usr/bin/tini", "--", "/opt/ci-agent-sync/docker/entrypoint.sh"]', '  CMD ["node", "/opt/ci-agent-sync/docker/healthcheck.mjs"]']) {
     assert(dockerfile.includes(`\n${line}\n`), `the Dockerfile lost: ${line}`);
   }
+
+  const workflow = readFileSync(join(ROOT, ".github", "workflows", "publish-image.yml"), "utf8");
+  const used = [...workflow.matchAll(/\buses:[ \t]*(.+)$/gmu)].map((match) => match[1].trim());
+  assert(used.length >= 6 && used.every((action) => /^[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/u.test(action)), `publish-image.yml has an action not pinned to a commit: ${used.join(", ")}`);
 
   // The health check passes against a Hub mode server's /healthz, and fails when nothing answers.
   const healthcheck = join(ROOT, "docker", "healthcheck.mjs");

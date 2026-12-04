@@ -1,0 +1,217 @@
+name: Publish container image
+
+# The CI Hub's image of the console in Hub mode (Dockerfile, docs/hub.md). Dispatch-only, like
+# npm-publish.yml: no push or tag trigger, so nothing is published until someone dispatches this
+# from `main` with an existing tag and a reviewer approves the `ghcr` environment.
+#
+# ── RELEASING ────────────────────────────────────────────────────────────────────
+#
+#   1. Bump the version in package.json, package-lock.json, APP_VERSION in src/atlas-web.ts
+#      and ARG VERSION in the Dockerfile together, merge, and tag the merge commit v<version>
+#      (for example v0.3.0).
+#   2. gh workflow run publish-image.yml --ref main -f tag=v0.3.0
+#   3. Approve the `ghcr` environment ("Review deployments"). The `image` job builds
+#      linux/amd64 and linux/arm64 and pushes ghcr.io/companionintelligence/ci-agent-sync:<version>
+#      and :sha-<12 hex digits of the commit>. The run summary holds the digest and the
+#      reference for the marketplace listing. A version that is already published is not
+#      built or pushed again.
+#
+# ── ONE-TIME SETUP ───────────────────────────────────────────────────────────────
+#
+#   a. GitHub → Settings → Environments → New environment, named exactly `ghcr`, with
+#      required reviewers and the deployment branch `main`. Do this BEFORE the first run:
+#      GitHub creates a missing environment on first use, with no protection.
+#   b. The first push creates the package, and a new GHCR package is private. Hubs pull
+#      images anonymously, so an organization owner must make the package public
+#      (the package's settings → Change visibility) before the listing goes live. Making a
+#      package public cannot be undone. The last step warns while it is not public.
+#
+# The only credential is the run's GITHUB_TOKEN, and only the `image` job may write packages.
+# Every action is pinned to a commit.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag on main to publish (for example v0.3.0)"
+        required: true
+        type: string
+
+# One publish in flight per release, and never cancel-in-progress.
+concurrency:
+  group: publish-image-${{ inputs.tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # The same steps as verify.yml, run against the exact tag being published.
+  verify:
+    name: Verify
+    runs-on: macos-latest
+    steps:
+      # refs/tags/... rather than a bare name, which checkout would resolve as a branch first.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ format('refs/tags/{0}', inputs.tag) }}
+          # The whole history: the tests check the CI template's AGENT_SYNC_COMMIT pin
+          # against main.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install ripgrep for repository verification
+        run: brew install ripgrep
+      - name: Install TypeScript control-plane dependencies
+        run: npm ci
+      - name: Install the pinned Dafny for the path-containment proof
+        run: .github/scripts/install-dafny.sh
+      - name: Build TypeScript control plane and browser bundle
+        run: npm run build
+      - name: Verify scripts and secret hygiene
+        run: ./scripts/verify.sh
+
+  image:
+    name: Build and push the image
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: ghcr
+      url: https://github.com/companionintelligence/CI-Agent-Sync/pkgs/container/ci-agent-sync
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/companionintelligence/ci-agent-sync
+    steps:
+      - name: Checkout the tag being published
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ format('refs/tags/{0}', inputs.tag) }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve the version being released
+        id: version
+        # The dispatch input comes through env, never ${{ }} inside the script, where a
+        # crafted value could run commands in a job that can write packages.
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git rev-parse -q --verify "refs/tags/${INPUT_TAG}" >/dev/null \
+            || { echo "::error::${INPUT_TAG} is not a tag in this repository"; exit 1; }
+          commit="$(git rev-parse "refs/tags/${INPUT_TAG}^{commit}")"
+          [[ "$(git rev-parse HEAD)" == "${commit}" ]] \
+            || { echo "::error::the checkout is not the commit of ${INPUT_TAG}"; exit 1; }
+          # A tag is not reviewed code; what is on the default branch has been through the merge.
+          git merge-base --is-ancestor "${commit}" "refs/remotes/origin/${DEFAULT_BRANCH}" \
+            || { echo "::error::${INPUT_TAG} (${commit}) is not reachable from ${DEFAULT_BRANCH}"; exit 1; }
+          [[ "${GITHUB_REF}" == "refs/heads/${DEFAULT_BRANCH}" ]] \
+            || { echo "::error::dispatch this workflow from ${DEFAULT_BRANCH}, not ${GITHUB_REF}"; exit 1; }
+          version="$(jq -r .version package.json)"
+          [[ "${INPUT_TAG}" == "v${version}" ]] \
+            || { echo "::error::tag ${INPUT_TAG} does not match package.json version ${version}"; exit 1; }
+          [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
+            || { echo "::error::${version} cannot be an image tag"; exit 1; }
+          app_version="$(sed -n 's/^export const APP_VERSION = "\(.*\)";$/\1/p' src/atlas-web.ts)"
+          [[ "${app_version}" == "${version}" ]] \
+            || { echo "::error::src/atlas-web.ts reports APP_VERSION '${app_version}' but package.json is ${version}"; exit 1; }
+          {
+            echo "version=${version}"
+            echo "commit=${commit}"
+            echo "short=${commit:0:12}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check whether this version is already published
+        id: registry
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Only a manifest that is there stops the build; any failure to read one goes on.
+          if digest="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{.Manifest.Digest}}' 2>/dev/null)"; then
+            echo "publish=false" >> "${GITHUB_OUTPUT}"
+            echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+            echo "::notice::${IMAGE}:${VERSION} is already published; nothing is built."
+          else
+            echo "publish=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Build and push
+        id: build
+        if: steps.registry.outputs.publish == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ steps.version.outputs.version }}
+          labels: org.opencontainers.image.revision=${{ steps.version.outputs.commit }}
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
+            ${{ env.IMAGE }}:sha-${{ steps.version.outputs.short }}
+
+      - name: Write the run summary
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          COMMIT: ${{ steps.version.outputs.commit }}
+          SHORT: ${{ steps.version.outputs.short }}
+          PUBLISH: ${{ steps.registry.outputs.publish }}
+          DIGEST: ${{ steps.build.outputs.digest || steps.registry.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ "${PUBLISH}" == "true" ]]; then
+            outcome="built and pushed from ${INPUT_TAG} at ${COMMIT}"
+            tags="${IMAGE}:${VERSION}, ${IMAGE}:sha-${SHORT}"
+          else
+            outcome="already published; nothing was built"
+            tags="${IMAGE}:${VERSION}"
+          fi
+          {
+            echo "### ${IMAGE}:${VERSION}"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Outcome | ${outcome} |"
+            echo "| Tags | ${tags} |"
+            echo "| Digest | \`${DIGEST}\` |"
+            echo "| Listing image | \`${IMAGE}:${VERSION}\` |"
+            echo "| By digest | \`${IMAGE}:${VERSION}@${DIGEST}\` |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Check that Hubs can pull the image without signing in
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -uo pipefail
+          # The same anonymous reads a Hub makes: a pull token, then the manifest.
+          repository="${IMAGE#ghcr.io/}"
+          anonymous() {
+            local token
+            token="$(curl --disable -fsS "https://ghcr.io/token?service=ghcr.io&scope=repository:${repository}:pull" | jq -r '.token // empty')" || return 1
+            [[ -n "${token}" ]] || return 1
+            curl --disable -fsS -o /dev/null -H "Authorization: Bearer ${token}" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://ghcr.io/v2/${repository}/manifests/${VERSION}"
+          }
+          if anonymous; then
+            echo "::notice::${IMAGE}:${VERSION} can be pulled anonymously."
+            echo "| Anonymous pull | works |" >> "${GITHUB_STEP_SUMMARY}"
+          else
+            echo "::warning::${IMAGE}:${VERSION} cannot be read anonymously. A new GHCR package is private, and Hubs pull anonymously: an organization owner must make the package public (this cannot be undone) before the marketplace listing goes live."
+            echo "| Anonymous pull | refused: the package is not public yet |" >> "${GITHUB_STEP_SUMMARY}"
+          fi
