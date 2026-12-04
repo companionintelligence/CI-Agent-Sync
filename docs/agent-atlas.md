@@ -294,6 +294,34 @@ npm run desktop:dev      # run the shell against this checkout
 npm run desktop:build    # build the app bundle under desktop/src-tauri/target/
 ```
 
+## Terminal console
+
+```sh
+./bin/agent-atlas-tui                                # or: npm run tui
+./bin/agent-atlas-tui --url http://127.0.0.1:8787    # attach to a console that already runs here
+```
+
+The console in a terminal, written in Rust (`tui/`). It needs Rust 1.88 or newer and builds on
+the first run. Without `--url` it starts this checkout's console on a free port on `127.0.0.1`
+and stops it when you quit; `--root PATH` starts another CI Agent Sync checkout's console
+instead. `--url` attaches to a console that already runs on this machine (loopback addresses
+only) and leaves it running. It reads the page's token into memory, sends it only with writes and
+the reads that need it, and never prints or stores it.
+
+It has the browser console's screens, Home, Spec (Problems, Rules, Coverage), Setup and New app,
+with the repositories on the left, and shows the same status as the web console. `1` to `4` pick
+a screen, `/` opens the command palette and `?` lists every key. Every write asks first, with
+Cancel focused. A terminal cannot show a prototype page: Coverage gives its address to open in a
+browser. Narrower than 60 columns the left column hides and `w` picks the repository; the console
+needs at least 40 columns. `NO_COLOR` keeps every mark, so no meaning rests on colour.
+
+On a spec's Rules tab, `e` edits the selected rule, `t` opens Try it to step through the state
+machine, and Enter on a broken rule replays it. `s` edits the whole file, `v` reads the changes
+waiting for sign-off and `S` signs them off. Prototype notes on Coverage can be reworded, marked
+done or deleted, then saved to `prototype/notes.json`; new notes are added in the web console.
+On Setup, `l` links the store's skills into the repository; on New app, Enter creates a folder
+from a blueprint. Unsaved text is kept while you move around, and quitting asks first.
+
 ## Wizard flow
 
 | Step | What happens |

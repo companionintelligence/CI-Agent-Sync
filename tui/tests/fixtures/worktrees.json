@@ -1,0 +1,60 @@
+{
+    "status": "ok",
+    "registry": {
+        "present": true,
+        "entries": 1,
+        "ignored": 0
+    },
+    "summary": {
+        "main": 1,
+        "registered": 1,
+        "unregistered": 1,
+        "missing": 0,
+        "orphaned": 0
+    },
+    "worktrees": [
+        {
+            "name": "demo-notes",
+            "where": ".",
+            "branch": "master",
+            "head": "fe15b56",
+            "base": "",
+            "base_commit": "",
+            "agent": "",
+            "why": "",
+            "created_at": "",
+            "state": "main",
+            "current": true
+        },
+        {
+            "name": "demo-notes-docs",
+            "where": "../demo-notes-docs",
+            "branch": "demo/docs",
+            "head": "fe15b56",
+            "base": "HEAD",
+            "base_commit": "fe15b56",
+            "agent": "claude-code",
+            "why": "Rewrite the setup guide",
+            "created_at": "2026-12-03T20:36:57.182Z",
+            "state": "registered",
+            "current": false
+        },
+        {
+            "name": "demo-notes-spike",
+            "where": "../demo-notes-spike",
+            "branch": "demo/spike",
+            "head": "fe15b56",
+            "base": "",
+            "base_commit": "",
+            "agent": "",
+            "why": "",
+            "created_at": "",
+            "state": "unregistered",
+            "current": false
+        }
+    ],
+    "repo": {
+        "id": "demo-notes",
+        "name": "demo-notes"
+    }
+}

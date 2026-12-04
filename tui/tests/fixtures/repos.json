@@ -1,0 +1,28 @@
+{
+  "status": "ok",
+  "root": "<workspace>",
+  "repos": [
+    {
+      "id": "self",
+      "name": "CI-Agent-Sync (this store)",
+      "display": "<store>",
+      "self": true,
+      "specs": false,
+      "gen": false,
+      "registry": true,
+      "x": false,
+      "lock": false
+    },
+    {
+      "id": "demo-notes",
+      "name": "demo-notes",
+      "display": "<workspace>/demo-notes",
+      "self": false,
+      "specs": true,
+      "gen": false,
+      "registry": true,
+      "x": true,
+      "lock": false
+    }
+  ]
+}

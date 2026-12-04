@@ -1,0 +1,417 @@
+{
+  "status": "ok",
+  "repo": "demo-notes",
+  "lock": {
+    "file": "spec/lock.json"
+  },
+  "reason": "There is no spec/lock.json yet, so nothing has been signed off: all of it is new.",
+  "diffs": [
+    {
+      "spec": "spec/notes/index.md",
+      "key": "@document",
+      "path": "spec/notes/index.md",
+      "section": "document",
+      "kinds": [
+        "new"
+      ],
+      "lines": [
+        {
+          "op": "+",
+          "text": "# Notes",
+          "b": 1
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 2
+        },
+        {
+          "op": "+",
+          "text": "A private notebook. Every note stays on the owner's machine: the app listens on loopback",
+          "b": 3
+        },
+        {
+          "op": "+",
+          "text": "only, stores notes in a local file, and sends nothing anywhere.",
+          "b": 4
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 5
+        }
+      ],
+      "added": 5,
+      "removed": 0
+    },
+    {
+      "spec": "spec/notes/index.md",
+      "key": "## Story: Keep notes on this machine",
+      "path": "spec/notes/index.md",
+      "section": "story",
+      "kinds": [
+        "new"
+      ],
+      "lines": [
+        {
+          "op": "+",
+          "text": "## Story: Keep notes on this machine",
+          "b": 1
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 2
+        },
+        {
+          "op": "+",
+          "text": "> As the owner, I want to add and archive notes in a notebook that never leaves my machine.",
+          "b": 3
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 4
+        }
+      ],
+      "added": 4,
+      "removed": 0
+    },
+    {
+      "spec": "spec/notes/index.md",
+      "key": "Story: Keep notes on this machine / A note can be added while the notebook has room",
+      "path": "spec/notes/index.md",
+      "section": "rule",
+      "kinds": [
+        "new"
+      ],
+      "lines": [
+        {
+          "op": "+",
+          "text": "### A note can be added while the notebook has room",
+          "b": 1
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 2
+        },
+        {
+          "op": "+",
+          "text": "The model keeps the limit small so simulation reaches it; the app passes its own limit.",
+          "b": 3
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 4
+        },
+        {
+          "op": "+",
+          "text": "```quint",
+          "b": 5
+        },
+        {
+          "op": "+",
+          "text": "type Note = { id: int, archived: bool }",
+          "b": 6
+        },
+        {
+          "op": "+",
+          "text": "type State = { notes: List[Note], nextId: int }",
+          "b": 7
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 8
+        },
+        {
+          "op": "+",
+          "text": "pure val MAX_NOTES: int = 3",
+          "b": 9
+        },
+        {
+          "op": "+",
+          "text": "pure val initial: State = { notes: [], nextId: 1 }",
+          "b": 10
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 11
+        },
+        {
+          "op": "+",
+          "text": "pure def canAdd(s: State): bool = s.notes.length() < MAX_NOTES",
+          "b": 12
+        },
+        {
+          "op": "+",
+          "text": "pure def add(s: State): State = { notes: s.notes.append({ id: s.nextId, archived: false }), nextId: s.nextId + 1 }",
+          "b": 13
+        },
+        {
+          "op": "+",
+          "text": "```",
+          "b": 14
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 15
+        }
+      ],
+      "added": 15,
+      "removed": 0
+    },
+    {
+      "spec": "spec/notes/index.md",
+      "key": "Story: Keep notes on this machine / The notebook never holds more than its limit",
+      "path": "spec/notes/index.md",
+      "section": "rule",
+      "kinds": [
+        "new"
+      ],
+      "lines": [
+        {
+          "op": "+",
+          "text": "### The notebook never holds more than its limit",
+          "b": 1
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 2
+        },
+        {
+          "op": "+",
+          "text": "```quint",
+          "b": 3
+        },
+        {
+          "op": "+",
+          "text": "pure def alwaysBounded(s: State): bool = s.notes.length() <= MAX_NOTES",
+          "b": 4
+        },
+        {
+          "op": "+",
+          "text": "```",
+          "b": 5
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 6
+        }
+      ],
+      "added": 6,
+      "removed": 0
+    },
+    {
+      "spec": "spec/notes/index.md",
+      "key": "Story: Keep notes on this machine / Every note has an id below the next id",
+      "path": "spec/notes/index.md",
+      "section": "rule",
+      "kinds": [
+        "new"
+      ],
+      "lines": [
+        {
+          "op": "+",
+          "text": "### Every note has an id below the next id",
+          "b": 1
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 2
+        },
+        {
+          "op": "+",
+          "text": "```quint",
+          "b": 3
+        },
+        {
+          "op": "+",
+          "text": "pure def alwaysIdsIssued(s: State): bool = s.notes.indices().forall(i => s.notes[i].id < s.nextId)",
+          "b": 4
+        },
+        {
+          "op": "+",
+          "text": "```",
+          "b": 5
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 6
+        }
+      ],
+      "added": 6,
+      "removed": 0
+    },
+    {
+      "spec": "spec/notes/index.md",
+      "key": "## Story: Archive what is done",
+      "path": "spec/notes/index.md",
+      "section": "story",
+      "kinds": [
+        "new"
+      ],
+      "lines": [
+        {
+          "op": "+",
+          "text": "## Story: Archive what is done",
+          "b": 1
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 2
+        },
+        {
+          "op": "+",
+          "text": "> As the owner, I want to archive a note so it leaves my list but is never lost.",
+          "b": 3
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 4
+        }
+      ],
+      "added": 4,
+      "removed": 0
+    },
+    {
+      "spec": "spec/notes/index.md",
+      "key": "Story: Archive what is done / Only a live note can be archived",
+      "path": "spec/notes/index.md",
+      "section": "rule",
+      "kinds": [
+        "new"
+      ],
+      "lines": [
+        {
+          "op": "+",
+          "text": "### Only a live note can be archived",
+          "b": 1
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 2
+        },
+        {
+          "op": "+",
+          "text": "```quint",
+          "b": 3
+        },
+        {
+          "op": "+",
+          "text": "pure def canArchive(s: State, id: int): bool = s.notes.indices().exists(i => s.notes[i].id == id and not(s.notes[i].archived))",
+          "b": 4
+        },
+        {
+          "op": "+",
+          "text": "pure def archive(s: State, id: int): State = { ...s, notes: s.notes.foldl([], (acc, n) => acc.append(if (n.id == id) { ...n, archived: true } else n)) }",
+          "b": 5
+        },
+        {
+          "op": "+",
+          "text": "```",
+          "b": 6
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 7
+        }
+      ],
+      "added": 7,
+      "removed": 0
+    },
+    {
+      "spec": "spec/notes/index.md",
+      "key": "Story: Archive what is done / Some run fills the notebook",
+      "path": "spec/notes/index.md",
+      "section": "rule",
+      "kinds": [
+        "new"
+      ],
+      "lines": [
+        {
+          "op": "+",
+          "text": "### Some run fills the notebook",
+          "b": 1
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 2
+        },
+        {
+          "op": "+",
+          "text": "```quint",
+          "b": 3
+        },
+        {
+          "op": "+",
+          "text": "pure def sometimesFull(s: State): bool = s.notes.length() == MAX_NOTES",
+          "b": 4
+        },
+        {
+          "op": "+",
+          "text": "```",
+          "b": 5
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 6
+        }
+      ],
+      "added": 6,
+      "removed": 0
+    },
+    {
+      "spec": "spec/notes/index.md",
+      "key": "Story: Archive what is done / Some run archives a note",
+      "path": "spec/notes/index.md",
+      "section": "rule",
+      "kinds": [
+        "new"
+      ],
+      "lines": [
+        {
+          "op": "+",
+          "text": "### Some run archives a note",
+          "b": 1
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 2
+        },
+        {
+          "op": "+",
+          "text": "```quint",
+          "b": 3
+        },
+        {
+          "op": "+",
+          "text": "pure def sometimesArchived(s: State): bool = s.notes.indices().exists(i => s.notes[i].archived)",
+          "b": 4
+        },
+        {
+          "op": "+",
+          "text": "```",
+          "b": 5
+        }
+      ],
+      "added": 5,
+      "removed": 0
+    }
+  ]
+}

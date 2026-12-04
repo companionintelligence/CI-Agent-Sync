@@ -1,0 +1,5 @@
+{
+  "kind": "spec-rule-save",
+  "status": "error",
+  "message": "The rule changed in the file since the editor opened it. Reload the rule to see the new text."
+}

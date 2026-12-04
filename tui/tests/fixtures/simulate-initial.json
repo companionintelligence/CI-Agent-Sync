@@ -1,0 +1,92 @@
+{
+  "status": "ok",
+  "kind": "simulation",
+  "repo": "demo-notes",
+  "spec": "notes",
+  "title": "Notes",
+  "machine": true,
+  "quint": {
+    "available": true
+  },
+  "max_steps": 50,
+  "stateType": "State",
+  "steps": [],
+  "state": {
+    "kind": "record",
+    "fields": [
+      [
+        "notes",
+        {
+          "kind": "list",
+          "items": []
+        }
+      ],
+      [
+        "nextId",
+        {
+          "kind": "int",
+          "value": "1"
+        }
+      ]
+    ]
+  },
+  "invariants": [
+    {
+      "name": "alwaysBounded",
+      "kind": "always",
+      "ruleKey": "Story: Keep notes on this machine / The notebook never holds more than its limit",
+      "holds": true
+    },
+    {
+      "name": "alwaysIdsIssued",
+      "kind": "always",
+      "ruleKey": "Story: Keep notes on this machine / Every note has an id below the next id",
+      "holds": true
+    }
+  ],
+  "goals": [
+    {
+      "name": "sometimesFull",
+      "kind": "sometimes",
+      "ruleKey": "Story: Archive what is done / Some run fills the notebook",
+      "holds": false
+    },
+    {
+      "name": "sometimesArchived",
+      "kind": "sometimes",
+      "ruleKey": "Story: Archive what is done / Some run archives a note",
+      "holds": false
+    }
+  ],
+  "events": [
+    {
+      "name": "add",
+      "params": [],
+      "guard": "canAdd",
+      "ruleKey": "Story: Keep notes on this machine / A note can be added while the notebook has room",
+      "candidates": 1,
+      "enabled": [
+        {
+          "args": [],
+          "label": "add"
+        }
+      ],
+      "more": 0
+    },
+    {
+      "name": "archive",
+      "params": [
+        {
+          "name": "id",
+          "type": "int"
+        }
+      ],
+      "guard": "canArchive",
+      "ruleKey": "Story: Archive what is done / Only a live note can be archived",
+      "candidates": 4,
+      "enabled": [],
+      "more": 0
+    }
+  ],
+  "duration_ms": 325
+}

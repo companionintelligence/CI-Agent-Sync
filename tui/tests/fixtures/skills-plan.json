@@ -1,0 +1,125 @@
+{
+  "status": "ok",
+  "rows": [
+    {
+      "skill": "humanizer",
+      "harness": "hermes",
+      "status": "present",
+      "action": ""
+    },
+    {
+      "skill": "humanizer",
+      "harness": "openclaw",
+      "status": "present",
+      "action": ""
+    },
+    {
+      "skill": "humanizer",
+      "harness": "claude",
+      "status": "present",
+      "action": ""
+    },
+    {
+      "skill": "humanizer",
+      "harness": "chatgpt",
+      "status": "manual_check",
+      "action": "download the repo ZIP and upload it as a skill in the app settings"
+    },
+    {
+      "skill": "humanizer",
+      "harness": "codex",
+      "status": "present",
+      "action": ""
+    },
+    {
+      "skill": "humanizer",
+      "harness": "gemini",
+      "status": "present",
+      "action": ""
+    },
+    {
+      "skill": "humanizer",
+      "harness": "copilot",
+      "status": "present",
+      "action": ""
+    },
+    {
+      "skill": "humanizer",
+      "harness": "opencode",
+      "status": "present",
+      "action": ""
+    },
+    {
+      "skill": "humanizer",
+      "harness": "aider-desk",
+      "status": "manual_check",
+      "action": "copy SKILL.md into the app's skills folder; verify the path in the app first"
+    },
+    {
+      "skill": "humanizer",
+      "harness": "antigravity",
+      "status": "manual_check",
+      "action": "npx skills add blader/humanizer --global --agent '*'"
+    },
+    {
+      "skill": "humanizer",
+      "harness": "pi",
+      "status": "present",
+      "action": ""
+    },
+    {
+      "skill": "humanizer",
+      "harness": "vscode",
+      "status": "manual_check",
+      "action": "npx skills add blader/humanizer --global --agent github-copilot"
+    },
+    {
+      "skill": "humanizer",
+      "harness": "ollama",
+      "status": "not_applicable",
+      "action": ""
+    },
+    {
+      "skill": "turbotap-skills (1 skills, 1 missing)",
+      "harness": "claude",
+      "status": "missing",
+      "action": "node scripts/install-skill-pack.mjs turbotap-skills --agent claude"
+    },
+    {
+      "skill": "turbotap-skills (1 skills, 1 missing)",
+      "harness": "codex",
+      "status": "missing",
+      "action": "node scripts/install-skill-pack.mjs turbotap-skills --agent codex"
+    },
+    {
+      "skill": "unity-meta-quest-skills (30 skills, 30 missing)",
+      "harness": "claude",
+      "status": "missing",
+      "action": "node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent claude"
+    },
+    {
+      "skill": "unity-meta-quest-skills (30 skills, 30 missing)",
+      "harness": "codex",
+      "status": "missing",
+      "action": "node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent codex"
+    },
+    {
+      "skill": "unity-meta-quest-skills (30 skills, 30 missing)",
+      "harness": "gemini",
+      "status": "missing",
+      "action": "node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent gemini"
+    },
+    {
+      "skill": "unity-meta-quest-skills (30 skills, 30 missing)",
+      "harness": "copilot",
+      "status": "missing",
+      "action": "node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent copilot"
+    },
+    {
+      "skill": "unity-meta-quest-skills (30 skills, 30 missing)",
+      "harness": "opencode",
+      "status": "missing",
+      "action": "node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent opencode"
+    }
+  ]
+}

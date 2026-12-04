@@ -1,0 +1,31 @@
+{
+  "kind": "backup",
+  "status": "ok",
+  "message": "Created redacted agent backup: <store>/local/backups/20261203203616",
+  "data": {
+    "output": "<store>/local/backups/20261203203616",
+    "records": [
+      {
+        "path": "hermes/config.yaml",
+        "status": "missing"
+      },
+      {
+        "path": "openclaw/openclaw.json",
+        "status": "missing"
+      },
+      {
+        "path": "claude/settings.json",
+        "status": "missing"
+      },
+      {
+        "path": "claude/claude.json",
+        "status": "missing"
+      },
+      {
+        "path": "doctor.json",
+        "status": "ok",
+        "stderr_present": false
+      }
+    ]
+  }
+}

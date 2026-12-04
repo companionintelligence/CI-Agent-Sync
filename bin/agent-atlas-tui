@@ -1,0 +1,26 @@
+#!/usr/bin/env zsh
+
+# The console in a terminal (tui/, Rust). cargo builds it on the first run; it then starts
+# this checkout's console on 127.0.0.1, or attaches to a running one with --url.
+
+set -euo pipefail
+
+STORE_ROOT="${0:A:h:h}"
+
+# The npm package ships bin/ and not tui/, which builds from a git checkout.
+if [[ ! -f "$STORE_ROOT/tui/Cargo.toml" ]]; then
+  print -u2 -- "agent-atlas-tui: this install has no tui/ folder; the terminal console builds from a git checkout of CI Agent Sync."
+  exit 1
+fi
+if ! command -v cargo >/dev/null 2>&1; then
+  print -u2 -- "agent-atlas-tui: cargo is not installed. Install Rust 1.88 or newer, or open the console in a browser: $STORE_ROOT/bin/agent-atlas --open"
+  exit 1
+fi
+# --url attaches to a console that already runs and takes no checkout; --root names another.
+checkout=(--root "$STORE_ROOT")
+for arg in "$@"; do
+  case "$arg" in
+    --url | --url=* | --root | --root=*) checkout=() ;;
+  esac
+done
+exec cargo run --quiet --locked --release --manifest-path "$STORE_ROOT/tui/Cargo.toml" -- "${checkout[@]}" "$@"

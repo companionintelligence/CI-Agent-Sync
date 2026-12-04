@@ -1,0 +1,33 @@
+{
+  "kind": "backup-plan",
+  "status": "ok",
+  "data": {
+    "output": "<store>/local/backups/20261203203518",
+    "sources": [
+      {
+        "path": "hermes/config.yaml",
+        "status": "copy"
+      },
+      {
+        "path": "openclaw/openclaw.json",
+        "status": "copy"
+      },
+      {
+        "path": "claude/settings.json",
+        "status": "copy"
+      },
+      {
+        "path": "claude/claude.json",
+        "status": "copy"
+      },
+      {
+        "path": "claude/mcp-servers.json",
+        "status": "copy"
+      },
+      {
+        "path": "claude-desktop/mcp-servers.json",
+        "status": "copy"
+      }
+    ]
+  }
+}

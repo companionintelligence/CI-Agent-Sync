@@ -1,0 +1,104 @@
+{
+  "status": "ok",
+  "repo": {
+    "id": "self",
+    "name": "CI-Agent-Sync",
+    "display": "<store>"
+  },
+  "config": {
+    "specDir": "spec",
+    "exclude": [],
+    "owners": {},
+    "mode": "typescript",
+    "cacheDir": ".spec-cache",
+    "stages": {},
+    "source": "default"
+  },
+  "specs": [],
+  "issues": [],
+  "review": {
+    "lockPresent": false,
+    "findings": [
+      {
+        "kind": "contract-changed",
+        "key": "src/path-containment.ts",
+        "detail": "contract src/path-containment.ts is new (no spec/lock.json)"
+      }
+    ]
+  },
+  "registry": {
+    "present": true,
+    "entries": [
+      {
+        "id": "spec-registry-schema",
+        "title": "Spec registry: the TOML format, its cross-field rules and the generated JSON Schema",
+        "kind": "data-contract",
+        "tool": "effect-schema",
+        "status": "checked",
+        "gate": "required",
+        "covers": [
+          "src/spec-registry.ts",
+          "integrations/verification/**"
+        ],
+        "check": [
+          "npm",
+          "run",
+          "--silent",
+          "spec:registry"
+        ]
+      },
+      {
+        "id": "sync-plan-model",
+        "title": "Sync plan and apply: selection, skipped targets, backups and prune",
+        "kind": "state-machine",
+        "tool": "quint",
+        "status": "planned",
+        "gate": "advisory",
+        "covers": [
+          "scripts/sync.rb",
+          "sync/manifest.yaml"
+        ],
+        "check": []
+      },
+      {
+        "id": "store-schemas",
+        "title": "Typed schemas for every YAML store file",
+        "kind": "data-contract",
+        "tool": "effect-schema",
+        "status": "planned",
+        "gate": "advisory",
+        "covers": [
+          "src/validate.ts",
+          "integrations/**",
+          "providers/**",
+          "profiles/**",
+          "repos/**",
+          "sync/**"
+        ],
+        "check": []
+      },
+      {
+        "id": "path-containment",
+        "title": "Path containment: a proved prefix decision, and tests that the wizard and sync stay inside their folder",
+        "kind": "invariant",
+        "tool": "lemmascript",
+        "status": "conformance",
+        "gate": "required",
+        "covers": [
+          "src/path-containment.ts",
+          "src/core.ts",
+          "src/atlas-web.ts",
+          "scripts/sync.rb",
+          "scripts/path_containment.rb"
+        ],
+        "check": [
+          "npm",
+          "run",
+          "--silent",
+          "spec:containment"
+        ]
+      }
+    ],
+    "issues": []
+  }
+}

@@ -1,0 +1,872 @@
+{
+  "status": "ok",
+  "repo": {
+    "id": "demo-notes",
+    "name": "demo-notes",
+    "display": "<workspace>/demo-notes"
+  },
+  "config": {
+    "specDir": "spec",
+    "exclude": [],
+    "owners": {},
+    "mode": "typescript",
+    "cacheDir": ".spec-cache",
+    "stages": {},
+    "source": "x.json"
+  },
+  "specs": [
+    {
+      "file": "spec/notes/index.md",
+      "moduleName": "notes",
+      "title": "Notes",
+      "intro": "A private notebook. Every note stays on the owner's machine: the app listens on loopback only, stores notes in a local file, and sends nothing anywhere.",
+      "stories": [
+        {
+          "title": "Story: Keep notes on this machine",
+          "text": "> As the owner, I want to add and archive notes in a notebook that never leaves my machine.",
+          "line": 6,
+          "rules": [
+            {
+              "story": "Story: Keep notes on this machine",
+              "heading": "A note can be added while the notebook has room",
+              "key": "Story: Keep notes on this machine / A note can be added while the notebook has room",
+              "prose": "The model keeps the limit small so simulation reaches it; the app passes its own limit.",
+              "quintBlocks": [
+                {
+                  "code": "type Note = { id: int, archived: bool }\ntype State = { notes: List[Note], nextId: int }\n\npure val MAX_NOTES: int = 3\npure val initial: State = { notes: [], nextId: 1 }\n\npure def canAdd(s: State): bool = s.notes.length() < MAX_NOTES\npure def add(s: State): State = { notes: s.notes.append({ id: s.nextId, archived: false }), nextId: s.nextId + 1 }",
+                  "startLine": 15
+                }
+              ],
+              "declarations": [
+                {
+                  "name": "Note",
+                  "role": "type",
+                  "line": 15,
+                  "column": 6,
+                  "signature": "type Note = { id: int, archived: bool }",
+                  "params": [],
+                  "raw": "type Note = { id: int, archived: bool }"
+                },
+                {
+                  "name": "State",
+                  "role": "type",
+                  "line": 16,
+                  "column": 6,
+                  "signature": "type State = { notes: List[Note], nextId: int }",
+                  "params": [],
+                  "raw": "type State = { notes: List[Note], nextId: int }"
+                },
+                {
+                  "name": "MAX_NOTES",
+                  "role": "helper",
+                  "line": 18,
+                  "column": 10,
+                  "signature": "pure val MAX_NOTES: int = 3",
+                  "params": [],
+                  "returnType": "int",
+                  "raw": "pure val MAX_NOTES: int = 3"
+                },
+                {
+                  "name": "initial",
+                  "role": "initial",
+                  "line": 19,
+                  "column": 10,
+                  "signature": "pure val initial: State = { notes: [], nextId: 1 }",
+                  "params": [],
+                  "returnType": "State",
+                  "raw": "pure val initial: State = { notes: [], nextId: 1 }"
+                },
+                {
+                  "name": "canAdd",
+                  "role": "guard",
+                  "line": 21,
+                  "column": 10,
+                  "signature": "canAdd(s: State): bool",
+                  "params": [
+                    {
+                      "name": "s",
+                      "type": "State"
+                    }
+                  ],
+                  "returnType": "bool",
+                  "target": "add",
+                  "raw": "pure def canAdd(s: State): bool = s.notes.length() < MAX_NOTES"
+                },
+                {
+                  "name": "add",
+                  "role": "transition",
+                  "line": 22,
+                  "column": 10,
+                  "signature": "add(s: State): State",
+                  "params": [
+                    {
+                      "name": "s",
+                      "type": "State"
+                    }
+                  ],
+                  "returnType": "State",
+                  "raw": "pure def add(s: State): State = { notes: s.notes.append({ id: s.nextId, archived: false }), nextId: s.nextId + 1 }"
+                }
+              ],
+              "mentions": [
+                "id",
+                "int",
+                "archived",
+                "bool",
+                "notes",
+                "List",
+                "Note",
+                "nextId",
+                "State",
+                "s",
+                "length",
+                "MAX_NOTES",
+                "append",
+                "false"
+              ],
+              "line": 10
+            },
+            {
+              "story": "Story: Keep notes on this machine",
+              "heading": "The notebook never holds more than its limit",
+              "key": "Story: Keep notes on this machine / The notebook never holds more than its limit",
+              "prose": "",
+              "quintBlocks": [
+                {
+                  "code": "pure def alwaysBounded(s: State): bool = s.notes.length() <= MAX_NOTES",
+                  "startLine": 28
+                }
+              ],
+              "declarations": [
+                {
+                  "name": "alwaysBounded",
+                  "role": "always",
+                  "line": 28,
+                  "column": 10,
+                  "signature": "alwaysBounded(s: State): bool",
+                  "params": [
+                    {
+                      "name": "s",
+                      "type": "State"
+                    }
+                  ],
+                  "returnType": "bool",
+                  "raw": "pure def alwaysBounded(s: State): bool = s.notes.length() <= MAX_NOTES"
+                }
+              ],
+              "mentions": [
+                "s",
+                "State",
+                "bool",
+                "notes",
+                "length",
+                "MAX_NOTES"
+              ],
+              "line": 25
+            },
+            {
+              "story": "Story: Keep notes on this machine",
+              "heading": "Every note has an id below the next id",
+              "key": "Story: Keep notes on this machine / Every note has an id below the next id",
+              "prose": "",
+              "quintBlocks": [
+                {
+                  "code": "pure def alwaysIdsIssued(s: State): bool = s.notes.indices().forall(i => s.notes[i].id < s.nextId)",
+                  "startLine": 34
+                }
+              ],
+              "declarations": [
+                {
+                  "name": "alwaysIdsIssued",
+                  "role": "always",
+                  "line": 34,
+                  "column": 10,
+                  "signature": "alwaysIdsIssued(s: State): bool",
+                  "params": [
+                    {
+                      "name": "s",
+                      "type": "State"
+                    }
+                  ],
+                  "returnType": "bool",
+                  "raw": "pure def alwaysIdsIssued(s: State): bool = s.notes.indices().forall(i => s.notes[i].id < s.nextId)"
+                }
+              ],
+              "mentions": [
+                "s",
+                "State",
+                "bool",
+                "notes",
+                "indices",
+                "forall",
+                "i",
+                "id",
+                "nextId"
+              ],
+              "line": 31
+            }
+          ]
+        },
+        {
+          "title": "Story: Archive what is done",
+          "text": "> As the owner, I want to archive a note so it leaves my list but is never lost.",
+          "line": 37,
+          "rules": [
+            {
+              "story": "Story: Archive what is done",
+              "heading": "Only a live note can be archived",
+              "key": "Story: Archive what is done / Only a live note can be archived",
+              "prose": "",
+              "quintBlocks": [
+                {
+                  "code": "pure def canArchive(s: State, id: int): bool = s.notes.indices().exists(i => s.notes[i].id == id and not(s.notes[i].archived))\npure def archive(s: State, id: int): State = { ...s, notes: s.notes.foldl([], (acc, n) => acc.append(if (n.id == id) { ...n, archived: true } else n)) }",
+                  "startLine": 44
+                }
+              ],
+              "declarations": [
+                {
+                  "name": "canArchive",
+                  "role": "guard",
+                  "line": 44,
+                  "column": 10,
+                  "signature": "canArchive(s: State, id: int): bool",
+                  "params": [
+                    {
+                      "name": "s",
+                      "type": "State"
+                    },
+                    {
+                      "name": "id",
+                      "type": "int"
+                    }
+                  ],
+                  "returnType": "bool",
+                  "target": "archive",
+                  "raw": "pure def canArchive(s: State, id: int): bool = s.notes.indices().exists(i => s.notes[i].id == id and not(s.notes[i].archived))"
+                },
+                {
+                  "name": "archive",
+                  "role": "transition",
+                  "line": 45,
+                  "column": 10,
+                  "signature": "archive(s: State, id: int): State",
+                  "params": [
+                    {
+                      "name": "s",
+                      "type": "State"
+                    },
+                    {
+                      "name": "id",
+                      "type": "int"
+                    }
+                  ],
+                  "returnType": "State",
+                  "raw": "pure def archive(s: State, id: int): State = { ...s, notes: s.notes.foldl([], (acc, n) => acc.append(if (n.id == id) { ...n, archived: true } else n)) }"
+                }
+              ],
+              "mentions": [
+                "s",
+                "State",
+                "id",
+                "int",
+                "bool",
+                "notes",
+                "indices",
+                "exists",
+                "i",
+                "and",
+                "not",
+                "archived",
+                "foldl",
+                "acc",
+                "n",
+                "append",
+                "if",
+                "true",
+                "else"
+              ],
+              "line": 41
+            },
+            {
+              "story": "Story: Archive what is done",
+              "heading": "Some run fills the notebook",
+              "key": "Story: Archive what is done / Some run fills the notebook",
+              "prose": "",
+              "quintBlocks": [
+                {
+                  "code": "pure def sometimesFull(s: State): bool = s.notes.length() == MAX_NOTES",
+                  "startLine": 51
+                }
+              ],
+              "declarations": [
+                {
+                  "name": "sometimesFull",
+                  "role": "sometimes",
+                  "line": 51,
+                  "column": 10,
+                  "signature": "sometimesFull(s: State): bool",
+                  "params": [
+                    {
+                      "name": "s",
+                      "type": "State"
+                    }
+                  ],
+                  "returnType": "bool",
+                  "raw": "pure def sometimesFull(s: State): bool = s.notes.length() == MAX_NOTES"
+                }
+              ],
+              "mentions": [
+                "s",
+                "State",
+                "bool",
+                "notes",
+                "length",
+                "MAX_NOTES"
+              ],
+              "line": 48
+            },
+            {
+              "story": "Story: Archive what is done",
+              "heading": "Some run archives a note",
+              "key": "Story: Archive what is done / Some run archives a note",
+              "prose": "",
+              "quintBlocks": [
+                {
+                  "code": "pure def sometimesArchived(s: State): bool = s.notes.indices().exists(i => s.notes[i].archived)",
+                  "startLine": 57
+                }
+              ],
+              "declarations": [
+                {
+                  "name": "sometimesArchived",
+                  "role": "sometimes",
+                  "line": 57,
+                  "column": 10,
+                  "signature": "sometimesArchived(s: State): bool",
+                  "params": [
+                    {
+                      "name": "s",
+                      "type": "State"
+                    }
+                  ],
+                  "returnType": "bool",
+                  "raw": "pure def sometimesArchived(s: State): bool = s.notes.indices().exists(i => s.notes[i].archived)"
+                }
+              ],
+              "mentions": [
+                "s",
+                "State",
+                "bool",
+                "notes",
+                "indices",
+                "exists",
+                "i",
+                "archived"
+              ],
+              "line": 54
+            }
+          ]
+        }
+      ],
+      "rules": [
+        {
+          "story": "Story: Keep notes on this machine",
+          "heading": "A note can be added while the notebook has room",
+          "key": "Story: Keep notes on this machine / A note can be added while the notebook has room",
+          "prose": "The model keeps the limit small so simulation reaches it; the app passes its own limit.",
+          "quintBlocks": [
+            {
+              "code": "type Note = { id: int, archived: bool }\ntype State = { notes: List[Note], nextId: int }\n\npure val MAX_NOTES: int = 3\npure val initial: State = { notes: [], nextId: 1 }\n\npure def canAdd(s: State): bool = s.notes.length() < MAX_NOTES\npure def add(s: State): State = { notes: s.notes.append({ id: s.nextId, archived: false }), nextId: s.nextId + 1 }",
+              "startLine": 15
+            }
+          ],
+          "declarations": [
+            {
+              "name": "Note",
+              "role": "type",
+              "line": 15,
+              "column": 6,
+              "signature": "type Note = { id: int, archived: bool }",
+              "params": [],
+              "raw": "type Note = { id: int, archived: bool }"
+            },
+            {
+              "name": "State",
+              "role": "type",
+              "line": 16,
+              "column": 6,
+              "signature": "type State = { notes: List[Note], nextId: int }",
+              "params": [],
+              "raw": "type State = { notes: List[Note], nextId: int }"
+            },
+            {
+              "name": "MAX_NOTES",
+              "role": "helper",
+              "line": 18,
+              "column": 10,
+              "signature": "pure val MAX_NOTES: int = 3",
+              "params": [],
+              "returnType": "int",
+              "raw": "pure val MAX_NOTES: int = 3"
+            },
+            {
+              "name": "initial",
+              "role": "initial",
+              "line": 19,
+              "column": 10,
+              "signature": "pure val initial: State = { notes: [], nextId: 1 }",
+              "params": [],
+              "returnType": "State",
+              "raw": "pure val initial: State = { notes: [], nextId: 1 }"
+            },
+            {
+              "name": "canAdd",
+              "role": "guard",
+              "line": 21,
+              "column": 10,
+              "signature": "canAdd(s: State): bool",
+              "params": [
+                {
+                  "name": "s",
+                  "type": "State"
+                }
+              ],
+              "returnType": "bool",
+              "target": "add",
+              "raw": "pure def canAdd(s: State): bool = s.notes.length() < MAX_NOTES"
+            },
+            {
+              "name": "add",
+              "role": "transition",
+              "line": 22,
+              "column": 10,
+              "signature": "add(s: State): State",
+              "params": [
+                {
+                  "name": "s",
+                  "type": "State"
+                }
+              ],
+              "returnType": "State",
+              "raw": "pure def add(s: State): State = { notes: s.notes.append({ id: s.nextId, archived: false }), nextId: s.nextId + 1 }"
+            }
+          ],
+          "mentions": [
+            "id",
+            "int",
+            "archived",
+            "bool",
+            "notes",
+            "List",
+            "Note",
+            "nextId",
+            "State",
+            "s",
+            "length",
+            "MAX_NOTES",
+            "append",
+            "false"
+          ],
+          "line": 10
+        },
+        {
+          "story": "Story: Keep notes on this machine",
+          "heading": "The notebook never holds more than its limit",
+          "key": "Story: Keep notes on this machine / The notebook never holds more than its limit",
+          "prose": "",
+          "quintBlocks": [
+            {
+              "code": "pure def alwaysBounded(s: State): bool = s.notes.length() <= MAX_NOTES",
+              "startLine": 28
+            }
+          ],
+          "declarations": [
+            {
+              "name": "alwaysBounded",
+              "role": "always",
+              "line": 28,
+              "column": 10,
+              "signature": "alwaysBounded(s: State): bool",
+              "params": [
+                {
+                  "name": "s",
+                  "type": "State"
+                }
+              ],
+              "returnType": "bool",
+              "raw": "pure def alwaysBounded(s: State): bool = s.notes.length() <= MAX_NOTES"
+            }
+          ],
+          "mentions": [
+            "s",
+            "State",
+            "bool",
+            "notes",
+            "length",
+            "MAX_NOTES"
+          ],
+          "line": 25
+        },
+        {
+          "story": "Story: Keep notes on this machine",
+          "heading": "Every note has an id below the next id",
+          "key": "Story: Keep notes on this machine / Every note has an id below the next id",
+          "prose": "",
+          "quintBlocks": [
+            {
+              "code": "pure def alwaysIdsIssued(s: State): bool = s.notes.indices().forall(i => s.notes[i].id < s.nextId)",
+              "startLine": 34
+            }
+          ],
+          "declarations": [
+            {
+              "name": "alwaysIdsIssued",
+              "role": "always",
+              "line": 34,
+              "column": 10,
+              "signature": "alwaysIdsIssued(s: State): bool",
+              "params": [
+                {
+                  "name": "s",
+                  "type": "State"
+                }
+              ],
+              "returnType": "bool",
+              "raw": "pure def alwaysIdsIssued(s: State): bool = s.notes.indices().forall(i => s.notes[i].id < s.nextId)"
+            }
+          ],
+          "mentions": [
+            "s",
+            "State",
+            "bool",
+            "notes",
+            "indices",
+            "forall",
+            "i",
+            "id",
+            "nextId"
+          ],
+          "line": 31
+        },
+        {
+          "story": "Story: Archive what is done",
+          "heading": "Only a live note can be archived",
+          "key": "Story: Archive what is done / Only a live note can be archived",
+          "prose": "",
+          "quintBlocks": [
+            {
+              "code": "pure def canArchive(s: State, id: int): bool = s.notes.indices().exists(i => s.notes[i].id == id and not(s.notes[i].archived))\npure def archive(s: State, id: int): State = { ...s, notes: s.notes.foldl([], (acc, n) => acc.append(if (n.id == id) { ...n, archived: true } else n)) }",
+              "startLine": 44
+            }
+          ],
+          "declarations": [
+            {
+              "name": "canArchive",
+              "role": "guard",
+              "line": 44,
+              "column": 10,
+              "signature": "canArchive(s: State, id: int): bool",
+              "params": [
+                {
+                  "name": "s",
+                  "type": "State"
+                },
+                {
+                  "name": "id",
+                  "type": "int"
+                }
+              ],
+              "returnType": "bool",
+              "target": "archive",
+              "raw": "pure def canArchive(s: State, id: int): bool = s.notes.indices().exists(i => s.notes[i].id == id and not(s.notes[i].archived))"
+            },
+            {
+              "name": "archive",
+              "role": "transition",
+              "line": 45,
+              "column": 10,
+              "signature": "archive(s: State, id: int): State",
+              "params": [
+                {
+                  "name": "s",
+                  "type": "State"
+                },
+                {
+                  "name": "id",
+                  "type": "int"
+                }
+              ],
+              "returnType": "State",
+              "raw": "pure def archive(s: State, id: int): State = { ...s, notes: s.notes.foldl([], (acc, n) => acc.append(if (n.id == id) { ...n, archived: true } else n)) }"
+            }
+          ],
+          "mentions": [
+            "s",
+            "State",
+            "id",
+            "int",
+            "bool",
+            "notes",
+            "indices",
+            "exists",
+            "i",
+            "and",
+            "not",
+            "archived",
+            "foldl",
+            "acc",
+            "n",
+            "append",
+            "if",
+            "true",
+            "else"
+          ],
+          "line": 41
+        },
+        {
+          "story": "Story: Archive what is done",
+          "heading": "Some run fills the notebook",
+          "key": "Story: Archive what is done / Some run fills the notebook",
+          "prose": "",
+          "quintBlocks": [
+            {
+              "code": "pure def sometimesFull(s: State): bool = s.notes.length() == MAX_NOTES",
+              "startLine": 51
+            }
+          ],
+          "declarations": [
+            {
+              "name": "sometimesFull",
+              "role": "sometimes",
+              "line": 51,
+              "column": 10,
+              "signature": "sometimesFull(s: State): bool",
+              "params": [
+                {
+                  "name": "s",
+                  "type": "State"
+                }
+              ],
+              "returnType": "bool",
+              "raw": "pure def sometimesFull(s: State): bool = s.notes.length() == MAX_NOTES"
+            }
+          ],
+          "mentions": [
+            "s",
+            "State",
+            "bool",
+            "notes",
+            "length",
+            "MAX_NOTES"
+          ],
+          "line": 48
+        },
+        {
+          "story": "Story: Archive what is done",
+          "heading": "Some run archives a note",
+          "key": "Story: Archive what is done / Some run archives a note",
+          "prose": "",
+          "quintBlocks": [
+            {
+              "code": "pure def sometimesArchived(s: State): bool = s.notes.indices().exists(i => s.notes[i].archived)",
+              "startLine": 57
+            }
+          ],
+          "declarations": [
+            {
+              "name": "sometimesArchived",
+              "role": "sometimes",
+              "line": 57,
+              "column": 10,
+              "signature": "sometimesArchived(s: State): bool",
+              "params": [
+                {
+                  "name": "s",
+                  "type": "State"
+                }
+              ],
+              "returnType": "bool",
+              "raw": "pure def sometimesArchived(s: State): bool = s.notes.indices().exists(i => s.notes[i].archived)"
+            }
+          ],
+          "mentions": [
+            "s",
+            "State",
+            "bool",
+            "notes",
+            "indices",
+            "exists",
+            "i",
+            "archived"
+          ],
+          "line": 54
+        }
+      ],
+      "graph": {
+        "moduleName": "notes",
+        "file": "spec/notes/index.md",
+        "stateType": "State",
+        "nodes": [
+          {
+            "id": "initial",
+            "label": "initial : State",
+            "kind": "initial"
+          },
+          {
+            "id": "state",
+            "label": "State",
+            "kind": "mode"
+          },
+          {
+            "id": "goal:sometimesFull",
+            "label": "sometimes: sometimesFull",
+            "kind": "goal",
+            "ruleKey": "Story: Archive what is done / Some run fills the notebook"
+          },
+          {
+            "id": "goal:sometimesArchived",
+            "label": "sometimes: sometimesArchived",
+            "kind": "goal",
+            "ruleKey": "Story: Archive what is done / Some run archives a note"
+          }
+        ],
+        "edges": [
+          {
+            "id": "edge:init",
+            "from": "initial",
+            "to": "state",
+            "label": "init",
+            "ruleKey": "Story: Keep notes on this machine / A note can be added while the notebook has room",
+            "hasEffects": false,
+            "hasSender": false
+          },
+          {
+            "id": "edge:add:22",
+            "from": "state",
+            "to": "state",
+            "label": "add",
+            "guard": "canAdd",
+            "ruleKey": "Story: Keep notes on this machine / A note can be added while the notebook has room",
+            "hasEffects": false,
+            "hasSender": false
+          },
+          {
+            "id": "edge:archive:45",
+            "from": "state",
+            "to": "state",
+            "label": "archive",
+            "guard": "canArchive",
+            "ruleKey": "Story: Archive what is done / Only a live note can be archived",
+            "hasEffects": false,
+            "hasSender": false
+          }
+        ],
+        "invariants": [
+          {
+            "name": "alwaysBounded",
+            "ruleKey": "Story: Keep notes on this machine / The notebook never holds more than its limit"
+          },
+          {
+            "name": "alwaysIdsIssued",
+            "ruleKey": "Story: Keep notes on this machine / Every note has an id below the next id"
+          }
+        ],
+        "goals": [
+          {
+            "name": "sometimesFull",
+            "kind": "sometimes",
+            "ruleKey": "Story: Archive what is done / Some run fills the notebook"
+          },
+          {
+            "name": "sometimesArchived",
+            "kind": "sometimes",
+            "ruleKey": "Story: Archive what is done / Some run archives a note"
+          }
+        ]
+      },
+      "lines": 59
+    }
+  ],
+  "issues": [],
+  "review": {
+    "lockPresent": false,
+    "findings": [
+      {
+        "kind": "new",
+        "specFile": "spec/notes/index.md",
+        "key": "@document",
+        "detail": "spec/notes/index.md: @document is new (no spec/lock.json)"
+      },
+      {
+        "kind": "new",
+        "specFile": "spec/notes/index.md",
+        "key": "## Story: Keep notes on this machine",
+        "detail": "spec/notes/index.md: ## Story: Keep notes on this machine is new (no spec/lock.json)"
+      },
+      {
+        "kind": "new",
+        "specFile": "spec/notes/index.md",
+        "key": "Story: Keep notes on this machine / A note can be added while the notebook has room",
+        "detail": "spec/notes/index.md: Story: Keep notes on this machine / A note can be added while the notebook has room is new (no spec/lock.json)"
+      },
+      {
+        "kind": "new",
+        "specFile": "spec/notes/index.md",
+        "key": "Story: Keep notes on this machine / The notebook never holds more than its limit",
+        "detail": "spec/notes/index.md: Story: Keep notes on this machine / The notebook never holds more than its limit is new (no spec/lock.json)"
+      },
+      {
+        "kind": "new",
+        "specFile": "spec/notes/index.md",
+        "key": "Story: Keep notes on this machine / Every note has an id below the next id",
+        "detail": "spec/notes/index.md: Story: Keep notes on this machine / Every note has an id below the next id is new (no spec/lock.json)"
+      },
+      {
+        "kind": "new",
+        "specFile": "spec/notes/index.md",
+        "key": "## Story: Archive what is done",
+        "detail": "spec/notes/index.md: ## Story: Archive what is done is new (no spec/lock.json)"
+      },
+      {
+        "kind": "new",
+        "specFile": "spec/notes/index.md",
+        "key": "Story: Archive what is done / Only a live note can be archived",
+        "detail": "spec/notes/index.md: Story: Archive what is done / Only a live note can be archived is new (no spec/lock.json)"
+      },
+      {
+        "kind": "new",
+        "specFile": "spec/notes/index.md",
+        "key": "Story: Archive what is done / Some run fills the notebook",
+        "detail": "spec/notes/index.md: Story: Archive what is done / Some run fills the notebook is new (no spec/lock.json)"
+      },
+      {
+        "kind": "new",
+        "specFile": "spec/notes/index.md",
+        "key": "Story: Archive what is done / Some run archives a note",
+        "detail": "spec/notes/index.md: Story: Archive what is done / Some run archives a note is new (no spec/lock.json)"
+      }
+    ]
+  },
+  "registry": {
+    "present": true,
+    "entries": [
+      {
+        "id": "notes",
+        "title": "Notes: add and archive notes that stay on this machine",
+        "kind": "state-machine",
+        "tool": "quint",
+        "status": "draft",
+        "gate": "advisory",
+        "covers": [
+          "src/notes.ts",
+          "src/server.ts"
+        ],
+        "check": [
+          "npm",
+          "test"
+        ]
+      }
+    ],
+    "issues": []
+  }
+}
