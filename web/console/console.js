@@ -472,10 +472,10 @@
     const stage = (id) => run?.stages.find((item) => item.stage === id)?.status;
     const ofStages = (...ids) => {
       if (!run) return "todo";
-      const statuses = ids.map(stage);
-      if (statuses.includes("error")) return "error";
-      if (statuses.includes("warn")) return "warn";
-      return statuses.every((status) => status === "ok") ? "done" : "todo";
+      const statuses2 = ids.map(stage);
+      if (statuses2.includes("error")) return "error";
+      if (statuses2.includes("warn")) return "warn";
+      return statuses2.every((status) => status === "ok") ? "done" : "todo";
     };
     const hasStories = (specs?.specs ?? []).some((spec) => spec.stories.length > 0);
     const hasRules = (specs?.specs ?? []).some((spec) => spec.rules.length > 0);
@@ -766,6 +766,13 @@
     return svg;
   }
 
+  // web/console/src/status.ts
+  var statuses = /* @__PURE__ */ new Map();
+  function forgetStatus(repo) {
+    if (repo === void 0) statuses.clear();
+    else statuses.delete(repo);
+  }
+
   // src/line-diff.ts
   var MAX_EXACT_EDITS = 1500;
   function splitLines(text2) {
@@ -1016,11 +1023,13 @@
         const result = await track("Save rule", () => act("spec-rule-save", { repo, file, rule: draft.rule, base: draft.base, content: draft.text }));
         drafts.delete(key);
         store.specs.delete(repo);
+        forgetStatus(repo);
         toast(result.message ?? `Saved ${draft.heading}`, "ok");
         if (result.rule !== draft.rule) {
           const [path, query = ""] = window.location.hash.replace(/^#/u, "").split("?");
           const params = new URLSearchParams(query);
           params.set("rule", result.rule);
+          params.delete("replay");
           window.location.hash = `${path}?${params.toString()}`;
         }
         emit();
@@ -1092,7 +1101,7 @@
       card2.classList.toggle("editing", Boolean(draft));
       mount(
         card2,
-        h("header", null, ...view.header, h("span", { class: "rule-tools" }, marker, draft ? null : edit)),
+        h("header", null, ...view.header, h("span", { class: "rule-tools" }, marker, draft ? null : edit, view.tools)),
         draft ? editor(draft, marker) : view.body()
       );
       if (focus) card2.querySelector(".rule-source")?.focus({ preventScroll: true });
@@ -2066,20 +2075,23 @@
     const steps = sim.result.steps ?? [];
     return steps.length ? `Step ${steps.length} \xB7 ${steps[steps.length - 1].label}` : "Initial state";
   }
+  var spinner = () => h("span", { class: "sim-spinner", "aria-hidden": "true" });
   function statusLine(sim) {
+    if (sim.waiting !== void 0) return [spinner(), sim.waiting];
+    const note = sim.note && sameHistory(sim.inflight ?? sim.history, sim.note.history) ? `${sim.note.text} ` : "";
     if (sim.inflight) {
       const pending3 = sim.inflight.length;
-      return [h("span", { class: "sim-spinner", "aria-hidden": "true" }), pending3 ? `Replaying ${pending3} step${pending3 === 1 ? "" : "s"} with Quint\u2026` : "Evaluating the initial state with Quint\u2026"];
+      return [note, spinner(), pending3 ? `Replaying ${pending3} step${pending3 === 1 ? "" : "s"} with Quint\u2026` : "Evaluating the initial state with Quint\u2026"];
     }
     const result = sim.result;
-    if (sim.error) return [h("strong", null, sim.error.message), result?.status === "ok" ? " The state below is the one before that request." : ""];
-    if (!result) return [];
-    if (result.status === "unavailable" || result.machine === false) return [result.message ?? ""];
+    if (sim.error) return [note, h("strong", null, sim.error.message), result?.status === "ok" ? " The state below is the one before that request." : ""];
+    if (!result) return [note];
+    if (result.status === "unavailable" || result.machine === false) return [note, result.message ?? ""];
     const failing = (result.invariants ?? []).filter((item) => item.holds === false);
     const steps = result.steps?.length ?? 0;
     const ran = steps ? `Quint replayed ${steps} step${steps === 1 ? "" : "s"}${seconds(result.duration_ms)}.` : `Quint evaluated the initial state${seconds(result.duration_ms)}.`;
-    if (failing.length) return [ran, " ", h("strong", null, `${failing.length} invariant${failing.length === 1 ? " fails" : "s fail"}: ${failing.map((item) => item.name).join(", ")}.`)];
-    return [`${ran} ${(result.invariants ?? []).some((item) => item.holds === true) ? "Every invariant checked holds." : ""}`];
+    if (failing.length) return [note, ran, " ", h("strong", null, `${failing.length} invariant${failing.length === 1 ? " fails" : "s fail"}: ${failing.map((item) => item.name).join(", ")}.`)];
+    return [note, `${ran} ${(result.invariants ?? []).some((item) => item.holds === true) ? "Every invariant checked holds." : ""}`];
   }
   function propertyList(items2, goals, onPick) {
     if (!items2.length) return h("p", { class: "muted small" }, "None declared.");
@@ -2167,21 +2179,27 @@
     const before = sim.result?.status === "ok" ? sim.result.state : void 0;
     const forward = history.length === sim.history.length + 1;
     const same2 = sameHistory(history, sim.history);
+    const turn = sim.turn;
+    sim.asked = turn;
     sim.inflight = history;
     sim.stale = false;
     render(sim, false);
+    const replayFailed = () => same2 && sim.error?.again !== void 0;
     try {
       const { status, body } = await fetchSimulation(repo, sim.module, history);
+      if (sim.turn !== turn) return;
       if (status === 200 && (body.status === "ok" || body.status === "unavailable")) {
-        if (!same2 || sameHistory(sim.error?.attempt, history)) sim.error = void 0;
+        if (!replayFailed() && (!same2 || sameHistory(sim.error?.attempt, history))) sim.error = void 0;
+        if (sim.note && !sameHistory(sim.note.history, history)) sim.note = void 0;
         sim.history = history;
         sim.result = body;
         sim.previous = forward ? before : same2 ? sim.previous : void 0;
-      } else {
+      } else if (!replayFailed()) {
         sim.error = { message: body.message ?? "The simulator did not answer.", ...body.detail ? { detail: body.detail } : {}, attempt: history, retry: status === 429 || status >= 500 };
       }
     } catch (error) {
-      sim.error = { message: error instanceof Error ? error.message : String(error), attempt: history, retry: true };
+      if (sim.turn !== turn) return;
+      if (!replayFailed()) sim.error = { message: error instanceof Error ? error.message : String(error), attempt: history, retry: true };
     }
     sim.inflight = void 0;
     render(sim, true);
@@ -2191,24 +2209,31 @@
     if (host.isConnected) then();
     else if (frames2 > 0) requestAnimationFrame(() => whenShown(host, then, frames2 - 1));
   }
-  function simulatorDock(repo, spec, frame, onPick) {
+  function simulationFor(repo, spec) {
     const key = `${repo}
 ${spec.file}`;
-    let found = simulations.get(key);
-    if (!found) {
-      found = { module: spec.moduleName, history: [], stale: false, toggled: /* @__PURE__ */ new Set(), views: [] };
-      simulations.set(key, found);
+    let sim = simulations.get(key);
+    if (!sim) {
+      sim = { module: spec.moduleName, history: [], stale: false, toggled: /* @__PURE__ */ new Set(), views: [], turn: 0 };
+      simulations.set(key, sim);
     }
-    const sim = found;
     sim.module = spec.moduleName;
+    return sim;
+  }
+  function simulatorDock(repo, spec, frame, onPick) {
+    const sim = simulationFor(repo, spec);
     const carried = sim.views.map((view) => focusKey2(view.host)).find((item) => item !== void 0);
+    const busyNow = () => sim.inflight !== void 0 || sim.waiting !== void 0;
     const run = (history) => {
-      if (!sim.inflight) void load(sim, repo, history);
+      if (!busyNow()) void load(sim, repo, history);
     };
     const apply = (move) => run([...sim.history, move]);
     const goTo = (length) => run(sim.history.slice(0, length));
     const retry = () => {
-      if (sim.error?.retry) run(sim.error.attempt);
+      const error = sim.error;
+      if (!error?.retry || busyNow()) return;
+      if (error.again) error.again();
+      else run(error.attempt);
     };
     const titleId = `sim-title-${++dockIds}`;
     const title = h("h3", { id: titleId });
@@ -2224,7 +2249,7 @@ ${spec.file}`;
       body
     );
     const busy2 = () => {
-      const running = sim.inflight !== void 0;
+      const running = busyNow();
       host.classList.toggle("is-busy", running);
       body.setAttribute("aria-busy", running ? "true" : "false");
       for (const control of host.querySelectorAll("[data-sim-action]")) {
@@ -2272,12 +2297,12 @@ ${spec.file}`;
       if (keep) restoreFocus(host, keep, status);
     };
     host.addEventListener("click", (event) => {
-      if (sim.inflight && event.target?.closest("[data-sim-action]")) event.stopImmediatePropagation();
+      if (busyNow() && event.target?.closest("[data-sim-action]")) event.stopImmediatePropagation();
     }, true);
     sim.views.push({ host, draw, busy: busy2 });
     draw();
     if (sim.inflight) sim.stale = true;
-    else void load(sim, repo, sim.history);
+    else if (sim.waiting === void 0) void load(sim, repo, sim.history);
     if (carried) {
       whenShown(host, () => {
         if (document.activeElement === null || document.activeElement === document.body) restoreFocus(host, carried, status);

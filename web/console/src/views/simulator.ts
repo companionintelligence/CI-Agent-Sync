@@ -1,11 +1,13 @@
-// The simulator dock on the States lens: step through a spec's state machine and watch the
-// state, the invariants and the goals change. Quint does the work on the server, which keeps
-// no session: the dock keeps the history and sends all of it with every request, so Back is
-// the same history without its last step.
+// The simulator dock of Try it, on the Spec screen's Rules tab: step through a spec's state
+// machine and watch the state, the invariants and the goals change. Quint does the work on the
+// server, which keeps no session: the dock keeps the history and sends all of it with every
+// request, so Back is the same history without its last step.
 //
-// The Specs view builds a new dock whenever it redraws. The history, the last answer and the
+// The Spec screen builds a new dock whenever it redraws. The history, the last answer and the
 // request in flight belong to the spec, not to one dock, so a redraw never loses a step: the
-// answer is drawn into every dock of that spec still on the page.
+// answer is drawn into every dock of that spec still on the page. A run known already, such as
+// a replayed one, starts the simulation anew (startSimulation), and while one is fetched the
+// docks wait for it (awaitSimulation).
 //
 // For keyboard and screen-reader use, a dock keeps its heading and its status line, a live
 // region that reports each answer, for as long as it lives, and changes only their text. While
@@ -74,10 +76,18 @@ type SpecSimulation = {
   result?: Simulation;
   /** The state before the last step, to mark what the step changed. */
   previous?: SimNode;
-  /** The last request's failure, with the history it asked for. */
-  error?: { message: string; detail?: string; attempt: Move[]; retry: boolean };
+  /** The last request's failure, with the history it asked for; `again` retries something else, such as a replay. */
+  error?: { message: string; detail?: string; attempt: Move[]; retry: boolean; again?: () => void };
   /** The history the request in flight replays. */
   inflight?: Move[];
+  /** Raised each time the simulation starts anew, so what answers an earlier start is dropped. */
+  turn: number;
+  /** The turn the last request began in. */
+  asked?: number;
+  /** What a run from elsewhere says in the status line while the dock shows that run. */
+  note?: { text: string; history: Move[] };
+  /** The status line while a run is fetched for the docks, which start no request meanwhile. */
+  waiting?: string;
   /** A dock was built while a request ran: ask again once it lands, as the spec may have changed. */
   stale: boolean;
   /** Branches of the state tree someone closed (or opened, past the default depth). */
@@ -281,21 +291,28 @@ function headline(sim: SpecSimulation): string {
   return steps.length ? `Step ${steps.length} · ${steps[steps.length - 1].label}` : "Initial state";
 }
 
-/** What the status line says: the request in flight, the last failure, or the last answer. */
+const spinner = (): HTMLElement => h("span", { class: "sim-spinner", "aria-hidden": "true" });
+
+/**
+ * What the status line says: the run being fetched, the request in flight, the last failure, or
+ * the last answer, with the note of a run from elsewhere while the dock shows that run.
+ */
 function statusLine(sim: SpecSimulation): Child[] {
+  if (sim.waiting !== undefined) return [spinner(), sim.waiting];
+  const note = sim.note && sameHistory(sim.inflight ?? sim.history, sim.note.history) ? `${sim.note.text} ` : "";
   if (sim.inflight) {
     const pending = sim.inflight.length;
-    return [h("span", { class: "sim-spinner", "aria-hidden": "true" }), pending ? `Replaying ${pending} step${pending === 1 ? "" : "s"} with Quint…` : "Evaluating the initial state with Quint…"];
+    return [note, spinner(), pending ? `Replaying ${pending} step${pending === 1 ? "" : "s"} with Quint…` : "Evaluating the initial state with Quint…"];
   }
   const result = sim.result;
-  if (sim.error) return [h("strong", null, sim.error.message), result?.status === "ok" ? " The state below is the one before that request." : ""];
-  if (!result) return [];
-  if (result.status === "unavailable" || result.machine === false) return [result.message ?? ""];
+  if (sim.error) return [note, h("strong", null, sim.error.message), result?.status === "ok" ? " The state below is the one before that request." : ""];
+  if (!result) return [note];
+  if (result.status === "unavailable" || result.machine === false) return [note, result.message ?? ""];
   const failing = (result.invariants ?? []).filter((item) => item.holds === false);
   const steps = result.steps?.length ?? 0;
   const ran = steps ? `Quint replayed ${steps} step${steps === 1 ? "" : "s"}${seconds(result.duration_ms)}.` : `Quint evaluated the initial state${seconds(result.duration_ms)}.`;
-  if (failing.length) return [ran, " ", h("strong", null, `${failing.length} invariant${failing.length === 1 ? " fails" : "s fail"}: ${failing.map((item) => item.name).join(", ")}.`)];
-  return [`${ran} ${(result.invariants ?? []).some((item) => item.holds === true) ? "Every invariant checked holds." : ""}`];
+  if (failing.length) return [note, ran, " ", h("strong", null, `${failing.length} invariant${failing.length === 1 ? " fails" : "s fail"}: ${failing.map((item) => item.name).join(", ")}.`)];
+  return [note, `${ran} ${(result.invariants ?? []).some((item) => item.holds === true) ? "Every invariant checked holds." : ""}`];
 }
 
 function propertyList(items: SimProperty[], goals: boolean, onPick: (key: string) => void): HTMLElement {
@@ -397,59 +414,137 @@ async function load(sim: SpecSimulation, repo: string, history: Move[]): Promise
   const before = sim.result?.status === "ok" ? sim.result.state : undefined;
   const forward = history.length === sim.history.length + 1;
   const same = sameHistory(history, sim.history);
+  const turn = sim.turn;
+  sim.asked = turn;
   sim.inflight = history;
   sim.stale = false;
   render(sim, false);
+  // A replay that failed stays on show while the state it left is asked for again.
+  const replayFailed = (): boolean => same && sim.error?.again !== undefined;
   try {
     const { status, body } = await fetchSimulation(repo, sim.module, history);
+    if (sim.turn !== turn) return;
     if (status === 200 && (body.status === "ok" || body.status === "unavailable")) {
       // A fresh answer for the same history keeps the failure of a step someone just tried.
-      if (!same || sameHistory(sim.error?.attempt, history)) sim.error = undefined;
+      if (!replayFailed() && (!same || sameHistory(sim.error?.attempt, history))) sim.error = undefined;
+      if (sim.note && !sameHistory(sim.note.history, history)) sim.note = undefined;
       sim.history = history;
       sim.result = body;
       sim.previous = forward ? before : same ? sim.previous : undefined;
-    } else {
+    } else if (!replayFailed()) {
       // A refused step leaves the history as it was; only a busy or failed server is worth a retry.
       sim.error = { message: body.message ?? "The simulator did not answer.", ...(body.detail ? { detail: body.detail } : {}), attempt: history, retry: status === 429 || status >= 500 };
     }
   } catch (error) {
-    sim.error = { message: error instanceof Error ? error.message : String(error), attempt: history, retry: true };
+    if (sim.turn !== turn) return;
+    if (!replayFailed()) sim.error = { message: error instanceof Error ? error.message : String(error), attempt: history, retry: true };
   }
   sim.inflight = undefined;
   render(sim, true);
   if (sim.stale) void load(sim, repo, sim.history);
 }
 
-/** Run `then` once `host` is on the page: the Specs view mounts a dock just after building it. */
+/** Run `then` once `host` is on the page: the Spec screen mounts a dock just after building it. */
 function whenShown(host: HTMLElement, then: () => void, frames = 30): void {
   if (host.isConnected) then();
   else if (frames > 0) requestAnimationFrame(() => whenShown(host, then, frames - 1));
 }
 
+/** A spec's simulation, created on first use, with the module the spec names now. */
+function simulationFor(repo: string, spec: LiterateSpec): SpecSimulation {
+  const key = `${repo}\n${spec.file}`;
+  let sim = simulations.get(key);
+  if (!sim) {
+    sim = { module: spec.moduleName, history: [], stale: false, toggled: new Set(), views: [], turn: 0 };
+    simulations.set(key, sim);
+  }
+  sim.module = spec.moduleName;
+  return sim;
+}
+
+/** Drop what a simulation was doing, so a run from elsewhere can take its place. */
+function startAnew(sim: SpecSimulation): void {
+  sim.turn += 1;
+  sim.inflight = undefined;
+  sim.waiting = undefined;
+  sim.stale = false;
+  sim.result = undefined;
+  sim.previous = undefined;
+  sim.error = undefined;
+  sim.note = undefined;
+}
+
+/** Ask for the current history once the newest dock is on the page, unless one asked meanwhile. */
+function loadWhenShown(sim: SpecSimulation, repo: string): void {
+  const turn = sim.turn;
+  queueMicrotask(() => {
+    const newest = sim.views.at(-1);
+    if (newest) whenShown(newest.host, () => {
+      if (sim.turn === turn && sim.asked !== turn) void load(sim, repo, sim.history);
+    });
+  });
+}
+
+/**
+ * Start a spec's simulation from a run known already, such as a replayed one: every dock of the
+ * spec shows it, and `note` stays in the status line while a dock shows that run.
+ */
+export function startSimulation(repo: string, spec: LiterateSpec, history: Move[], note: string): void {
+  const sim = simulationFor(repo, spec);
+  startAnew(sim);
+  sim.history = history;
+  sim.note = { text: note, history };
+  render(sim, true);
+  loadWhenShown(sim, repo);
+}
+
+/**
+ * Have a spec's docks wait while a run is fetched for them: they say `line` and start no
+ * request of their own until `start` gives them the run, or `fail` says why there is none and
+ * offers to try `again`. A later start or wait takes over, and an earlier one then does nothing.
+ */
+export function awaitSimulation(repo: string, spec: LiterateSpec, line: string): { start(history: Move[], note: string): void; fail(message: string, again: () => void): void } {
+  const sim = simulationFor(repo, spec);
+  startAnew(sim);
+  sim.waiting = line;
+  const turn = sim.turn;
+  render(sim, true);
+  return {
+    start(history, note) {
+      if (sim.turn === turn) startSimulation(repo, spec, history, note);
+    },
+    fail(message, again) {
+      if (sim.turn !== turn) return;
+      sim.waiting = undefined;
+      sim.error = { message, attempt: sim.history, retry: true, again };
+      render(sim, true);
+      loadWhenShown(sim, repo);
+    },
+  };
+}
+
 /**
  * The dock for one spec. It draws what it last knew at once, then asks the server for the
  * current history again, since the spec may have changed since. While a request is in flight
- * it waits for that one instead, and asks again once it lands.
+ * it waits for that one instead, and asks again once it lands; while a run is fetched for the
+ * spec, it waits for that run.
  */
 export function simulatorDock(repo: string, spec: LiterateSpec, frame: Element | null, onPick: (key: string) => void): HTMLElement {
-  const key = `${repo}\n${spec.file}`;
-  let found = simulations.get(key);
-  if (!found) {
-    found = { module: spec.moduleName, history: [], stale: false, toggled: new Set(), views: [] };
-    simulations.set(key, found);
-  }
-  const sim = found;
-  sim.module = spec.moduleName;
+  const sim = simulationFor(repo, spec);
   // Focus in a dock that this one replaces moves to the same control here.
   const carried = sim.views.map((view) => focusKey(view.host)).find((item) => item !== undefined);
 
+  const busyNow = (): boolean => sim.inflight !== undefined || sim.waiting !== undefined;
   const run = (history: Move[]): void => {
-    if (!sim.inflight) void load(sim, repo, history);
+    if (!busyNow()) void load(sim, repo, history);
   };
   const apply = (move: Move): void => run([...sim.history, move]);
   const goTo = (length: number): void => run(sim.history.slice(0, length));
   const retry = (): void => {
-    if (sim.error?.retry) run(sim.error.attempt);
+    const error = sim.error;
+    if (!error?.retry || busyNow()) return;
+    if (error.again) error.again();
+    else run(error.attempt);
   };
 
   const titleId = `sim-title-${++dockIds}`;
@@ -467,7 +562,7 @@ export function simulatorDock(repo: string, spec: LiterateSpec, frame: Element |
   );
 
   const busy = (): void => {
-    const running = sim.inflight !== undefined;
+    const running = busyNow();
     host.classList.toggle("is-busy", running);
     body.setAttribute("aria-busy", running ? "true" : "false");
     for (const control of host.querySelectorAll<HTMLElement>("[data-sim-action]")) {
@@ -520,13 +615,13 @@ export function simulatorDock(repo: string, spec: LiterateSpec, frame: Element |
 
   // While a request runs, a click on a control that would start another does nothing, and the control keeps focus.
   host.addEventListener("click", (event) => {
-    if (sim.inflight && (event.target as Element | null)?.closest("[data-sim-action]")) event.stopImmediatePropagation();
+    if (busyNow() && (event.target as Element | null)?.closest("[data-sim-action]")) event.stopImmediatePropagation();
   }, true);
 
   sim.views.push({ host, draw, busy });
   draw();
   if (sim.inflight) sim.stale = true;
-  else void load(sim, repo, sim.history);
+  else if (sim.waiting === undefined) void load(sim, repo, sim.history);
   if (carried) {
     whenShown(host, () => {
       if (document.activeElement === null || document.activeElement === document.body) restoreFocus(host, carried, status);
