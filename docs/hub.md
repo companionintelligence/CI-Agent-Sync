@@ -103,11 +103,12 @@ shorter than 24 characters, or as a sign-in that fails with the key as typed.
   connecting one, or, when that is a proxy in `HUB_TRUSTED_PROXY_CIDRS`, the
   nearest address in `X-Forwarded-For` outside those ranges.
 - **Sessions.** A session lasts at most 12 hours, ends after an hour without a
-  request (the live event stream does not count) and works only on the host name
-  it started on. At most 32 live at once; the least recently used one makes
-  room. Signing out ends it and closes its event stream, and a restart ends all.
-  The cookie is `HttpOnly` and `SameSite=Strict`, and over HTTPS it is
-  `__Host-agent-sync` and `Secure`.
+  request (the live event stream, however often the page reopens it, and the
+  page's check of its session after the stream drops do not count) and works
+  only on the host name it started on. At most 32 live at once; the least
+  recently used one makes room. Signing out ends it and closes its event stream,
+  and a restart ends all. The cookie is `HttpOnly` and `SameSite=Strict`, and
+  over HTTPS it is `__Host-agent-sync` and `Secure`.
 - **The key.** The console keeps only an HMAC of it, compares in constant time,
   never logs it, and takes it out of its environment before it starts anything.
 - **Prototypes.** A prototype may be framed only by the console's own address.

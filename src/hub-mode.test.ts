@@ -17,7 +17,7 @@ import { buildSync } from "esbuild";
 import { HUB_CONSOLE, PAGE_POLICY, TOKEN_HEADER } from "./atlas-web.ts";
 import { ROOT, childEnv } from "./core.ts";
 import {
-  CLIENT_FAILURES, FAILURE_WINDOW_MS, GLOBAL_FAILURES, KEY_ADVICE, MAX_BLOCK_MS, MAX_SESSIONS, PLAIN_COOKIE, RELOAD_POLICY, SECURE_COOKIE,
+  CLIENT_FAILURES, FAILURE_WINDOW_MS, GLOBAL_FAILURES, KEY_ADVICE, MAX_BLOCK_MS, MAX_SESSIONS, PLAIN_COOKIE, PROBE_HEADER, RELOAD_POLICY, SECURE_COOKIE,
   SESSION_IDLE_MS, SESSION_LIFETIME_MS, SIGN_IN_POLICY, SessionStore, SignInLimiter, baseOrigins, clientAddress, createHubServer, hostAllowed,
   hostRules, hubRequested, keyVerifier, parseAuthority, sessionCookie, startupProblem, takeKey, trustedProxies, withoutGatewayStatus,
   type ConsoleServer, type HubServer,
@@ -279,6 +279,11 @@ function sessionChecks(): void {
   assert(store.use(first, "a.test"), "a session idle for less than an hour ended");
   clock += SESSION_IDLE_MS;
   assert(!store.use(first, "a.test") && ended.includes(first), "a session idle for an hour lives");
+  const unused = store.create("a.test");
+  clock += SESSION_IDLE_MS - 1;
+  assert(store.use(unused, "a.test", false), "a session ended before its hour");
+  clock += 1;
+  assert(!store.use(unused, "a.test"), "a request that is not activity kept a session");
   const long = store.create("a.test");
   for (let elapsed = 0; elapsed + SESSION_IDLE_MS / 2 < SESSION_LIFETIME_MS; elapsed += SESSION_IDLE_MS / 2) {
     clock += SESSION_IDLE_MS / 2;
@@ -518,6 +523,20 @@ async function serverChecks(dir: string): Promise<void> {
     server.advance(SESSION_IDLE_MS);
     server.hub.sessions.sweep();
     await within(quiet.ended, 5_000, "the stream of an expired session ending");
+
+    // Reopening the live stream and probing the session are the page's own doing, not activity.
+    const unattended = await session(port, { key });
+    for (let step = 1; step < 4; step += 1) {
+      server.advance(SESSION_IDLE_MS / 4);
+      const reopened = await openStream(port, { host: TUNNEL, cookie: unattended });
+      opened.push(reopened);
+      await reopened.waitFor("event: ready");
+      reopened.close();
+      const probed = await get("/api/console/runtime", { cookie: unattended, [PROBE_HEADER]: "1" });
+      assert(reopened.status === 200 && probed.status === 200, `an unattended session ended after ${step * 15} minutes`);
+    }
+    server.advance(SESSION_IDLE_MS / 4);
+    assert((await get("/api/console/runtime", { cookie: unattended })).status === 401, "reopening the stream or probing kept an unattended session alive");
 
     // At most 32 sessions: a new one ends the least recently seen, and its streams.
     const oldest = await session(port, { key });
@@ -834,6 +853,7 @@ function fakePage(hash = "") {
   const assigned: string[] = [];
   const replaced: string[] = [];
   const requests: string[] = [];
+  const sent: Record<string, string>[] = [];
   const shows: Array<(event: { persisted?: boolean }) => void> = [];
   const state = { probe: 200 as number | Error, blocked: false };
   const location = { hash, origin: PUBLIC_ORIGIN, assign: (url: string) => void assigned.push(url) };
@@ -849,14 +869,15 @@ function fakePage(hash = "") {
       if (state.blocked) throw new Error("storage is blocked");
       return storage;
     },
-    fetch: async (path: string) => {
+    fetch: async (path: string, init?: { headers?: Record<string, string> }) => {
       requests.push(path);
+      sent.push(init?.headers ?? {});
       if (state.probe instanceof Error) throw state.probe;
       return { status: state.probe };
     },
     addEventListener: (_type: "pageshow", listener: (event: { persisted?: boolean }) => void) => void shows.push(listener),
   };
-  return { page, state, items, assigned, replaced, requests, shows };
+  return { page, state, items, assigned, replaced, requests, sent, shows };
 }
 
 /** The bundle of hub.ts and the live link it guards; each load is a page with fresh state. */
@@ -960,6 +981,7 @@ async function clientChecks(dir: string): Promise<void> {
       assert(streams.length === count + 1 && probe.assigned.length === 0, `after a probe answering ${answer} the link opened ${streams.length - count} streams`);
     }
     assert(probe.requests.every((path) => path === "/api/console/runtime"), `the probe asked ${probe.requests.join()}`);
+    assert(live.PROBE_HEADER === PROBE_HEADER && probe.sent.every((headers) => headers[PROBE_HEADER] === "1"), `the probe does not say it is a probe: ${JSON.stringify(probe.sent)}`);
     probe.state.probe = 401;
     const count = streams.length;
     streams.at(-1)?.error();

@@ -10,6 +10,8 @@ import { h } from "./dom.ts";
 export const SIGN_IN_PATH = "/signin";
 export const SIGN_OUT_PATH = "/signout";
 const RUNTIME_PATH = "/api/console/runtime";
+/** Tells the server the probe is the page's own, not activity (PROBE_HEADER in src/hub-mode.ts). */
+export const PROBE_HEADER = "x-agent-sync-probe";
 /** The sessionStorage key of the console address to return to after signing in. */
 export const PLACE_KEY = "ci-agent-sync.console.place";
 // A console address is a short route; anything longer is not kept.
@@ -114,7 +116,7 @@ export function restoreAfterSignIn(page: HubPage = browser()): void {
 /** Whether the session is over: a probe of the runtime answers 401. */
 export async function sessionEnded(page: HubPage = browser()): Promise<boolean> {
   try {
-    const response = await page.fetch(RUNTIME_PATH, { headers: { accept: "application/json" }, cache: "no-store", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    const response = await page.fetch(RUNTIME_PATH, { headers: { accept: "application/json", [PROBE_HEADER]: "1" }, cache: "no-store", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
     return response.status === 401;
   } catch {
     return false;

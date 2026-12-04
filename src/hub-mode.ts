@@ -23,6 +23,8 @@ export const SIGN_IN_PATH = "/signin";
 export const SIGN_OUT_PATH = "/signout";
 const HEALTH_PATH = "/healthz";
 const RUNTIME_PATH = "/api/console/runtime";
+/** Marks the page's own check of its session (web/console/src/hub.ts), which is not activity. */
+export const PROBE_HEADER = "x-agent-sync-probe";
 const PROTOTYPE_PATH = "/api/console/prototype";
 
 export const MIN_KEY_LENGTH = 24;
@@ -342,8 +344,8 @@ export class SessionStore {
     return id;
   }
 
-  /** True for a live session on its own host; the request counts as activity. */
-  use(id: string, host: string): boolean {
+  /** True for a live session on its own host. A request counts as activity unless `activity` is false. */
+  use(id: string, host: string, activity = true): boolean {
     const session = this.sessions.get(id);
     if (!session) return false;
     if (this.expired(session)) {
@@ -351,7 +353,7 @@ export class SessionStore {
       return false;
     }
     if (session.host !== host) return false;
-    session.lastSeen = this.now();
+    if (activity) session.lastSeen = this.now();
     return true;
   }
 
@@ -637,7 +639,10 @@ export function createHubServer(atlas: ConsoleServer, options: HubOptions): HubS
     const authority = parseAuthority(request.headers.host) as Authority;
     if (url.pathname === SIGN_IN_PATH) return answer(await signIn(request, response, method, authority));
     if (url.pathname === SIGN_OUT_PATH && method === "POST") return answer(signOut(request, response));
-    const session = presented(request.headers).find((id) => sessions.use(id, hostKey(authority)));
+    // The page reopens the live stream and probes its session by itself, so neither is activity:
+    // a tab nobody uses must still be signed out after an hour.
+    const activity = url.pathname !== EVENTS_PATH && request.headers[PROBE_HEADER] === undefined;
+    const session = presented(request.headers).find((id) => sessions.use(id, hostKey(authority), activity));
     if (session === undefined) return answer(signInNeeded(method, url, request.headers));
     const check: Check = (verb, pathname, headers) => hubActionRefusal(verb, pathname, headers, options.token, atlas);
     // The live check events stay open, so they skip the buffered routes.
