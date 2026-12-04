@@ -1293,6 +1293,50 @@ async function paletteChecks(): Promise<void> {
   assert(page.location.hash === "#/setup?section=operate" && page.asked("GET /api/check/doctor") === 1, `Run doctor went to ${page.location.hash} and asked ${page.asked("GET /api/check/doctor")} times`);
 }
 
+/**
+ * The prototype notes share Coverage's address, so the palette lands on them itself: when it
+ * goes there, and again on the page already open, which it does not draw anew.
+ */
+async function paletteNotesChecks(): Promise<void> {
+  const prototypes = { status: "ok", repo: "demo-notes", folder: true, prototypes: [{ name: "home", file: "prototype/home.html", bytes: 2048, modified: AT, title: "Home" }], skipped: 0, notes: [], base: "b1" };
+  const page = await openConsole({ repo: "demo-notes", answers: { "/api/console/specs": oneSpec("demo-notes"), "/api/console/prototypes": prototypes } });
+  const choose = async (label: string) => {
+    await page.press("k", { metaKey: true });
+    page.document.scrolls.length = 0;
+    await page.click(paletteItem(page, "Go to", label));
+  };
+  const landed = () => JSON.stringify(page.document.scrolls);
+  const onNotes = JSON.stringify([{ id: "coverage-notes", connected: true, block: "start" }]);
+
+  await choose("Coverage");
+  const coverage = page.location.hash;
+  assert(coverage.includes("tab=coverage") && landed() === "[]", `Coverage went to ${coverage} and landed ${landed()}`);
+
+  await page.go("#/home");
+  await choose("Prototype notes");
+  assert(page.location.hash === coverage && landed() === onNotes, `from Home: ${page.location.hash} landed ${landed()}`);
+  assert(page.document.activeElement.id === "notes-title", `from Home, focus is on ${describe(page.document.activeElement)}`);
+
+  // Already there, also with a prototype named: the notes are scrolled to and the frame stays.
+  for (const address of [coverage, `${coverage}&proto=home`]) {
+    await page.go(address);
+    const frame = page.content().querySelector("iframe");
+    (page.focusKey("nav:search") as FakeElement).focus();
+    await choose("Prototype notes");
+    assert(page.location.hash === address && landed() === onNotes, `on ${address}: ${page.location.hash} landed ${landed()}`);
+    assert(frame?.isConnected, `on ${address} the prototype was drawn anew`);
+    assert(page.document.activeElement.id === "notes-title", `on ${address}, focus is on ${describe(page.document.activeElement)}`);
+  }
+
+  // From another tab of the spec, and then Coverage again, which asks for no landing.
+  await page.go(coverage.replace("tab=coverage", "tab=rules"));
+  await choose("Prototype notes");
+  assert(page.location.hash === coverage && landed() === onNotes, `from Rules: ${page.location.hash} landed ${landed()}`);
+  await page.go("#/home");
+  await choose("Coverage");
+  assert(landed() === "[]", `a later Coverage landed ${landed()}`);
+}
+
 /** The palette's Replay runs again on the address already open, as the rule's Replay link does. */
 async function paletteReplayChecks(): Promise<void> {
   const page = await openConsole({ repo: "demo-broken", answers: { "/api/console/specs": oneSpec("demo-broken") } });
@@ -1591,6 +1635,7 @@ export async function consoleShellChecks(): Promise<void> {
   await setupChecks();
   await setupFreshnessChecks();
   await paletteChecks();
+  await paletteNotesChecks();
   await paletteReplayChecks();
   await operateCheckChecks();
   await liveScopeChecks();

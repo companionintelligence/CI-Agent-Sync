@@ -1141,6 +1141,11 @@ ${href2}`;
   function revisit(address) {
     return () => window.location.hash === address ? followAgain(address) : visit2(address)();
   }
+  function notesItem(detail, address) {
+    return { kind: "go", label: "Prototype notes", detail, run: () => {
+      if (!hooks?.showPlace(address, "coverage-notes")) revisit(address)();
+    } };
+  }
   function go(label, detail, address) {
     return { kind: "go", label, detail, run: visit2(address) };
   }
@@ -1180,7 +1185,7 @@ ${href2}`;
       go("Problems", about, scoped({ tab: "problems" })),
       go("Rules", about, scoped({ tab: "rules" })),
       go("Coverage", about, scoped({ tab: "coverage" })),
-      go("Prototype notes", about, scoped({ tab: "coverage" }))
+      notesItem(about, scoped({ tab: "coverage" }))
     ];
     if (current) list.push(go("Edit source", about, scoped({ view: "source" })), go("Side by side", about, scoped({ view: "split" })));
     const waiting2 = waitingCount();
@@ -5087,9 +5092,25 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
   var shownKey = "";
   var shownRepo = "";
   var shownHash;
+  var wantedPlace;
   function pageKey(id, params) {
     const spec = id === "spec" ? specOnScreen(params)?.file ?? params.get("spec") ?? "" : "";
     return [id, spec, params.get("view") ?? ""].join("\n");
+  }
+  function landAt(target) {
+    const section = target?.classList.contains("setup-section") || target?.classList.contains("coverage-notes");
+    target?.scrollIntoView({ block: section ? "start" : "center" });
+    takeLanding(target);
+  }
+  function showPlace(address, id) {
+    const { id: screen, params } = resolveHash(address);
+    const here = document.getElementById(id);
+    if (here && pageKey(screen, params) === shownKey) {
+      landAt(here);
+      return true;
+    }
+    wantedPlace = { hash: address, id };
+    return false;
   }
   function show(key, view) {
     const content = shell.content;
@@ -5131,12 +5152,9 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
     const hash = window.location.hash;
     show(pageKey(id, params), view);
     shownRepo = store.repo;
-    if (hash !== shownHash) {
-      const target = content.querySelector("[data-scroll-target]");
-      const section = target?.classList.contains("setup-section") || target?.classList.contains("coverage-notes");
-      target?.scrollIntoView({ block: section ? "start" : "center" });
-      takeLanding(target);
-    }
+    const place = wantedPlace?.hash === hash ? content.querySelector(`#${wantedPlace.id}`) : null;
+    wantedPlace = void 0;
+    if (place || hash !== shownHash) landAt(place ?? content.querySelector("[data-scroll-target]"));
     shownHash = hash;
     doAsked(id, params);
   }
@@ -5166,7 +5184,7 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
       if (paletteKeys(event)) return;
       if (event.key === "Escape" && store.drawer && !document.querySelector(".dialog-backdrop, .palette-backdrop")) toggleDrawer(false);
     });
-    configurePalette({ cycleTheme, syncCopies });
+    configurePalette({ cycleTheme, syncCopies, showPlace });
     subscribe(schedule);
     onStatus((repo) => {
       if (repo === store.repo) emit("chrome");

@@ -417,11 +417,36 @@ let shownKey = "";
 let shownRepo = "";
 /** The address the open screen was last drawn for. */
 let shownHash: string | undefined;
+/** A place the palette wants landed on, which the address of its next drawing does not name. */
+let wantedPlace: { hash: string; id: string } | undefined;
 
 /** What counts as another page: the screen, the spec on it and its view. */
 function pageKey(id: ScreenId, params: URLSearchParams): string {
   const spec = id === "spec" ? specOnScreen(params)?.file ?? params.get("spec") ?? "" : "";
   return [id, spec, params.get("view") ?? ""].join("\n");
+}
+
+/** Land on a place: scroll to it, and take the keyboard there. */
+function landAt(target: HTMLElement | null): void {
+  // A section can be taller than the window, so it lands at its top; a row lands in the middle.
+  const section = target?.classList.contains("setup-section") || target?.classList.contains("coverage-notes");
+  target?.scrollIntoView({ block: section ? "start" : "center" });
+  takeLanding(target);
+}
+
+/**
+ * Land on a place of the page on screen, drawing nothing anew, or else ask the next drawing of
+ * `address` to land there. True when the place was already on screen.
+ */
+function showPlace(address: string, id: string): boolean {
+  const { id: screen, params } = resolveHash(address);
+  const here = document.getElementById(id);
+  if (here && pageKey(screen, params) === shownKey) {
+    landAt(here);
+    return true;
+  }
+  wantedPlace = { hash: address, id };
+  return false;
 }
 
 function show(key: string, view: Child): void {
@@ -471,14 +496,10 @@ async function renderView(): Promise<void> {
   shownRepo = store.repo;
   // A link to a place on a screen lands there once, when it is followed, never again on a
   // redraw. The screen marks the place with data-scroll-target, and what in it takes the
-  // keyboard with data-landing.
-  if (hash !== shownHash) {
-    const target = content.querySelector<HTMLElement>("[data-scroll-target]");
-    // A section can be taller than the window, so it lands at its top; a row lands in the middle.
-    const section = target?.classList.contains("setup-section") || target?.classList.contains("coverage-notes");
-    target?.scrollIntoView({ block: section ? "start" : "center" });
-    takeLanding(target);
-  }
+  // keyboard with data-landing. The palette may have named a place the address does not.
+  const place = wantedPlace?.hash === hash ? content.querySelector<HTMLElement>(`#${wantedPlace.id}`) : null;
+  wantedPlace = undefined;
+  if (place || hash !== shownHash) landAt(place ?? content.querySelector<HTMLElement>("[data-scroll-target]"));
   shownHash = hash;
   doAsked(id, params);
 }
@@ -514,7 +535,7 @@ if (app) {
     if (paletteKeys(event)) return;
     if (event.key === "Escape" && store.drawer && !document.querySelector(".dialog-backdrop, .palette-backdrop")) toggleDrawer(false);
   });
-  configurePalette({ cycleTheme, syncCopies });
+  configurePalette({ cycleTheme, syncCopies, showPlace });
   subscribe(schedule);
   onStatus((repo) => {
     if (repo === store.repo) emit("chrome");
