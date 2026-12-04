@@ -173,6 +173,8 @@ function hostChecks(): void {
     [{ APP_URL: "http://192.168.1.5:18802" }, ["192.168.1.5:18802"], ["192.168.1.5", "192.168.1.5:80", "192.168.1.6:18802"]],
     [{ APP_BASE_URL: "http://base.example.test" }, ["base.example.test", "base.example.test:80"], ["base.example.test:443"]],
     [{ APP_INTERNAL_AUTHORITY: "[fd00::1]:18802" }, ["[fd00:0:0::1]:18802"], ["[fd00::2]:18802", "[fd00::1]"]],
+    // A Hub whose INTERNAL_IP is a LAN address writes that here, and no other name is allowed for it.
+    [{ APP_INTERNAL_AUTHORITY: "192.168.1.5:18802" }, ["192.168.1.5:18802"], ["127.0.0.1:18802", "localhost:18802", "192.168.1.5"]],
     [{ APP_DOMAIN: "app.example.test" }, ["app.example.test", "app.example.test:80", "app.example.test:443"], ["app.example.test:8080"]],
     [{ APP_LOCAL_DOMAIN: "a-org.lan.test:8443" }, ["a-org.lan.test:8443"], ["a-org.lan.test", "a-org.lan.test:443"]],
     [{ HUB_GATEWAY_ALLOWED_HOSTS: ".ts.net, host.docker.internal ,gateway.test:9000" }, ["node.tail1234.ts.net", "x.y.ts.net:12345", "host.docker.internal", "host.docker.internal:18802", "gateway.test:9000"], ["ts.net", "evilts.net", "node.ts.net.attacker.test", "gateway.test", "gateway.test:80", "192.168.0.1"]],

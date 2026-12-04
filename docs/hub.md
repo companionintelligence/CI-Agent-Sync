@@ -126,7 +126,13 @@ app, so the key must be enough on its own.
 | Public Web (Cloudflare, then the Hub's proxy) | Yes | Works; a request must finish within 125 seconds |
 | Private VPN with Tailscale Services, `https://<app>.<tailnet>.ts.net/` | Yes | Works when `HUB_GATEWAY_ALLOWED_HOSTS` (Hub 0.3.17 or later) or another variable names it |
 | Private VPN per port, `https://<hub>.<tailnet>.ts.net:<port>/` | No | Sign-in is refused with a page that says why |
-| The port on the Hub machine (`APP_INTERNAL_AUTHORITY`) | No | Works; see the cookie note below |
+| The port on the Hub machine, `http://127.0.0.1:<port>/` | No | Works when `APP_INTERNAL_AUTHORITY` names `127.0.0.1`; see the cookie note below |
+
+The Hub publishes that port on `127.0.0.1` only, but writes
+`APP_INTERNAL_AUTHORITY` with the address of its `INTERNAL_IP` setting
+(`127.0.0.1` when that is unset or `0.0.0.0`). When it is a LAN address, the
+console answers `http://127.0.0.1:<port>/` with 421, as it does any name it was
+not given: open the app through Public Web or Tailscale Services instead.
 
 The per-port address goes straight to the container, skipping the Hub login,
 and shares its host name with every other app. Open the app from the Hub through
