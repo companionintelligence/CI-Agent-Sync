@@ -91,6 +91,22 @@ pub struct Replayed {
     result: ApiResult<ReplayPayload>,
 }
 
+/// What a replayed run says while that run shows.
+struct Note {
+    text: String,
+    history: Vec<Move>,
+    /// The property the run broke. The note goes once the same steps no longer break it.
+    broke: Option<String>,
+}
+
+impl Note {
+    /// The same steps hold the property now, or are refused: the spec or Quint changed since.
+    fn outdated_by(&self, reply: &SimReply) -> bool {
+        let Some(broke) = &self.broke else { return false };
+        reply.http_status == 400 || reply.body.invariants.iter().any(|item| item.name == *broke && item.holds == Some(true))
+    }
+}
+
 /// One spec's run.
 #[derive(Default)]
 pub struct Sim {
@@ -106,8 +122,7 @@ pub struct Sim {
     inflight: Option<Vec<Move>>,
     /// A replayed run is being fetched.
     waiting: bool,
-    /// What a replayed run says while that run shows.
-    note: Option<(String, Vec<Move>)>,
+    note: Option<Note>,
     /// Raised each time the run starts anew, so that answers to an earlier start are dropped.
     turn: u64,
     /// It was visited while a request ran: ask again once that lands.
@@ -367,18 +382,19 @@ impl Sim {
         self.output = false;
     }
 
-    /// Start from a history known already, saying `note` while it shows.
-    fn start(&mut self, history: Vec<Move>, note: &str, ctx: &mut Ctx<'_>) {
+    /// Start from a history known already, saying `note` while it shows. `broke` names the
+    /// property the history breaks, when it does.
+    fn start(&mut self, history: Vec<Move>, note: &str, broke: Option<String>, ctx: &mut Ctx<'_>) {
         self.start_anew();
         self.history = history.clone();
-        self.note = Some((note.to_string(), history.clone()));
+        self.note = Some(Note { text: note.to_string(), history: history.clone(), broke });
         self.load(history, ctx);
     }
 
     /// The address asks to replay a rule that is not broken: say so, from the initial state.
     pub fn nothing_to_replay(&mut self, module: &str, ctx: &mut Ctx<'_>) {
         self.module = module.to_string();
-        self.start(Vec::new(), NOT_BROKEN, ctx);
+        self.start(Vec::new(), NOT_BROKEN, None, ctx);
     }
 
     /// Fetch the run that broke a property, then show it.
@@ -403,13 +419,16 @@ impl Sim {
         let same = history == self.history;
         // A replay that failed stays on show while the state it left is asked for again.
         let replay_failed = same && matches!(self.error.as_ref().and_then(|error| error.again.as_ref()), Some(Again::Replay(_)));
+        if self.note.as_ref().is_some_and(|note| note.history == history && matches!(&message.result, Ok(reply) if note.outdated_by(reply))) {
+            self.note = None;
+        }
         match message.result {
             Ok(reply) if reply.http_status == 200 && matches!(reply.body.status.as_str(), "ok" | "unavailable") => {
                 // A fresh answer for the same history keeps the failure of a step just tried.
                 if !replay_failed && (!same || self.error.as_ref().is_some_and(|error| error.attempt == history)) {
                     self.error = None;
                 }
-                if self.note.as_ref().is_some_and(|(_, shown)| *shown != history) {
+                if self.note.as_ref().is_some_and(|note| note.history != history) {
                     self.note = None;
                 }
                 self.previous = if forward {
@@ -451,10 +470,11 @@ impl Sim {
         let failure = match message.result {
             Ok(payload) if payload.status == "ok" => {
                 let note = format!("{} Seed {}.", payload.message, payload.seed);
-                return self.start(payload.history, &note, ctx);
+                let broke = Some(payload.property).filter(|_| payload.reproduced);
+                return self.start(payload.history, &note, broke, ctx);
             }
             // A console older than this program has no replay route.
-            Err(error) if error.status == 404 => return self.start(Vec::new(), &needs_newer_console(&message.ask.seed), ctx),
+            Err(error) if error.status == 404 => return self.start(Vec::new(), &needs_newer_console(&message.ask.seed), None, ctx),
             Ok(payload) => payload.message,
             Err(error) => error.message,
         };
@@ -556,8 +576,8 @@ impl Sim {
         }
         let mut words = Vec::new();
         let showing = self.inflight.as_ref().unwrap_or(&self.history);
-        if let Some((note, _)) = self.note.as_ref().filter(|(_, history)| history == showing) {
-            words.push(Word::Plain(note.clone()));
+        if let Some(note) = self.note.as_ref().filter(|note| note.history == *showing) {
+            words.push(Word::Plain(note.text.clone()));
         }
         if let Some(pending) = &self.inflight {
             words.push(Word::Busy(if pending.is_empty() { "Evaluating the initial state with Quint…".into() } else { format!("Replaying {} with Quint…", plural(pending.len(), "step", "steps")) }));

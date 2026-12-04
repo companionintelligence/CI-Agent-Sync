@@ -28,6 +28,14 @@ fn stepped(steps: usize) -> String {
     reply.to_string()
 }
 
+/// The simulator's answer to the replayed run: its three steps, which break the bound.
+fn broken_run() -> String {
+    let mut reply: Value = serde_json::from_str(&stepped(3)).expect("a reply");
+    assert_eq!(reply["invariants"][0]["name"], "alwaysBounded");
+    reply["invariants"][0]["holds"] = json!(false);
+    reply.to_string()
+}
+
 /// Press Down until the footer starts with `hint`.
 fn down_to(app: &mut App, hint: &str) {
     for _ in 0..40 {
@@ -330,7 +338,7 @@ fn replay_runs_the_broken_rule_from_its_seed() {
     wait_for(&mut app, &rx, "Fix 2 problems");
     press(&mut app, '2');
     wait_for(&mut app, &rx, "Broke on a simulated run.");
-    console.answer("/api/console/simulate", 200, stepped(3));
+    console.answer("/api/console/simulate", 200, broken_run());
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.route().param("replay"), Some(SEED));
     wait_for(&mut app, &rx, "Quint replayed 3");
@@ -348,6 +356,13 @@ fn replay_runs_the_broken_rule_from_its_seed() {
     drain(&mut app, &rx);
     assert_eq!(console.asked("/api/console/replay").len(), 1);
     assert_eq!(console.asked("/api/console/simulate").last().and_then(|request| request.query("history")), Some(THREE_ADDS));
+    shows(&mut app, 120, 36, &["break the rule.", "1 invariant fails: alwaysBounded."]);
+
+    // Once the same steps hold the property, as after the rule is fixed, the claim goes.
+    console.answer("/api/console/simulate", 200, stepped(3));
+    press(&mut app, 'r');
+    wait_for(&mut app, &rx, "Every invariant checked holds.");
+    assert!(!text(&mut app, 120, 36).contains("break the rule"), "{}", text(&mut app, 120, 36));
 
     // A console without the replay route starts from the initial state.
     console.forget("/api/console/simulate");
@@ -370,10 +385,18 @@ fn replay_runs_the_broken_rule_from_its_seed() {
     down_to(&mut app, "Enter try again");
     let before = console.asked("/api/console/replay").len();
     console.forget("/api/console/replay");
-    console.answer("/api/console/simulate", 200, stepped(3));
+    console.answer("/api/console/simulate", 200, broken_run());
     key(&mut app, KeyCode::Enter);
     wait_for(&mut app, &rx, "Quint replayed 3");
     assert_eq!(console.asked("/api/console/replay").len(), before + 1);
+    shows(&mut app, 120, 36, &["break the rule."]);
+
+    // Steps the changed spec refuses take the claim with them too.
+    let refused: Value = fixture("simulate-refused.json");
+    console.answer("/api/console/simulate", 400, refused.to_string());
+    press(&mut app, 'r');
+    wait_for(&mut app, &rx, "is not one of the events offered");
+    assert!(!text(&mut app, 120, 36).contains("break the rule"), "{}", text(&mut app, 120, 36));
 
     // An old address of a rule that holds now has nothing to replay.
     console.forget("/api/console/simulate");

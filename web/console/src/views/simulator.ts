@@ -84,8 +84,8 @@ type SpecSimulation = {
   turn: number;
   /** The turn the last request began in. */
   asked?: number;
-  /** What a run from elsewhere says in the status line while the dock shows that run. */
-  note?: { text: string; history: Move[] };
+  /** What a run from elsewhere says in the status line while the dock shows that run; `broke` names the property it broke. */
+  note?: { text: string; history: Move[]; broke?: string };
   /** The status line while a run is fetched for the docks, which start no request meanwhile. */
   waiting?: string;
   /** A dock was built while a request ran: ask again once it lands, as the spec may have changed. */
@@ -424,6 +424,9 @@ async function load(sim: SpecSimulation, repo: string, history: Move[]): Promise
   try {
     const { status, body } = await fetchSimulation(repo, sim.module, history);
     if (sim.turn !== turn) return;
+    // A replayed run's claim goes once the same steps hold its property, or are refused: the spec or Quint changed since.
+    const broke = sim.note?.broke;
+    if (broke && sameHistory(sim.note?.history, history) && (status === 400 || (status === 200 && body.invariants?.some((item) => item.name === broke && item.holds === true)))) sim.note = undefined;
     if (status === 200 && (body.status === "ok" || body.status === "unavailable")) {
       // A fresh answer for the same history keeps the failure of a step someone just tried.
       if (!replayFailed() && (!same || sameHistory(sim.error?.attempt, history))) sim.error = undefined;
@@ -487,13 +490,14 @@ function loadWhenShown(sim: SpecSimulation, repo: string): void {
 
 /**
  * Start a spec's simulation from a run known already, such as a replayed one: every dock of the
- * spec shows it, and `note` stays in the status line while a dock shows that run.
+ * spec shows it, and `note` stays in the status line while a dock shows that run. `broke` names
+ * the property the run breaks; the note also goes once the same steps no longer break it.
  */
-export function startSimulation(repo: string, spec: LiterateSpec, history: Move[], note: string): void {
+export function startSimulation(repo: string, spec: LiterateSpec, history: Move[], note: string, broke?: string): void {
   const sim = simulationFor(repo, spec);
   startAnew(sim);
   sim.history = history;
-  sim.note = { text: note, history };
+  sim.note = { text: note, history, ...(broke ? { broke } : {}) };
   render(sim, true);
   loadWhenShown(sim, repo);
 }
@@ -503,15 +507,15 @@ export function startSimulation(repo: string, spec: LiterateSpec, history: Move[
  * request of their own until `start` gives them the run, or `fail` says why there is none and
  * offers to try `again`. A later start or wait takes over, and an earlier one then does nothing.
  */
-export function awaitSimulation(repo: string, spec: LiterateSpec, line: string): { start(history: Move[], note: string): void; fail(message: string, again: () => void): void } {
+export function awaitSimulation(repo: string, spec: LiterateSpec, line: string): { start(history: Move[], note: string, broke?: string): void; fail(message: string, again: () => void): void } {
   const sim = simulationFor(repo, spec);
   startAnew(sim);
   sim.waiting = line;
   const turn = sim.turn;
   render(sim, true);
   return {
-    start(history, note) {
-      if (sim.turn === turn) startSimulation(repo, spec, history, note);
+    start(history, note, broke) {
+      if (sim.turn === turn) startSimulation(repo, spec, history, note, broke);
     },
     fail(message, again) {
       if (sim.turn !== turn) return;

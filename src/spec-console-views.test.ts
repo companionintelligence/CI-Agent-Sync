@@ -1254,7 +1254,10 @@ async function specReplayChecks(bundle: string): Promise<void> {
   const histories = (page: Page) => page.sent.filter((item) => item.url.startsWith("/api/console/simulate?")).map((item) => new URL(item.url, "http://127.0.0.1").searchParams.get("history"));
   const line = (page: Page) => page.document.body.querySelector(".sim-status")?.textContent ?? "";
 
-  const page = await openDemo(bundle, { status: () => broken, replay: () => ({ body: replay }) });
+  // After the rule is fixed, the simulator answers the same steps with the property held.
+  let fixedRule = false;
+  const replayHeld = (url: URL): Answer => ({ body: { ...(simulation(url).body as Record<string, unknown>), invariants: [{ name: replay.property, kind: "always", holds: true }] } });
+  const page = await openDemo(bundle, { status: () => broken, replay: () => ({ body: replay }), answers: (url) => (fixedRule && url.pathname === "/api/console/simulate" ? replayHeld(url) : undefined) });
   try {
     await follow(page, replayAddress);
     await until(() => line(page).includes(replay.message), "the replayed run's status line");
@@ -1267,8 +1270,28 @@ async function specReplayChecks(bundle: string): Promise<void> {
     await redraw(page);
     await redraw(page);
     assert(replays(page).length === 1 && line(page).startsWith(replay.message), `redraws of the address asked for the replay again (${replays(page).length}) or lost it: ${line(page)}`);
+    await until(() => line(page).includes("Quint replayed 3 steps"), "the replayed steps' answer");
+    fixedRule = true;
+    await redraw(page);
+    await until(() => line(page).includes("Every invariant checked holds."), "the run once the rule is fixed");
+    assert(!line(page).includes(replay.message), `the replay's claim stayed after the steps held: ${line(page)}`);
   } finally {
     await page.close();
+  }
+
+  // Steps the changed spec refuses take the replay's claim with them too.
+  let refusing = false;
+  const changed = await openDemo(bundle, { status: () => broken, replay: () => ({ body: replay }), answers: (url) => (refusing && url.pathname === "/api/console/simulate" ? { status: 400, body: { status: "error", message: "Step 3, add, is not enabled: canAdd is false in the state before it.", step: 3 } } : undefined) });
+  try {
+    await follow(changed, replayAddress);
+    await until(() => line(changed).includes("Quint replayed 3 steps"), "the replayed steps' answer");
+    assert(line(changed).startsWith(replay.message), `the replayed run's status line reads ${line(changed)}`);
+    refusing = true;
+    await redraw(changed);
+    await until(() => line(changed).includes("is not enabled"), "the refused step");
+    assert(!line(changed).includes(replay.message), `the replay's claim stayed after the steps were refused: ${line(changed)}`);
+  } finally {
+    await changed.close();
   }
 
   // A console without the replay route: Try it opens at the initial state and says why.

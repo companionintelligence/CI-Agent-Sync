@@ -3459,6 +3459,8 @@ ${problem.id}`;
     try {
       const { status, body } = await fetchSimulation(repo, sim.module, history);
       if (sim.turn !== turn) return;
+      const broke = sim.note?.broke;
+      if (broke && sameHistory(sim.note?.history, history) && (status === 400 || status === 200 && body.invariants?.some((item) => item.name === broke && item.holds === true))) sim.note = void 0;
       if (status === 200 && (body.status === "ok" || body.status === "unavailable")) {
         if (!replayFailed() && (!same2 || sameHistory(sim.error?.attempt, history))) sim.error = void 0;
         if (sim.note && !sameHistory(sim.note.history, history)) sim.note = void 0;
@@ -3510,11 +3512,11 @@ ${spec.file}`;
       });
     });
   }
-  function startSimulation(repo, spec, history, note) {
+  function startSimulation(repo, spec, history, note, broke) {
     const sim = simulationFor(repo, spec);
     startAnew(sim);
     sim.history = history;
-    sim.note = { text: note, history };
+    sim.note = { text: note, history, ...broke ? { broke } : {} };
     render(sim, true);
     loadWhenShown(sim, repo);
   }
@@ -3525,8 +3527,8 @@ ${spec.file}`;
     const turn = sim.turn;
     render(sim, true);
     return {
-      start(history, note) {
-        if (sim.turn === turn) startSimulation(repo, spec, history, note);
+      start(history, note, broke) {
+        if (sim.turn === turn) startSimulation(repo, spec, history, note, broke);
       },
       fail(message3, again) {
         if (sim.turn !== turn) return;
@@ -3818,7 +3820,7 @@ ${rule.key}`;
     const ask = () => {
       const wait = awaitSimulation(screen.repo, spec, "Replaying the run with Quint\u2026");
       fetchReplay(screen.repo, spec.moduleName, property, seed).then(
-        (replay) => wait.start([...replay.history], `${replay.message} Seed ${replay.seed}.`),
+        (replay) => wait.start([...replay.history], `${replay.message} Seed ${replay.seed}.`, replay.reproduced ? replay.property : void 0),
         (error) => {
           if (error instanceof ApiError && error.status === 404) wait.start([], needsNewerConsole(seed));
           else wait.fail(error instanceof Error ? error.message : String(error), ask);

@@ -239,7 +239,7 @@ function replayRun(screen: Screen, spec: LiterateSpec, key: string, seed: string
   const ask = (): void => {
     const wait = awaitSimulation(screen.repo, spec, "Replaying the run with Quint…");
     fetchReplay(screen.repo, spec.moduleName, property, seed).then(
-      (replay) => wait.start([...replay.history], `${replay.message} Seed ${replay.seed}.`),
+      (replay) => wait.start([...replay.history], `${replay.message} Seed ${replay.seed}.`, replay.reproduced ? replay.property : undefined),
       (error: unknown) => {
         // A console older than this page has no replay route: start from the initial state.
         if (error instanceof ApiError && error.status === 404) wait.start([], needsNewerConsole(seed));
