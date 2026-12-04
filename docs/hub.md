@@ -14,6 +14,8 @@ own sign-in. It is opt-in and chosen at startup, with `--hub` or
   own workspace.
 - Console only. There is no web terminal, no shell in the browser and no
   WebSocket proxy.
+- Open it in a browser: the [terminal console](agent-atlas.md#terminal-console)
+  cannot attach to a console in Hub mode, as it cannot sign in.
 - One sign-in key, not user accounts. Whoever has the key has the whole console,
   including everything it writes.
 

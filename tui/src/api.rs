@@ -1177,10 +1177,17 @@ impl fmt::Debug for Client {
     }
 }
 
+/// Why a console in Hub mode cannot be attached to.
+const HUB_MODE: &str = "This console runs in Hub mode, which asks for a sign-in key the terminal console cannot give. Open it in a browser.";
+
 impl Client {
     /// Read the token from the console page and make a client.
     pub fn connect(origin: Origin) -> ApiResult<Client> {
         let page = http::send(&origin, "GET", "/", &[("Accept", "text/html")], None, READ_TIMEOUT).map_err(transport)?;
+        // Only Hub mode sends the console page on to a sign-in.
+        if page.status == 303 && page.header("location") == Some("/signin") {
+            return Err(ApiError::new(page.status, HUB_MODE));
+        }
         if !page.ok() {
             return Err(ApiError::new(page.status, format!("The console page answered {}", page.status)));
         }
@@ -1485,6 +1492,33 @@ mod tests {
 
     fn response(status: u16, body: &str) -> Response {
         Response { status, headers: Vec::new(), body: body.as_bytes().to_vec() }
+    }
+
+    /// A console that answers one request with `answer`.
+    fn answering(answer: &'static str) -> (Origin, std::thread::JoinHandle<()>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let origin = Origin::parse(&format!("http://127.0.0.1:{}", listener.local_addr().expect("addr").port())).expect("origin");
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(socket.try_clone().expect("clone"));
+            let mut line = String::new();
+            while reader.read_line(&mut line).expect("read") > 0 && !line.ends_with("\r\n\r\n") {}
+            socket.write_all(answer.as_bytes()).expect("write");
+        });
+        (origin, server)
+    }
+
+    #[test]
+    fn says_why_a_console_in_hub_mode_cannot_be_attached_to() {
+        let connect = |answer| {
+            let (origin, server) = answering(answer);
+            let refused = Client::connect(origin).expect_err("refused");
+            server.join().expect("server");
+            (refused.status, refused.message)
+        };
+        assert_eq!(connect("HTTP/1.1 303 See Other\r\nLocation: /signin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), (303, HUB_MODE.to_string()));
+        assert_eq!(connect("HTTP/1.1 303 See Other\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), (303, "The console page answered 303".to_string()));
     }
 
     #[test]
