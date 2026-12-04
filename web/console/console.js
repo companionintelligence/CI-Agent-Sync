@@ -288,7 +288,8 @@
       addEventListener: (type, listener, capture) => window.addEventListener(type, listener, capture),
       get tabs() {
         return otherTabs();
-      }
+      },
+      say: (message3) => toast(message3, "error")
     };
   }
   var hub;
@@ -416,10 +417,14 @@
     }
   }
   var wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  async function sessionEnded(page = browser()) {
-    if (await probe(page) !== 401) return false;
+  async function confirmedProbe(page) {
+    const status = await probe(page);
+    if (status !== 401) return status;
     await (page.pause ?? wait)(RECHECK_MS);
-    return await probe(page) === 401;
+    return probe(page);
+  }
+  async function sessionEnded(page = browser()) {
+    return await confirmedProbe(page) === 401;
   }
   function guardStream(connect, page) {
     return (handlers) => {
@@ -464,9 +469,11 @@
       load2();
       return;
     }
-    void sessionEnded(page).then((ended) => {
-      if (ended) leaveForSignIn(page);
-      else load2();
+    const at = page ?? browser();
+    void confirmedProbe(at).then((status) => {
+      if (status === 200) load2();
+      else if (status === 401) leaveForSignIn(at);
+      else at.say(`The prototype was not reloaded: the console did not answer${status === void 0 ? "" : ` (HTTP ${status})`}. The CI Hub may be restarting it; try again.`);
     });
   }
   function chipPlace(place) {

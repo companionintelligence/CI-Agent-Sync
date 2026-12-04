@@ -1424,8 +1424,9 @@ function fakePage(hash = "") {
   const listening: Record<string, Array<(event: Seen) => void>> = {};
   const fire = (type: string, event: Seen = {}) => { for (const listener of listening[type] ?? []) listener(event); };
   // `afterPause`, when set, is what the probe answers once the page has waited.
-  const state = { probe: 200 as number | Error, blocked: false, afterPause: undefined as number | undefined };
+  const state = { probe: 200 as number | Error, blocked: false, afterPause: undefined as number | Error | undefined };
   const pauses: number[] = [];
+  const said: string[] = [];
   const location = { hash, origin: PUBLIC_ORIGIN, assign: (url: string) => void assigned.push(url) };
   const storage = {
     getItem: (key: string) => items.get(key) ?? null,
@@ -1453,8 +1454,9 @@ function fakePage(hash = "") {
       pauses.push(ms);
       if (state.afterPause !== undefined) state.probe = state.afterPause;
     },
+    say: (message: string) => void said.push(message),
   };
-  return { page, state, items, assigned, replaced, requests, sent, shows, fire, pauses };
+  return { page, state, items, assigned, replaced, requests, sent, shows, fire, pauses, said };
 }
 
 /** The bundle of hub.ts and the live link it guards; each load is a page with fresh state. */
@@ -1678,23 +1680,41 @@ async function clientChecks(dir: string): Promise<void> {
     stream?.error();
     await settle();
     assert(between.assigned.length === 0 && errors === 1 && between.pauses.join() === String(raced.RECHECK_MS) && between.requests.length === 2, `one 401 between two cookies went to "${between.assigned.join()}" after ${between.requests.length} probes and ${errors} errors`);
-    // Reload on a prototype asks about the session first: after it ended, the frame would load
-    // the sign-in page, which refuses to be framed, so the prototype on screen stays.
-    shown.body.childNodes = [];
+    // Reload on a prototype asks the console first: the frame loads only when it answers 200. After
+    // the session ended it would load the sign-in page, which refuses to be framed, and while the
+    // app restarts or cannot be reached an error page, either of which stays in the frame.
     const notes = () => elements(shown.body, (found) => found.className.split(" ").includes("session-ended")).length;
-    for (const [unsaved, answers] of [[false, [200, 503, new Error("offline"), 401]], [true, [401]]] as const) {
+    const offline = new Error("offline");
+    // The probe's answer, what it answers after the pause a 401 gets, whether text is unsaved, then
+    // whether the frame loads, whether the page leaves, and what it says.
+    const reloads: Array<[number | Error, number | Error | undefined, boolean, boolean, boolean, string]> = [
+      [200, undefined, false, true, false, ""],
+      [503, undefined, false, false, false, "(HTTP 503)"],
+      [offline, undefined, false, false, false, "did not answer. "],
+      [401, undefined, false, false, true, ""],
+      [401, 200, false, true, false, ""],
+      [401, 502, false, false, false, "(HTTP 502)"],
+      [401, offline, false, false, false, "did not answer. "],
+      [401, undefined, true, false, false, ""],
+      [503, undefined, true, false, false, "(HTTP 503)"],
+    ];
+    for (const [answer, after, unsaved, loads, leaves, says] of reloads) {
+      shown.body.childNodes = [];
       const framing = await load();
       framing.noteRuntime({ hub: true });
       if (unsaved) framing.holdsUnsaved(() => true);
-      for (const answer of answers) {
-        const page = fakePage("#/spec?repo=demo&tab=coverage");
-        page.state.probe = answer;
-        let loaded = 0;
-        framing.reloadFrame(() => { loaded += 1; }, page.page);
-        await settle();
-        const over = answer === 401;
-        assert(loaded === (over ? 0 : 1) && page.assigned.join() === (over && !unsaved ? "/signin" : "") && notes() === (unsaved ? 1 : 0), `reloading a frame after a probe answering ${answer}${unsaved ? " with unsaved text" : ""} loaded it ${loaded} times and went to "${page.assigned.join()}" with ${notes()} notes`);
-      }
+      const page = fakePage("#/spec?repo=demo&tab=coverage");
+      Object.assign(page.state, { probe: answer, afterPause: after });
+      let loaded = 0;
+      framing.reloadFrame(() => { loaded += 1; }, page.page);
+      await settle();
+      const stays = unsaved && answer === 401;
+      const said = page.said.join();
+      assert(
+        loaded === (loads ? 1 : 0) && page.assigned.join() === (leaves ? "/signin" : "") && notes() === (stays ? 1 : 0)
+          && (says ? page.said.length === 1 && said.startsWith("The prototype was not reloaded: ") && said.includes(says) : page.said.length === 0),
+        `reloading a frame after a probe answering ${answer}${after === undefined ? "" : ` then ${after}`}${unsaved ? " with unsaved text" : ""} loaded it ${loaded} times, went to "${page.assigned.join()}" with ${notes()} notes and said "${said}"`,
+      );
     }
     shown.body.childNodes = [];
     await followerTabChecks(load, notes);

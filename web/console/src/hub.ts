@@ -7,7 +7,7 @@
 // bundle it and drive it with fakes. The console's fetches (api.ts, status.ts, the simulator),
 // its live stream, shell, editors and prototype view call it.
 
-import { h } from "./dom.ts";
+import { h, toast } from "./dom.ts";
 
 export const SIGN_IN_PATH = "/signin";
 export const SIGN_OUT_PATH = "/signout";
@@ -62,6 +62,8 @@ export type HubPage = {
   readonly tabs?: Tabs;
   /** Waits that many milliseconds; a timer when the page gives none. */
   pause?(ms: number): Promise<void>;
+  /** Shows a failure to the person, such as a reload that did not happen. */
+  say(message: string): void;
 };
 
 let sessionTabs: Tabs | undefined;
@@ -90,6 +92,7 @@ function browser(): HubPage {
     get tabs() {
       return otherTabs();
     },
+    say: (message) => toast(message, "error"),
   };
 }
 
@@ -286,14 +289,20 @@ async function probe(page: HubPage): Promise<number | undefined> {
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * Whether the session is over: two probes of the runtime, a moment apart, answer 401. Signing in
- * again in another tab ends the old session, and its stream, before this browser holds the new
+ * What a probe of the runtime answers, a first 401 asked about once more after a moment: signing
+ * in again in another tab ends the old session, and its stream, before this browser holds the new
  * one's cookie, so a probe in between answers 401 once.
  */
-export async function sessionEnded(page: HubPage = browser()): Promise<boolean> {
-  if ((await probe(page)) !== 401) return false;
+async function confirmedProbe(page: HubPage): Promise<number | undefined> {
+  const status = await probe(page);
+  if (status !== 401) return status;
   await (page.pause ?? wait)(RECHECK_MS);
-  return (await probe(page)) === 401;
+  return probe(page);
+}
+
+/** Whether the session is over: two probes of the runtime, a moment apart, answer 401. */
+export async function sessionEnded(page: HubPage = browser()): Promise<boolean> {
+  return (await confirmedProbe(page)) === 401;
 }
 
 /**
@@ -345,18 +354,22 @@ export function guardStream<T extends { open(): void; error(): void }>(connect: 
 }
 
 /**
- * Loads a prototype's frame again. In Hub mode the session is asked about first: after it has
- * ended the frame would load the sign-in page, which refuses to be framed, and stay broken. So the
- * prototype on screen stays while the page leaves for sign-in, or says why it stays.
+ * Loads a prototype's frame again. In Hub mode only once the console answers a probe: after the
+ * session ended the frame would load the sign-in page, which refuses to be framed, and while the
+ * app restarts or cannot be reached it would load an error page, and either stays in the frame
+ * after the console is back. So the prototype on screen stays, and the page leaves for sign-in,
+ * says why it stays, or says that the console did not answer.
  */
 export function reloadFrame(load: () => void, page?: HubPage): void {
   if (!inHub()) {
     load();
     return;
   }
-  void sessionEnded(page).then((ended) => {
-    if (ended) leaveForSignIn(page);
-    else load();
+  const at = page ?? browser();
+  void confirmedProbe(at).then((status) => {
+    if (status === 200) load();
+    else if (status === 401) leaveForSignIn(at);
+    else at.say(`The prototype was not reloaded: the console did not answer${status === undefined ? "" : ` (HTTP ${status})`}. The CI Hub may be restarting it; try again.`);
   });
 }
 
