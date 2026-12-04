@@ -1405,6 +1405,11 @@ async function readOnlyChecks(ws: string): Promise<string[]> {
   const options = { stateDir: state, now: NOW };
   const writable = repoStatus(repo, ref("demo-notes"), options);
   assert(!("read_only" in writable) && writable.state === "changes-waiting", `a writable repository reads as ${writable.state}: ${writable.read_only}`);
+  // One folder shut within a writable checkout does not make it read-only.
+  setWritable(join(repo, "spec"), false);
+  const partly = repoStatus(repo, ref("demo-notes"), options);
+  setWritable(join(repo, "spec"), true);
+  assert(!("read_only" in partly), `a checkout with only spec/ shut reads as read-only: ${partly.read_only}`);
   for (const dir of [repo, empty]) setWritable(dir, false);
   try {
     const before = tree(root);

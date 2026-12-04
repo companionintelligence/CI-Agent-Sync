@@ -213,9 +213,9 @@ export type RepoStatus = {
   readonly v: typeof STATUS_VERSION;
   readonly repo: RepoRef;
   /**
-   * Set when the console cannot write into the repository's spec folder, as in the Hub image's
-   * own copy of this store or a repository bound read-only: why, in a line. Sign-off, New spec
-   * and saves are refused there.
+   * Set when neither the checkout nor its spec folder takes the console's writes, as with the
+   * Hub image's own copy of this store or a repository bound read-only: why, in a line.
+   * Sign-off, New spec and saves are refused there.
    */
   readonly read_only?: string;
   readonly generated_at: string;

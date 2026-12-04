@@ -537,7 +537,7 @@ type Facts = {
   readonly waitingSpec?: string;
   readonly firstSpec?: string;
   readonly openPrototype?: string;
-  /** The console cannot write into the spec folder (readOnlyReason). */
+  /** The checkout takes no writes, its spec folder included (readOnlyReason). */
   readonly readOnly: boolean;
 };
 

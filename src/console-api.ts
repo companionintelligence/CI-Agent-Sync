@@ -303,30 +303,31 @@ export function repoRef(id: string | null | undefined, path: string): { id: stri
 const SELF_READ_ONLY = "This copy of the store is read-only, so nothing in it can be written or signed off here. Pick another repository, or start one with New app.";
 const REPO_READ_ONLY = "This repository is read-only to CI Agent Sync, so nothing in it can be written or signed off here.";
 
+/** Whether this user may not write to `path`: no permission, or a read-only mount. */
+function refusesWrites(path: string): boolean {
+  try {
+    accessSync(path, constants.W_OK);
+    return false;
+  } catch (error) {
+    return ["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
 /**
  * Why nothing can be written at `target`, a file or folder of the checkout at `repo` that need
- * not exist yet, or undefined when it can: what exists of it refuses this user or is on a
- * read-only mount, as the Hub image's own copy of this store and a repository bound read-only
- * are. The words are shown as they are.
+ * not exist yet, when the checkout as a whole takes no writes, as the Hub image's own copy of
+ * this store and a repository bound read-only do; otherwise undefined, and a single folder or
+ * file shut within a writable checkout keeps the error of its own write. The words are shown as
+ * they are.
  */
 export function readOnlyReason(repo: string, target = "."): string | undefined {
   const top = resolve(repo);
+  if (!refusesWrites(top)) return undefined;
+  // A folder not made yet is judged by the nearest one above it that exists.
   let at = resolve(top, target);
-  for (;;) {
-    try {
-      accessSync(at, constants.W_OK);
-      return undefined;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      // A folder not made yet is judged by the nearest one above it that exists.
-      if (code === "ENOENT" && at !== top && at !== dirname(at)) {
-        at = dirname(at);
-        continue;
-      }
-      if (code !== "EACCES" && code !== "EPERM" && code !== "EROFS") return undefined;
-      return top === ROOT ? SELF_READ_ONLY : REPO_READ_ONLY;
-    }
-  }
+  while (at !== top && at !== dirname(at) && !existsSync(at)) at = dirname(at);
+  if (!refusesWrites(at)) return undefined;
+  return top === ROOT ? SELF_READ_ONLY : REPO_READ_ONLY;
 }
 
 /** The action's refusal when `target` cannot be written. 403 for a save, since there a 409 means the file changed. */
