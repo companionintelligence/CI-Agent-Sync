@@ -472,10 +472,10 @@ pub fn activity_lines(theme: &Theme, store: &Store, messages: &VecDeque<(Tone, S
     lines.extend(widgets::paragraph(&prompt, theme.code()));
     lines.push(Line::default());
     lines.push(Line::from(vec![Span::styled("Claude Code ", theme.heading()), Span::styled("(l copies it)", theme.muted())]));
-    lines.push(widgets::command(theme, &claude_command(store.current_repo(), &prompt)));
+    lines.extend(widgets::command_lines(theme, &claude_command(store.current_repo(), &prompt)));
     lines.push(Line::default());
     lines.push(Line::from(vec![Span::styled("Codex ", theme.heading()), Span::styled("(x copies it)", theme.muted())]));
-    lines.push(widgets::command(theme, &codex_command(store.current_repo(), &prompt)));
+    lines.extend(widgets::command_lines(theme, &codex_command(store.current_repo(), &prompt)));
     lines.push(Line::default());
     let clear = if store.jobs.iter().any(|job| job.status != JobStatus::Running) { "  (C clears the finished)" } else { "" };
     lines.push(Line::from(vec![Span::styled("This session", theme.kicker()), Span::styled(clear, theme.muted())]));

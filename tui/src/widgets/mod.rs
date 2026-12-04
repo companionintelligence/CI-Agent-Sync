@@ -9,7 +9,7 @@
 //! - [`toast`]: short-lived messages in the corner.
 //! - [`palette`]: the command palette (go to a screen, do an action, copy a command).
 //! - [`page`]: a scrolling page whose items the arrows and clicks select.
-//! - helpers here: [`pill`], [`kv`], [`command`], [`hint_line`], [`centered`].
+//! - helpers here: [`pill`], [`kv`], [`command`], [`command_lines`], [`hint_line`], [`centered`].
 
 pub mod confirm;
 pub mod diff;
@@ -57,6 +57,12 @@ pub fn kv(theme: &Theme, key: &str, value: &str) -> Line<'static> {
 /// A command to copy, in the code colours with a `$` mark.
 pub fn command(theme: &Theme, command: &str) -> Line<'static> {
     Line::from(vec![Span::styled("$ ", theme.muted()), Span::styled(text::owned(command), theme.code())])
+}
+
+/// A command to copy that may span lines, as one that carries a prompt does: a line for each
+/// of its lines, the first with the `$` mark.
+pub fn command_lines(theme: &Theme, command: &str) -> Vec<Line<'static>> {
+    text::clean(command).split('\n').enumerate().map(|(index, line)| Line::from(vec![Span::styled(if index == 0 { "$ " } else { "  " }, theme.muted()), Span::styled(line.to_string(), theme.code())])).collect()
 }
 
 /// Key hints for a footer or a panel: `key label · key label`.

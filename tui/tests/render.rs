@@ -234,6 +234,24 @@ fn activity_gives_the_next_step_and_the_agent_commands() {
     assert_eq!(app.overlay_name(), None);
 }
 
+/// The agent commands carry the sync prompt: each of its lines starts a row of its own.
+#[test]
+fn activity_keeps_the_line_breaks_of_the_agent_commands() {
+    let (mut app, _rx) = ready_app();
+    press(&mut app, 'a');
+    let rows = screen(&mut app, 120, 200);
+    let (column, claude) = find(&rows, "Claude Code (l copies it)");
+    let (_, codex) = find(&rows, "Codex (x copies it)");
+    let (_, session) = find(&rows, "This session");
+    for (from, to, first) in [(claude, codex, "$ cd ~/devel/ci/demo-notes && claude -p"), (codex, session, "$ codex exec -C ~/devel/ci/demo-notes")] {
+        let under: Vec<String> = rows[usize::from(from) + 1..usize::from(to)].iter().map(|row| row.chars().skip(usize::from(column)).collect()).collect();
+        assert!(under[0].starts_with(first), "{}", under.join("\n"));
+        for line in ["  1. Run `agentctl spec check", "  3. ", "  4. When behaviour changes", "  5. Repeat until"] {
+            assert!(under.iter().any(|row| row.starts_with(line)), "{line:?}\n{}", under.join("\n"));
+        }
+    }
+}
+
 #[test]
 fn setup_is_a_checklist_with_its_sections() {
     let (mut app, _rx) = ready_app();
