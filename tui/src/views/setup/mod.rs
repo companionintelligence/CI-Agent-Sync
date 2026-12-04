@@ -167,8 +167,18 @@ pub(crate) fn step_lines(cx: &RenderCtx<'_>, id: SetupStepId, note: Option<&str>
         lines.push(Line::default());
         lines.push(widgets::command(theme, &step_command(cx.store, step, command)));
     }
-    lines.push(Line::from(vec![Span::styled("Check: ", theme.muted()), Span::styled(text::owned(&step_command(cx.store, step, &step.check)), theme.code())]));
+    lines.push(check_line(cx, step));
     lines
+}
+
+/// The command that shows where a step stands.
+fn check_line(cx: &RenderCtx<'_>, step: &SetupStep) -> Line<'static> {
+    Line::from(vec![Span::styled("Check: ", cx.theme.muted()), Span::styled(text::owned(&step_command(cx.store, step, &step.check)), cx.theme.code())])
+}
+
+/// A step's [`check_line`], once the checklist is in.
+pub(crate) fn step_check(cx: &RenderCtx<'_>, id: SetupStepId) -> Option<Line<'static>> {
+    cx.store.setup.ready()?.steps.iter().find(|step| step.id == id).map(|step| check_line(cx, step))
 }
 
 /// A step's command as it runs from anywhere: a repository's after `cd`.
@@ -348,6 +358,9 @@ impl View for SetupView {
             }
         }
         self.open = route.param("section").and_then(SectionId::from_id);
+        if self.open != Some(SectionId::Agents) {
+            self.agents.forget_ask();
+        }
         ctx.load_setup(false);
         ctx.load_specs(false);
         ctx.load_status(false);

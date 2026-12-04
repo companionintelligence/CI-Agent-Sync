@@ -202,7 +202,7 @@ fn setup_is_a_checklist_with_its_sections() {
 
     let sections = [
         ("tools", "Toolchains"),
-        ("agents", "Check: cd ~/devel/ci/demo-notes"),
+        ("agents", "One reviewed copy for every agent in demo-notes"),
         ("ci", "The console never writes the workflow"),
         ("skills", "Skills · 23"),
         ("harnesses", "Harnesses & MCP · 13 harnesses"),
@@ -221,6 +221,17 @@ fn setup_is_a_checklist_with_its_sections() {
     app.navigate(Route::parse("#/pipeline?phase=accept"));
     assert_eq!(app.route().param("section"), Some("workflows"));
     shows(&mut app, 120, 36, &["Accept"]);
+}
+
+#[test]
+fn the_agents_panel_ends_with_its_command_and_the_step_check() {
+    let (mut app, _rx) = ready_app();
+    app.navigate(Route::parse("#/setup?section=agents"));
+    screen(&mut app, 80, 24);
+    key(&mut app, KeyCode::End);
+    for (width, height) in SIZES {
+        shows(&mut app, width, height, &["agentctl skills link --repo", "Check: cd ~/devel/ci/demo-notes"]);
+    }
 }
 
 #[test]

@@ -753,7 +753,12 @@ impl App {
     fn ctx_effects<R>(&mut self, view: ViewId, f: impl FnOnce(&mut dyn View, &mut Ctx<'_>) -> R) -> R {
         let mut ctx = Ctx::new(&self.store, &self.tasks);
         let result = f(self.views[view.index()].as_mut(), &mut ctx);
-        let effects = ctx.into_effects();
+        let mut effects = ctx.into_effects();
+        // A question from a screen no longer on show (the data it waited for came late) would
+        // open over another screen: drop it. Whatever asked for it was used up.
+        if view != self.route.view {
+            effects.retain(|effect| !matches!(effect, Effect::Confirm(_) | Effect::Prompt(_)));
+        }
         self.apply(effects);
         result
     }
