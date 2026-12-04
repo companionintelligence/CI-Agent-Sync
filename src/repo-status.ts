@@ -30,6 +30,8 @@ export type StatusOptions = {
   readonly now?: Date;
   /** The run log's folder; by default stateDir(). */
   readonly stateDir?: string;
+  /** How many test files a citation scan reads; the tests lower it. */
+  readonly testFileLimit?: number;
 };
 
 export type SetupOptions = StatusOptions & {
@@ -44,6 +46,7 @@ export type SetupOptions = StatusOptions & {
 const CHECK_ROUTE = "#/home?details=check";
 const MAX_PROBLEMS = 50;
 const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
+const sentence = (words: string): string => `${words.charAt(0).toUpperCase()}${words.slice(1)}.`;
 /** A `#/spec` route; the parameters keep the order given. */
 const specRoute = (params: Record<string, string>): string => `#/spec?${new URLSearchParams(params)}`;
 
@@ -325,11 +328,15 @@ function ruleCounts(rules: ReadonlyArray<JudgedRule>, checked: boolean): Counts[
   return { label, ...(sub ? { sub } : {}), total, hold, broken, unchecked: open };
 }
 
-function storyCounts(stories: ReadonlyArray<StoryStatus>): Counts["stories"] {
+/** What a citation scan that left files unread says; the web and terminal consoles look for "only the first". */
+const firstFilesRead = (files: number): string => `only the first ${files.toLocaleString("en-US")} test ${files === 1 ? "file was" : "files were"} read`;
+
+function storyCounts(stories: ReadonlyArray<StoryStatus>, cut?: number): Counts["stories"] {
   const total = stories.length;
   const tested = stories.filter((story) => story.tested).length;
   const without = total - tested;
-  return { label: total === 0 ? "No stories yet" : `${tested} of ${total} tested`, ...(without ? { sub: `${plural(without, "story", "stories")} without a test` } : {}), total, tested };
+  const sub = without ? [`${plural(without, "story", "stories")} without a test`, ...(cut === undefined ? [] : [firstFilesRead(cut)])].join(" · ") : "";
+  return { label: total === 0 ? "No stories yet" : `${tested} of ${total} tested`, ...(sub ? { sub } : {}), total, tested };
 }
 
 function signoffCounts(waiting: number, lock: boolean): Counts["signoff"] {
@@ -431,6 +438,8 @@ type Facts = {
   readonly counts: Counts;
   readonly stageLines: ReadonlyArray<StageLine>;
   readonly untestedSpec?: string;
+  /** Some test files were not read, so a story without a citation may have one: how many were read. */
+  readonly cut?: number;
   readonly waitingSpec?: string;
   readonly firstSpec?: string;
   readonly openPrototype?: string;
@@ -485,7 +494,8 @@ function decide(facts: Facts): Row {
       check: { state: "todo", detail: "Model not checked" },
     };
   }
-  if (untested > 0) {
+  // A story that reads as untested may be cited in a file the scan did not read.
+  if (untested > 0 && facts.cut === undefined) {
     return {
       state: "untested",
       next: { id: "test", label: `Test ${plural(untested, "story", "stories")}`, detail: "Cite each rule in a test that checks it.", route: specRoute({ ...(facts.untestedSpec ? { spec: facts.untestedSpec } : {}), tab: "coverage" }) },
@@ -509,9 +519,10 @@ function decide(facts: Facts): Row {
   // A skipped stage never counts as passed, and a run without stages passed none.
   const allPassed = facts.stageLines.length === STAGES.length && facts.stageLines.every((line) => line.status === "ok");
   const skipped = recordedStages(history.last).length === 0 ? 0 : facts.stageLines.filter((line) => line.status === "skipped").length;
+  const unread = untested > 0 && facts.cut !== undefined ? ` ${sentence(firstFilesRead(facts.cut))}` : "";
   return {
     state: "all-green",
-    next: { id: "done", label: allPassed ? "All green" : "No failures", detail: skipped ? `Nothing to do. ${plural(skipped, "check")} skipped.` : "Nothing to do.", route: CHECK_ROUTE },
+    next: { id: "done", label: allPassed ? "All green" : "No failures", detail: `Nothing to do.${skipped ? ` ${plural(skipped, "check")} skipped.` : ""}${unread}`, route: CHECK_ROUTE },
     check: done,
   };
 }
@@ -540,10 +551,10 @@ function steps(facts: Facts, row: Row): RepoStatus["steps"] {
 
 /** Where one checkout stands. `ref` names it as every payload does. */
 export function repoStatus(path: string, ref: RepoRef, options: StatusOptions = {}): RepoStatus {
-  return derive(path, ref, options.now ?? new Date(), readRunLog(options.stateDir ?? stateDir()));
+  return derive(path, ref, options.now ?? new Date(), readRunLog(options.stateDir ?? stateDir()), options.testFileLimit);
 }
 
-function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, ReadonlyArray<RunRecord>>): RepoStatus {
+function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, ReadonlyArray<RunRecord>>, testFileLimit?: number): RepoStatus {
   const clean = scrubber(path);
   const loaded = loadLiterateSpecs(path);
   const ledger = diffAgainstLock(path);
@@ -556,7 +567,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
   const stale = last !== undefined && (history.stopped || changedSince(last));
 
   const evidence = evidenceOf(last);
-  const cited = ruleCitations(path, loaded.specs, loaded.config);
+  const { cited, cut } = ruleCitations(path, loaded.specs, loaded.config, testFileLimit);
   const judged = loaded.specs.map((spec) => judgeSpec(spec, evidence, cited));
   const rules = judged.flatMap((item) => item.rules.map((rule) => ({ file: item.spec.file, rule })));
   const lines = last ? stageLines(last, clean) : [];
@@ -579,7 +590,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
   const checked = last !== undefined;
   const counts: Counts = {
     rules: ruleCounts(rules.map((item) => item.rule), checked),
-    stories: storyCounts(judged.flatMap((item) => item.stories)),
+    stories: storyCounts(judged.flatMap((item) => item.stories), cut),
     signoff: signoffCounts(findings.length, ledger.lockPresent),
     notes: notes.counts,
   };
@@ -587,10 +598,10 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
   const specs: SpecStatus[] = judged.map((item) => {
     const file = item.spec.file;
     const specRules = ruleCounts(item.rules, checked);
-    const stories = storyCounts(item.stories);
+    const stories = storyCounts(item.stories, cut);
     const waiting = findings.filter((finding) => finding.specFile === file).length;
     const mine = problems.filter((problem) => problem.spec === file).length;
-    const state = mine ? "failing" : !last || !typecheckedBy(last) ? "unchecked" : waiting || stories.tested < stories.total || stale ? "attention" : "ok";
+    const state = mine ? "failing" : !last || !typecheckedBy(last) ? "unchecked" : waiting || (stories.tested < stories.total && cut === undefined) || stale ? "attention" : "ok";
     return {
       file,
       title: item.spec.title,
@@ -619,6 +630,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     counts,
     stageLines: lines,
     untestedSpec: judged.find((item) => item.stories.some((story) => !story.tested))?.spec.file,
+    ...(cut === undefined ? {} : { cut }),
     waitingSpec: specs.find((spec) => spec.waiting > 0)?.file,
     firstSpec: loaded.specs[0]?.file,
     openPrototype: notes.first,

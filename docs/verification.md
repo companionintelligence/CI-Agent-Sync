@@ -204,7 +204,9 @@ the run log that checks write (from a terminal or the console), the test files
 that cite the rules, the prototype notes and the registry. A rule counted "by
 definition" holds because its model typechecks, not because a run found it true.
 A skipped stage is not a pass: with one skipped, the best a repository shows is
-"No failures", never "All green".
+"No failures", never "All green". For citations it reads at most 20,000 test
+files, those under `test/` and `tests/` first; when some are left unread it says
+how many it read and asks for no missing citation.
 
 | Command | What it does |
 | --- | --- |

@@ -667,10 +667,11 @@ export function auditTestCitations(
 }
 
 // Bounds on reading test files for a rule's citations: the status asks on every request.
-const CITATION_FILES = 2_000;
+const CITATION_FILES = 20_000;
 const CITATION_BYTES = 256 * 1024;
 const CITED_BY = 10;
-const CITATION_CACHE = 20_000;
+// Room for the citation lines of several large repositories; past it the oldest entry goes.
+const CITATION_CACHE = 100_000;
 /** Each test file's citation lines, kept while its size and modification time stay the same. */
 const citationLines = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly lines: ReadonlyArray<string> }>();
 
@@ -699,20 +700,25 @@ function citingLines(path: string): ReadonlyArray<string> {
   } catch {
     return [];
   }
-  if (citationLines.size >= CITATION_CACHE) citationLines.clear();
+  if (citationLines.size >= CITATION_CACHE) citationLines.delete(citationLines.keys().next().value!);
   citationLines.set(path, { size: info.size, mtimeMs: info.mtimeMs, lines });
   return lines;
 }
 
+/** `cut`, when some test files were left unread, is how many were read. */
+export type Citations = { readonly cited: Map<LiterateRule, string[]>; readonly cut?: number };
+
 /**
  * The test files, from the repository root, that cite each rule as
- * `// <spec file>, "<rule heading>"`, at most 10 per rule. Drivers are not tests.
+ * `// <spec file>, "<rule heading>"`, at most 10 per rule. Drivers are not tests. At most
+ * `limit` files are read, in the order testFiles lists them, test/ and tests/ first.
  */
-export function ruleCitations(repo: string, specs: ReadonlyArray<LiterateSpec>, config?: XConfig): Map<LiterateRule, string[]> {
+export function ruleCitations(repo: string, specs: ReadonlyArray<LiterateSpec>, config?: XConfig, limit: number = CITATION_FILES): Citations {
   const cited = new Map<LiterateRule, string[]>();
   const wanted = specs.flatMap((spec) => spec.rules.map((rule) => ({ rule, comment: `// ${spec.file}, "${rule.heading}"` })));
-  if (wanted.length === 0) return cited;
-  const files = testFiles(repo, config).filter((file) => !file.driver).map((file) => file.rel).sort().slice(0, CITATION_FILES);
+  if (wanted.length === 0) return { cited };
+  const listed = testFiles(repo, config).filter((file) => !file.driver).map((file) => file.rel);
+  const files = listed.slice(0, limit).sort();
   for (const rel of files) {
     const lines = citingLines(join(repo, rel));
     if (lines.length === 0) continue;
@@ -722,7 +728,7 @@ export function ruleCitations(repo: string, specs: ReadonlyArray<LiterateSpec>, 
       if (known.length < CITED_BY) cited.set(rule, [...known, rel]);
     }
   }
-  return cited;
+  return { cited, ...(listed.length > files.length ? { cut: files.length } : {}) };
 }
 
 function detectExploreTargets(repo: string): string[] {

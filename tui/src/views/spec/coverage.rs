@@ -60,6 +60,9 @@ pub struct CoverageTab {
 
 /// The comment that cites the first rule no test cites, when there is one.
 fn cite(screen: &Screen<'_>) -> Option<String> {
+    if screen.citations_cut() {
+        return None;
+    }
     let spec = screen.spec()?;
     let rule = spec.stories.iter().flat_map(|story| story.rules.iter()).find(|rule| screen.rule_status(&rule.key).is_some_and(|status| status.cited_by.is_empty()))?;
     Some(format!("// {}, \"{}\"", spec.file, rule.heading))
@@ -175,7 +178,7 @@ impl CoverageTab {
             let files: BTreeSet<&str> = story.rules.iter().filter_map(|rule| screen.rule_status(&rule.key)).flat_map(|status| status.cited_by.iter().map(String::as_str)).collect();
             let cited = match listed {
                 None => String::new(),
-                Some(_) if files.is_empty() => "no test yet".into(),
+                Some(_) if files.is_empty() => if screen.citations_cut() { "no test in the files read" } else { "no test yet" }.into(),
                 Some(_) => format!("cited by {}", files.into_iter().collect::<Vec<_>>().join(", ")),
             };
             let (mark, tone) = if tested { ("✓", Tone::Ok) } else { ("○", Tone::Muted) };
@@ -190,6 +193,9 @@ impl CoverageTab {
                 page.laid(hanging(head, Line::styled(name, theme.text()), width));
                 page.indented(3, Line::styled(text::owned(&[rules, cited].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")), theme.muted()));
             }
+        }
+        if let Some(sub) = listed.filter(|_| screen.citations_cut()).and_then(|status| status.stories.sub.as_deref()) {
+            page.indented(1, Line::styled(text::owned(sub), theme.muted()));
         }
         if let Some(comment) = cite(screen) {
             page.indented(1, Line::styled("To cite a rule, put this comment in the test that checks it:", theme.muted()));

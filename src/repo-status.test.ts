@@ -974,6 +974,33 @@ async function openChecks(ws: string, workspace: { readonly root: string; readon
   return [];
 }
 
+// ── citations ───────────────────────────────────────────────────────────────────────
+
+/** test/ is read first, and a scan that leaves files unread asks for no missing citation. */
+function citationScanChecks(ws: string): void {
+  const repo = demoNotes(join(ws, "citations", "demo-notes"));
+  for (let index = 0; index < 2_000; index += 1) write(join(repo, "packages", "lib", "src", `case-${index}.test.ts`), `export const value = ${index};\n`);
+  const options = { stateDir: join(ws, "state", "citations"), now: NOW };
+  record(options.stateDir, repo, DEMO_CHECK);
+  const status = (testFileLimit?: number): RepoStatus => repoStatus(repo, ref("demo-notes"), { ...options, testFileLimit });
+  const many = status();
+  assert(many.counts.stories.tested === 2 && many.next.id !== "test", `2000 test files in a package hid the ones in test/: ${many.counts.stories.label}`);
+
+  edit(join(repo, "test", "notes.test.ts"), `// ${FILE}, "Some run archives a note"\n`, "");
+  write(join(repo, "packages", "lib", "src", "archive.test.ts"), `// ${FILE}, "Some run archives a note"\n`);
+  assert(status().counts.stories.tested === 2, "the citation in a package was not read");
+  const cut = status(1);
+  const note = "1 story without a test · only the first 1 test file was read";
+  assert(cut.counts.stories.tested === 1 && cut.counts.stories.sub === note && cut.specs[0].stories.sub === note, `a cut scan counts ${JSON.stringify(cut.counts.stories)}`);
+  assert(cut.state === "changes-waiting" && cut.next.id === "review", `a cut scan asks for tests: ${JSON.stringify(cut.next)}`);
+
+  assert(writeLockFile(repo).ok, "the demo spec was not signed off");
+  notes(repo, ["done", "done"]);
+  record(options.stateDir, repo, { run: "Cit0DoneRun0", at: "2026-12-03T21:55:00.000Z", stages: stagesWith(REVIEW_OK), next: { action: SIGNED_NEXT } });
+  const done = status(1);
+  assert(done.state === "all-green" && done.next.detail === "Nothing to do. 3 checks skipped. Only the first 1 test file was read." && done.specs[0].state === "ok", `a cut scan with nothing left reads ${done.state}/${done.specs[0].state}: ${done.next.detail}`);
+}
+
 // ── speed ───────────────────────────────────────────────────────────────────────────
 
 /** A repository with 2000 test files answers within 300 ms once their citations are cached. */
@@ -1009,6 +1036,7 @@ export async function repoStatusChecks(): Promise<string[]> {
     skipped.push(...cliChecks(ws, workspace));
     skipped.push(...(await openChecks(ws, workspace)));
     textChecks();
+    citationScanChecks(ws);
     speedChecks(ws);
     assert(repoRef(null, ROOT).id === "self" && repoRef("self", ROOT).name === "CI-Agent-Sync", "the store is not named as the console names it");
   } finally {

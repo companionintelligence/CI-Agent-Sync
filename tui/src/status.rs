@@ -106,6 +106,14 @@ pub struct StoriesCount {
     pub tested: u64,
 }
 
+impl StoriesCount {
+    /// The citation scan behind this count left test files unread, so a missing citation proves
+    /// nothing.
+    pub fn citations_cut(&self) -> bool {
+        self.sub.as_deref().is_some_and(|sub| sub.contains("only the first "))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct SignoffCount {
     pub label: String,

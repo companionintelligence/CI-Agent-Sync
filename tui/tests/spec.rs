@@ -193,6 +193,25 @@ fn store_app() -> (agent_atlas_tui::app::App, std::sync::mpsc::Receiver<agent_at
 }
 
 #[test]
+fn a_citation_scan_that_left_files_unread_says_no_rule_has_no_test() {
+    let (mut app, _rx) = ready_app();
+    let mut status = shared::<RepoStatus>("status-demo-notes.json");
+    let spec = &mut status.specs[0];
+    let archive = spec.story_status[1].title.clone();
+    spec.story_status[1].tested = false;
+    spec.rule_status.iter_mut().filter(|rule| rule.story == archive).for_each(|rule| rule.cited_by.clear());
+    spec.stories.tested = 1;
+    spec.stories.sub = Some("1 story without a test · only the first 20,000 test files were read".into());
+    shell(&mut app, ShellMsg::Status { repo: "demo-notes".into(), serial: 0, result: Ok(status) });
+    app.navigate(Route::parse("#/spec?tab=rules"));
+    shows(&mut app, 120, 200, &["No test file read cites this rule.", "No test in the files read"]);
+    assert!(!text(&mut app, 120, 200).contains("No test cites this rule."));
+    app.navigate(Route::parse("#/spec?tab=coverage"));
+    shows(&mut app, 120, 200, &["no test in the files read", "only the first 20,000 test files were read"]);
+    assert!(!text(&mut app, 120, 200).contains("To cite a rule"));
+}
+
+#[test]
 fn a_repository_without_literate_specs_shows_its_registry() {
     let (mut app, _rx) = store_app();
     press(&mut app, '2');

@@ -999,6 +999,9 @@ ${href2}`;
   function ruleStatusOf(status, file, key) {
     return specStatusOf(status, file)?.rule_status.find((rule) => rule.key === key);
   }
+  function citationsCut(status, file) {
+    return specStatusOf(status, file)?.stories.sub?.includes("only the first ") === true;
+  }
   function plural(count, one, many = `${one}s`) {
     return `${count} ${count === 1 ? one : many}`;
   }
@@ -3698,14 +3701,14 @@ ${rule.seed ?? ""}` : "";
     line2.hidden = !rule;
     if (!rule) return;
     line2.className = `rule-cited${rule.cited_by.length ? "" : " muted"}`;
-    line2.textContent = rule.cited_by.length ? `Tested in ${rule.cited_by.join(", ")}` : "No test cites this rule.";
+    line2.textContent = rule.cited_by.length ? `Tested in ${rule.cited_by.join(", ")}` : citationsCut(status, file) ? "No test file read cites this rule." : "No test cites this rule.";
   }
   function paintStory(mark, status, file, line2) {
     const story = specStatusOf(status, file)?.story_status.find((item) => String(item.line) === line2);
     mark.hidden = !story;
     if (!story) return;
     mark.className = `story-tested${story.tested ? " tone-ok" : " tone-muted"}`;
-    mark.textContent = story.tested ? "Tested" : "Not tested yet";
+    mark.textContent = story.tested ? "Tested" : citationsCut(status, file) ? "No test in the files read" : "Not tested yet";
   }
   function paintRules(root, status, file) {
     keepFocus(root, () => {
@@ -4352,6 +4355,7 @@ ${rule.key}`;
   // web/console/src/views/spec-coverage.ts
   function paintStories(section, status, spec) {
     const listed = specStatusOf(status, spec.file);
+    const cut = citationsCut(status, spec.file);
     const count = section.querySelector("[data-tested-count]");
     if (count) count.textContent = listed ? `${listed.stories.tested} of ${listed.stories.total} tested` : "";
     const rows = section.querySelector(".story-rows");
@@ -4363,18 +4367,20 @@ ${rule.key}`;
           "li",
           { class: `story-row tone-${tested ? "ok" : "muted"}`, "data-story-line": String(story.line) },
           h("span", { class: "story-mark", "aria-hidden": "true" }, tested ? "\u2713" : "\u25CB"),
-          h("span", { class: "story-name" }, storyName(story.title), listed ? h("span", { class: "sr-only" }, tested ? " (tested)" : " (not tested yet)") : null),
+          h("span", { class: "story-name" }, storyName(story.title), listed ? h("span", { class: "sr-only" }, tested ? " (tested)" : cut ? " (no test in the files read)" : " (not tested yet)") : null),
           h("span", { class: "muted" }, plural(story.rules.length, "rule")),
-          h("span", { class: "story-tests" }, listed ? files.length ? `cited by ${files.join(", ")}` : "no test yet" : "")
+          h("span", { class: "story-tests" }, listed ? files.length ? `cited by ${files.join(", ")}` : cut ? "no test in the files read" : "no test yet" : "")
         );
       }));
     }
     const cite = section.querySelector("[data-cite]");
-    const uncited = listed ? spec.rules.find((rule) => ruleStatusOf(status, spec.file, rule.key)?.cited_by.length === 0) : void 0;
-    if (cite && cite.dataset.drawn !== (uncited?.heading ?? "")) {
-      cite.dataset.drawn = uncited?.heading ?? "";
-      cite.hidden = !uncited;
-      mount(cite, uncited ? [h("p", { class: "muted small" }, "To cite a rule, put this comment in the test that checks it:"), commandLine(`// ${spec.file}, "${uncited.heading}"`)] : null);
+    const unread = cut ? listed?.stories.sub : void 0;
+    const uncited = listed && !cut ? spec.rules.find((rule) => ruleStatusOf(status, spec.file, rule.key)?.cited_by.length === 0) : void 0;
+    const drawn = unread ?? uncited?.heading ?? "";
+    if (cite && cite.dataset.drawn !== drawn) {
+      cite.dataset.drawn = drawn;
+      cite.hidden = !drawn;
+      mount(cite, unread ? h("p", { class: "muted small" }, unread) : uncited ? [h("p", { class: "muted small" }, "To cite a rule, put this comment in the test that checks it:"), commandLine(`// ${spec.file}, "${uncited.heading}"`)] : null);
     }
   }
   function stories(screen, spec) {

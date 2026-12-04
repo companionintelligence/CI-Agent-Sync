@@ -7,13 +7,17 @@ import type { LiterateSpec } from "../api.ts";
 import { inRepo, type RepoStatus } from "../status.ts";
 import { emit } from "../store.ts";
 import { prototypesLens } from "./prototypes.ts";
-import { loadFailure, plural, ruleStatusOf, specStatusOf, storyName, type Screen } from "./spec-common.ts";
+import { citationsCut, loadFailure, plural, ruleStatusOf, specStatusOf, storyName, type Screen } from "./spec-common.ts";
 
 // ── stories and tests ──────────────────────────────────────────────────────────────
 
-/** The rows, the count and, while a rule has no test, how to cite it. */
+/**
+ * The rows, the count and, while a rule has no test, how to cite it. When test files were left
+ * unread, no rule is said to have none: the note under the rows says how many were read.
+ */
 function paintStories(section: HTMLElement, status: RepoStatus | undefined, spec: LiterateSpec): void {
   const listed = specStatusOf(status, spec.file);
+  const cut = citationsCut(status, spec.file);
   const count = section.querySelector<HTMLElement>("[data-tested-count]");
   if (count) count.textContent = listed ? `${listed.stories.tested} of ${listed.stories.total} tested` : "";
   const rows = section.querySelector<HTMLElement>(".story-rows");
@@ -25,18 +29,20 @@ function paintStories(section: HTMLElement, status: RepoStatus | undefined, spec
         "li",
         { class: `story-row tone-${tested ? "ok" : "muted"}`, "data-story-line": String(story.line) },
         h("span", { class: "story-mark", "aria-hidden": "true" }, tested ? "✓" : "○"),
-        h("span", { class: "story-name" }, storyName(story.title), listed ? h("span", { class: "sr-only" }, tested ? " (tested)" : " (not tested yet)") : null),
+        h("span", { class: "story-name" }, storyName(story.title), listed ? h("span", { class: "sr-only" }, tested ? " (tested)" : cut ? " (no test in the files read)" : " (not tested yet)") : null),
         h("span", { class: "muted" }, plural(story.rules.length, "rule")),
-        h("span", { class: "story-tests" }, listed ? (files.length ? `cited by ${files.join(", ")}` : "no test yet") : ""),
+        h("span", { class: "story-tests" }, listed ? (files.length ? `cited by ${files.join(", ")}` : cut ? "no test in the files read" : "no test yet") : ""),
       );
     }));
   }
   const cite = section.querySelector<HTMLElement>("[data-cite]");
-  const uncited = listed ? spec.rules.find((rule) => ruleStatusOf(status, spec.file, rule.key)?.cited_by.length === 0) : undefined;
-  if (cite && cite.dataset.drawn !== (uncited?.heading ?? "")) {
-    cite.dataset.drawn = uncited?.heading ?? "";
-    cite.hidden = !uncited;
-    mount(cite, uncited ? [h("p", { class: "muted small" }, "To cite a rule, put this comment in the test that checks it:"), commandLine(`// ${spec.file}, "${uncited.heading}"`)] : null);
+  const unread = cut ? listed?.stories.sub : undefined;
+  const uncited = listed && !cut ? spec.rules.find((rule) => ruleStatusOf(status, spec.file, rule.key)?.cited_by.length === 0) : undefined;
+  const drawn = unread ?? uncited?.heading ?? "";
+  if (cite && cite.dataset.drawn !== drawn) {
+    cite.dataset.drawn = drawn;
+    cite.hidden = !drawn;
+    mount(cite, unread ? h("p", { class: "muted small" }, unread) : uncited ? [h("p", { class: "muted small" }, "To cite a rule, put this comment in the test that checks it:"), commandLine(`// ${spec.file}, "${uncited.heading}"`)] : null);
   }
 }
 

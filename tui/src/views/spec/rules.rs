@@ -295,7 +295,7 @@ impl RulesTab {
             let listed = entry.status.and_then(|status| status.story_status.iter().find(|item| item.line == story.line));
             let mark = match listed {
                 Some(item) if item.tested => Line::styled("Tested", theme.tone(Tone::Ok)),
-                Some(_) => Line::styled("Not tested yet", theme.muted()),
+                Some(_) => Line::styled(if screen.citations_cut() { "No test in the files read" } else { "Not tested yet" }, theme.muted()),
                 None => Line::default(),
             };
             let width = page.width();
@@ -348,7 +348,8 @@ impl RulesTab {
                 }
                 page.indented(4, Line::from(line));
             }
-            let cited = if status.cited_by.is_empty() { Line::styled("No test cites this rule.", theme.muted()) } else { Line::styled(format!("Tested in {}", text::clean(&status.cited_by.join(", "))), theme.text()) };
+            let none = if screen.citations_cut() { "No test file read cites this rule." } else { "No test cites this rule." };
+            let cited = if status.cited_by.is_empty() { Line::styled(none, theme.muted()) } else { Line::styled(format!("Tested in {}", text::clean(&status.cited_by.join(", "))), theme.text()) };
             page.indented(4, cited);
         }
         if !self.is_open(screen, &rule.key) {

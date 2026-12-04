@@ -1244,6 +1244,32 @@ async function specRuleChecks(bundle: string): Promise<void> {
   }
 }
 
+/** A citation scan that left test files unread: no rule or story is said to have no test, and none is asked to be cited. */
+async function specCitationCutChecks(bundle: string): Promise<void> {
+  const cut = structuredClone(fixture<RepoStatus>("status-demo-notes.json")) as Mutable<RepoStatus>;
+  const spec = cut.specs[0];
+  const archive = spec.story_status[1];
+  const unread = spec.rule_status.filter((rule) => rule.story === archive.title);
+  for (const rule of unread) rule.cited_by = [];
+  archive.tested = false;
+  spec.stories = { label: "1 of 2 tested", sub: "1 story without a test · only the first 20,000 test files were read", total: 2, tested: 1 };
+  const page = await openDemo(bundle, { status: () => cut });
+  try {
+    await follow(page, address({ spec: SPEC, tab: "rules" }));
+    const cited = withAttribute(page.document.body, "data-cited-for", unread[0].key).textContent;
+    assert(cited === "No test file read cites this rule.", `a rule of a cut scan reads: ${cited}`);
+    const marks = page.document.body.querySelectorAll("[data-story-tested]").map((mark) => mark.textContent);
+    assert(JSON.stringify(marks) === JSON.stringify(["Tested", "No test in the files read"]), `the stories of a cut scan read ${JSON.stringify(marks)}`);
+    await follow(page, address({ spec: SPEC, tab: "coverage" }));
+    const rows = page.document.body.querySelectorAll(".story-tests").map((item) => item.textContent);
+    assert(JSON.stringify(rows) === JSON.stringify(["cited by test/notes.test.ts", "no test in the files read"]), `the story rows of a cut scan read ${JSON.stringify(rows)}`);
+    const cite = textOf(page.document.body, "[data-cite]");
+    assert(cite === spec.stories.sub, `a cut scan asks for a citation: ${cite}`);
+  } finally {
+    await page.close();
+  }
+}
+
 /** A replay address runs the broken rule's run in the simulator, once per visit, and says when it cannot. */
 async function specReplayChecks(bundle: string): Promise<void> {
   const broken = fixture<RepoStatus>("status-demo-broken.json");
@@ -1536,6 +1562,7 @@ export async function specConsoleViewChecks(): Promise<void> {
     await specTabChecks(bundle);
     await specProblemChecks(bundle);
     await specRuleChecks(bundle);
+    await specCitationCutChecks(bundle);
     await specReplayChecks(bundle);
     await specRepaintChecks(bundle);
     await specSignOffChecks(bundle);

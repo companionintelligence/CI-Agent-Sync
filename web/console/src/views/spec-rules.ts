@@ -10,7 +10,7 @@ import { fetchReplay, type RepoStatus } from "../status.ts";
 import { stateGraphSvg } from "../graph.ts";
 import { editableRule, strayDrafts } from "./rule-editor.ts";
 import { awaitSimulation, simulatorDock, startSimulation } from "./simulator.ts";
-import { addressOf, byData, disclosure, followAgain, ruleStatusOf, specHref, specStatusOf, storyName, visit, type Screen } from "./spec-common.ts";
+import { addressOf, byData, citationsCut, disclosure, followAgain, ruleStatusOf, specHref, specStatusOf, storyName, visit, type Screen } from "./spec-common.ts";
 import type { RuleOutcome } from "../../../../src/status-contract.ts";
 
 /** One glyph per rule role, so a rule's kind reads at a glance. */
@@ -94,7 +94,7 @@ function paintCited(line: HTMLElement, status: RepoStatus | undefined, file: str
   line.hidden = !rule;
   if (!rule) return;
   line.className = `rule-cited${rule.cited_by.length ? "" : " muted"}`;
-  line.textContent = rule.cited_by.length ? `Tested in ${rule.cited_by.join(", ")}` : "No test cites this rule.";
+  line.textContent = rule.cited_by.length ? `Tested in ${rule.cited_by.join(", ")}` : citationsCut(status, file) ? "No test file read cites this rule." : "No test cites this rule.";
 }
 
 function paintStory(mark: HTMLElement, status: RepoStatus | undefined, file: string, line: string): void {
@@ -102,7 +102,7 @@ function paintStory(mark: HTMLElement, status: RepoStatus | undefined, file: str
   mark.hidden = !story;
   if (!story) return;
   mark.className = `story-tested${story.tested ? " tone-ok" : " tone-muted"}`;
-  mark.textContent = story.tested ? "Tested" : "Not tested yet";
+  mark.textContent = story.tested ? "Tested" : citationsCut(status, file) ? "No test in the files read" : "Not tested yet";
 }
 
 /** Repaint every outcome, why line, citation and story mark under `root` from a status. */

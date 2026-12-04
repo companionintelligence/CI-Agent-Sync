@@ -78,6 +78,11 @@ export function ruleStatusOf(status: RepoStatus | undefined, file: string, key: 
   return specStatusOf(status, file)?.rule_status.find((rule) => rule.key === key);
 }
 
+/** The citation scan behind a spec's status left test files unread, so a missing citation proves nothing. */
+export function citationsCut(status: RepoStatus | undefined, file: string): boolean {
+  return specStatusOf(status, file)?.stories.sub?.includes("only the first ") === true;
+}
+
 /** "1 change", "9 changes". */
 export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
