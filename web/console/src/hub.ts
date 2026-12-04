@@ -35,8 +35,11 @@ export const RECHECK_MS = 1_000;
 /** Hub mode's words where the loopback console says it is local. */
 export const HUB_PRIVACY_NOTE = "This console runs as a CI Hub app behind its own sign-in. It never shows credential values, and every write needs your confirmation and the page token.";
 export const HUB_OFFLINE_HELP = "Check in the CI Hub that CI Agent Sync is running, then reload this page.";
-/** Leads into New app's next steps, which the console cannot run itself. */
-export const HUB_NEXT_STEPS_LEAD = "Next, in a shell in the app's container (the console has none):";
+/**
+ * Leads into New app's next steps, which the console cannot run itself. The form of `docker exec`
+ * it gives leaves the sign-in key out of that shell and of what the steps run in it.
+ */
+export const HUB_NEXT_STEPS_LEAD = "Next, in a shell in the app's container (the console has none), opened with `docker exec -it -e CI_AGENT_SYNC_KEY= <container> sh` so that the sign-in key is not in its environment (see docs/hub.md):";
 /** Where a loopback console says to restart it from a terminal. */
 export const HUB_RESTART_HELP = "Restart CI Agent Sync in the CI Hub, then reload this page.";
 

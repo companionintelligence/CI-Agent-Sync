@@ -263,7 +263,7 @@
   var RECHECK_MS = 1e3;
   var HUB_PRIVACY_NOTE = "This console runs as a CI Hub app behind its own sign-in. It never shows credential values, and every write needs your confirmation and the page token.";
   var HUB_OFFLINE_HELP = "Check in the CI Hub that CI Agent Sync is running, then reload this page.";
-  var HUB_NEXT_STEPS_LEAD = "Next, in a shell in the app's container (the console has none):";
+  var HUB_NEXT_STEPS_LEAD = "Next, in a shell in the app's container (the console has none), opened with `docker exec -it -e CI_AGENT_SYNC_KEY= <container> sh` so that the sign-in key is not in its environment (see docs/hub.md):";
   var HUB_RESTART_HELP = "Restart CI Agent Sync in the CI Hub, then reload this page.";
   var INPUTS = ["pointerdown", "keydown", "click"];
   var sessionTabs;
@@ -2630,7 +2630,7 @@ ${href2}`;
       const result = await track(`Scaffold ${blueprint.id}`, () => api.scaffold(blueprint.id, input.value.trim()));
       toast(result.message, result.status === "warn" ? "warn" : "ok");
       const steps = result.next_steps.join("\n");
-      await confirmDialog("App created", h("div", null, h("p", null, `${result.files.length} files in `, h("code", null, result.target), `. ${inHub() ? HUB_NEXT_STEPS_LEAD : "Next, in a terminal:"}`), commandBlock(steps, "Next steps")), "Done");
+      await confirmDialog("App created", h("div", null, h("p", null, `${result.files.length} files in `, h("code", null, result.target), ...prose(`. ${inHub() ? HUB_NEXT_STEPS_LEAD : "Next, in a terminal:"}`)), commandBlock(steps, "Next steps")), "Done");
       await reloadRepos();
       emit();
     } catch (error) {

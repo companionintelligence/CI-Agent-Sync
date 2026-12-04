@@ -1493,6 +1493,9 @@ async function clientChecks(dir: string): Promise<void> {
     assert(hub.chipPlace("Loopback") === "Hub" && hub.chipLead("This console answers on 127.0.0.1 only.") === "Signed in through the CI Hub.", "the chip does not say Hub");
     assert(!/loopback|127\.0\.0\.1|agent-atlas/iu.test(`${hub.HUB_PRIVACY_NOTE} ${hub.HUB_OFFLINE_HELP} ${hub.HUB_RESTART_HELP}`), "Hub mode's words speak of loopback");
     assert((hub.restartHelp() as FakeElement).textContent === hub.HUB_RESTART_HELP, `Hub mode's restart help is "${(hub.restartHelp() as FakeElement).textContent}"`);
+    // New app's next steps run in a shell the person opens: the way given keeps the sign-in key
+    // out of its environment.
+    assert(hub.HUB_NEXT_STEPS_LEAD.includes("`docker exec -it -e CI_AGENT_SYNC_KEY= <container> sh`") && hub.HUB_NEXT_STEPS_LEAD.includes("docs/hub.md"), `Hub mode leads into New app's next steps with "${hub.HUB_NEXT_STEPS_LEAD}"`);
     // Before any click or key press, every request is the page's own.
     assert(hub.asRequest(plain)[PROBE_HEADER] === "1" && !(PROBE_HEADER in plain), "a request with no click or key is not marked, or the caller's headers changed");
     const out = fakePage("#/specs");
