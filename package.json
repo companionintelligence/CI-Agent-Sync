@@ -122,6 +122,7 @@
     "build:cli": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc --project tsconfig.build.json",
     "desktop:dev": "cd desktop/src-tauri && cargo tauri dev",
     "desktop:build": "cd desktop/src-tauri && cargo tauri build",
+    "tui": "cargo run --quiet --locked --release --manifest-path tui/Cargo.toml --",
     "game-engine:setup": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup-game-engine-stack.ps1",
     "game-engine:test": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/test-game-engine-stack.ps1",
     "game-engine:cleanup": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/cleanup-game-engine-tests.ps1",

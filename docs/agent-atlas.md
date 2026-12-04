@@ -225,6 +225,26 @@ npm run desktop:dev      # run the shell against this checkout
 npm run desktop:build    # build the app bundle under desktop/src-tauri/target/
 ```
 
+## Terminal console
+
+```sh
+./bin/agent-atlas-tui                                # or: npm run tui
+./bin/agent-atlas-tui --url http://127.0.0.1:8799    # attach to a console that already runs here
+```
+
+The console in a terminal, written in Rust (`tui/`). It needs Rust 1.88 or newer and builds on
+the first run. Without `--url` it starts this checkout's console on a free port on `127.0.0.1`
+and stops it when you quit; `--url` attaches to a console that already runs on this machine
+(loopback addresses only) and leaves it running. It reads the page's token into memory for its
+writes and never prints or stores it.
+
+It has the browser console's screens: Home, Spec (Problems, Rules, Coverage), Setup and New app,
+with the repositories on the left. `1` to `4` pick a screen, `/` opens the command palette and
+`?` lists every key. Every write asks first, with Cancel focused. A terminal cannot show a
+prototype page: Coverage gives its address to open in a browser. Narrower than 60 columns the
+left column hides and `w` picks the repository; the console needs at least 40 columns.
+`NO_COLOR` keeps every mark, so no meaning rests on colour.
+
 ## Wizard flow
 
 | Step | What happens |
