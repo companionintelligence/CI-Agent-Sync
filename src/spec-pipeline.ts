@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { commandPath, makeWorkFolder, removeWorkFolder, runCommandAsync, safeDetail } from "./core.ts";
 import { SEED, parseQuintJson, quintEnv } from "./quint-ir.ts";
-import { misplaced } from "./repo-paths.ts";
+import { MISPLACED_WHY, misplaced } from "./repo-paths.ts";
 import { quintExecution, quintResultLine, stepsTaken } from "./spec-kit.ts";
 import { loadLiterateSpecs, loadXConfig, sha256Hex, unreadDefinitions, type LiterateRule, type LiterateSpec, type QuintDecl, type QuintRole, type UnreadDefinition, type XConfig } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile } from "./spec-lock.ts";
@@ -570,6 +570,9 @@ function expandSubdirRoots(repo: string, parentRel: string, suffix?: string): st
   return out;
 }
 
+/** The subfolders of a folder of workspaces; one a link takes out of the repository or into .git is not even listed. */
+const workspaceRoots = (repo: string, parent: string, suffix: string): string[] => (misplaced(repo, parent) ? [] : expandSubdirRoots(repo, parent, suffix));
+
 /** A file the citation audit reads, from the repository root. A driver is checked for its gen/ imports only. */
 export type TestFile = { readonly rel: string; readonly driver: boolean };
 
@@ -624,14 +627,12 @@ export function testFiles(repo: string, config: XConfig = loadXConfig(repo).conf
     extraRoots.add(posix.join(ownerDir, "tests"));
     extraRoots.add(posix.join(ownerDir, "src"));
   }
-  // A folder of workspaces that a link takes elsewhere is not even listed.
-  const workspaces = (parent: string, folder: string): string[] => (misplaced(repo, parent) ? [] : expandSubdirRoots(repo, parent, folder));
-  for (const dir of workspaces("apps", "test")) extraRoots.add(dir);
-  for (const dir of workspaces("apps", "tests")) extraRoots.add(dir);
-  for (const dir of workspaces("packages", "src")) extraRoots.add(dir);
-  for (const dir of workspaces("backend/apps", "src")) extraRoots.add(dir);
-  for (const dir of workspaces("backend/packages", "src")) extraRoots.add(dir);
-  for (const dir of workspaces("styles", "src")) extraRoots.add(dir);
+  for (const dir of workspaceRoots(repo, "apps", "test")) extraRoots.add(dir);
+  for (const dir of workspaceRoots(repo, "apps", "tests")) extraRoots.add(dir);
+  for (const dir of workspaceRoots(repo, "packages", "src")) extraRoots.add(dir);
+  for (const dir of workspaceRoots(repo, "backend/apps", "src")) extraRoots.add(dir);
+  for (const dir of workspaceRoots(repo, "backend/packages", "src")) extraRoots.add(dir);
+  for (const dir of workspaceRoots(repo, "styles", "src")) extraRoots.add(dir);
   extraRoots.add("scripts");
 
   for (const root of [...extraRoots].sort()) scanDir(root, "workspace-test");
@@ -779,11 +780,11 @@ function detectExploreTargets(repo: string): string[] {
     "index.html",
     "src/index.html",
     "test/bombadil.ts",
-    ...expandSubdirRoots(repo, "apps", "test/bombadil.ts"),
-    ...expandSubdirRoots(repo, "apps", "index.html"),
-    ...expandSubdirRoots(repo, "packages", "index.html"),
+    ...workspaceRoots(repo, "apps", "test/bombadil.ts"),
+    ...workspaceRoots(repo, "apps", "index.html"),
+    ...workspaceRoots(repo, "packages", "index.html"),
   ];
-  return candidates.filter((rel) => existsSync(join(repo, rel)));
+  return candidates.filter((rel) => !misplaced(repo, rel) && existsSync(join(repo, rel)));
 }
 
 /** Validate a `.jsonl` trace file (must have an initial `{state}` and valid step lines). */
@@ -974,6 +975,9 @@ const AT_START = "holds in the initial state";
 
 /** How a stage names the specs whose invariants or goals no run checks on the whole model. */
 const CANNOT_STEP = "cannot step the model of";
+
+/** How the traces stage names the traces it did not read. */
+const TRACES_UNREAD = "not read:";
 
 /** How the model stage names a definition the check does not read. */
 const UNREAD = "the check does not read";
@@ -1369,17 +1373,27 @@ export async function runSpecPipeline(
     stages.push({ stage: "traces", status: "skipped", reason: "model stage failed" });
   } else {
     const tracesDir = join(repo, "test", "traces");
-    const jsonlFiles = existsSync(tracesDir)
+    // Neither the folder nor a trace in it is read through a link out of the repository or into .git.
+    const folderAway = misplaced(repo, "test/traces");
+    const jsonlFiles = !folderAway && existsSync(tracesDir)
       ? readdirSync(tracesDir).filter((f) => f.endsWith(".jsonl")).sort()
       : [];
-    if (jsonlFiles.length === 0) {
+    const unread = jsonlFiles.flatMap((file) => {
+      const why = misplaced(repo, `test/traces/${file}`);
+      return why ? [{ file, said: `test/traces/${file} ${MISPLACED_WHY[why]}` }] : [];
+    });
+    const readable = jsonlFiles.filter((file) => !unread.some((item) => item.file === file));
+    const notRead = unread.length ? `${TRACES_UNREAD} ${unread.slice(0, 4).map((item) => item.said).join(", ")}${unread.length > 4 ? ` and ${unread.length - 4} more` : ""}` : undefined;
+    if (folderAway) {
+      stages.push({ stage: "traces", status: "skipped", reason: `test/traces ${MISPLACED_WHY[folderAway]}, so no trace is read` });
+    } else if (jsonlFiles.length === 0) {
       stages.push({ stage: "traces", status: "skipped", reason: "no test/traces/*.jsonl files" });
     } else {
       let totalSteps = 0;
       let traceError: string | undefined;
       /** Traces of the initial state alone, which show no behaviour. */
       const idle: string[] = [];
-      for (const file of jsonlFiles) {
+      for (const file of readable) {
         const res = validateJsonlTrace(readFileSync(join(tracesDir, file), "utf8"), `test/traces/${file}`);
         if (!res.ok) {
           traceError = res.error;
@@ -1388,12 +1402,13 @@ export async function runSpecPipeline(
         if (res.steps === 0) idle.push(`test/traces/${file}`);
         totalSteps += res.steps;
       }
-      const validated = `${jsonlFiles.length} JSONL trace(s) validated (${totalSteps} step(s))`;
+      const validated = `${readable.length} JSONL trace(s) validated (${totalSteps} step(s))`;
+      const stepless = idle.length ? `no step after the initial state in ${idle.slice(0, 4).join(", ")}${idle.length > 4 ? ` and ${idle.length - 4} more` : ""}` : undefined;
       stages.push(
         traceError
           ? { stage: "traces", status: "error", reason: traceError }
-          : idle.length
-            ? { stage: "traces", status: "warn", reason: `no step after the initial state in ${idle.slice(0, 4).join(", ")}${idle.length > 4 ? ` and ${idle.length - 4} more` : ""}; ${validated}` }
+          : notRead || stepless
+            ? { stage: "traces", status: "warn", reason: [notRead, stepless, validated].filter(Boolean).join("; ") }
             : { stage: "traces", status: "ok", reason: validated },
       );
     }
@@ -1452,11 +1467,13 @@ const NEVER_FIRED_FIX = "An event no run takes is checked against nothing. Loose
 const NO_STEP_FIX = "No run took a step, so only the initial state was checked. Check the guards of the events: at least one has to be enabled in the initial state.";
 const NO_RESULT_FIX = "Quint ended without saying what it checked. Compare its version with the pin (`agentctl spec toolchains`), then run the check again.";
 const AT_START_FIX = "A goal that holds at the start is reached without a step, so it shows nothing about the events. Name a state that only the events reach.";
+const TRACES_UNREAD_FIX = "A trace is not read through a link that leads out of the repository, into .git or nowhere. Keep the trace file itself in test/traces/, or delete the link.";
 const UNREAD_FIX = "Declare each definition the model stage names with `pure val` or `pure def`, at the start of its line: the check runs only what it reads.";
 
 /** The fix a stage's failure or warning calls for. */
 export function stageFix(stage: StageName, status: StageOutcome["status"], reason: string): string {
   if (status === "error" && reason.startsWith(UNREAD)) return UNREAD_FIX;
+  if (status === "warn" && reason.startsWith(TRACES_UNREAD)) return TRACES_UNREAD_FIX;
   if (status === "warn" && reason.startsWith(CANNOT_STEP)) return UNSTEPPED_FIX;
   if (status === "error" && reason.startsWith(NO_STEP)) return NO_STEP_FIX;
   if (status === "warn" && reason.startsWith(NEVER_FIRED)) return NEVER_FIRED_FIX;

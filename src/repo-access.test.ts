@@ -12,6 +12,7 @@ import { LINK_RECORD_FILE } from "./link-record.ts";
 import { repoDots, repoStatus, setupStatus } from "./repo-status.ts";
 import { misplaced, staysIn } from "./repo-paths.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
+import { runSpecPipeline, stageFix } from "./spec-pipeline.ts";
 import { writeLockFile } from "./spec-lock.ts";
 import { replay } from "./spec-replay.ts";
 import { checkedReviewDiff } from "./spec-review-diff.ts";
@@ -180,6 +181,34 @@ function shortVerbChecks(root: string): void {
   refuses(framed, "listed.txt leads outside the repository", "review", "--json");
 }
 
+/** The check reads no recorded trace, and lists no page, through a link out of the repository or into .git. */
+async function traceChecks(root: string): Promise<void> {
+  const away = join(root, "away-traces");
+  const repo = notesRepo(join(root, "traced"));
+  write(join(away, "outside.jsonl"), '{"state":{}}\n{"event":"e","state":{}}\n');
+  mkdirSync(join(repo, "test", "traces"), { recursive: true });
+  symlinkSync(join(away, "outside.jsonl"), join(repo, "test", "traces", "a.jsonl"));
+  write(join(repo, ".git", "kept.jsonl"), "kept-in-git\n");
+  symlinkSync(join("..", "..", ".git", "kept.jsonl"), join(repo, "test", "traces", "b.jsonl"));
+  symlinkSync(join(away, "gone.jsonl"), join(repo, "test", "traces", "c.jsonl"));
+  write(join(away, "apps", "elsewhere-app", "index.html"), "<p></p>\n");
+  symlinkSync(join(away, "apps"), join(repo, "apps"));
+  write(join(away, "page.html"), "<p></p>\n");
+  symlinkSync(join(away, "page.html"), join(repo, "index.html"));
+  const read = async (): Promise<{ traces: string; status: string; fix: string; all: string }> => {
+    const pipeline = await runSpecPipeline(repo);
+    const stage = pipeline.stages.find((item) => item.stage === "traces")!;
+    return { traces: stage.reason, status: stage.status, fix: stageFix("traces", stage.status, stage.reason), all: JSON.stringify(pipeline) };
+  };
+  const files = await read();
+  assert(files.status === "warn" && files.traces === "not read: test/traces/a.jsonl leads outside the repository, test/traces/b.jsonl leads into .git, test/traces/c.jsonl goes through a link that leads nowhere; 0 JSONL trace(s) validated (0 step(s))" && files.fix.startsWith("A trace is not read through a link"), `linked traces read ${files.status}: ${files.traces} / ${files.fix}`);
+  assert(!files.all.includes("kept-in-git") && !files.all.includes("elsewhere-app") && !/targets: [^"]*index\.html/u.test(files.all), `the check read or listed through a link: ${files.all.slice(0, 2000)}`);
+  rmSync(join(repo, "test", "traces"), { recursive: true });
+  symlinkSync(away, join(repo, "test", "traces"));
+  const folder = await read();
+  assert(folder.status === "skipped" && folder.traces === "test/traces leads outside the repository, so no trace is read", `a linked trace folder reads ${folder.status}: ${folder.traces}`);
+}
+
 export async function repoAccessChecks(): Promise<string[]> {
   if (process.platform === "win32") return ["symbolic links out of a repository (Windows needs a privilege to make them)"];
   const root = mkdtempSync(join(tmpdir(), "agent-sync-access-"));
@@ -188,6 +217,7 @@ export async function repoAccessChecks(): Promise<string[]> {
     await readChecks(root);
     linkChecks(root);
     shortVerbChecks(root);
+    await traceChecks(root);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

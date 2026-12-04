@@ -438,7 +438,8 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
   that leaves the repository or enters `.git`, through `..` or through a symbolic link, is
   reported and ignored. A test folder or `src/` reached through a link that leads out of the
   repository or into `.git` is not read, so its tests cite nothing and its `//@` contracts
-  are not tracked (a sign-off that held them now lists them as removed).
+  are not tracked (a sign-off that held them now lists them as removed). Nor is
+  `test/traces/` or a trace in it reached that way, or through a link that leads nowhere.
 - `agentctl spec check` reports all 10 stages (`model`, `always`, `sometimes`, `replay`,
   `types`, `proof`, `tests`, `traces`, `explore`, `review`), validates test citations and
   type-only `gen/` imports in `test/drivers/*.ts`, and validates `test/traces/*.jsonl`.
