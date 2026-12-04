@@ -224,10 +224,10 @@ export function writeManifest(repo: string, manifest: Manifest): boolean {
 
 /**
  * The absolute path of a repository-relative file, or why it may not be written: it leaves the
- * repository, is inside .git, sits under a symlinked folder that leads out of it, or is itself a
- * symlink or a folder. The nearest existing ancestor is resolved, so a folder that does not exist
- * yet is fine. With `link`, the path itself may be a symlink (one `skills link` made or will make);
- * it is still never written through.
+ * repository, is inside .git, sits under a symlinked folder that leads out of it or into .git, or
+ * is itself a symlink or a folder. The nearest existing ancestor is resolved, so a folder that
+ * does not exist yet is fine. With `link`, the path itself may be a symlink (one `skills link`
+ * made or will make); it is still never written through.
  */
 export function resolveInRepo(repo: string, rel: string, options: { link?: boolean } = {}): string | { problem: string } {
   if (isAbsolute(rel) || rel.split(/[\\/]/u).some((part) => part === "..")) return { problem: `${rel} leaves the repository` };
@@ -246,6 +246,7 @@ export function resolveInRepo(repo: string, rel: string, options: { link?: boole
   try {
     const real = realpathSync(ancestor);
     if (real !== realRoot && !childWithin(realRoot, real, sep)) return { problem: `${rel} is under a symlinked folder that leads out of the repository` };
+    if (insideGit(relative(realRoot, real))) return { problem: `${rel} is under a symlinked folder that leads into .git` };
   } catch {
     return { problem: `${rel} could not be resolved` };
   }

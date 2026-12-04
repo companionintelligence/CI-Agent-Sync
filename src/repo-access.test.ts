@@ -1,10 +1,13 @@
-// Where the status, setup, review, simulator and rule editor look: a repository whose settings,
-// sign-off ledger or check registry is, through a symbolic link, outside the repository or in
-// .git is not read through it, and says so.
+// Where the console and the new commands look and write in a repository: its settings, sign-off
+// ledger, check registry, link folders and workflow folder are not used through a symbolic link
+// that leads outside the repository or into .git, and the answer says which.
 
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { applyCiInit, planCiInit } from "./ci-init.ts";
+import { ROOT } from "./core.ts";
+import { LINK_RECORD_FILE } from "./link-record.ts";
 import { repoDots, repoStatus, setupStatus } from "./repo-status.ts";
 import { misplaced, staysIn } from "./repo-paths.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
@@ -13,6 +16,7 @@ import { replay } from "./spec-replay.ts";
 import { checkedReviewDiff } from "./spec-review-diff.ts";
 import { ruleSourceAt, saveRuleAt } from "./spec-rule-edit.ts";
 import { ADD_RULE, NOTES_SPEC } from "./spec-rule-edit.test.ts";
+import { firstPartySkillIds, planLinks } from "./skill-links.ts";
 import { simulate } from "./spec-simulate.ts";
 import type { RepoStatus } from "./status-contract.ts";
 
@@ -111,12 +115,45 @@ async function readChecks(root: string): Promise<void> {
   assert(diffs.status === 200 && !JSON.stringify(diffs.body).includes("requires hidden"), `the review read a file in .git: ${JSON.stringify(diffs.body).slice(0, 300)}`);
 }
 
+function linkChecks(root: string): void {
+  const repo = join(root, "linking");
+  const away = join(root, "away-links");
+  const history = join(repo, ".git", "links");
+  mkdirSync(history, { recursive: true });
+  mkdirSync(join(away, "skills"), { recursive: true });
+  symlinkSync(away, join(repo, "outer"));
+  symlinkSync(join(".git", "links"), join(repo, "history"));
+  symlinkSync(away, join(repo, ".gemini"));
+  const skill = firstPartySkillIds()[0];
+  const target = join(ROOT, "skills", skill);
+  for (const folder of [away, join(away, "skills"), history]) symlinkSync(target, join(folder, skill), "dir");
+  const links = Object.fromEntries([`outer/${skill}`, `history/${skill}`].map((path) => [path, { skill, target }]));
+  write(join(repo, LINK_RECORD_FILE), `${JSON.stringify({ schema_version: 1, links })}\n`);
+  // Nothing is looked at through them: neither a recorded link, nor an agent folder's.
+  const plan = planLinks(repo, { agents: [] });
+  for (const [path, where] of [[`outer/${skill}`, "out of the repository"], [`history/${skill}`, "into .git"]] as const) {
+    const said = plan.ops.find((op) => op.path === path);
+    assert(said?.status === "skip" && said.detail === `${path} is under a symlinked folder that leads ${where}; left alone`, `a recorded link behind a linked folder was looked at: ${JSON.stringify(said)}`);
+  }
+  assert(!plan.steps.some((step) => step.path.startsWith(".gemini/")), `a linked agent folder was looked into: ${JSON.stringify(plan.steps)}`);
+
+  // A managed file is not written into .git either.
+  const workflow = join(root, "workflow");
+  mkdirSync(join(workflow, ".git", "hooks"), { recursive: true });
+  symlinkSync(join(".git", "hooks"), join(workflow, ".github"));
+  const planned = planCiInit(workflow);
+  assert(planned.ops[0].status === "kept" && planned.ops[0].detail.includes("leads into .git"), `a workflow folder in .git was planned: ${JSON.stringify(planned.ops[0])}`);
+  applyCiInit(planned);
+  assert(readdirSync(join(workflow, ".git", "hooks")).length === 0, "a workflow was written into .git");
+}
+
 export async function repoAccessChecks(): Promise<string[]> {
   if (process.platform === "win32") return ["symbolic links out of a repository (Windows needs a privilege to make them)"];
   const root = mkdtempSync(join(tmpdir(), "agent-sync-access-"));
   try {
     pathChecks(root);
     await readChecks(root);
+    linkChecks(root);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
