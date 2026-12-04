@@ -991,6 +991,7 @@ function licenceGateChecks(dir: string, step: WorkflowStep & { run: string }): v
     "| Apalache 1.0.0 | Apache-2.0 | `LICENSE` beside it |",
     "| [Apalache](https://example.invalid/apalache) 1.0.0 | Apache-2.0 | `/opt/toolchains/cache/quint/1.0.0/apalache-dist-1.0.0/apalache/LICENSE` |",
     "| Linked in | LGPL-3.0, which builds on GPL-3.0 | `/usr/share/common-licenses/LGPL-3` and `/usr/share/common-licenses/GPL-3` |",
+    "| Public domain data | CC0-1.0 | `/usr/share/common-licenses/CC0-1.0` |",
   ];
   const withRow = (row: string) => table([...complete, row]);
   const naming = (name: string, licence = "MIT") => withRow(`| Z3 | ${licence} | \`${name}\` |`);

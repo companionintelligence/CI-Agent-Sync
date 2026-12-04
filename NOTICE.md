@@ -15,10 +15,12 @@ licence texts are in backquotes there, each written as one of these:
 - the name of a file in `/opt/toolchains/licenses`, which the Dockerfile writes
   there or copies from `docker/licenses/`;
 - the `LICENSE` of Node.js or of npm under `/usr/local`, in the Node.js row;
-- `/usr/share/doc/<package>/copyright`, in the Debian row;
+- `/usr/share/doc/<package>/copyright`, in the Debian row, where a package
+  named in full must be one the Dockerfile installs;
 - `LICENSE`, the one beside Apalache, in Apalache's row;
-- a text in `/usr/share/common-licenses`, in a row whose middle column names
-  that licence.
+- `Apache-2.0`, `CC0-1.0`, `GPL-2`, `GPL-3`, `LGPL-2.1`, `LGPL-3` or
+  `MPL-2.0` in `/usr/share/common-licenses`, by its full path, in a row whose
+  middle column names that licence.
 
 | Program | Licence | Where its text is |
 | --- | --- | --- |

@@ -137,7 +137,7 @@ jobs:
                 ;;
               /usr/share/common-licenses/*)
                 case "${1#/usr/share/common-licenses/}" in
-                  Apache-2.0 | LGPL-2.1 | MPL-2.0) id="${1##*/}" ;;
+                  Apache-2.0 | CC0-1.0 | LGPL-2.1 | MPL-2.0) id="${1##*/}" ;;
                   GPL-2 | GPL-3 | LGPL-3) id="${1##*/}.0" ;;
                   *) return 1 ;;
                 esac
