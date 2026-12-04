@@ -169,9 +169,13 @@ impl Palette {
             let style = if selected { theme.focused() } else { theme.text() };
             let marker = if selected { "› " } else { "  " };
             let budget = (list.width as usize).saturating_sub(group_width + 4);
-            let title = text::truncate(&text::clean(&item.title), budget);
+            // A command to copy keeps its folder and command when cut, and room for what it does.
+            let cut: fn(&str, usize) -> String = if item.group == "Copy" { text::truncate_command } else { text::truncate };
+            let said = text::clean(&item.detail);
+            let kept = if item.group == "Copy" && text::width(&text::clean(&item.title)) > budget { (text::width(&said) + 2).min(budget / 3) } else { 0 };
+            let title = cut(&text::clean(&item.title), budget.saturating_sub(kept));
             let detail_budget = budget.saturating_sub(text::width(&title) + 2);
-            let detail = if detail_budget > 6 && !item.detail.is_empty() { format!("  {}", text::truncate(&text::clean(&item.detail), detail_budget)) } else { String::new() };
+            let detail = if detail_budget > 6 && !item.detail.is_empty() { format!("  {}", cut(&said, detail_budget)) } else { String::new() };
             lines.push(Line::from(vec![
                 Span::styled(marker, style),
                 Span::styled(format!("{:<group_width$}", text::truncate(&item.group, group_width - 1)), if selected { style } else { theme.muted() }),

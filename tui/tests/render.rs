@@ -280,6 +280,23 @@ fn the_repository_picker_pages() {
     }
 }
 
+/// In a repository with a long path the palette's copy entries still tell their commands apart,
+/// and say what each does.
+#[test]
+fn palette_copy_entries_stay_apart_with_a_long_path() {
+    let (mut app, _rx) = ready_app();
+    let mut repos: Repos = shared("repos-dots.json");
+    for repo in repos.repos.iter_mut().filter(|repo| repo.id == "demo-notes") {
+        repo.display = "~/work/clients/an-organisation-with-a-long-name/projects/demo-notes".into();
+    }
+    shell(&mut app, ShellMsg::Repos { serial: 0, result: Ok(repos) });
+    press(&mut app, '/');
+    typed(&mut app, "agentctl cd");
+    for (width, height) in SIZES {
+        shows(&mut app, width, height, &["demo-notes && agentctl status", "demo-notes && agentctl spec check", "demo-notes && agentctl review", "Where this", "Check this", "Read each"]);
+    }
+}
+
 #[test]
 fn setup_is_a_checklist_with_its_sections() {
     let (mut app, _rx) = ready_app();
