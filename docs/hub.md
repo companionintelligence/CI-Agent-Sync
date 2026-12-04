@@ -20,7 +20,8 @@ own sign-in. It is opt-in and chosen at startup, with `--hub` or
 ### The container image
 
 ```sh
-docker build -t ci-agent-sync:dev .
+src=$(mktemp -d) && git archive HEAD | tar -x -C "$src"   # the committed files alone
+docker build -t ci-agent-sync:dev "$src"
 read -rs CI_AGENT_SYNC_KEY && export CI_AGENT_SYNC_KEY   # paste a key of 24 to 256 characters
 docker run --rm --name agent-sync -p 127.0.0.1:18802:18802 \
   -v agent-sync-data:/data \
@@ -30,6 +31,10 @@ docker run --rm --name agent-sync -p 127.0.0.1:18802:18802 \
 
 Open `http://127.0.0.1:18802/` and sign in. A password manager can generate the
 key and keep it.
+
+Build from the committed files, as above: a checkout can hold secrets and state
+that git ignores, and `docker build .` copies into the image whatever
+`.dockerignore` does not name. Uncommitted changes are left out.
 
 ### From a checkout
 

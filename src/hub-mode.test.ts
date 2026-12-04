@@ -733,6 +733,19 @@ async function containerChecks(dir: string): Promise<string[]> {
   const used = [...workflow.matchAll(/\buses:[ \t]*(.+)$/gmu)].map((match) => match[1].trim());
   assert(used.length >= 6 && used.every((action) => /^[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/u.test(action)), `publish-image.yml has an action not pinned to a commit: ${used.join(", ")}`);
 
+  // The image leaves out everything npm's package leaves out for being local or secret, and the
+  // other places credentials and state gather; the documented build takes the committed files.
+  const ignored = readFileSync(join(ROOT, ".dockerignore"), "utf8").split("\n");
+  const { files } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { files: string[] };
+  const held = files.filter((entry) => entry.startsWith("!**/") || entry === "!profiles/machines/local.yaml" || entry === "!sync/targets.yaml").map((entry) => entry.slice(1).replace(/\/$/u, ""));
+  const others = ["**/.git", "**/.claude", "**/.auth", "**/.aws", "**/.ssh", "**/.kube", "**/.docker", "**/.config/gh", "**/.bash_history", "**/.gitcredentials", "**/*.asc", "**/runs.jsonl*", "**/*.itf.json", "**/.lemmascript", "video/out", "video/build"];
+  const missing = [...held, ...others].filter((entry) => !ignored.includes(entry));
+  assert(held.length >= 40 && missing.length === 0, `.dockerignore lacks ${missing.join(", ")}`);
+  const guide = readFileSync(join(ROOT, "docs", "hub.md"), "utf8");
+  for (const [name, text] of [["Dockerfile", dockerfile], ["docs/hub.md", guide]]) {
+    assert(text.includes('src=$(mktemp -d) && git archive HEAD | tar -x -C "$src"') && text.includes('docker build -t ci-agent-sync:dev "$src"') && !/docker build -t ci-agent-sync:dev \.(?!\S)/u.test(text), `${name} does not build the committed files alone`);
+  }
+
   // The health check passes against a Hub mode server's /healthz, and fails when nothing answers.
   const healthcheck = join(ROOT, "docker", "healthcheck.mjs");
   const server = await rig(dir);

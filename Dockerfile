@@ -1,6 +1,8 @@
-# CI Agent Sync's console in Hub mode, for the CI Hub (docs/hub.md). From the repository root:
+# CI Agent Sync's console in Hub mode, for the CI Hub (docs/hub.md). From the repository root,
+# build the committed files alone (a tar piped to `docker build -` would skip .dockerignore):
 #
-#   docker build -t ci-agent-sync:dev .
+#   src=$(mktemp -d) && git archive HEAD | tar -x -C "$src"
+#   docker build -t ci-agent-sync:dev "$src"
 #
 # The base image is pinned by digest. To move it, take the multi-arch index digest of the new tag:
 #   docker buildx imagetools inspect node:22.x.y-bookworm-slim
