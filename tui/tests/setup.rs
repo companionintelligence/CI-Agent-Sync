@@ -75,6 +75,22 @@ fn linking_shows_its_plan_and_writes_only_after_a_yes() {
 }
 
 #[test]
+fn a_link_that_keeps_paths_never_reads_as_simply_done() {
+    let console = FakeConsole::start();
+    let mut result: Value = fixture("skills-link.json");
+    result["status"] = json!("warn");
+    let ops = result["ops"].as_array_mut().expect("ops");
+    ops.truncate(2);
+    ops[0]["status"] = json!("kept");
+    ops[1]["status"] = json!("present");
+    console.answer("/api/action/skills-link", 200, result.to_string());
+    let (mut app, rx) = agents(&console);
+    key(&mut app, KeyCode::Enter);
+    press(&mut app, 'y');
+    wait_for(&mut app, &rx, "Nothing new was linked: 1 path kept as it is");
+}
+
+#[test]
 fn a_link_that_asks_opens_the_question_only_when_something_would_be_written() {
     let console = FakeConsole::start();
     let (mut app, rx) = connected(&console);

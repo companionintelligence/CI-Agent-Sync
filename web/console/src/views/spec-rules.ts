@@ -278,7 +278,10 @@ function tryPanel(screen: Screen, spec: LiterateSpec, rule: string | undefined, 
 
 export function rulesTab(screen: Screen): HTMLElement {
   const entry = screen.entry;
-  if (!entry) return emptyState("No literate specs yet", "A spec holds the stories and rules the check tests.", h("a", { class: "secondary-button", href: "#/home?do=new-spec", "data-focus": "new-spec" }, "New spec"));
+  if (!entry) {
+    const readOnly = screen.status()?.read_only;
+    return emptyState("No literate specs yet", readOnly ?? "A spec holds the stories and rules the check tests.", readOnly ? null : h("a", { class: "secondary-button", href: "#/home?do=new-spec", "data-focus": "new-spec" }, "New spec"));
+  }
   const spec = entry.spec;
   if (!spec) return emptyState("This spec did not load", "Its problems say why.", h("a", { class: "secondary-button", href: specHref({ spec: entry.file, tab: "problems" }) }, "Open problems"));
   const rule = screen.params.get("rule") ?? undefined;

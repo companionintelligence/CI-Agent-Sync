@@ -4,12 +4,13 @@
 // `agentctl status` and `agentctl setup` print and the other commands the redesign added.
 
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { TOKEN_HEADER } from "./atlas-web.ts";
 import { applyScaffold, planScaffold } from "./blueprints.ts";
 import { repoRef } from "./console-api.ts";
 import { ROOT, commandPath } from "./core.ts";
@@ -1374,6 +1375,84 @@ function outsideChecks(ws: string): string[] {
   return [];
 }
 
+// ── read-only repositories ──────────────────────────────────────────────────────────
+
+/** Take every write permission under `dir`, or give the owner's back. */
+function setWritable(dir: string, writable: boolean): void {
+  for (const entry of [".", ...(readdirSync(dir, { recursive: true }) as string[])]) {
+    const stat = lstatSync(join(dir, entry));
+    if (!stat.isSymbolicLink()) chmodSync(join(dir, entry), writable ? stat.mode | 0o200 : stat.mode & ~0o222);
+  }
+}
+
+/** Every path under `dir`, with each file's text. */
+const tree = (dir: string): string => (readdirSync(dir, { recursive: true }) as string[]).sort().map((entry) => `${entry}${lstatSync(join(dir, entry)).isFile() ? `\n${readFileSync(join(dir, entry), "utf8")}` : ""}`).join("\n");
+
+const READ_ONLY = "This repository is read-only to CI Agent Sync, so nothing in it can be written or signed off here.";
+
+/**
+ * A repository the console cannot write into, as one bound read-only in the Hub image: no step
+ * asks to sign off, resolve or write, and each write the console offers is refused in words.
+ */
+async function readOnlyChecks(ws: string): Promise<string[]> {
+  if (process.platform === "win32" || process.getuid?.() === 0) return ["read-only repositories (needs a user whose writes a chmod refuses)"];
+  const root = join(ws, "readonly");
+  const state = join(ws, "state", "readonly");
+  const repo = demoNotes(join(root, "demo-notes"));
+  const empty = join(root, "empty-app");
+  mkdirSync(join(empty, ".git"), { recursive: true });
+  record(state, repo, DEMO_CHECK);
+  const options = { stateDir: state, now: NOW };
+  const writable = repoStatus(repo, ref("demo-notes"), options);
+  assert(!("read_only" in writable) && writable.state === "changes-waiting", `a writable repository reads as ${writable.state}: ${writable.read_only}`);
+  for (const dir of [repo, empty]) setWritable(dir, false);
+  try {
+    const before = tree(root);
+    const status = repoStatus(repo, ref("demo-notes"), options);
+    assert(status.read_only === READ_ONLY && status.state === "all-green" && status.next.id === "done" && status.next.detail === "Read-only here: 9 changes cannot be signed off and 1 note cannot be resolved. 3 checks skipped.", `a read-only repository asks to ${status.next.label}: ${JSON.stringify([status.read_only, status.state, status.next])}`);
+    assert(status.steps[2].state === "todo" && status.steps[2].detail === "9 changes waiting · read-only here", `its sign-off step is ${JSON.stringify(status.steps[2])}`);
+    assert(statusText(status, { here: true }).split("\n")[1] === `  ${READ_ONLY}`, `agentctl status does not say so: ${statusText(status, { here: true })}`);
+    const bare = repoStatus(empty, ref("empty-app"), options);
+    assert(bare.read_only === READ_ONLY && bare.next.label === "New app" && bare.next.route === "#/new" && !bare.next.action && !bare.next.command && bare.steps[2].detail === "Read-only here", `a read-only repository without specs asks ${JSON.stringify([bare.next, bare.steps[2]])}`);
+    const agents = (await setupStatus(repo, ref("demo-notes"), { ...options, probe: async () => [] })).steps[1];
+    assert(agents.state === "todo" && agents.detail === "23 skills to link for Claude Code and Codex, but this repository is read-only here", `the agents step says ${agents.detail}`);
+
+    const server = await startConsole({ CI_ROOT: root, CI_AGENT_SYNC_STATE: state });
+    try {
+      const { port } = server;
+      const token = /<meta name="agent-atlas-token" content="([A-Za-z0-9_-]{43})" \/>/u.exec((await get(port, "/")).text)?.[1] ?? "";
+      const read = async (path: string): Promise<Record<string, any>> => (await get(port, path)).body as Record<string, any>;
+      const plan = await read("/api/console/link-plan?repo=demo-notes&agents=claude");
+      assert(plan.read_only === READ_ONLY && plan.status === "ok", `the link plan says ${JSON.stringify([plan.read_only, plan.status])}`);
+      const file = encodeURIComponent(FILE);
+      const source = await read(`/api/console/spec-source?repo=demo-notes&file=${file}`);
+      const key = status.specs[0].rule_status[0].key;
+      const rule = await read(`/api/console/spec-rule?repo=demo-notes&file=${file}&rule=${encodeURIComponent(key)}`);
+      const prototypes = await read("/api/console/prototypes?repo=demo-notes");
+      // A save refuses with 403, since a 409 there means the file changed since it was loaded.
+      for (const [name, body, code] of [
+        ["spec-accept", { repo: "demo-notes" }, 409],
+        ["spec-new", { repo: "demo-notes", name: "probe" }, 409],
+        ["spec-new", { repo: "empty-app", name: "probe" }, 409],
+        ["skills-link", { repo: "demo-notes", agents: ["claude"] }, 409],
+        ["spec-save", { repo: "demo-notes", file: FILE, content: `${source.content}\n`, base: source.base }, 403],
+        ["spec-rule-save", { repo: "demo-notes", file: FILE, rule: key, content: `${rule.content}\n`, base: rule.base }, 403],
+        ["prototype-notes", { repo: "demo-notes", notes: [], base: prototypes.base }, 403],
+      ] as const) {
+        const answer = await fetch(`http://127.0.0.1:${port}/api/action/${name}`, { method: "POST", headers: { "content-type": "application/json", origin: `http://127.0.0.1:${port}`, [TOKEN_HEADER]: token }, body: JSON.stringify({ ...body, confirm: true }) });
+        const said = (await answer.json()) as { kind?: string; status?: string; message?: string };
+        assert(answer.status === code && said.kind === name && said.status === "error" && said.message === READ_ONLY, `${name} on a read-only repository answered ${answer.status} ${JSON.stringify(said)}`);
+      }
+    } finally {
+      server.stop();
+    }
+    assert(tree(root) === before, "a refused write changed a read-only repository");
+  } finally {
+    for (const dir of [repo, empty]) setWritable(dir, true);
+  }
+  return [];
+}
+
 // ── speed ───────────────────────────────────────────────────────────────────────────
 
 /** A repository with 2000 test files answers within 300 ms once their citations are cached. */
@@ -1414,6 +1493,7 @@ export async function repoStatusChecks(): Promise<string[]> {
     skipped.push(...unjudgedChecks(ws));
     skipped.push(...filteredChecks(ws));
     skipped.push(...(await unsteppedChecks(ws)));
+    skipped.push(...(await readOnlyChecks(ws)));
     speedChecks(ws);
     assert(repoRef(null, ROOT).id === "self" && repoRef("self", ROOT).name === "CI-Agent-Sync", "the store is not named as the console names it");
   } finally {

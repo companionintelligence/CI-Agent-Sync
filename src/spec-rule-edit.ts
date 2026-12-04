@@ -4,7 +4,7 @@
 // when the spec would gain a parse issue (400). Only the section's bytes change.
 
 import { readFileSync, writeFileSync } from "node:fs";
-import { repoPath } from "./console-api.ts";
+import { readOnlyReason, repoPath } from "./console-api.ts";
 import { lineEnding, replaceRuleSection, sectionHash, specSections } from "./spec-sections.ts";
 
 type Reply = { status: number; body: Record<string, unknown> };
@@ -94,6 +94,9 @@ export async function saveRuleAt(repo: string, file: unknown, rule: unknown, bas
   if (content.length > MAX_RULE_CHARS) return refuse(400, `A rule's text can be at most ${MAX_RULE_CHARS} characters`);
   const found = await specFile(repo, file);
   if ("status" in found) return found;
+  // 403, as for the other saves: a 409 here means the rule changed since it was loaded.
+  const readOnly = readOnlyReason(repo, found.real);
+  if (readOnly) return refuse(403, readOnly);
   const edit = replaceRuleSection(found.text, rule, base, content);
   if (!edit.ok) return refuse(edit.status, edit.message);
   const { parseLiterateSpec } = await import("./spec-literate.ts");

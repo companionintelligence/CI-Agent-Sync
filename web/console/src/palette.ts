@@ -151,8 +151,9 @@ function doItems(): Item[] {
   const rule = onSpec ? address.params.get("rule") : null;
   const list: Item[] = [];
   if (!store.running.has(repo) && status?.check.state !== "running") list.push(act("Run check", "Asks first", () => askRunCheck(repo)));
-  list.push(act("New spec", "Asks first", () => void askNewSpec(repo)));
-  if (waitingCount()) list.push(act("Sign off", "Asks first", visit(`${reviewRoute()}&do=signoff`)));
+  // A read-only repository takes no new spec and no sign-off.
+  if (!status?.read_only) list.push(act("New spec", "Asks first", () => void askNewSpec(repo)));
+  if (waitingCount() && !status?.read_only) list.push(act("Sign off", "Asks first", visit(`${reviewRoute()}&do=signoff`)));
   if (current && rule) list.push(act("Edit rule", rule, visit(href("spec", { spec: current.file, tab: "rules", rule, do: "edit" }))));
   if (current) {
     list.push(

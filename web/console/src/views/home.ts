@@ -151,6 +151,7 @@ function specList(status: RepoStatus): HTMLElement {
   const section = (...children: Child[]) => h("section", { class: "home-specs" }, h("h2", null, "Specs"), ...children);
   if (status.specs.length) return section(h("ul", { class: "spec-rows" }, status.specs.map(specRow)));
   if (status.state === "no-specs") {
+    // A read-only repository has no command here: nothing in it can be written.
     const command = status.next.id === "write" ? status.next.command : undefined;
     return section(
       h("p", null, "No specs yet. A spec is a Markdown file of stories and rules, with the model the check tests."),
@@ -164,7 +165,7 @@ function specList(status: RepoStatus): HTMLElement {
       "div",
       { class: "row wrap" },
       h("a", { class: "secondary-button", href: href("spec", { tab: "coverage" }), "data-focus": "open-coverage" }, "Open coverage"),
-      h("a", { class: "link-button", href: href("home", { do: "new-spec" }), "data-focus": "home-new-spec" }, "New spec"),
+      status.read_only ? null : h("a", { class: "link-button", href: href("home", { do: "new-spec" }), "data-focus": "home-new-spec" }, "New spec"),
     ),
   );
 }
@@ -318,5 +319,6 @@ export async function homeView(params: URLSearchParams): Promise<Child> {
     }
   }
   const open = params.get("details") === "check";
-  return h("div", { class: "view home" }, head(status.repo.name, metaLine(status)), stepper(status), nextStep(status), countGrid(status), specList(status), lastCheck(status.check, open), open ? checkDetails(status) : null);
+  const readOnly = status.read_only ? h("p", { class: "check-notice tone-warn" }, status.read_only) : null;
+  return h("div", { class: "view home" }, head(status.repo.name, metaLine(status)), readOnly, stepper(status), nextStep(status), countGrid(status), specList(status), lastCheck(status.check, open), open ? checkDetails(status) : null);
 }

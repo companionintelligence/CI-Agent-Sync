@@ -8,7 +8,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { planCiInit } from "./ci-init.ts";
-import { CHECK_STAGES, isRepoId, repoPath, repoRef, toolchainProbe, workspaceRepos } from "./console-api.ts";
+import { CHECK_STAGES, isRepoId, readOnlyReason, repoPath, repoRef, toolchainProbe, workspaceRepos } from "./console-api.ts";
 import { ROOT, labelFor, parseArgs } from "./core.ts";
 import { prototypesAt } from "./prototypes.ts";
 import { SEED } from "./quint-ir.ts";
@@ -537,6 +537,8 @@ type Facts = {
   readonly waitingSpec?: string;
   readonly firstSpec?: string;
   readonly openPrototype?: string;
+  /** The console cannot write into the spec folder (readOnlyReason). */
+  readonly readOnly: boolean;
 };
 
 type Row = { readonly state: RepoState; readonly next: NextStep; readonly check: { readonly state: StepState; readonly detail: string } };
@@ -569,7 +571,9 @@ function decide(facts: Facts): Row {
   if (facts.noSpecs) {
     return {
       state: "no-specs",
-      next: { id: "write", label: "Write a spec", detail: "A spec holds the stories and rules the check tests.", route: "#/home", action: "new-spec", command: "agentctl spec new --name <area>" },
+      next: facts.readOnly
+        ? { id: "write", label: "New app", detail: "No spec can be written here. Start a repository of your own from a blueprint.", route: "#/new" }
+        : { id: "write", label: "Write a spec", detail: "A spec holds the stories and rules the check tests.", route: "#/home", action: "new-spec", command: "agentctl spec new --name <area>" },
       check: { state: "todo", detail: "Not checked yet" },
     };
   }
@@ -602,14 +606,15 @@ function decide(facts: Facts): Row {
       check: { state: "current", detail: `${counts.stories.tested} of ${counts.stories.total} stories tested` },
     };
   }
-  if (counts.signoff.waiting > 0) {
+  // Nothing can be signed off or resolved in a repository the console cannot write into.
+  if (counts.signoff.waiting > 0 && !facts.readOnly) {
     return {
       state: "changes-waiting",
       next: { id: "review", label: `Review ${plural(counts.signoff.waiting, "change")}`, detail: "Read each change, then sign off.", route: specRoute({ ...(facts.waitingSpec ? { spec: facts.waitingSpec } : {}), view: "review" }), command: "agentctl review" },
       check: done,
     };
   }
-  if (counts.notes.open > 0) {
+  if (counts.notes.open > 0 && !facts.readOnly) {
     return {
       state: "notes-open",
       next: { id: "notes", label: `Resolve ${plural(counts.notes.open, "note")}`, detail: "Hand the open notes to an agent, then mark them done.", route: specRoute({ ...(facts.firstSpec ? { spec: facts.firstSpec } : {}), tab: "coverage", ...(facts.openPrototype ? { proto: facts.openPrototype } : {}) }) },
@@ -620,11 +625,22 @@ function decide(facts: Facts): Row {
   const allPassed = facts.stageLines.length === STAGES.length && facts.stageLines.every((line) => line.status === "ok");
   const skipped = recordedStages(history.last).length === 0 ? 0 : facts.stageLines.filter((line) => line.status === "skipped").length;
   const unread = untested > 0 && facts.cut !== undefined ? ` ${sentence(firstFilesRead(facts.cut))}` : "";
+  const held = [counts.signoff.waiting ? `${plural(counts.signoff.waiting, "change")} cannot be signed off` : "", counts.notes.open ? `${plural(counts.notes.open, "note")} cannot be resolved` : ""].filter(Boolean);
+  const lead = facts.readOnly && held.length ? `Read-only here: ${listOf(held)}.` : "Nothing to do.";
   return {
     state: "all-green",
-    next: { id: "done", label: allPassed ? "All green" : "No failures", detail: `Nothing to do.${skipped ? ` ${plural(skipped, "check")} skipped.` : ""}${unread}`, route: CHECK_ROUTE },
+    next: { id: "done", label: allPassed ? "All green" : "No failures", detail: `${lead}${skipped ? ` ${plural(skipped, "check")} skipped.` : ""}${unread}`, route: CHECK_ROUTE },
     check: done,
   };
+}
+
+function signoffStep(counts: Counts["signoff"], readOnly: boolean): Pick<Step, "state" | "detail"> {
+  if (counts.waiting) {
+    const waiting = `${plural(counts.waiting, "change")} waiting`;
+    return readOnly ? { state: "todo", detail: `${waiting} · read-only here` } : { state: "current", detail: waiting };
+  }
+  if (counts.lock) return { state: "done", detail: "Signed off" };
+  return { state: "todo", detail: readOnly ? "Read-only here" : "Nothing to sign off yet" };
 }
 
 function steps(facts: Facts, row: Row): RepoStatus["steps"] {
@@ -637,13 +653,7 @@ function steps(facts: Facts, row: Row): RepoStatus["steps"] {
       : facts.specs === 0 ? { state: "todo" as const, detail: "No literate specs" }
       : { state: "done" as const, detail: `${plural(facts.specs, "spec")}, ${plural(counts.rules.total, "rule")}` }),
   };
-  const signoff: Step = {
-    id: "signoff",
-    label: "Sign off",
-    ...(counts.signoff.waiting ? { state: "current" as const, detail: `${plural(counts.signoff.waiting, "change")} waiting` }
-      : counts.signoff.lock ? { state: "done" as const, detail: "Signed off" }
-      : { state: "todo" as const, detail: "Nothing to sign off yet" }),
-  };
+  const signoff: Step = { id: "signoff", label: "Sign off", ...signoffStep(counts.signoff, facts.readOnly) };
   return [write, { id: "check", label: "Check", ...row.check }, signoff];
 }
 
@@ -721,6 +731,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
   });
 
   const entries = !("missing" in registry) && (!registry.decoded.ok || (registry.decoded.registry.spec ?? []).length > 0);
+  const readOnly = readOnlyReason(path, loaded.config.specDir);
   const facts: Facts = {
     history,
     stale,
@@ -738,6 +749,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     waitingSpec: specs.find((spec) => spec.waiting > 0)?.file,
     firstSpec: loaded.specs[0]?.file,
     openPrototype: notes.first,
+    readOnly: readOnly !== undefined,
   };
   const row = decide(facts);
 
@@ -745,6 +757,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     status: "ok",
     v: STATUS_VERSION,
     repo: ref,
+    ...(readOnly ? { read_only: readOnly } : {}),
     generated_at: now.toISOString(),
     state: row.state,
     steps: steps(facts, row),
@@ -873,7 +886,8 @@ function agentsResult(path: string): StepResult {
     const pending = plan.ops.filter((op) => op.status === "create" || op.status === "upgrade");
     if (pending.length) {
       const skills = new Set(pending.filter((op) => op.kind === "link").map((op) => basename(op.path))).size;
-      return { state: "todo", detail: skills ? `${plural(skills, "skill")} to link for ${names}` : `${plural(pending.length, "link file")} to update for ${names}` };
+      const words = skills ? `${plural(skills, "skill")} to link for ${names}` : `${plural(pending.length, "link file")} to update for ${names}`;
+      return { state: "todo", detail: readOnlyReason(path) ? `${words}, but this repository is read-only here` : words };
     }
     // Your own file or link at a path stays: that is never an error.
     const keptPaths = plan.ops.filter((op) => op.status === "kept").length;
@@ -982,7 +996,7 @@ export function statusText(status: RepoStatus, options: TextOptions): string {
   const paint = painter(options.colour);
   const now = options.now ?? new Date(status.generated_at);
   const where = (source: "cli" | "console"): string => (source === "console" ? "in the console" : "in a terminal");
-  const out = [`${plain(status.repo.name)}  ${plain(status.repo.display)}`, ""];
+  const out = [`${plain(status.repo.name)}  ${plain(status.repo.display)}`, ...(status.read_only ? [`  ${plain(status.read_only)}`] : []), ""];
   for (const step of status.steps) out.push(`  ${paint(GLYPHS[step.state][1], GLYPHS[step.state][0])} ${step.label.padEnd(10)}${step.detail}`);
   out.push("");
   const { counts, check, next, problems } = status;

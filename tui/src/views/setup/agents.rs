@@ -89,6 +89,18 @@ fn writes(op: &LinkOp) -> bool {
     matches!(op.status.as_str(), "create" | "upgrade")
 }
 
+/// What a link did, as the web console says it: with paths kept as they are, it never reads as
+/// simply done.
+fn linked_said(result: &LinkResult) -> (Tone, String) {
+    let kept = result.ops.iter().filter(|op| op.status == "kept").count();
+    if kept == 0 {
+        return (Tone::Ok, "Skills linked".into());
+    }
+    let paths = if kept == 1 { "1 path kept as it is".to_string() } else { format!("{kept} paths kept as they are") };
+    let lead = if result.ops.iter().any(writes) { "Skills linked;" } else { "Nothing new was linked:" };
+    (Tone::Warn, format!("{lead} {paths}"))
+}
+
 fn op_tone(status: &str) -> Tone {
     match status {
         "present" => Tone::Ok,
@@ -339,7 +351,8 @@ impl Section for AgentsSection {
                 self.linking = false;
                 match result {
                     Ok(result) => {
-                        ctx.toast(Tone::Ok, "Skills linked");
+                        let (tone, said) = linked_said(&result);
+                        ctx.toast(tone, said);
                         self.linked = Some((repo.clone(), result));
                         ctx.changed(repo.clone(), true);
                     }

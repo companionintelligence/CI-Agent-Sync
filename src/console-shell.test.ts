@@ -1598,6 +1598,58 @@ async function reviewSpecChecks(): Promise<void> {
 }
 
 /**
+ * A repository the console cannot write into, as the Hub image's own copy of this store: no
+ * control writes a spec, signs off or links there, and each place says why. A link that keeps
+ * paths as they are is never announced as simply done.
+ */
+async function readOnlyConsoleChecks(): Promise<void> {
+  const reason = "This copy of the store is read-only, so nothing in it can be written or signed off here. Pick another repository, or start one with New app.";
+  const writable = fixture("status-self");
+  const readOnly = { ...writable, read_only: reason, steps: [writable.steps[0], writable.steps[1], { ...writable.steps[2], state: "todo", detail: "1 change waiting · read-only here" }] };
+  const payload: any = specsPayload("self");
+  payload.review = { lockPresent: false, findings: [{ kind: "new", key: "src/path-containment.ts", detail: "a contract with no sign-off" }] };
+  const answers = (held: boolean): Answers => ({ "/api/console/status": held ? readOnly : writable, "/api/console/specs": payload, "/api/console/link-plan": held ? { ...(linkPlan("create") as object), read_only: reason } : linkPlan("create") });
+
+  // The control: a writable repository is offered each of these.
+  const offered = await openConsole({ answers: answers(false) });
+  assert(offered.focusKey("home-new-spec") && offered.focusKey("new-spec"), "a writable repository is offered no new spec, so the checks below prove nothing");
+  await offered.press("k", { metaKey: true });
+  assert(["New spec", "Sign off"].every((label) => paletteLabels(offered, "Do").includes(label)), `a writable repository's palette offers ${paletteLabels(offered, "Do").join(", ")}`);
+  await offered.press("k", { metaKey: true });
+  await offered.go("#/spec?view=review");
+  assert(offered.focusKey("sign-off") && !offered.focusKey("sign-off")!.disabled, "a writable repository cannot sign off");
+  await offered.go("#/setup?section=agents");
+  assert(offered.focusKey("link-skills") && !offered.focusKey("link-skills")!.disabled, "a writable repository cannot link");
+
+  const page = await openConsole({ answers: answers(true) });
+  const content = () => page.content().textContent;
+  assert(page.content().querySelectorAll(".check-notice").some((notice) => notice.textContent === reason), `Home of a read-only repository does not say why: ${content().slice(0, 300)}`);
+  assert(!page.focusKey("home-new-spec") && !page.focusKey("new-spec"), "a read-only repository is still offered a new spec");
+  await page.press("k", { metaKey: true });
+  const actions = paletteLabels(page, "Do");
+  assert(actions.includes("Run check") && !actions.includes("New spec") && !actions.includes("Sign off"), `a read-only repository's palette offers ${actions.join(", ")}`);
+  await page.press("k", { metaKey: true });
+  await page.go("#/home?do=new-spec");
+  assert(!page.dialog() && page.document.getElementById("toasts")?.textContent.includes(reason), `do=new-spec on a read-only repository opened ${dialogTitle(page)}`);
+  await page.go("#/spec?view=review&do=signoff");
+  await page.runTimers();
+  assert(page.focusKey("sign-off")?.disabled && !page.dialog() && content().includes(reason), `Review of a read-only repository offers ${describe(page.focusKey("sign-off"))}: ${content().slice(0, 300)}`);
+  await page.go("#/spec?tab=rules");
+  assert(content().includes("No literate specs yet") && content().includes(reason) && !page.content().querySelector('[data-focus="new-spec"]'), `the Rules tab of a read-only repository reads ${content().slice(0, 300)}`);
+  await page.go("#/setup?section=agents&do=link");
+  assert(page.focusKey("link-skills")?.disabled && !page.dialog() && page.content().querySelector("#setup-agents")?.textContent.includes(reason), `the agents section of a read-only repository offers ${describe(page.focusKey("link-skills"))}`);
+  assert(page.requests.every((request) => !request.line.startsWith("POST ")), `a read-only repository was written: ${page.requests.map((request) => request.line).join(", ")}`);
+
+  // A link that kept a path as it is says so, and not that the skills were linked.
+  const keptLink = { kind: "skills-link", status: "warn", applied: true, agents: ["claude", "codex"], skills: ["spec-first"], ops: [{ kind: "link", path: ".claude/skills/spec-first", status: "kept", detail: "your own folder stays" }] };
+  const linking = await openConsole({ hash: "#/setup?section=agents", repo: "demo-notes", answers: { "/api/console/link-plan": linkPlan("create"), "/api/action/skills-link": keptLink } });
+  await linking.click(linking.focusKey("link-skills"));
+  await linking.click(footerButton(linking, "Link skills"));
+  const toasts = linking.document.querySelectorAll(".toast");
+  assert(linking.asked("POST /api/action/skills-link") === 1 && toasts.some((toast) => toast.textContent === "Nothing new was linked: 1 path kept as it is" && toast.className.includes("tone-warn")) && !toasts.some((toast) => toast.textContent === "Skills linked"), `a link that kept every path announces ${toasts.map((toast) => `${toast.textContent} (${toast.className})`).join("; ")}`);
+}
+
+/**
  * A newer status repaints the Spec screen in place. A control it removes or hides hands the
  * keyboard to the part of the screen around it, never to the page.
  */
@@ -1776,6 +1828,7 @@ export async function consoleShellChecks(): Promise<void> {
   await liveScopeChecks();
   await notesSaveChecks();
   await reviewSpecChecks();
+  await readOnlyConsoleChecks();
   await specRepaintFocusChecks();
   await landingFocusChecks();
   await specLoadingChecks();

@@ -230,11 +230,12 @@ to the console, such as `--quiet`. The entry point already sets `--bind`,
 
 The "CI-Agent-Sync (this store)" entry under Repositories in the console's left
 column is the image's own copy of the store, read-only and without git history.
-New app, at the foot of that column, copies a blueprint into a new folder under
-`/data/repos` and starts a git repository there with `core.filemode false`, so
-the console lists it and can check it. The console has no terminal and cannot
-commit: installing packages, running the tests and committing take a shell in
-the container, on the Hub machine:
+The console can check it, says that it is read-only, and offers no new spec,
+sign-off or skill link there. New app, at the foot of that column, copies a
+blueprint into a new folder under `/data/repos` and starts a git repository
+there with `core.filemode false`, so the console lists it and can check it. The
+console has no terminal and cannot commit: installing packages, running the
+tests and committing take a shell in the container, on the Hub machine:
 
 ```sh
 docker exec -it -e CI_AGENT_SYNC_KEY= -w /data/repos/<name> <container> sh
@@ -249,7 +250,8 @@ Run check, name a launcher the image does not have; run them in that shell as
 
 To check a repository you already have, bind its folder under `/data/repos` with
 the Hub's per-app override. It must be owned by user 1000, or git refuses it,
-and may be read-only. Skills linked into a repository, as from Setup's Connect
+and may be read-only: the console then treats it as it treats its own copy and
+refuses a save there. Skills linked into a repository, as from Setup's Connect
 your agents, point into the image, so those links dangle outside the
 container.
 

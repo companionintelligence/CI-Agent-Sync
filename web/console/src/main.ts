@@ -124,12 +124,15 @@ function paintEntry(link: HTMLElement, look: Look): void {
   if (label && label.textContent !== `, ${look.word}`) label.textContent = `, ${look.word}`;
 }
 
+/** Whether the picked repository takes no writes, so nothing offers to write a spec in it. */
+const pickedReadOnly = (): boolean => peekStatus(store.repo)?.read_only !== undefined;
+
 function specEntries(): HTMLElement {
   return h(
     "ul",
     { class: "spec-list" },
     pickedSpecs().map((spec) => h("li", null, h("a", { class: "spec-entry", href: href("spec", { spec: spec.file }), "data-spec": spec.file, "data-focus": `spec:${spec.file}`, title: spec.file }, dotElements(SPEC_MARKS[spec.state], spec.title)))),
-    h("li", null, h("a", { class: "side-link", href: href("home", { do: "new-spec" }), "data-focus": "new-spec" }, "New spec")),
+    pickedReadOnly() ? null : h("li", null, h("a", { class: "side-link", href: href("home", { do: "new-spec" }), "data-focus": "new-spec" }, "New spec")),
   );
 }
 
@@ -189,7 +192,7 @@ let sidebarShows: readonly unknown[] = [];
 
 function renderSidebar(id: ScreenId, params: URLSearchParams): void {
   const files = pickedSpecs().map((spec) => `${spec.file}\n${spec.title}`).join("\n\n");
-  const shows = [id, store.repo, store.repos, files, setupCount(), store.workspaceRoot, store.runtime];
+  const shows = [id, store.repo, store.repos, files, setupCount(), store.workspaceRoot, store.runtime, pickedReadOnly()];
   if (shows.some((value, index) => value !== sidebarShows[index])) {
     sidebarShows = shows;
     keepFocus(shell.sidebar, () => mount(shell.sidebar, ...sidebarContent(id)));

@@ -16,7 +16,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { accessSync, constants, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { realPathWithin } from "./core.ts";
-import { repoPath } from "./console-api.ts";
+import { readOnlyReason, repoPath } from "./console-api.ts";
 import { COMMENT_MESSAGE, COMMENT_MODE_MESSAGE, NOTES_FILE, PROTOTYPE_NAME, parseNotesFile, serializeNotes, validateNotes, type PrototypeNote } from "./prototype-notes.ts";
 
 /** Scripts in an opaque origin, inline script and style only, nothing from the network. */
@@ -264,6 +264,9 @@ export function saveNotesAt(repo: string, notes: unknown, base: unknown): Reply 
   if (base !== undefined && typeof base !== "string") return refuse(400, "base must be the hash the notes were loaded with");
   const folder = prototypeFolder(repo);
   if ("status" in folder) return refuse(folder.status, folder.message);
+  // 403, as for the other saves: a 409 here means the notes changed since they were loaded.
+  const readOnly = readOnlyReason(repo, folder.dir);
+  if (readOnly) return refuse(403, readOnly);
   const current = readNotes(folder.dir);
   if (current.issue) return refuse(409, `${current.issue}. Fix or remove it first.`);
   if (typeof base === "string" && base !== current.base) return refuse(409, `${NOTES_FILE} changed since the console loaded it. Reload the notes and save again.`);

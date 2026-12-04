@@ -537,7 +537,8 @@ impl HomeView {
             Item::Primary if running(store, status) => None,
             Item::Primary => match status.next.id {
                 NextId::Running => None,
-                NextId::Write => Some("write"),
+                // Without an action, as in a read-only repository, the button follows its route.
+                NextId::Write => Some(if status.next.action.is_some() { "write" } else { "open" }),
                 NextId::Fix => Some("fix"),
                 NextId::Check => Some("check"),
                 NextId::Test => Some("test"),

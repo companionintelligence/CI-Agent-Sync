@@ -4,8 +4,8 @@
 // a path. The spec modules load Effect, so they are imported on demand, as the CLI does.
 
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, join, resolve, sep } from "node:path";
+import { accessSync, constants, existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { HOME, ROOT, labelFor, readYaml } from "./core.ts";
 
 export const CONSOLE_SCHEMA_VERSION = 1;
@@ -298,6 +298,43 @@ export function repoRef(id: string | null | undefined, path: string): { id: stri
   return { id: id || "self", name: path === ROOT ? "CI-Agent-Sync" : basename(path), display: displayHome(path) };
 }
 
+// ── read-only repositories ──────────────────────────────────────────────────────────
+
+const SELF_READ_ONLY = "This copy of the store is read-only, so nothing in it can be written or signed off here. Pick another repository, or start one with New app.";
+const REPO_READ_ONLY = "This repository is read-only to CI Agent Sync, so nothing in it can be written or signed off here.";
+
+/**
+ * Why nothing can be written at `target`, a file or folder of the checkout at `repo` that need
+ * not exist yet, or undefined when it can: what exists of it refuses this user or is on a
+ * read-only mount, as the Hub image's own copy of this store and a repository bound read-only
+ * are. The words are shown as they are.
+ */
+export function readOnlyReason(repo: string, target = "."): string | undefined {
+  const top = resolve(repo);
+  let at = resolve(top, target);
+  for (;;) {
+    try {
+      accessSync(at, constants.W_OK);
+      return undefined;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // A folder not made yet is judged by the nearest one above it that exists.
+      if (code === "ENOENT" && at !== top && at !== dirname(at)) {
+        at = dirname(at);
+        continue;
+      }
+      if (code !== "EACCES" && code !== "EPERM" && code !== "EROFS") return undefined;
+      return top === ROOT ? SELF_READ_ONLY : REPO_READ_ONLY;
+    }
+  }
+}
+
+/** The action's refusal when `target` cannot be written. 403 for a save, since there a 409 means the file changed. */
+function readOnlyRefusal(kind: string, path: string, target: string, status: 403 | 409 = 409): { status: number; body: Yaml } | undefined {
+  const reason = readOnlyReason(path, target);
+  return reason === undefined ? undefined : { status, body: { kind, status: "error", message: reason } };
+}
+
 // ── spec payloads (loaded on demand) ────────────────────────────────────────────────
 
 /** Literate specs, state graphs, lock review and the registry of one workspace repo. */
@@ -381,7 +418,9 @@ export async function newSpec(id: string | null, name: unknown): Promise<{ statu
   const path = repoPath(id);
   if (!path) return NO_REPO;
   if (typeof name !== "string" || !/^[a-z][A-Za-z0-9]*(\/[a-z][A-Za-z0-9]*)*$/u.test(name)) return { status: 400, body: { status: "error", message: "Name the area in lower camel case, such as notes or billing/refunds" } };
-  const { scaffoldNewSpec } = await import("./spec-literate.ts");
+  const { loadXConfig, scaffoldNewSpec } = await import("./spec-literate.ts");
+  const refused = readOnlyRefusal("spec-new", path, loadXConfig(path).config.specDir);
+  if (refused) return refused;
   const created = scaffoldNewSpec(path, name);
   return { status: created.ok ? 200 : 409, body: { kind: "spec-new", status: created.ok ? "ok" : "error", message: created.message, file: created.file } };
 }
@@ -410,6 +449,8 @@ export async function saveSpec(id: string | null, file: unknown, content: unknow
   const resolved = resolveInsideRepo(path, rel);
   if ("error" in resolved) return { status: 403, body: { status: "error", message: resolved.error } };
   if (!resolved.exists) return { status: 404, body: { status: "error", message: `${rel} does not exist; create it with New spec` } };
+  const refused = readOnlyRefusal("spec-save", path, resolved.real, 403);
+  if (refused) return refused;
   if (typeof base !== "string") return { status: 400, body: { status: "error", message: "Send base, the hash the spec was loaded with, so a newer file is never overwritten" } };
   let written: string;
   try {
@@ -443,7 +484,9 @@ export async function specSource(id: string | null, file: string | null): Promis
 export async function signOff(id: string | null, allowUnproved: boolean): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return NO_REPO;
-  const [{ runSpecPipeline }, { writeLockFile }] = await Promise.all([import("./spec-pipeline.ts"), import("./spec-lock.ts")]);
+  const [{ runSpecPipeline }, { writeLockFile }, { loadXConfig }] = await Promise.all([import("./spec-pipeline.ts"), import("./spec-lock.ts"), import("./spec-literate.ts")]);
+  const refused = readOnlyRefusal("spec-accept", path, loadXConfig(path).config.specDir);
+  if (refused) return refused;
   const pipeline = await runSpecPipeline(path);
   if (pipeline.stages.some((stage) => stage.status === "error")) {
     return { status: 409, body: { kind: "spec-accept", status: "error", message: "Sign-off refused: a check stage fails", stages: pipeline.stages } };
@@ -460,9 +503,11 @@ export async function skillLinks(id: string | null, agents: string[], guardrails
   // No agent ticked links nothing rather than the defaults.
   const problem = selectionProblem({ agents });
   if (problem) return { status: 400, body: { kind: "skills-link", status: "error", message: `Choose the agents to link: ${problem}` } };
+  const readOnly = readOnlyReason(path);
+  if (apply && readOnly) return { status: 409, body: { kind: "skills-link", status: "error", message: readOnly } };
   const plan = planLinks(path, { agents, guardrails });
   const ops = apply ? applyLinks(plan) : plan.ops;
-  return { status: 200, body: { kind: "skills-link", status: ops.some((op) => op.status === "kept") ? "warn" : "ok", applied: apply, agents: plan.agents, skills: plan.skills, ops: ops.map(({ target: _target, ...op }) => op) } };
+  return { status: 200, body: { kind: "skills-link", status: ops.some((op) => op.status === "kept") ? "warn" : "ok", applied: apply, agents: plan.agents, skills: plan.skills, ...(readOnly ? { read_only: readOnly } : {}), ops: ops.map(({ target: _target, ...op }) => op) } };
 }
 
 /** What a mode adds to the console's actions. After New app writes `target`, it may change the answer. */

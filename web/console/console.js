@@ -869,6 +869,11 @@
 
   // web/console/src/views/new-spec.ts
   async function askNewSpec(repo = store.repo, options = {}) {
+    const readOnly = peekStatus(repo)?.read_only;
+    if (readOnly) {
+      toast(readOnly, "warn");
+      return;
+    }
     const input = h("input", { type: "text", placeholder: "notes or billing/refunds", "aria-label": "Spec area name", autocomplete: "off" });
     const answer = confirmDialog("New spec", h("div", null, h("p", null, "Writes a starter ", h("code", null, "spec/<area>/index.md"), " with one story and rule. It never overwrites a file with content."), input), "Create spec");
     if (options.focusName) input.focus();
@@ -1011,7 +1016,7 @@
         "div",
         { class: "row wrap" },
         h("a", { class: "secondary-button", href: href("spec", { tab: "coverage" }), "data-focus": "open-coverage" }, "Open coverage"),
-        h("a", { class: "link-button", href: href("home", { do: "new-spec" }), "data-focus": "home-new-spec" }, "New spec")
+        status.read_only ? null : h("a", { class: "link-button", href: href("home", { do: "new-spec" }), "data-focus": "home-new-spec" }, "New spec")
       )
     );
   }
@@ -1151,7 +1156,8 @@
       }
     }
     const open2 = params.get("details") === "check";
-    return h("div", { class: "view home" }, head(status.repo.name, metaLine(status)), stepper(status), nextStep(status), countGrid(status), specList(status), lastCheck(status.check, open2), open2 ? checkDetails(status) : null);
+    const readOnly = status.read_only ? h("p", { class: "check-notice tone-warn" }, status.read_only) : null;
+    return h("div", { class: "view home" }, head(status.repo.name, metaLine(status)), readOnly, stepper(status), nextStep(status), countGrid(status), specList(status), lastCheck(status.check, open2), open2 ? checkDetails(status) : null);
   }
 
   // web/console/src/views/spec-common.ts
@@ -1524,8 +1530,8 @@ ${href2}`;
     const rule = onSpec ? address.params.get("rule") : null;
     const list = [];
     if (!store.running.has(repo) && status?.check.state !== "running") list.push(act2("Run check", "Asks first", () => askRunCheck(repo)));
-    list.push(act2("New spec", "Asks first", () => void askNewSpec(repo)));
-    if (waitingCount()) list.push(act2("Sign off", "Asks first", visit2(`${reviewRoute()}&do=signoff`)));
+    if (!status?.read_only) list.push(act2("New spec", "Asks first", () => void askNewSpec(repo)));
+    if (waitingCount() && !status?.read_only) list.push(act2("Sign off", "Asks first", visit2(`${reviewRoute()}&do=signoff`)));
     if (current && rule) list.push(act2("Edit rule", rule, visit2(href("spec", { spec: current.file, tab: "rules", rule, do: "edit" }))));
     if (current) {
       list.push(
@@ -2115,6 +2121,12 @@ ${href2}`;
   function writes(op) {
     return op.status === "create" || op.status === "upgrade";
   }
+  function linkedSaid(result) {
+    const kept = result.ops.filter((op) => op.status === "kept").length;
+    if (!kept) return ["Skills linked", "ok"];
+    const paths = kept === 1 ? "1 path kept as it is" : `${kept} paths kept as they are`;
+    return [result.ops.some(writes) ? `Skills linked; ${paths}` : `Nothing new was linked: ${paths}`, "warn"];
+  }
   function installFor(skill) {
     return (skill.installs[harness] || "").replace("{commit}", "<reviewed-commit-sha>");
   }
@@ -2133,7 +2145,7 @@ ${href2}`;
   async function askLinkSkills(repo = store.repo, options = {}) {
     const choice = choiceFor(repo);
     if (options.onlyIfNeeded) {
-      const needed = await api.linkPlan(repo, [...choice.agents], choice.guardrails).then((result) => result.status !== "error" && result.ops.some(writes), () => false);
+      const needed = await api.linkPlan(repo, [...choice.agents], choice.guardrails).then((result) => result.status !== "error" && !result.read_only && result.ops.some(writes), () => false);
       if (!needed || store.repo !== repo) return;
     }
     const answer = confirmDialog("Link skills into this repository?", h("p", null, "Creates symlinks from ", h("strong", null, repoName3(repo)), " to this store's skills, a CLAUDE.md that imports AGENTS.md, and a managed .gitignore block, recorded in .agent-configs/managed.json. Existing files and folders, and files you edited, are never replaced."), "Link skills");
@@ -2142,7 +2154,7 @@ ${href2}`;
     try {
       const result = await track("Link skills", () => api.link(repo, [...choice.agents], choice.guardrails), (value) => `${value.ops.filter(writes).length} change(s) for ${value.agents.join(", ")}`, repo);
       linked = { repo, result };
-      toast("Skills linked", "ok");
+      toast(...linkedSaid(result));
       forgetSetup();
       forgetStatus(repo);
       refreshDots();
@@ -2155,7 +2167,13 @@ ${href2}`;
     const choice = choiceFor(repo);
     const display = store.repos.find((item) => item.id === repo)?.display ?? ".";
     const out = h("div", { class: "link-plan" });
+    const apply = h("button", { class: "primary-button", type: "button", "data-focus": "link-skills", onclick: () => void askLinkSkills(repo) }, "Link skills");
+    const refused = h("p", { class: "check-notice tone-warn" });
+    refused.hidden = true;
     const show2 = (result) => {
+      apply.disabled = result.read_only !== void 0;
+      refused.hidden = result.read_only === void 0;
+      refused.textContent = result.read_only ?? "";
       out.replaceChildren(
         h("ul", { class: "op-list" }, result.ops.map((op) => h("li", null, pill(op.status, op.status === "present" ? "ok" : writes(op) ? "info" : op.status === "kept" ? "warn" : "muted"), h("code", null, op.path), h("small", null, op.detail))))
       );
@@ -2175,7 +2193,6 @@ ${href2}`;
       choice.guardrails = event.target.checked;
       void refresh();
     } }), "Claude guardrails");
-    const apply = h("button", { class: "primary-button", type: "button", "data-focus": "link-skills", onclick: () => void askLinkSkills(repo) }, "Link skills");
     if (linked?.repo === repo) show2(linked.result);
     else await refresh();
     return h(
@@ -2183,6 +2200,7 @@ ${href2}`;
       { class: "panel" },
       h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Project links"), h("h3", null, `One reviewed copy for every agent in ${repoName3(repo)}`)),
       h("div", { class: "row wrap" }, ["claude", "codex", "gemini", "opencode", "cursor"].map(box), guardrails, apply),
+      refused,
       out,
       commandLine(`./bin/agentctl skills link --repo ${shellPath(display)}`)
     );
@@ -4174,7 +4192,10 @@ ${rule.key}`;
   }
   function rulesTab(screen) {
     const entry = screen.entry;
-    if (!entry) return emptyState("No literate specs yet", "A spec holds the stories and rules the check tests.", h("a", { class: "secondary-button", href: "#/home?do=new-spec", "data-focus": "new-spec" }, "New spec"));
+    if (!entry) {
+      const readOnly = screen.status()?.read_only;
+      return emptyState("No literate specs yet", readOnly ?? "A spec holds the stories and rules the check tests.", readOnly ? null : h("a", { class: "secondary-button", href: "#/home?do=new-spec", "data-focus": "new-spec" }, "New spec"));
+    }
     const spec = entry.spec;
     if (!spec) return emptyState("This spec did not load", "Its problems say why.", h("a", { class: "secondary-button", href: specHref({ spec: entry.file, tab: "problems" }) }, "Open problems"));
     const rule = screen.params.get("rule") ?? void 0;
@@ -4980,11 +5001,13 @@ ${spec.file}`, spec.intro) : null)
     const marked = screen.arriving ? findings.querySelector(".finding.highlight") : null;
     marked?.setAttribute("data-scroll-target", "");
     marked?.setAttribute("data-landing", "");
-    const sign = h("button", { class: "primary-button", type: "button", "data-focus": "sign-off", disabled: !all.length, onclick: () => void signOff(payload) }, "Sign off");
-    const unsigned = all.length ? "No spec/lock.json yet: the first sign-off creates it." : "Nothing to sign off yet.";
+    const readOnly = screen.status()?.read_only;
+    const sign = h("button", { class: "primary-button", type: "button", "data-focus": "sign-off", disabled: !all.length || readOnly !== void 0, onclick: () => void signOff(payload) }, "Sign off");
+    const unsigned = readOnly ? "No spec/lock.json yet." : all.length ? "No spec/lock.json yet: the first sign-off creates it." : "Nothing to sign off yet.";
     return [
       backLink(screen),
       h("div", { class: "review-title" }, h("h2", null, all.length ? `Review ${plural(all.length, "change")}` : "Review"), sign),
+      readOnly ? h("p", { class: "check-notice tone-warn" }, readOnly) : null,
       h(
         "div",
         { class: "review" },
@@ -5172,12 +5195,13 @@ ${spec.file}`, spec.intro) : null)
     }
     if (label && label.textContent !== `, ${look.word}`) label.textContent = `, ${look.word}`;
   }
+  var pickedReadOnly = () => peekStatus(store.repo)?.read_only !== void 0;
   function specEntries() {
     return h(
       "ul",
       { class: "spec-list" },
       pickedSpecs().map((spec) => h("li", null, h("a", { class: "spec-entry", href: href("spec", { spec: spec.file }), "data-spec": spec.file, "data-focus": `spec:${spec.file}`, title: spec.file }, dotElements(SPEC_MARKS[spec.state], spec.title)))),
-      h("li", null, h("a", { class: "side-link", href: href("home", { do: "new-spec" }), "data-focus": "new-spec" }, "New spec"))
+      pickedReadOnly() ? null : h("li", null, h("a", { class: "side-link", href: href("home", { do: "new-spec" }), "data-focus": "new-spec" }, "New spec"))
     );
   }
   function repoEntry(repo) {
@@ -5231,7 +5255,7 @@ ${spec.file}`, spec.intro) : null)
   function renderSidebar(id, params) {
     const files = pickedSpecs().map((spec) => `${spec.file}
 ${spec.title}`).join("\n\n");
-    const shows = [id, store.repo, store.repos, files, setupCount(), store.workspaceRoot, store.runtime];
+    const shows = [id, store.repo, store.repos, files, setupCount(), store.workspaceRoot, store.runtime, pickedReadOnly()];
     if (shows.some((value, index) => value !== sidebarShows[index])) {
       sidebarShows = shows;
       keepFocus(shell.sidebar, () => mount(shell.sidebar, ...sidebarContent(id)));

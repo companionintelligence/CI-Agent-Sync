@@ -15,7 +15,8 @@ export const STATUS_VERSION = 1 as const;
  * A repository's headline state. The next step is chosen from it, and the states are tried in
  * this order: running, no-specs, failing (a spec that does not load), never-checked, stale,
  * failing (from the last check), never-checked again (the last check could not typecheck the
- * model), untested, changes-waiting, notes-open, all-green.
+ * model), untested, changes-waiting, notes-open, all-green. A repository the console cannot
+ * write into (read_only) is never changes-waiting or notes-open: neither can be done there.
  */
 export type RepoState =
   | "running"
@@ -211,6 +212,12 @@ export type RepoStatus = {
   readonly status: "ok";
   readonly v: typeof STATUS_VERSION;
   readonly repo: RepoRef;
+  /**
+   * Set when the console cannot write into the repository's spec folder, as in the Hub image's
+   * own copy of this store or a repository bound read-only: why, in a line. Sign-off, New spec
+   * and saves are refused there.
+   */
+  readonly read_only?: string;
   readonly generated_at: string;
   readonly state: RepoState;
   readonly steps: readonly [Step, Step, Step];

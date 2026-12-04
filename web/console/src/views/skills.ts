@@ -1,7 +1,7 @@
 // Setup's agent skills: linking them into a repository (step 2, Connect your agents) and the
 // catalog of first-party skills, upstream defaults and packs (Skills).
 
-import { commandLine, confirmDialog, h, pill, prose, statusTone, toast } from "../dom.ts";
+import { commandLine, confirmDialog, h, pill, prose, statusTone, toast, type Tone } from "../dom.ts";
 import { api, type LinkOp, type LinkResult, type PlanRow, type Skill } from "../api.ts";
 import { forgetSetup, forgetStatus, shellPath } from "../status.ts";
 import { emit, refreshDots, store, track } from "../store.ts";
@@ -33,6 +33,14 @@ function writes(op: LinkOp): boolean {
   return op.status === "create" || op.status === "upgrade";
 }
 
+/** What a link did: with paths kept as they are, it never reads as simply done. */
+function linkedSaid(result: LinkResult): [string, Tone] {
+  const kept = result.ops.filter((op) => op.status === "kept").length;
+  if (!kept) return ["Skills linked", "ok"];
+  const paths = kept === 1 ? "1 path kept as it is" : `${kept} paths kept as they are`;
+  return [result.ops.some(writes) ? `Skills linked; ${paths}` : `Nothing new was linked: ${paths}`, "warn"];
+}
+
 function installFor(skill: Skill): string {
   return (skill.installs[harness] || "").replace("{commit}", "<reviewed-commit-sha>");
 }
@@ -52,12 +60,13 @@ function skillCard(skill: Skill, focused: boolean): HTMLElement {
 
 /**
  * "Link skills into this repository?", then the links. With `onlyIfNeeded` (an address that
- * asks), nothing opens unless the plan has something to create or upgrade.
+ * asks), nothing opens unless the plan has something to create or upgrade and the repository
+ * can be written.
  */
 export async function askLinkSkills(repo: string = store.repo, options: { onlyIfNeeded?: boolean; onOpen?: () => void } = {}): Promise<void> {
   const choice = choiceFor(repo);
   if (options.onlyIfNeeded) {
-    const needed = await api.linkPlan(repo, [...choice.agents], choice.guardrails).then((result) => result.status !== "error" && result.ops.some(writes), () => false);
+    const needed = await api.linkPlan(repo, [...choice.agents], choice.guardrails).then((result) => result.status !== "error" && !result.read_only && result.ops.some(writes), () => false);
     if (!needed || store.repo !== repo) return;
   }
   const answer = confirmDialog("Link skills into this repository?", h("p", null, "Creates symlinks from ", h("strong", null, repoName(repo)), " to this store's skills, a CLAUDE.md that imports AGENTS.md, and a managed .gitignore block, recorded in .agent-configs/managed.json. Existing files and folders, and files you edited, are never replaced."), "Link skills");
@@ -66,7 +75,7 @@ export async function askLinkSkills(repo: string = store.repo, options: { onlyIf
   try {
     const result = await track("Link skills", () => api.link(repo, [...choice.agents], choice.guardrails), (value) => `${value.ops.filter(writes).length} change(s) for ${value.agents.join(", ")}`, repo);
     linked = { repo, result };
-    toast("Skills linked", "ok");
+    toast(...linkedSaid(result));
     forgetSetup();
     forgetStatus(repo);
     refreshDots();
@@ -80,7 +89,14 @@ async function linkPanel(repo: string): Promise<HTMLElement> {
   const choice = choiceFor(repo);
   const display = store.repos.find((item) => item.id === repo)?.display ?? ".";
   const out = h("div", { class: "link-plan" });
+  const apply = h("button", { class: "primary-button", type: "button", "data-focus": "link-skills", onclick: () => void askLinkSkills(repo) }, "Link skills");
+  // Why a read-only repository takes no links, shown with the button off.
+  const refused = h("p", { class: "check-notice tone-warn" });
+  refused.hidden = true;
   const show = (result: LinkResult) => {
+    apply.disabled = result.read_only !== undefined;
+    refused.hidden = result.read_only === undefined;
+    refused.textContent = result.read_only ?? "";
     out.replaceChildren(
       h("ul", { class: "op-list" }, result.ops.map((op) => h("li", null, pill(op.status, op.status === "present" ? "ok" : writes(op) ? "info" : op.status === "kept" ? "warn" : "muted"), h("code", null, op.path), h("small", null, op.detail)))),
     );
@@ -94,7 +110,6 @@ async function linkPanel(repo: string): Promise<HTMLElement> {
   };
   const box = (agent: string) => h("label", { class: "check" }, h("input", { type: "checkbox", "data-focus": `agent:${agent}`, checked: choice.agents.has(agent), onchange: (event: Event) => { (event.target as HTMLInputElement).checked ? choice.agents.add(agent) : choice.agents.delete(agent); void refresh(); } }), agent);
   const guardrails = h("label", { class: "check" }, h("input", { type: "checkbox", "data-focus": "guardrails", checked: choice.guardrails, onchange: (event: Event) => { choice.guardrails = (event.target as HTMLInputElement).checked; void refresh(); } }), "Claude guardrails");
-  const apply = h("button", { class: "primary-button", type: "button", "data-focus": "link-skills", onclick: () => void askLinkSkills(repo) }, "Link skills");
   if (linked?.repo === repo) show(linked.result);
   else await refresh();
   return h(
@@ -102,6 +117,7 @@ async function linkPanel(repo: string): Promise<HTMLElement> {
     { class: "panel" },
     h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Project links"), h("h3", null, `One reviewed copy for every agent in ${repoName(repo)}`)),
     h("div", { class: "row wrap" }, ["claude", "codex", "gemini", "opencode", "cursor"].map(box), guardrails, apply),
+    refused,
     out,
     commandLine(`./bin/agentctl skills link --repo ${shellPath(display)}`),
   );
