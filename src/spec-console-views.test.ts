@@ -983,10 +983,18 @@ function simulation(url: URL): Answer {
   return { body: { status: "ok", step: moves.length, machine: true, steps: moves.map(([event]) => ({ event, args: [], label: event })), state: { kind: "int", value: String(moves.length) }, invariants: [], goals: [], events: [], duration_ms: 12 } };
 }
 
-type Demo = { status: () => RepoStatus; replay?: () => Answer; review?: { lockPresent: boolean; findings: Array<Record<string, string>> } };
+type Demo = {
+  status: () => RepoStatus;
+  replay?: () => Answer;
+  review?: { lockPresent: boolean; findings: Array<Record<string, string>> };
+  /** A check's own answer, ahead of the demo's. */
+  answers?: (url: URL) => Answer | undefined;
+};
 
 function demoServe(demo: Demo): Serve {
   return (url) => {
+    const own = demo.answers?.(url);
+    if (own) return own;
     const repo = url.searchParams.get("repo") ?? "";
     const status = demo.status();
     if (url.pathname === "/api/console/specs") return { body: { ...demoPayload(status), ...(demo.review ? { review: demo.review } : {}) } };
@@ -1406,6 +1414,49 @@ async function specReviewScopeChecks(bundle: string): Promise<void> {
   });
 }
 
+/** A repository without literate specs shows itself, and New spec where the rules would be. */
+async function specRepositoryChecks(bundle: string): Promise<void> {
+  const none = fixture<RepoStatus>("status-no-specs.json");
+  const page = await openDemo(bundle, { status: () => none });
+  try {
+    await follow(page, "#/spec?tab=rules");
+    const body = page.document.body;
+    assert(textOf(body, "h1") === none.repo.name && textOf(body, ".spec-summary p") === "No literate specs yet", `a repository without specs is headed ${textOf(body, ".spec-head")}`);
+    assert(JSON.stringify(tabLabels(body)) === JSON.stringify(["Problems", "Rules", "Coverage"]), `the tabs read ${JSON.stringify(tabLabels(body))}`);
+    assert(body.querySelector('[data-focus="new-spec"]')?.getAttribute("href") === "#/home?do=new-spec", "the Rules tab does not lead to New spec");
+    assert(body.querySelector("[data-review-count]")?.hidden === true && body.querySelector('[data-focus="edit-source"]') === null, "there is something to review or edit in a repository without specs");
+  } finally {
+    await page.close();
+  }
+}
+
+/** A status or specs payload that does not load says so; the rules and Review still draw from the specs. */
+async function specLoadFailureChecks(bundle: string): Promise<void> {
+  const broken = fixture<RepoStatus>("status-demo-broken.json");
+  const noStatus = await openDemo(bundle, { status: () => broken, answers: (url) => (url.pathname === "/api/console/status" ? missing(url) : undefined) });
+  try {
+    await follow(noStatus, address({ spec: SPEC, tab: "rules" }));
+    const body = noStatus.document.body;
+    const failure = textOf(body, ".load-failure");
+    assert(failure.includes("The status of this repository did not load.") && failure.includes("./bin/agent-atlas --open") && failure.includes("Try again"), `a status that does not load reads ${failure}`);
+    const marks = body.querySelectorAll("[data-outcome-for]");
+    assert(marks.length === 6 && marks.every((mark) => mark.getAttribute("data-outcome") === "unchecked") && body.querySelectorAll("[data-why-for]").every((why) => why.hidden), "the rules claim outcomes without a status");
+    await follow(noStatus, address({ spec: SPEC, view: "review" }));
+    assert(textOf(noStatus.document.body, ".review-title h2") === "Review 9 changes", "Review does not draw without a status");
+  } finally {
+    await noStatus.close();
+  }
+
+  const noSpecs = await openDemo(bundle, { status: () => broken, answers: (url) => (url.pathname === "/api/console/specs" ? { status: 500, body: { status: "error", message: "The specs could not be read." } } : undefined) });
+  try {
+    await follow(noSpecs, address({ spec: SPEC }));
+    const failure = textOf(noSpecs.document.body, ".load-failure");
+    assert(failure.includes("The specs of this repository did not load.") && failure.includes("The specs could not be read.") && failure.includes("Try again"), `specs that do not load read ${failure}`);
+  } finally {
+    await noSpecs.close();
+  }
+}
+
 /** Every old Specs address reads as the Spec screen's: its lens as a tab or a view. */
 async function specLegacyChecks(bundle: string): Promise<void> {
   const rows = fixture<Array<{ from: string; to: string }>>("redirects.json").filter((row) => row.from.startsWith("#/specs"));
@@ -1468,6 +1519,8 @@ export async function specConsoleViewChecks(): Promise<void> {
     await specRepaintChecks(bundle);
     await specSignOffChecks(bundle);
     await specReviewScopeChecks(bundle);
+    await specRepositoryChecks(bundle);
+    await specLoadFailureChecks(bundle);
     await specLegacyChecks(bundle);
     await frameRetentionChecks(await bundleViewsWithFrames(dir));
   } finally {
