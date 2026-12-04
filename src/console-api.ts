@@ -450,8 +450,11 @@ export async function skillLinks(id: string | null, agents: string[], guardrails
   return { status: 200, body: { kind: "skills-link", status: ops.some((op) => op.status === "kept") ? "warn" : "ok", applied: apply, agents: plan.agents, skills: plan.skills, ops: ops.map(({ target: _target, ...op }) => op) } };
 }
 
+/** What a mode adds to the console's actions. After New app writes `target`, it may change the answer. */
+export type ActionHooks = { afterScaffold?(target: string, answer: Yaml): Promise<Yaml> };
+
 /** Scaffold a blueprint into a new folder directly under the workspace root. */
-export async function scaffold(blueprint: unknown, name: unknown, apply: boolean): Promise<{ status: number; body: Yaml }> {
+export async function scaffold(blueprint: unknown, name: unknown, apply: boolean, hooks: ActionHooks = {}): Promise<{ status: number; body: Yaml }> {
   if (typeof blueprint !== "string" || typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/u.test(name)) {
     return { status: 400, body: { status: "error", message: "Name the new folder with letters, digits, dots, dashes or underscores" } };
   }
@@ -461,7 +464,8 @@ export async function scaffold(blueprint: unknown, name: unknown, apply: boolean
   if (plan.problem) return { status: 409, body: { kind: "scaffold", status: "error", message: plan.problem } };
   if (apply) applyScaffold(plan);
   const next = blueprints().find((item) => item.id === blueprint)?.next_steps.map((step) => step.replaceAll("<dir>", displayHome(target))) ?? [];
-  return { status: 200, body: { kind: "scaffold", status: "ok", applied: apply, target: displayHome(target), files: plan.files, next_steps: next, message: apply ? `Created ${name} from ${blueprint}` : `${plan.files.length} files would be written` } };
+  const answer = { kind: "scaffold", status: "ok", applied: apply, target: displayHome(target), files: plan.files, next_steps: next, message: apply ? `Created ${name} from ${blueprint}` : `${plan.files.length} files would be written` };
+  return { status: 200, body: apply && hooks.afterScaffold ? await hooks.afterScaffold(target, answer) : answer };
 }
 
 /**

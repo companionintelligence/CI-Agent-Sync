@@ -190,13 +190,19 @@ reads too.
 ### The workspace starts empty
 
 The "this store" entry in the console is the image's own copy of the store,
-read-only and without git history. The console can copy a blueprint into a new
-folder under `/data/repos`, but it lists only git checkouts, so make the folder
-one on the Hub machine:
+read-only and without git history. New app copies a blueprint into a new folder
+under `/data/repos` and starts a git repository there with `core.filemode
+false`, so the console lists it and can check it. The console has no terminal
+and cannot commit: installing packages, running the tests and committing take a
+shell in the container, on the Hub machine:
 
 ```sh
-docker exec <container> git -C /data/repos/<name> init
+docker exec -it -e CI_AGENT_SYNC_KEY= -w /data/repos/<name> <container> sh
 ```
+
+`-e CI_AGENT_SYNC_KEY=` keeps the sign-in key out of that shell and of what it
+runs, such as package install scripts. A blueprint's dev server listens on the
+container's own loopback, so nothing outside the container reaches it.
 
 To check a repository you already have, bind its folder under `/data/repos` with
 the Hub's per-app override. It must be owned by user 1000, or git refuses it,

@@ -12,7 +12,8 @@ import { closeSync, readFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { BlockList, isIP } from "node:net";
 import type { Boundary } from "./atlas-web.ts";
-import { safeDetail } from "./core.ts";
+import type { ActionHooks } from "./console-api.ts";
+import { runCommandAsync, safeDetail } from "./core.ts";
 import { PROTOTYPE_SANDBOX, prototypePage } from "./prototypes.ts";
 import { EVENTS_PATH, createEventHub, type EventHub } from "./run-events.ts";
 
@@ -67,7 +68,7 @@ type Check = (method: string, pathname: string, headers: IncomingHttpHeaders) =>
 /** What Hub mode reuses of the console server (atlas-web.ts). */
 export type ConsoleServer = {
   /** The console's buffered routes, run after `check` instead of the loopback checks. */
-  handle(request: IncomingMessage, boundary: Boundary, check: Check): Promise<Reply>;
+  handle(request: IncomingMessage, boundary: Boundary, check: Check, hooks?: ActionHooks): Promise<Reply>;
   send(response: ServerResponse, status: number, type: string, body: string, method?: string, headers?: Record<string, string>): void;
   publicDetail(error: unknown): string;
   tokenHeader: string;
@@ -558,6 +559,34 @@ export type HubOptions = {
   events?: EventHub;
 };
 
+// ---- new projects ---------------------------------------------------------------------------
+
+/** Why no git repository was started in `target`, or undefined once there is one. */
+async function startRepository(target: string): Promise<string | undefined> {
+  // The Hub may make every file in its data folder executable, which git must not report.
+  for (const args of [["init", "--quiet", "--initial-branch=main"], ["config", "core.filemode", "false"]]) {
+    // Always the new folder's own repository, never one an inherited GIT_DIR names.
+    const result = await runCommandAsync("git", args, { cwd: target, env: { GIT_DIR: undefined, GIT_WORK_TREE: undefined } });
+    if (result.exitCode !== 0) return safeDetail(result.stderr || result.errorCode || `git ${args[0]} stopped`, 300);
+  }
+  return undefined;
+}
+
+/**
+ * New app in Hub mode. The console lists only git repositories and has no terminal, so the new
+ * folder gets one here. Its next steps leave out the agentctl ones, which the console does itself
+ * (the image puts no agentctl on PATH), and the dev server, which would listen on the container's
+ * own loopback.
+ */
+export const HUB_ACTIONS: Required<ActionHooks> = {
+  async afterScaffold(target, answer) {
+    const failure = await startRepository(target);
+    const steps = (answer.next_steps as string[]).filter((step) => !step.includes("agentctl") && !step.startsWith("npm run dev"));
+    if (failure !== undefined) return { ...answer, status: "warn", next_steps: steps, message: `${answer.message}, but git could not start a repository there, so the console does not list it: ${failure}` };
+    return { ...answer, next_steps: steps.map((step) => step.replace(/ && git init$/u, "")), message: `${answer.message} as a git repository. Check it and sign it off here in the console.` };
+  },
+};
+
 export type HubServer = { server: Server; hosts: readonly HostRule[]; sessions: SessionStore; close(done?: () => void): void };
 
 /** The Hub mode server, not yet listening. */
@@ -659,7 +688,7 @@ export function createHubServer(atlas: ConsoleServer, options: HubOptions): HubS
     const address = server.address();
     const boundary: Boundary = { port: typeof address === "object" && address ? address.port : 0, bind: options.bind, allowRemote: true, token: options.token };
     // handle() reads the body itself, so nothing resumes the request before it.
-    let reply = await atlas.handle(request, boundary, check);
+    let reply = await atlas.handle(request, boundary, check, HUB_ACTIONS);
     if (url.pathname === RUNTIME_PATH && reply.status === 200) reply = { ...reply, body: JSON.stringify({ ...JSON.parse(reply.body), hub: true }) };
     // A static file comes as bytes; the console's own pages, which carry the token, as text.
     const tokenMeta = `<meta name="agent-atlas-token" content="${options.token}" />`;

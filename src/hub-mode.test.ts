@@ -562,6 +562,66 @@ async function serverChecks(dir: string): Promise<void> {
   }
 }
 
+/** New app: Hub mode makes the new folder a git repository the console lists and checks; loopback only writes it. */
+async function newProjectChecks(dir: string): Promise<string[]> {
+  const skipped: string[] = [];
+  const workspace = join(dir, "new-projects");
+  const state = join(dir, "new-projects-state");
+  mkdirSync(workspace);
+  const saved = { CI_ROOT: process.env.CI_ROOT, CI_AGENT_SYNC_STATE: process.env.CI_AGENT_SYNC_STATE, PATH: process.env.PATH };
+  const restore = (name: keyof typeof saved) => {
+    if (saved[name] === undefined) delete process.env[name];
+    else process.env[name] = saved[name];
+  };
+  process.env.CI_ROOT = workspace;
+  process.env.CI_AGENT_SYNC_STATE = state;
+  const server = await rig(dir);
+  try {
+    const cookie = await session(server.port, { key: server.key });
+    const act = (name: string, body: Record<string, unknown>) => call(server.port, "POST", `/api/action/${name}`, { host: TUNNEL, cookie, origin: PUBLIC_ORIGIN, "content-type": "application/json", [TOKEN_HEADER]: server.token }, JSON.stringify({ ...body, confirm: true }));
+    const scaffolded = async (name: string) => {
+      const answer = await act("scaffold", { blueprint: "local-first-app", name });
+      assert(answer.status === 200, `New app answered ${answer.status}: ${answer.text}`);
+      return JSON.parse(answer.text) as { status: string; message: string; next_steps: string[] };
+    };
+    const target = join(workspace, "notes");
+    const made = await scaffolded("notes");
+    assert(made.status === "ok" && made.next_steps.join(" | ") === `cd ${target} | npm install | npm test`, `New app answered ${made.status}, ${made.message}: ${made.next_steps.join(" | ")}`);
+    const filemode = spawnSync("git", ["config", "--local", "core.filemode"], { cwd: target, encoding: "utf8" }).stdout.trim();
+    assert(existsSync(join(target, ".git", "HEAD")) && filemode === "false", `the new folder's repository has core.filemode ${filemode || "unset"}`);
+    const listed = JSON.parse((await call(server.port, "GET", "/api/console/repos", { host: TUNNEL, cookie })).text) as { repos: { id: string }[] };
+    assert(listed.repos.some((repo) => repo.id === "notes"), `the console lists ${listed.repos.map((repo) => repo.id).join()}`);
+    const checked = await act("spec-check", { repo: "notes" });
+    assert(checked.status === 200 && (JSON.parse(checked.text) as { kind: string }).kind === "spec-check", `checking the new project answered ${checked.status}: ${checked.text.slice(0, 300)}`);
+
+    // When git fails, the files stay and the answer says why the console does not list them.
+    if (process.platform === "win32") skipped.push("hub: New app when git fails (a stand-in shell script)");
+    else {
+      const bin = join(dir, "broken-git");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "git"), "#!/bin/sh\necho 'fatal: a stand-in' >&2\nexit 128\n", { mode: 0o755 });
+      process.env.PATH = `${bin}${delimiter}${saved.PATH ?? ""}`;
+      const broken = await scaffolded("unlisted").finally(() => restore("PATH"));
+      assert(broken.status === "warn" && /does not list it: fatal: a stand-in/u.test(broken.message) && broken.next_steps[0] === `cd ${join(workspace, "unlisted")} && git init` && existsSync(join(workspace, "unlisted", "package.json")) && !existsSync(join(workspace, "unlisted", ".git")), `New app without git answered ${broken.status}, ${broken.message}: ${broken.next_steps.join(" | ")}`);
+    }
+  } finally {
+    await server.close();
+    restore("CI_ROOT");
+    restore("CI_AGENT_SYNC_STATE");
+  }
+
+  const loopback = await startConsole(["--port", "0"], cleanEnv({ CI_ROOT: workspace, CI_AGENT_SYNC_STATE: state }));
+  try {
+    const token = /name="agent-atlas-token" content="([^"]+)"/u.exec((await call(loopback.port, "GET", "/")).text)?.[1] ?? "";
+    const answer = await call(loopback.port, "POST", "/api/action/scaffold", { origin: `http://127.0.0.1:${loopback.port}`, "content-type": "application/json", [TOKEN_HEADER]: token }, '{"blueprint":"local-first-app","name":"plain","confirm":true}');
+    const made = JSON.parse(answer.text) as { status: string; next_steps: string[] };
+    assert(answer.status === 200 && made.status === "ok" && !existsSync(join(workspace, "plain", ".git")) && made.next_steps[0].endsWith(" && git init") && made.next_steps.includes("npm run dev") && made.next_steps.some((step) => step.startsWith("agentctl ")), `loopback New app answered ${answer.status}: ${answer.text}`);
+  } finally {
+    await loopback.stop();
+  }
+  return skipped;
+}
+
 /** Failed sign-ins by client, from the proxy's X-Forwarded-For, and over everyone. */
 async function rateLimitChecks(dir: string): Promise<void> {
   const server = await rig(dir);
@@ -1126,7 +1186,7 @@ export async function hubModeChecks(): Promise<string[]> {
     await perPortChecks(dir);
     await gatewayChecks(dir);
     await clientChecks(dir);
-    const skipped = await containerChecks(dir);
+    const skipped = [...await newProjectChecks(dir), ...await containerChecks(dir)];
     return [...skipped, ...await cliChecks(dir)];
   });
 }

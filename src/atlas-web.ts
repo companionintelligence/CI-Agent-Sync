@@ -16,7 +16,7 @@ import {
 } from "./core.ts";
 import { backupPlan, createBackup, renderArtifacts } from "./operations.ts";
 import { doctor } from "./doctor.ts";
-import { consoleCatalog, hidePaths, newSpec, runStageCheck, saveSpec, scaffold, signOff, simulateSpec, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos } from "./console-api.ts";
+import { consoleCatalog, hidePaths, newSpec, runStageCheck, saveSpec, scaffold, signOff, simulateSpec, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos, type ActionHooks } from "./console-api.ts";
 import { skillsPlan } from "./skills.ts";
 import { saveSpecRule, specRule } from "./spec-rule-edit.ts";
 import { reviewDiff } from "./spec-review-diff.ts";
@@ -294,8 +294,9 @@ const TEXT_ACTIONS = new Set(["/api/action/spec-save", "/api/action/spec-rule-sa
 
 // The route function above is split into a small request wrapper so POST bodies
 // are only read for the allowlisted local actions.
-// HUB MODE hook: Hub mode passes its own `check`, after its host, origin and session checks.
-async function handle(request: IncomingMessage, boundary: Boundary, check: typeof refusal = refusal): Promise<Routed> {
+// HUB MODE hook: Hub mode passes its own `check`, after its host, origin and session checks, and
+// what it adds to the actions.
+async function handle(request: IncomingMessage, boundary: Boundary, check: typeof refusal = refusal, hooks: ActionHooks = {}): Promise<Routed> {
   const method = request.method || "GET";
   const url = new URL(request.url || "/", "http://127.0.0.1");
   const refused = check(method, url.pathname, request.headers, boundary);
@@ -324,7 +325,7 @@ async function handle(request: IncomingMessage, boundary: Boundary, check: typeo
         : url.pathname.endsWith("/spec-save") ? await saveSpec(repo, payload.file, payload.content, payload.base)
         : url.pathname.endsWith("/spec-accept") ? await signOff(repo, payload.allowUnproved === true)
         : url.pathname.endsWith("/skills-link") ? await skillLinks(repo, Array.isArray(payload.agents) ? payload.agents.map(String) : [], payload.guardrails === true, true)
-        : url.pathname.endsWith("/scaffold") ? await scaffold(payload.blueprint, payload.name, true)
+        : url.pathname.endsWith("/scaffold") ? await scaffold(payload.blueprint, payload.name, true, hooks)
         : undefined;
       if (consoleAction) return { status: consoleAction.status, type: "application/json; charset=utf-8", body: json(consoleAction.body) };
       if (url.pathname.endsWith("/render")) {

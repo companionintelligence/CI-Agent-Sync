@@ -24,6 +24,8 @@ const PROBE_TIMEOUT_MS = 10_000;
 /** Hub mode's words where the loopback console says it is local. */
 export const HUB_PRIVACY_NOTE = "This console runs as a CI Hub app behind its own sign-in. It never shows credential values, and every write needs your confirmation and the page token.";
 export const HUB_OFFLINE_HELP = "Check in the CI Hub that CI Agent Sync is running, then reload this page.";
+/** Leads into New app's next steps, which the console cannot run itself. */
+export const HUB_NEXT_STEPS_LEAD = "Next, in a shell in the app's container (the console has none):";
 
 /** The parts of the browser this file uses. */
 export type HubPage = {
