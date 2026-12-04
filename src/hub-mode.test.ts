@@ -333,6 +333,12 @@ async function serverChecks(dir: string): Promise<void> {
       }
     }
     assert((await call(port, "POST", "/healthz", { host: "evil.example.test" })).status === 421, "a POST skipped the host check");
+    // A target that is no address is refused, by its host first.
+    for (const target of ["//[", "http://[x/", "//a:99999/"]) {
+      const unknown = await get(target, {}, "evil.example.test");
+      const known = await get(target);
+      assert(unknown.status === 421 && known.status === 400 && JSON.parse(known.text).message === "The request address is not valid", `${target} answered ${unknown.status} to an unknown host and ${known.status}: ${known.text}`);
+    }
     for (const host of [PUBLIC, TUNNEL, LOCAL, "agent-sync.store.example.test", "agent-sync-org.lan.example.test:443", "host.docker.internal:18802", "agent-sync.tail1234.ts.net"]) {
       assert((await get("/signin", {}, host)).status === 200, `${host} is refused`);
     }

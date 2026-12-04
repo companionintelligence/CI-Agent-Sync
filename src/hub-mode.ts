@@ -178,6 +178,8 @@ export function requestOrigins(base: ReadonlySet<string>, authority: Authority):
 
 export type HubRules = { hosts: readonly HostRule[]; origins: ReadonlySet<string> };
 
+const WRONG_HOST = "This console does not answer under this host name";
+
 /** The request's own path, never one a browser would read as another host (//name). */
 const ownPath = (pathname: string): string => `/${pathname.replace(/^[/\\]+/u, "")}`;
 
@@ -188,7 +190,7 @@ const ownPath = (pathname: string): string => `/${pathname.replace(/^[/\\]+/u, "
  */
 export function hubRefusal(method: string, pathname: string, headers: IncomingHttpHeaders, rules: HubRules): Refusal | null {
   const authority = parseAuthority(headers.host);
-  if (!authority || !hostAllowed(rules.hosts, authority)) return { status: 421, message: "This console does not answer under this host name" };
+  if (!authority || !hostAllowed(rules.hosts, authority)) return { status: 421, message: WRONG_HOST };
   // Judged as ownPath() writes it: the reload page of a link from another site loads that address,
   // so one written //x//api/... or /.//api/... must not slip past these rules on its way there.
   if (!ownPath(pathname).startsWith("/api/") && !(method === "POST" && (pathname === SIGN_IN_PATH || pathname === SIGN_OUT_PATH))) return null;
@@ -612,17 +614,25 @@ export function createHubServer(atlas: ConsoleServer, options: HubOptions): HubS
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const method = request.method || "GET";
-    const url = new URL(request.url || "/", "http://127.0.0.1");
     const answer = (reply: Reply): void => {
       // A refusal may leave the body unread; read it off the socket.
       request.resume();
       const { status, type, body, headers } = withoutGatewayStatus(reply);
       atlas.send(response, status, type, body, method, headers);
     };
+    const misdirected: Reply = { status: 421, type: TEXT_TYPE, body: `${WRONG_HOST}\n` };
+    let url: URL;
+    try {
+      url = new URL(request.url || "/", "http://127.0.0.1");
+    } catch {
+      // A target that is no address, such as //[ : refused, by its host first, rather than failing.
+      const authority = parseAuthority(request.headers.host);
+      return answer(authority && hostAllowed(rules.hosts, authority) ? jsonError(400, "The request address is not valid") : misdirected);
+    }
     // The container's health check, from any host name; it says nothing about this server.
     if (url.pathname === HEALTH_PATH && (method === "GET" || method === "HEAD")) return answer({ status: 200, type: JSON_TYPE, body: '{"ok":true}' });
     const refused = hubRefusal(method, url.pathname, request.headers, rules);
-    if (refused) return answer(refused.status === 421 ? { status: 421, type: TEXT_TYPE, body: `${refused.message}\n` } : jsonError(refused.status, refused.message));
+    if (refused) return answer(refused.status === 421 ? misdirected : jsonError(refused.status, refused.message));
     // hubRefusal() allowed this Host, so it parses.
     const authority = parseAuthority(request.headers.host) as Authority;
     if (url.pathname === SIGN_IN_PATH) return answer(await signIn(request, response, method, authority));
