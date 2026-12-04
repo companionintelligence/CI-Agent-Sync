@@ -6,7 +6,7 @@
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -867,9 +867,10 @@ async function containerChecks(dir: string): Promise<string[]> {
   const others = ["**/.git", "**/.claude", ".worktrees", "worktrees", "desktop/src-tauri/target", "tui/target", "**/.npmrc", "**/.auth", "**/.aws", "**/.ssh", "**/.kube", "**/.docker", "**/.config/gh", "**/.bash_history", "**/.gitcredentials", "**/*.asc", "**/runs.jsonl*", "**/*.itf.json", "**/.lemmascript", "video"];
   const missing = [...held, ...others].filter((entry) => !ignored.includes(entry));
   assert(held.length >= 40 && missing.length === 0, `.dockerignore lacks ${missing.join(", ")}`);
-  // Only the synthetic traces and example environment files are let back in.
+  // Only the synthetic traces and example environment files are let back in, and, as its last
+  // word, every licence text: the publish workflow counts a file in docker/licenses/ as in the image.
   const kept = ignored.filter((line) => line.startsWith("!")).join();
-  assert(kept === "!src/fixtures/**/*.itf.json,!**/.env.example", `.dockerignore lets back in ${kept}`);
+  assert(kept === "!src/fixtures/**/*.itf.json,!**/.env.example,!docker/licenses/*" && ignored.filter(Boolean).at(-1) === "!docker/licenses/*", `.dockerignore lets back in ${kept}, ending ${ignored.filter(Boolean).at(-1)}`);
   const guide = readFileSync(join(ROOT, "docs", "hub.md"), "utf8");
   for (const [name, text] of [["Dockerfile", dockerfile], ["docs/hub.md", guide]]) {
     assert(text.includes('src=$(mktemp -d) && git archive HEAD | tar -x -C "$src"') && text.includes('docker build -t ci-agent-sync:dev "$src"') && !/docker build -t ci-agent-sync:dev \.(?!\S)/u.test(text), `${name} does not build the committed files alone`);
@@ -885,8 +886,9 @@ async function containerChecks(dir: string): Promise<string[]> {
   const installed = shipped.flatMap((tool) => [`${tool.id[0].toUpperCase()}${tool.id.slice(1)} ${tool.version}`, ...(tool.components ?? []).map((part) => `${part.name.replace(/^Quint R/u, "r")} ${part.version}`)]);
   const unnamed = installed.filter((program) => !notice.toLowerCase().includes(program.toLowerCase()));
   assert(installed.length === 5 && unnamed.length === 0, `NOTICE.md does not name what the image redistributes: ${unnamed.join(", ")}`);
+  const writes = dockerfile.replace(/(^|\s)#.*$/gmu, "");
   const texts = [...notice.matchAll(/`(?:(?:docker|\/opt\/toolchains)\/licenses\/([^`]+)|([\w-]+(?:\.[\w-]+)*\.txt))`/gu)].map((match) => match[1] ?? match[2]);
-  assert(texts.length >= 3 && texts.every((file) => dockerfile.includes(`> /opt/toolchains/licenses/${file} `) || dockerfile.includes(`> /opt/toolchains/licenses/${file} \\`) || existsSync(join(ROOT, "docker", "licenses", file))), `the image would lack a licence text NOTICE.md names: ${texts.join(", ")}`);
+  assert(texts.length >= 3 && texts.every((file) => new RegExp(`> /opt/toolchains/licenses/${file.replaceAll(".", "\\.")}(?![\\w.+-])`, "u").test(writes) || existsSync(join(ROOT, "docker", "licenses", file))), `the image would lack a licence text NOTICE.md names: ${texts.join(", ")}`);
   assert(dockerfile.includes("cp docker/licenses/* /opt/toolchains/licenses/"), "the image does not copy docker/licenses/");
 
   // The health check passes against a Hub mode server's /healthz, and fails when nothing answers.
@@ -952,44 +954,89 @@ function licenceGateChecks(dir: string, step: WorkflowStep & { run: string }): v
     return { code: done.status, log: `${done.stdout}${done.stderr}` };
   };
   const table = (rows: string[]) => ["## What the container image redistributes", "", "| Program | Licence | Where its text is |", "| --- | --- | --- |", ...rows, "", "<!-- end hand-authored -->", ""].join("\n");
+  // A build that installs one Debian package and writes three texts, one of them last in its
+  // line, and only names two more in comments; and a docker/licenses/ with files that carry no
+  // text, or that the image would not have under that name.
   const folder = join(dir, "licences");
-  mkdirSync(join(folder, "docker", "licenses"), { recursive: true });
-  writeFileSync(join(folder, "Dockerfile"), '  && unzip -p "$jar" LICENSE > /opt/toolchains/licenses/Built-MIT.txt \\\n');
-  writeFileSync(join(folder, "docker", "licenses", "Vendored-MIT.txt"), "The text.\n");
-  writeFileSync(join(folder, "docker", "licenses", "Vendored.md"), "The text.\n");
-  writeFileSync(join(folder, "docker", "licenses", "Empty-MIT.txt"), "");
+  const vendored = join(folder, "docker", "licenses");
+  mkdirSync(vendored, { recursive: true });
+  writeFileSync(join(folder, "Dockerfile"), [
+    "RUN apt-get install -y --no-install-recommends \\",
+    "    git=1:2.39.5 \\",
+    "  && rm -rf /var/lib/apt/lists/*",
+    'RUN unzip -p "$jar" LICENSE > /opt/toolchains/licenses/Built-MIT.txt \\',
+    '  && unzip -p "$jar" NOTICE > /opt/toolchains/licenses/Replaced-MIT.txt \\',
+    '  && unzip -p "$jar" COPYING > /opt/toolchains/licenses/Last-MIT.txt',
+    "#  && unzip -p \"$jar\" Z3 > /opt/toolchains/licenses/Comment-MIT.txt \\",
+    "RUN true # > /opt/toolchains/licenses/Aside-MIT.txt",
+    "",
+  ].join("\n"));
+  for (const [file, text] of [["Vendored-MIT.txt", "The text.\n"], ["Vendored.md", "The text.\n"], [".Hidden-MIT.txt", "The text.\n"], ["Empty-MIT.txt", ""], ["Blank-MIT.txt", " \n\t\n"], ["Replaced-MIT.txt", ""]]) {
+    writeFileSync(join(vendored, file), text);
+  }
+  symlinkSync("Vendored-MIT.txt", join(vendored, "Link-MIT.txt"));
   const complete = [
     "| Built | MIT | `Built-MIT.txt`, from a jar |",
-    "| Vendored | MIT | `Vendored-MIT.txt` |",
+    "| Written last in its line | MIT | `Last-MIT.txt` |",
+    "| Vendored | MIT \\| BSD | `Vendored-MIT.txt` |",
     "| By path | MIT | `docker/licenses/Vendored.md` and `/opt/toolchains/licenses/Built-MIT.txt` |",
-    "| Installed | MIT | `/usr/local/LICENSE` |",
-    "| Debian packages | their own | `/usr/share/doc/<package>/copyright` |",
+    "| Node.js, npm and more | MIT | `/usr/local/LICENSE` and `/usr/local/lib/node_modules/npm/LICENSE` |",
+    "| Debian packages, git among them | their own | `/usr/share/doc/<package>/copyright`, such as `/usr/share/doc/git/copyright` |",
     "| Apalache 1.0.0 | Apache-2.0 | `LICENSE` beside it |",
+    "| [Apalache](https://example.invalid/apalache) 1.0.0 | Apache-2.0 | `/opt/toolchains/cache/quint/1.0.0/apalache-dist-1.0.0/apalache/LICENSE` |",
+    "| Linked in | LGPL-3.0, which builds on GPL-3.0 | `/usr/share/common-licenses/LGPL-3` and `/usr/share/common-licenses/GPL-3` |",
   ];
   const withRow = (row: string) => table([...complete, row]);
+  const naming = (name: string, licence = "MIT") => withRow(`| Z3 | ${licence} | \`${name}\` |`);
+  const refused = (name: string) => `NOTICE.md names ${name}, which`;
+  const noRow = "NOTICE.md has a table line that is not written as";
   for (const [label, notice, code, said] of [
     ["with every text", table(complete), 0, ""],
     ["with a row naming no text", withRow("| Z3, inside Apalache | MIT | not yet in the image |"), 1, "names no licence text for Z3, inside Apalache\n"],
-    ["naming a text nothing provides", withRow("| Z3 | MIT | `Z3-MIT.txt` |"), 1, "NOTICE.md names Z3-MIT.txt, which"],
-    ["naming an empty text", withRow("| Z3 | MIT | `Empty-MIT.txt` |"), 1, "NOTICE.md names Empty-MIT.txt, which"],
-    ["naming a missing text by its path here", withRow("| Z3 | MIT | `docker/licenses/Z3-MIT.txt` |"), 1, "NOTICE.md names docker/licenses/Z3-MIT.txt, which"],
-    ["naming a missing text by its path in the image", withRow("| Bombadil | MIT | `/opt/toolchains/licenses/Bombadil-MIT.txt` |"), 1, "NOTICE.md names /opt/toolchains/licenses/Bombadil-MIT.txt, which"],
-    ["naming only a missing text that is no .txt file", withRow("| Dafny | MIT | `LICENSE.md`, to be added |"), 1, "NOTICE.md names LICENSE.md, which neither docker/licenses/ holds nor the Dockerfile writes\n::error::NOTICE.md names no licence text for Dafny\n"],
-    ["naming a missing text beside one it has", withRow("| V8 | BSD-3-Clause | `Vendored-MIT.txt` and `LICENSE.v8` |"), 1, "NOTICE.md names LICENSE.v8, which"],
-    ["naming no more than the folder", withRow("| Z3 | MIT | to be added to `docker/licenses/` |"), 1, "NOTICE.md names docker/licenses/, which"],
-    ["naming a LICENSE outside Apalache's row", withRow("| Z3 | MIT | `LICENSE` |"), 1, "NOTICE.md names LICENSE, which"],
+    ["with a row that names a text and still marks one", withRow("| Dafny | MIT | `Vendored-MIT.txt`; Boogie's is Not yet in the image |"), 1, "NOTICE.md still says a licence text for Dafny is not yet in the image\n"],
+    ["naming a text nothing provides", naming("Z3-MIT.txt"), 1, refused("Z3-MIT.txt")],
+    ["naming an empty text", naming("Empty-MIT.txt"), 1, refused("Empty-MIT.txt")],
+    ["naming a text of nothing but spaces", naming("Blank-MIT.txt"), 1, refused("Blank-MIT.txt")],
+    ["naming a file the image's cp leaves out", naming(".Hidden-MIT.txt"), 1, refused(".Hidden-MIT.txt")],
+    ["naming a link", naming("Link-MIT.txt"), 1, refused("Link-MIT.txt")],
+    ["naming a file in other letters", naming("vendored-mit.txt"), 1, refused("vendored-mit.txt")],
+    ["naming a written text that an empty file replaces", naming("Replaced-MIT.txt"), 1, refused("Replaced-MIT.txt")],
+    ["naming a text only a comment line writes", naming("Comment-MIT.txt"), 1, refused("Comment-MIT.txt")],
+    ["naming a text only a comment after a command writes", naming("Aside-MIT.txt"), 1, refused("Aside-MIT.txt")],
+    ["naming a missing text by its path here", naming("docker/licenses/Z3-MIT.txt"), 1, refused("docker/licenses/Z3-MIT.txt")],
+    ["naming a missing text by its path in the image", naming("/opt/toolchains/licenses/Bombadil-MIT.txt"), 1, refused("/opt/toolchains/licenses/Bombadil-MIT.txt")],
+    ["naming only a missing text that is no .txt file", withRow("| Dafny | MIT | `LICENSE.md`, to be added |"), 1, "NOTICE.md names LICENSE.md, which is no licence text the image has for Dafny\n::error::NOTICE.md names no licence text for Dafny\n"],
+    ["naming a missing text beside one it has", withRow("| V8 | BSD-3-Clause | `Vendored-MIT.txt` and `LICENSE.v8` |"), 1, refused("LICENSE.v8")],
+    ["naming no more than the folder", withRow("| Z3 | MIT | to be added to `docker/licenses/` |"), 1, refused("docker/licenses/")],
+    ["naming a LICENSE outside Apalache's row", naming("LICENSE"), 1, refused("LICENSE")],
+    ["naming Node's LICENSE in another row", naming("/usr/local/LICENSE"), 1, refused("/usr/local/LICENSE")],
+    ["naming a Debian copyright in another row", naming("/usr/share/doc/<package>/copyright"), 1, refused("/usr/share/doc/<package>/copyright")],
+    ["naming the copyright of a package the build does not install", withRow("| Debian packages | their own | `/usr/share/doc/z3/copyright` |"), 1, refused("/usr/share/doc/z3/copyright")],
+    ["naming a general text under another licence", naming("/usr/share/common-licenses/GPL-3"), 1, refused("/usr/share/common-licenses/GPL-3")],
+    ["naming the GPL's text under the LGPL alone", naming("/usr/share/common-licenses/GPL-3", "LGPL-3.0"), 1, refused("/usr/share/common-licenses/GPL-3")],
+    ["naming a base image text that is one program's own", naming("/usr/share/common-licenses/BSD", "BSD-3-Clause"), 1, refused("/usr/share/common-licenses/BSD")],
+    ["with an indented row", withRow("  | Z3 | MIT | not yet in the image |"), 1, noRow],
+    ["with a row without its outer pipes", withRow("Z3 | MIT | not yet in the image"), 1, noRow],
+    ["with a line under the table that Markdown reads as a row", withRow("Z3"), 1, noRow],
+    ["with a fourth cell, which Markdown drops", withRow("| Z3 | MIT | not yet | `Vendored-MIT.txt` |"), 1, noRow],
+    ["with a row after a blank line", table([...complete, "", "| Z3 | MIT | not yet in the image |"]), 1, "names no licence text for Z3\n"],
+    ["without the dashes under its heading", table(complete).replace("| --- | --- | --- |\n", ""), 1, "has no table"],
     ["without the table", "## Another heading\n", 1, "has no table"],
   ] as const) {
     writeFileSync(join(folder, "NOTICE.md"), notice);
     const got = gate(folder);
     assert(got.code === code && got.log.includes(said), `the licence check ${label} exited ${got.code}: ${got.log}`);
   }
-  // On this tree it stops for exactly the programs NOTICE.md names no text for.
-  const rows = (/\n## What the container image redistributes\n[^]*?<!-- end hand-authored -->/u.exec(readFileSync(join(ROOT, "NOTICE.md"), "utf8"))?.[0] ?? "").split("\n").filter((line) => line.startsWith("|")).slice(2).map((line) => line.split("|"));
-  const unnamed = rows.filter((cells) => !cells[3]?.includes("`")).map((cells) => cells[1].trim());
+  // On this tree it stops for exactly the rows NOTICE.md names no text for, or still marks.
+  const section = /\n## What the container image redistributes\n[^]*?<!-- end hand-authored -->/u.exec(readFileSync(join(ROOT, "NOTICE.md"), "utf8"))?.[0] ?? "";
+  const rows = section.split("\n").filter((line) => line.startsWith("|")).slice(2).map((line) => line.split("|").map((cell) => cell.trim()));
+  const open = rows.flatMap((cells) => {
+    if (!cells[3]?.includes("`")) return [`names no licence text for ${cells[1]}`];
+    return /not yet in the image/iu.test(cells.join("|")) ? [`still says a licence text for ${cells[1]} is not yet in the image`] : [];
+  });
   const real = gate(ROOT);
-  const reported = [...real.log.matchAll(/names no licence text for (.+)$/gmu)].map((match) => match[1].trim());
-  assert(rows.length >= 8 && real.code === (unnamed.length === 0 ? 0 : 1) && reported.join() === unnamed.join() && !real.log.includes("which neither"), `on this tree the licence check exited ${real.code} for ${reported.join("; ") || "nothing"}, not ${unnamed.join("; ") || "nothing"}: ${real.log}`);
+  const said = [...real.log.matchAll(/^::error::NOTICE\.md (.+)$/gmu)].map((match) => match[1]);
+  assert(rows.length >= 8 && real.code === (open.length === 0 ? 0 : 1) && said.join("\n") === open.join("\n"), `on this tree the licence check exited ${real.code} saying ${said.join("; ") || "nothing"}, not ${open.join("; ") || "nothing"}`);
 }
 
 /** The publish workflow (.github/workflows/publish-image.yml), with its steps' scripts run against a fixture repository and stand-ins. */

@@ -9,8 +9,16 @@ for acknowledgements.
 ## What the container image redistributes
 
 The image built by [Dockerfile](Dockerfile) carries other projects' programs.
-A file name below is in `/opt/toolchains/licenses` in the image. In the last
-column, only licence texts are in backquotes.
+The last column of the table says where each licence text is in the image. Only
+licence texts are in backquotes there, each written as one of these:
+
+- the name of a file in `/opt/toolchains/licenses`, which the Dockerfile writes
+  there or copies from `docker/licenses/`;
+- the `LICENSE` of Node.js or of npm under `/usr/local`, in the Node.js row;
+- `/usr/share/doc/<package>/copyright`, in the Debian row;
+- `LICENSE`, the one beside Apalache, in Apalache's row;
+- a text in `/usr/share/common-licenses`, in a row whose middle column names
+  that licence.
 
 | Program | Licence | Where its text is |
 | --- | --- | --- |
@@ -24,10 +32,11 @@ column, only licence texts are in backquotes.
 | Node.js, npm and the store's npm dependencies | MIT and others | `/usr/local/LICENSE`, and each package's folder |
 | Debian bookworm packages, git among them | each its own, some GPL | `/usr/share/doc/<package>/copyright` |
 
-Add the texts marked as not yet in the image to `docker/licenses/` and name each
-file in backquotes in its row. Until every row names a licence text, and the
-image has every text a row names, `.github/workflows/publish-image.yml`
-publishes nothing.
+Add each text marked as not yet in the image to `docker/licenses/`, name the file
+in backquotes in its row and take the mark out once the row has all its texts.
+`.github/workflows/publish-image.yml` publishes nothing while a row names no
+licence text, still says one is not yet in the image, or names one the image
+would not have.
 <!-- end hand-authored -->
 
 ## Copyleft and reciprocal-licence dependencies

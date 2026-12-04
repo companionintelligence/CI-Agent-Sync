@@ -258,9 +258,9 @@ only when dispatched.
 
 The workflow's `verify` job stops while a row of the table in
 [NOTICE.md](../NOTICE.md) names no licence text, as the rows for Z3, for Dafny
-with Boogie and for Bombadil do now, or names one the image would not have.
-Before the first publish, add those texts to `docker/licenses/` and name each in
-backquotes in its row.
+with Boogie and for Bombadil do now, still says one is not yet in the image, or
+names one the image would not have. Before the first publish, add those texts to
+`docker/licenses/` and name each in backquotes in its row.
 
 1. Once: create the `ghcr` environment in the repository's settings, with
    required reviewers and `main` as its deployment branch. GitHub creates a

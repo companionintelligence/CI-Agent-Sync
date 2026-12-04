@@ -80,48 +80,106 @@ jobs:
           echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
           echo "Verifying commit ${commit}." >> "${GITHUB_STEP_SUMMARY}"
       # NOTICE.md lists what the image redistributes, and their licences ask for the text to
-      # travel with every copy: nothing is published while a row names none, or one it lacks.
+      # travel with every copy: nothing is published while a row names none, still says one is
+      # not yet in the image, or names one the image would not have.
       - name: Check that the image has a licence text for everything NOTICE.md lists
         id: licences
         run: |
           set -euo pipefail
-          # The rows of the table: what follows its heading line and the dashes under it.
-          rows="$(sed -n '/^## What the container image redistributes$/,/^<!-- end hand-authored -->$/p' NOTICE.md | grep '^|' | tail -n +3 || true)"
-          if [[ -z "${rows}" ]]; then
+          # The table: the section's lines that have a pipe, and those that follow one up to a
+          # blank line, which Markdown shows as rows too. The first two are its heading line and
+          # the dashes under it.
+          table="$(awk '
+            /^## What the container image redistributes$/ { section = 1; next }
+            /^<!-- end hand-authored -->$/ { section = 0 }
+            section && /^[[:space:]]*$/ { rows = 0; next }
+            section && (rows || /[|]/) { rows = 1; print }
+          ' NOTICE.md)"
+          dashes='^[|]([[:space:]]*:?-+:?[[:space:]]*[|]){3}[[:space:]]*$'
+          rows="$(tail -n +3 <<<"${table}")"
+          if [[ -z "${rows}" || ! "$(sed -n 2p <<<"${table}")" =~ ${dashes} ]]; then
             echo "::error::NOTICE.md has no table of what the container image redistributes"
             exit 1
           fi
+          # What the build puts in the image: what the Dockerfile writes to the licences folder,
+          # comments left out, and the files of docker/licenses/, which its cp takes (so none
+          # whose name starts with a dot) over a written one of the same name.
+          code="$(sed -E 's/(^|[[:space:]])#.*//' Dockerfile)"
+          written="$(grep -oE '> /opt/toolchains/licenses/[A-Za-z0-9._+-]+' <<<"${code}" | sed 's|.*/||' || true)"
+          vendored="$(ls docker/licenses 2>/dev/null || true)"
+          held() {
+            if grep -qxF -- "$1" <<<"${vendored}"; then
+              [[ -f "docker/licenses/$1" && ! -L "docker/licenses/$1" ]] && LC_ALL=C grep -q '[^[:space:]]' "docker/licenses/$1"
+            else
+              grep -qxF -- "$1" <<<"${written}"
+            fi
+          }
+          # Whether $1, named in the row of ${program} under ${licence}, is a licence text the
+          # image has for it. Texts that come with the base image or a tool count only in that
+          # program's row, and a general one only under the licence it is the text of.
+          image_has() {
+            local package id file
+            case "$1" in
+              /usr/local/LICENSE | /usr/local/lib/node_modules/npm/LICENSE)
+                [[ "${program}" == 'Node.js, '* ]]
+                ;;
+              /usr/share/doc/*/copyright)
+                [[ "${program}" == 'Debian '* ]] || return 1
+                # <package> stands for each of them; a name must be one the Dockerfile installs.
+                package="${1#/usr/share/doc/}"
+                package="${package%/copyright}"
+                [[ "${package}" == '<package>' ]] ||
+                  { [[ "${package}" =~ ^[a-z0-9.+-]+$ ]] &&
+                    grep -qF -- " ${package}=" <<<"$(sed -n '/apt-get install/,/&&/p' <<<"${code}")"; }
+                ;;
+              LICENSE | /opt/toolchains/cache/quint/*/apalache-dist-*/apalache/LICENSE)
+                [[ "${program}" == 'Apalache '* ]]
+                ;;
+              /usr/share/common-licenses/*)
+                case "${1#/usr/share/common-licenses/}" in
+                  Apache-2.0 | LGPL-2.1 | MPL-2.0) id="${1##*/}" ;;
+                  GPL-2 | GPL-3 | LGPL-3) id="${1##*/}.0" ;;
+                  *) return 1 ;;
+                esac
+                [[ " ${licence}" == *[!A-Za-z]"${id}"* ]]
+                ;;
+              *)
+                file="${1#docker/licenses/}"
+                file="${file#/opt/toolchains/licenses/}"
+                [[ -n "${file}" && "${file}" != */* ]] && held "${file}"
+                ;;
+            esac
+          }
           lacking=0
-          # Whatever a row's last column has in backquotes is a licence text, and the image must
-          # have each one: a file that docker/licenses/ holds or the Dockerfile writes, named
-          # alone or under either licenses folder; the base image's or a Debian package's; or,
-          # in Apalache's own row, the LICENSE beside it. A row must name at least one.
-          # The backquotes are the table's own, not a command.
-          # shellcheck disable=SC2016
-          while IFS='|' read -r _ program _ text _; do
+          refuse() {
+            echo "::error::$1"
+            lacking=1
+          }
+          row_form='^[|][^|]*[|][^|]*[|][^|]*[|][[:space:]]*$'
+          while IFS= read -r row; do
+            cells="${row//\\|/}" # a pipe inside a cell is written \|
+            if [[ ! "${cells}" =~ ${row_form} ]]; then
+              refuse "NOTICE.md has a table line that is not written as | program | licence | text |: ${row}"
+              continue
+            fi
+            IFS='|' read -r _ program licence text _ <<<"${cells}"
+            # The program as it reads: a link by its text, and no spaces around it.
+            program="$(sed -E 's/\[([^]]*)\]\([^)]*\)/\1/g; s/^[[:space:]]+//; s/[[:space:]]+$//' <<<"${program}")"
+            # Whatever the last column has in backquotes is a licence text, and the image must
+            # have each one. The backquotes are the table's own, not a command.
             named=0
+            # shellcheck disable=SC2016
             while IFS= read -r name; do
-              file="${name#docker/licenses/}"
-              file="${file#/opt/toolchains/licenses/}"
-              case "${program# }|${name}" in
-                *'|/usr/local/LICENSE' | *'|/usr/share/doc/<package>/copyright' | 'Apalache '*'|LICENSE')
-                  named=1
-                  ;;
-                *)
-                  if [[ -n "${file}" && "${file}" != */* ]] &&
-                    { [[ -f "docker/licenses/${file}" && -s "docker/licenses/${file}" ]] ||
-                      grep -qF "> /opt/toolchains/licenses/${file} " Dockerfile; }; then
-                    named=1
-                  else
-                    echo "::error::NOTICE.md names ${name}, which neither docker/licenses/ holds nor the Dockerfile writes"
-                    lacking=1
-                  fi
-                  ;;
-              esac
+              if image_has "${name}"; then
+                named=1
+              else
+                refuse "NOTICE.md names ${name}, which is no licence text the image has for ${program}"
+              fi
             done < <(grep -o '`[^`]*`' <<<"${text}" | tr -d '`')
             if [[ "${named}" == 0 ]]; then
-              echo "::error::NOTICE.md names no licence text for${program% }"
-              lacking=1
+              refuse "NOTICE.md names no licence text for ${program}"
+            elif grep -qiF 'not yet in the image' <<<"${row}"; then
+              refuse "NOTICE.md still says a licence text for ${program} is not yet in the image"
             fi
           done <<<"${rows}"
           if [[ "${lacking}" != 0 ]]; then

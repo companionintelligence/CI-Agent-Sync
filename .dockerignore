@@ -83,3 +83,6 @@ agents/vscode/extensions.txt
 **/id_ed25519*
 **/known_hosts
 **/authorized_keys
+
+# Every licence text goes in, whatever it is called: publish-image.yml counts on it.
+!docker/licenses/*
