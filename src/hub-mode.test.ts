@@ -1,11 +1,12 @@
 // Hub mode (src/hub-mode.ts): the host allowlist, the trusted proxies, the key, the rate limit
 // and the sessions on their own; then a Hub mode server on port 0, with an injected clock, for
-// every rule of its requests; the page's side (web/console/src/hub.ts) against fakes; and the CLI.
+// every rule of its requests; the page's side (web/console/src/hub.ts) against fakes; the CLI;
+// and the container image's files, its entry point and its health check.
 // Every test key is made here, at random.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -593,6 +594,78 @@ async function gatewayChecks(dir: string): Promise<void> {
   }
 }
 
+/** A script run to its end, without blocking the server in this process that it may call. */
+function runScript(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number | null; output: string }> {
+  return within(new Promise((resolve, reject) => {
+    const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (chunk: Buffer) => { output += String(chunk); });
+    child.stderr.on("data", (chunk: Buffer) => { output += String(chunk); });
+    child.once("error", reject);
+    child.once("close", (code) => resolve({ code, output }));
+  }), 20_000, `${command} ${args.join(" ")}`);
+}
+
+/** The image: Dockerfile and docker/. Building it needs Docker. */
+async function containerChecks(dir: string): Promise<string[]> {
+  const dockerfile = readFileSync(join(ROOT, "Dockerfile"), "utf8");
+  const { version } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string };
+  assert(dockerfile.includes(`\nARG VERSION=${version}\n`), `the Dockerfile's ARG VERSION is not package.json's ${version}`);
+  const stages = new Set<string>();
+  for (const [, image, stage] of dockerfile.matchAll(/^FROM (\S+)(?: AS (\S+))?$/gmu)) {
+    assert(stages.has(image) || /@sha256:[0-9a-f]{64}$/u.test(image), `the Dockerfile's FROM ${image} is not pinned by digest`);
+    if (stage) stages.add(stage);
+  }
+  const packages = (/apt-get install -y --no-install-recommends([\s\S]*?)&& rm/u.exec(dockerfile)?.[1] ?? "").split(/[\s\\]+/u).filter(Boolean);
+  assert(packages.length >= 6 && packages.every((name) => /^[a-z0-9.+-]+=\S+$/u.test(name)), `the Dockerfile installs unpinned packages: ${packages.join(" ")}`);
+  for (const line of ["USER 1000:1000", "EXPOSE 18802", 'ENTRYPOINT ["/usr/bin/tini", "--", "/opt/ci-agent-sync/docker/entrypoint.sh"]', '  CMD ["node", "/opt/ci-agent-sync/docker/healthcheck.mjs"]']) {
+    assert(dockerfile.includes(`\n${line}\n`), `the Dockerfile lost: ${line}`);
+  }
+
+  // The health check passes against a Hub mode server's /healthz, and fails when nothing answers.
+  const healthcheck = join(ROOT, "docker", "healthcheck.mjs");
+  const server = await rig(dir);
+  const env = cleanEnv({ CI_AGENT_SYNC_PORT: String(server.port) });
+  try {
+    const healthy = await runScript(process.execPath, [healthcheck], env);
+    assert(healthy.code === 0, `the health check failed against Hub mode: ${healthy.output}`);
+  } finally {
+    await server.close();
+  }
+  const gone = await runScript(process.execPath, [healthcheck], env);
+  assert(gone.code === 1 && gone.output.includes("/healthz did not answer"), `the health check passed with nothing listening: ${gone.code} ${gone.output}`);
+
+  if (process.platform === "win32") return ["hub: the container's entry point (a POSIX shell script)"];
+  // The entry point, with its two folders moved into a temporary one and a stand-in for node: the
+  // key reaches it on descriptor 3, whole, and not in its environment.
+  const entry = join(ROOT, "docker", "entrypoint.sh");
+  assert((statSync(entry).mode & 0o111) !== 0, "docker/entrypoint.sh is not executable");
+  const script = readFileSync(entry, "utf8");
+  const moved = script.replace(/^store=\/opt\/ci-agent-sync$/mu, `store='${join(dir, "store")}'`).replace(/^data=\/data$/mu, `data='${join(dir, "data")}'`);
+  assert(moved.includes(`store='${join(dir, "store")}'`) && moved.includes(`data='${join(dir, "data")}'`), "docker/entrypoint.sh no longer sets store and data on their own lines");
+  const copy = join(dir, "entrypoint.sh");
+  writeFileSync(copy, moved);
+  const bin = join(dir, "entry-bin");
+  mkdirSync(bin);
+  const seen = { env: join(dir, "entry-env"), args: join(dir, "entry-args"), key: join(dir, "entry-key") };
+  writeFileSync(join(bin, "node"), `#!/bin/sh\nenv > '${seen.env}'\nprintf '%s\\n' "$@" > '${seen.args}'\nif [ "$1" != none ]; then cat <&3 > '${seen.key}' 2>/dev/null || true; fi\n`);
+  chmodSync(join(bin, "node"), 0o755);
+  const path = `${bin}${delimiter}${process.env.PATH ?? ""}`;
+  const key = `${newKey()} $HOME "quoted" \\n 'x' # `;
+  const handed = await runScript("sh", [copy, "--quiet"], cleanEnv({ PATH: path, CI_AGENT_SYNC_KEY: key, CI_AGENT_SYNC_PORT: "1234" }));
+  assert(handed.code === 0, `the entry point exited ${handed.code}: ${handed.output}`);
+  assert(readFileSync(seen.key, "utf8") === `${key}\n`, "the key did not arrive whole on descriptor 3");
+  const given = readFileSync(seen.env, "utf8");
+  assert(!given.includes("CI_AGENT_SYNC_KEY") && !given.includes(key.slice(0, 32)), "the entry point left the key in the console's environment");
+  const args = readFileSync(seen.args, "utf8").trimEnd().split("\n");
+  assert(args.join(" ").endsWith(`${join(dir, "store", "src", "cli.ts")} atlas --hub --bind 0.0.0.0 --port 1234 --quiet --key-fd 3`), `the entry point ran node ${args.join(" ")}`);
+  for (const folder of ["home", "state", "local", "repos"]) assert(statSync(join(dir, "data", folder)).isDirectory(), `the entry point did not make data/${folder}`);
+  rmSync(seen.key, { force: true });
+  const keyless = await runScript("sh", [copy], cleanEnv({ PATH: path }));
+  assert(keyless.code === 0 && !readFileSync(seen.args, "utf8").includes("--key-fd") && readFileSync(seen.args, "utf8").includes("18802"), `without a key the entry point ran node ${readFileSync(seen.args, "utf8")}`);
+  return [];
+}
+
 /** The environment of a console started by these tests: this one, without any Hub or console setting. */
 function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(APP_|HUB_|CI_AGENT_SYNC_(KEY|HUB|DESKTOP|TUI|PORT)$)/u.test(name)));
@@ -897,6 +970,7 @@ export async function hubModeChecks(): Promise<string[]> {
     await perPortChecks(dir);
     await gatewayChecks(dir);
     await clientChecks(dir);
-    return cliChecks(dir);
+    const skipped = await containerChecks(dir);
+    return [...skipped, ...await cliChecks(dir)];
   });
 }
