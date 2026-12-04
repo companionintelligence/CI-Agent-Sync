@@ -176,8 +176,8 @@ The image holds the store at `/opt/ci-agent-sync` and Quint (with Apalache and
 its evaluator), Bombadil and, on amd64, Dafny under `/opt/toolchains`, each
 checked against the sha256 pins in `integrations/verification/toolchains.yaml`
 while it is built. Both are owned by root. [NOTICE.md](../NOTICE.md) lists what
-the image redistributes, and where each licence text is. The console runs as user 1000 and
-writes only under `/data`:
+the image redistributes, and where each licence text is or that the image does
+not have it yet. The console runs as user 1000 and writes only under `/data`:
 
 | Folder | Holds |
 | --- | --- |
@@ -243,8 +243,10 @@ there yourself, run `git config core.filemode false`, or for a new one
 pushes `ghcr.io/companionintelligence/ci-agent-sync` from a release tag. It runs
 only when dispatched.
 
-Before the first publish, add the licence texts [NOTICE.md](../NOTICE.md) marks
-as not yet in the image.
+The workflow's `verify` job stops while a row of the table in
+[NOTICE.md](../NOTICE.md) names no licence text, as the rows for Z3, for Dafny
+with Boogie and for Bombadil do now. Before the first publish, add those texts to
+`docker/licenses/` and name each in its row.
 
 1. Once: create the `ghcr` environment in the repository's settings, with
    required reviewers and `main` as its deployment branch. GitHub creates a

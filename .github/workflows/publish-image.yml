@@ -10,6 +10,8 @@ name: Publish container image
 #      and ARG VERSION in the Dockerfile together, merge, and tag the merge commit v<version>
 #      (for example v0.3.0).
 #   2. gh workflow run publish-image.yml --ref main -f tag=v0.3.0
+#      The `verify` job stops, before anything is built, while NOTICE.md's table lists
+#      something the image carries without its licence text.
 #   3. Approve the `ghcr` environment ("Review deployments"). The `image` job builds the
 #      commit the `verify` job checked (it stops if the tag has moved since) for
 #      linux/amd64 and linux/arm64 and pushes ghcr.io/companionintelligence/ci-agent-sync:<version>
@@ -77,6 +79,39 @@ jobs:
           commit="$(git rev-parse HEAD)"
           echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
           echo "Verifying commit ${commit}." >> "${GITHUB_STEP_SUMMARY}"
+      # NOTICE.md lists what the image redistributes, and their licences ask for the text to
+      # travel with every copy: nothing is published while a row names none, or one it lacks.
+      - name: Check that the image has a licence text for everything NOTICE.md lists
+        id: licences
+        run: |
+          set -euo pipefail
+          # The rows of the table: what follows its heading line and the dashes under it.
+          rows="$(sed -n '/^## What the container image redistributes$/,/^<!-- end hand-authored -->$/p' NOTICE.md | grep '^|' | tail -n +3 || true)"
+          if [[ -z "${rows}" ]]; then
+            echo "::error::NOTICE.md has no table of what the container image redistributes"
+            exit 1
+          fi
+          lacking=0
+          while IFS='|' read -r _ program _ text _; do
+            if [[ "${text}" != *'`'* ]]; then
+              echo "::error::NOTICE.md names no licence text for${program% }"
+              lacking=1
+            fi
+          done <<<"${rows}"
+          # A text named as a .txt file is one the Dockerfile writes or docker/licenses/ holds.
+          # The backquotes are the table's own, not a command.
+          # shellcheck disable=SC2016
+          texts="$(grep -o '`[A-Za-z0-9._-]*\.txt`' <<<"${rows}" | tr -d '`' || true)"
+          for file in ${texts}; do
+            if [[ ! -s "docker/licenses/${file}" ]] && ! grep -qF "> /opt/toolchains/licenses/${file} " Dockerfile; then
+              echo "::error::NOTICE.md names ${file}, which neither docker/licenses/ holds nor the Dockerfile writes"
+              lacking=1
+            fi
+          done
+          if [[ "${lacking}" != 0 ]]; then
+            echo "::error::add the missing licence texts to docker/licenses/ and name them in NOTICE.md before publishing"
+            exit 1
+          fi
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22

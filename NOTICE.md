@@ -23,8 +23,9 @@ A file name below is in `/opt/toolchains/licenses` in the image.
 | Node.js, npm and the store's npm dependencies | MIT and others | `/usr/local/LICENSE`, and each package's folder |
 | Debian bookworm packages, git among them | each its own, some GPL | `/usr/share/doc/<package>/copyright` |
 
-Add the texts marked as not yet in the image to `docker/licenses/` before the
-image is published.
+Add the texts marked as not yet in the image to `docker/licenses/` and name each
+file in its row. Until every row names its text,
+`.github/workflows/publish-image.yml` publishes nothing.
 <!-- end hand-authored -->
 
 ## Copyleft and reciprocal-licence dependencies

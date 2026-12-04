@@ -878,8 +878,11 @@ async function containerChecks(dir: string): Promise<string[]> {
   // NOTICE.md names what the image redistributes, at the pinned versions, and every licence text
   // it points at is one the build writes or docker/licenses/ holds.
   const notice = /<!-- hand-authored: do not regenerate this section -->[^]*?<!-- end hand-authored -->/u.exec(readFileSync(join(ROOT, "NOTICE.md"), "utf8"))?.[0] ?? "";
-  const { toolchains } = readYaml<{ toolchains: Array<{ id: string; version?: string; components?: Array<{ name: string; version: string }> }> }>(join(ROOT, "integrations", "verification", "toolchains.yaml"));
-  const installed = toolchains.filter((tool) => ["quint", "dafny", "bombadil"].includes(tool.id)).flatMap((tool) => [`${tool.id[0].toUpperCase()}${tool.id.slice(1)} ${tool.version}`, ...(tool.components ?? []).map((part) => `${part.name.replace(/^Quint R/u, "r")} ${part.version}`)]);
+  const { toolchains } = readYaml<{ toolchains: Array<{ id: string; version?: string; licence?: string; components?: Array<{ name: string; version: string }> }> }>(join(ROOT, "integrations", "verification", "toolchains.yaml"));
+  const shipped = toolchains.filter((tool) => ["quint", "dafny", "bombadil"].includes(tool.id));
+  // The image ships all three, so the pins file does not say that nothing of them is shipped.
+  assert(shipped.every((tool) => !/nothing ships/iu.test(tool.licence ?? "")) && shipped.find((tool) => tool.id === "quint")?.licence?.includes("container image redistributes it"), "toolchains.yaml does not say that the image redistributes Quint");
+  const installed = shipped.flatMap((tool) => [`${tool.id[0].toUpperCase()}${tool.id.slice(1)} ${tool.version}`, ...(tool.components ?? []).map((part) => `${part.name.replace(/^Quint R/u, "r")} ${part.version}`)]);
   const unnamed = installed.filter((program) => !notice.toLowerCase().includes(program.toLowerCase()));
   assert(installed.length === 5 && unnamed.length === 0, `NOTICE.md does not name what the image redistributes: ${unnamed.join(", ")}`);
   const texts = [...notice.matchAll(/`([\w-]+(?:\.[\w-]+)*\.txt)`/gu)].map((match) => match[1]);
@@ -941,6 +944,39 @@ type WorkflowStep = { name?: string; id?: string; uses?: string; run?: string; i
 type WorkflowJob = { needs?: unknown; if?: string; permissions?: unknown; environment?: { name?: string }; outputs?: Record<string, string>; env?: Record<string, string>; steps: WorkflowStep[] };
 type Workflow = { on: { workflow_dispatch: { inputs: Record<string, { type?: string; default?: unknown }> } }; permissions: unknown; concurrency: { "cancel-in-progress"?: unknown }; jobs: { verify: WorkflowJob; image: WorkflowJob } };
 
+/** Nothing is published while NOTICE.md lists something the image carries without its licence text. */
+function licenceGateChecks(dir: string, step: WorkflowStep & { run: string }): void {
+  assert(step.if === undefined, "the publish workflow can skip its licence check");
+  const gate = (folder: string) => {
+    const done = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step.run], { cwd: folder, env: cleanEnv({}), encoding: "utf8", timeout: 30_000 });
+    return { code: done.status, log: `${done.stdout}${done.stderr}` };
+  };
+  const table = (rows: string[]) => ["## What the container image redistributes", "", "| Program | Licence | Where its text is |", "| --- | --- | --- |", ...rows, "", "<!-- end hand-authored -->", ""].join("\n");
+  const folder = join(dir, "licences");
+  mkdirSync(join(folder, "docker", "licenses"), { recursive: true });
+  writeFileSync(join(folder, "Dockerfile"), '  && unzip -p "$jar" LICENSE > /opt/toolchains/licenses/Built-MIT.txt \\\n');
+  writeFileSync(join(folder, "docker", "licenses", "Vendored-MIT.txt"), "The text.\n");
+  writeFileSync(join(folder, "docker", "licenses", "Empty-MIT.txt"), "");
+  const complete = ["| Built | MIT | `Built-MIT.txt`, from a jar |", "| Vendored | MIT | `Vendored-MIT.txt` |", "| Installed | MIT | `/usr/local/LICENSE` |"];
+  for (const [label, notice, code, said] of [
+    ["with every text", table(complete), 0, ""],
+    ["with a row naming no text", table([...complete, "| Z3, inside Apalache | MIT | not yet in the image |"]), 1, "names no licence text for Z3, inside Apalache\n"],
+    ["naming a text nothing provides", table([...complete, "| Z3 | MIT | `Z3-MIT.txt` |"]), 1, "NOTICE.md names Z3-MIT.txt, which"],
+    ["naming an empty text", table([...complete, "| Z3 | MIT | `Empty-MIT.txt` |"]), 1, "NOTICE.md names Empty-MIT.txt, which"],
+    ["without the table", "## Another heading\n", 1, "has no table"],
+  ] as const) {
+    writeFileSync(join(folder, "NOTICE.md"), notice);
+    const got = gate(folder);
+    assert(got.code === code && got.log.includes(said), `the licence check ${label} exited ${got.code}: ${got.log}`);
+  }
+  // On this tree it stops for exactly the programs NOTICE.md names no text for.
+  const rows = (/\n## What the container image redistributes\n[^]*?<!-- end hand-authored -->/u.exec(readFileSync(join(ROOT, "NOTICE.md"), "utf8"))?.[0] ?? "").split("\n").filter((line) => line.startsWith("|")).slice(2).map((line) => line.split("|"));
+  const unnamed = rows.filter((cells) => !cells[3]?.includes("`")).map((cells) => cells[1].trim());
+  const real = gate(ROOT);
+  const reported = [...real.log.matchAll(/names no licence text for (.+)$/gmu)].map((match) => match[1].trim());
+  assert(rows.length >= 8 && real.code === (unnamed.length === 0 ? 0 : 1) && reported.join() === unnamed.join() && !real.log.includes("which neither"), `on this tree the licence check exited ${real.code} for ${reported.join("; ") || "nothing"}, not ${unnamed.join("; ") || "nothing"}: ${real.log}`);
+}
+
 /** The publish workflow (.github/workflows/publish-image.yml), with its steps' scripts run against a fixture repository and stand-ins. */
 function publishChecks(dir: string): string[] {
   const file = join(ROOT, ".github", "workflows", "publish-image.yml");
@@ -985,6 +1021,8 @@ function publishChecks(dir: string): string[] {
   if (process.platform === "win32") return ["hub: the publish workflow's scripts (bash)"];
   const lacking = ["bash", "jq"].filter((tool) => spawnSync(tool, ["--version"]).status !== 0);
   if (lacking.length > 0 && !process.env.CI) return [`hub: the publish workflow's scripts (no ${lacking.join(" or ")})`];
+
+  licenceGateChecks(dir, step(verify, "licences"));
 
   const repo = join(dir, "release");
   mkdirSync(join(repo, "src"), { recursive: true });
