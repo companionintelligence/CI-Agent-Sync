@@ -11,7 +11,7 @@ import { parseArgs } from "./core.ts";
 import { CI_WORKFLOW, ciTemplate, isCiTemplate, triggersOf } from "./ci-init.ts";
 import { readLinkRecord } from "./link-record.ts";
 import { MANIFEST_FILE, STATUS_ICON, applyManaged, diffManaged, planManaged, readManifest, writeManifest, type ManagedOp, type ManagedTarget, type Manifest } from "./managed-files.ts";
-import { applyLinks, isLinkTemplate, planLinks, type LinkOp, type LinkPlan } from "./skill-links.ts";
+import { applyLinks, hasFirstGuardrails, isLinkTemplate, planLinks, type LinkOp, type LinkPlan } from "./skill-links.ts";
 
 export type UpgradePlan = {
   readonly repo: string;
@@ -38,8 +38,8 @@ export function planUpgrade(repoDir: string): UpgradePlan {
   const selection = read.manifest.skills_link;
   const linked = Object.keys(readLinkRecord(repo).record.links).length > 0;
   // The recorded selection as it is: an empty list links nothing, and no selection at all
-  // plans only the files and links already recorded.
-  const links = selection || linked || records.some(([, record]) => isLinkTemplate(record.template))
+  // plans only the files and links already recorded, and guardrails as version 1 wrote them.
+  const links = selection || linked || records.some(([, record]) => isLinkTemplate(record.template)) || hasFirstGuardrails(repo)
     ? planLinks(repo, { agents: selection?.agents ?? [], skills: selection?.skills ?? [], guardrails: selection?.guardrails ?? false })
     : undefined;
   if (links?.problem) return { repo, links, managed: [], others: [], manifest: links.manifest, problem: links.problem };

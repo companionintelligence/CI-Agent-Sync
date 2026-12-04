@@ -21,7 +21,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSy
 import { basename, dirname, join, resolve } from "node:path";
 import { ROOT, readYaml } from "./core.ts";
 import { LINK_RECORD_FILE, readLinkRecord, writeLinkRecord, type LinkEntry, type LinkRecord } from "./link-record.ts";
-import { MANIFEST_FILE, applyManaged, errorCode, findBlock, planManaged, readManifest, resolveInRepo, unionSelection, writeManifest, type BlockTarget, type ManagedOp, type ManagedTarget, type Manifest } from "./managed-files.ts";
+import { MANIFEST_FILE, applyManaged, currentText, errorCode, findBlock, planManaged, readManifest, resolveInRepo, unionSelection, writeManifest, type BlockTarget, type FileTarget, type ManagedOp, type ManagedTarget, type Manifest } from "./managed-files.ts";
 import { misplaced } from "./repo-paths.ts";
 
 export const LINKS_BEGIN = "# agent-sync:links:begin";
@@ -218,6 +218,24 @@ export const GUARDRAILS = {
   },
 };
 
+/** The guardrails as version 1 wrote them, before .agent-configs/managed.json recorded what was written. */
+const GUARDRAILS_V1 = `${JSON.stringify({
+  permissions: {
+    deny: ["Edit(gen/**)", "Write(gen/**)", "Edit(spec/lock.json)", "Write(spec/lock.json)", "Edit(.spec-cache/**)", "Write(.spec-cache/**)"],
+    ask: ["Bash(agentctl spec accept:*)", "Bash(./bin/agentctl spec accept:*)"],
+  },
+}, null, 2)}\n`;
+
+function guardrailsTarget(): FileTarget {
+  return { kind: "file", path: ".claude/settings.json", template: LINK_TEMPLATES.guardrails.id, version: LINK_TEMPLATES.guardrails.version, content: `${JSON.stringify(GUARDRAILS, null, 2)}\n`, earlier: [GUARDRAILS_V1] };
+}
+
+/** Whether the project's guardrails are still exactly as version 1 wrote them, recorded or not. */
+export function hasFirstGuardrails(repo: string): boolean {
+  const text = currentText(repo, guardrailsTarget());
+  return typeof text === "string" && text.replace(/\r\n/gu, "\n") === GUARDRAILS_V1;
+}
+
 export function gitignoreBlock(ignorePaths: ReadonlyArray<string>): string {
   return [LINKS_BEGIN, "# Machine-specific links to a CI Agent Sync checkout, and their record (agentctl skills link).", ...ignorePaths, LINKS_END].join("\n");
 }
@@ -300,9 +318,10 @@ export function planLinks(repoDir: string, options: { agents?: string[]; skills?
   const ignored = unique([...listedPaths(repo), ...steps.filter((step) => step.ignore).map((step) => ignoreLine(step.path)), ignoreLine(LINK_RECORD_FILE)]).sort();
   manage("gitignore", linksBlock(gitignoreBlock(ignored)));
 
-  // Once the guardrails file is managed it stays in the plan, so an upgrade reaches it.
-  const guardrails = Boolean(options.guardrails) || Boolean(manifest.managed[".claude/settings.json"]);
-  if (guardrails) manage("guardrails", { kind: "file", path: ".claude/settings.json", template: LINK_TEMPLATES.guardrails.id, version: LINK_TEMPLATES.guardrails.version, content: `${JSON.stringify(GUARDRAILS, null, 2)}\n` });
+  // Once the guardrails file is managed, or while it is as version 1 wrote it, it stays in the
+  // plan, so an upgrade reaches it.
+  const guardrails = Boolean(options.guardrails) || Boolean(manifest.managed[".claude/settings.json"]) || hasFirstGuardrails(repo);
+  if (guardrails) manage("guardrails", guardrailsTarget());
 
   const managed = planManaged(repo, managedTargets, manifest, { hint: (path) => `agentctl skills upgrade --repo . --diff ${path}` });
 

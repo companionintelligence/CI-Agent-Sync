@@ -374,6 +374,27 @@ function guardrailUpgradeChecks(): void {
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
+
+  // The same file with no record at all, as it was written before managed.json, in CRLF too; a
+  // file that only resembles it is left alone.
+  const early = tempDir("managed-guardrails-early-");
+  try {
+    const settings = join(early, ".claude", "settings.json");
+    const first = `${JSON.stringify({ permissions: { deny: GUARDRAILS.permissions.deny, ask: ["Bash(agentctl spec accept:*)", "Bash(./bin/agentctl spec accept:*)"] } }, null, 2)}\n`;
+    mkdirSync(join(early, ".claude"));
+    writeFileSync(settings, `${first.slice(0, -2)}, "env": {}\n}\n`);
+    assert(!agentctl(ROOT, "skills", "upgrade", "--repo", early, "--apply").stdout.includes(".claude/settings.json") && planLinks(early, { agents: [], skills: [], guardrails: true }).ops.find((op) => op.kind === "guardrails")?.status === "kept", "guardrails someone changed were taken for version 1");
+    writeFileSync(settings, first.replace(/\n/gu, "\r\n"));
+    const upgraded = agentctl(ROOT, "skills", "upgrade", "--repo", early, "--apply", "--json");
+    const op = opsOf(upgraded).find((item) => item.path === ".claude/settings.json");
+    assert(upgraded.exitCode === 0 && op?.status === "upgrade" && readFileSync(settings, "utf8") === `${JSON.stringify(GUARDRAILS, null, 2)}\n`.replace(/\n/gu, "\r\n"), `unrecorded version 1 guardrails were not upgraded: ${upgraded.stdout}${upgraded.stderr}`);
+    assert(readManifest(early).manifest.managed[".claude/settings.json"]?.version === 2 && readManifest(early).manifest.skills_link?.guardrails === true, "the upgrade did not record the guardrails");
+    rmSync(join(early, MANIFEST_FILE));
+    writeFileSync(settings, first);
+    assert(planLinks(early, { agents: [], skills: [] }).ops.find((op) => op.kind === "guardrails")?.status === "upgrade", "skills link without --guardrails left version 1 guardrails behind");
+  } finally {
+    rmSync(early, { recursive: true, force: true });
+  }
 }
 
 /** What a committed manifest or a typo can make `skills link`, `skills upgrade` and `ci init` do. */
