@@ -19,9 +19,9 @@ own sign-in. It is opt-in and chosen at startup, with `--hub` or
 
 The live chip at the foot of the left column reads Hub instead of Loopback, with
 Sign out below it. When a session ends, the page goes to the sign-in page, and
-signing in returns to the screen it was on. While a spec's editor or a prototype
-note holds unsaved text, the page stays instead and offers the sign-in in a new
-tab.
+signing in returns to the console screen it was on; from the portable config
+wizard it lands on Home. While a spec's editor or a prototype note holds
+unsaved text, the page stays instead and offers the sign-in in a new tab.
 
 ## Run it
 
