@@ -5,7 +5,8 @@ use crate::api::{Catalog, Repo};
 use crate::status::{RepoStatus, StageStatus};
 
 const CLAUDE_ALLOWED: &str = "Read,Edit,Write,Glob,Grep,Bash(agentctl spec check:*),Bash(./bin/agentctl spec check:*),Bash(npm test:*)";
-const CLAUDE_DENIED: &str = "Bash(agentctl spec accept:*),Bash(./bin/agentctl spec accept:*),Edit(gen/**),Edit(spec/lock.json),Edit(.spec-cache/**)";
+// Every command line that signs off, as the guardrails `skills link` writes ask about them.
+const CLAUDE_DENIED: &str = "Bash(agentctl spec accept:*),Bash(./bin/agentctl spec accept:*),Bash(agentctl accept:*),Bash(./bin/agentctl accept:*),Bash(agent-sync spec accept:*),Bash(./bin/agent-sync spec accept:*),Bash(agent-sync accept:*),Bash(./bin/agent-sync accept:*),Bash(agentctl agentctl:*),Bash(agent-sync agentctl:*),Bash(./bin/agent-sync agentctl:*),Edit(gen/**),Edit(spec/lock.json),Edit(.spec-cache/**)";
 
 /// POSIX single quotes: safe for any text, newlines included.
 pub fn shell_quote(value: &str) -> String {
@@ -65,7 +66,7 @@ pub fn sync_prompt(status: Option<&RepoStatus>) -> String {
         report,
         start,
         "4. When behaviour changes, change spec/**/*.md first. Never edit gen/**, spec/lock.json or .spec-cache/**.".to_string(),
-        "5. Repeat until no stage fails, then stop, tell me which stages were skipped or warned, and ask me to review. Never run `agentctl spec accept` yourself.".to_string(),
+        "5. Repeat until no stage fails, then stop, tell me which stages were skipped or warned, and ask me to review. Never sign off yourself: run no `accept` command, however it is spelled.".to_string(),
     ]
     .join("\n")
 }

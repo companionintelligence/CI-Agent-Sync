@@ -230,7 +230,8 @@ function topbarContent(title: string): Child[] {
 // ---- Activity drawer: the session's jobs, the next step, and copy-only agent commands ----
 
 const CLAUDE_ALLOWED = "Read,Edit,Write,Glob,Grep,Bash(agentctl spec check:*),Bash(./bin/agentctl spec check:*),Bash(npm test:*)";
-const CLAUDE_DENIED = "Bash(agentctl spec accept:*),Bash(./bin/agentctl spec accept:*),Edit(gen/**),Edit(spec/lock.json),Edit(.spec-cache/**)";
+// Every command line that signs off, as the guardrails `skills link` writes ask about them.
+const CLAUDE_DENIED = "Bash(agentctl spec accept:*),Bash(./bin/agentctl spec accept:*),Bash(agentctl accept:*),Bash(./bin/agentctl accept:*),Bash(agent-sync spec accept:*),Bash(./bin/agent-sync spec accept:*),Bash(agent-sync accept:*),Bash(./bin/agent-sync accept:*),Bash(agentctl agentctl:*),Bash(agent-sync agentctl:*),Bash(./bin/agent-sync agentctl:*),Edit(gen/**),Edit(spec/lock.json),Edit(.spec-cache/**)";
 
 /** POSIX single-quoting: safe for any prompt text, newlines included. */
 function shellQuote(text: string): string {
@@ -254,7 +255,7 @@ function syncPrompt(status: RepoStatus | undefined): string {
     report,
     last?.agent_next ? `3. Start with: ${last.agent_next}` : "3. Work through the stages in order: model, always, sometimes, replay, types, proof, tests, traces, explore, review.",
     "4. When behaviour changes, change spec/**/*.md first. Never edit gen/**, spec/lock.json or .spec-cache/**.",
-    "5. Repeat until no stage fails, then stop, tell me which stages were skipped or warned, and ask me to review. Never run `agentctl spec accept` yourself.",
+    "5. Repeat until no stage fails, then stop, tell me which stages were skipped or warned, and ask me to review. Never sign off yourself: run no `accept` command, however it is spelled.",
   ].join("\n");
 }
 

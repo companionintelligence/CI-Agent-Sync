@@ -348,6 +348,12 @@ function signOffRuleChecks(): void {
     const asked = GUARDRAILS.permissions.ask.map((rule) => /^Bash\((.+):\*\)$/u.exec(rule)?.[1]);
     const unasked = spellings.filter((spelling) => !asked.some((start) => start !== undefined && (spelling === start || spelling.startsWith(`${start} `))));
     assert(unasked.length === 0, `these sign specs off without an ask rule: ${unasked.join(", ")}`);
+    // The Claude Code command each console copies denies every one of those rules.
+    for (const source of [["web", "console", "src", "main.ts"], ["tui", "src", "handoff.rs"]]) {
+      const denied = /CLAUDE_DENIED(?:: &str)? = "([^"]+)"/u.exec(read(...source))?.[1].split(",") ?? [];
+      const allowed = GUARDRAILS.permissions.ask.filter((rule) => !denied.includes(rule));
+      assert(allowed.length === 0, `${source.join("/")} copies a command that does not deny: ${allowed.join(", ")}`);
+    }
     assert(readdirSync(empty).length === 0, "finding the spellings wrote into the folder");
   } finally {
     rmSync(empty, { recursive: true, force: true });
