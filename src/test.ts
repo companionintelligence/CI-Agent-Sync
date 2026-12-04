@@ -41,6 +41,7 @@ import { managedFileChecks } from "./managed-files.test.ts";
 import { ciTemplateChecks } from "./ci-template.test.ts";
 import { blueprintChecks } from "./blueprints.test.ts";
 import { consoleShellChecks } from "./console-shell.test.ts";
+import { hubModeChecks } from "./hub-mode.test.ts";
 import { parseQuintJson, resolveQuint, sha256, type ModelIr } from "./quint-ir.ts";
 import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
 import { ITF_TEMPLATE, SPEC_GEN_VERSION, generate, itfTemplate } from "./spec-gen.ts";
@@ -1732,6 +1733,7 @@ async function main(): Promise<void> {
   skipped.push(...managedFileChecks());
   skipped.push(...ciTemplateChecks());
   skipped.push(...(await blueprintChecks()));
+  skipped.push(...(await hubModeChecks()));
   assert(!safeDetail('{"apiKey":"not-for-output"}').includes("not-for-output"), "structured secret detail was not redacted");
   assert((redactSecrets({ apiKey: "not-for-output", status: "ok" }) as any).apiKey === "<redacted>", "structured payload secret was not redacted");
   const tailnet = summarizeTailscaleStatus({

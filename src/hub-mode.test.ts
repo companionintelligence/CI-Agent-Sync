@@ -1,0 +1,720 @@
+// Hub mode (src/hub-mode.ts): the host allowlist, the trusted proxies, the key, the rate limit
+// and the sessions on their own; then a Hub mode server on port 0, with an injected clock, for
+// every rule of its requests; then the CLI. Every test key is made here, at random.
+
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import type { Writable } from "node:stream";
+import { HUB_CONSOLE, PAGE_POLICY, TOKEN_HEADER } from "./atlas-web.ts";
+import { ROOT, childEnv } from "./core.ts";
+import {
+  CLIENT_FAILURES, FAILURE_WINDOW_MS, GLOBAL_FAILURES, KEY_ADVICE, MAX_BLOCK_MS, MAX_SESSIONS, PLAIN_COOKIE, RELOAD_POLICY, SECURE_COOKIE,
+  SESSION_IDLE_MS, SESSION_LIFETIME_MS, SIGN_IN_POLICY, SessionStore, SignInLimiter, baseOrigins, clientAddress, createHubServer, hostAllowed,
+  hostRules, hubRequested, keyVerifier, parseAuthority, sessionCookie, startupProblem, takeKey, trustedProxies, withoutGatewayStatus,
+  type ConsoleServer, type HubServer,
+} from "./hub-mode.ts";
+import { PROTOTYPE_SANDBOX } from "./prototypes.ts";
+import { FLOW_HTML } from "./prototypes.test.ts";
+import { createEventHub } from "./run-events.ts";
+import { RUN_LOG_FILE, appendRun, type RunRecord } from "./run-log.ts";
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The promise, or a failure naming `what` once `ms` pass; the timer never outlives it. */
+async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} took longer than ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A sign-in key of the shape the Hub's field makes: 32 random characters. */
+const newKey = (): string => randomBytes(24).toString("base64url");
+
+const PUBLIC = "agent-sync.example.test";
+const TUNNEL = "agent-sync-tunnel.lan.example.test";
+const LOCAL = "127.0.0.1:18802";
+const PUBLIC_ORIGIN = `https://${PUBLIC}`;
+
+/** What a CI Hub writes into app.env, as far as Hub mode reads it. */
+const HUB_ENV = {
+  APP_PUBLIC_HOSTNAME: PUBLIC,
+  APP_PUBLIC_URL: PUBLIC_ORIGIN,
+  APP_URL: PUBLIC_ORIGIN,
+  APP_INTERNAL_AUTHORITY: LOCAL,
+  APP_DOMAIN: "agent-sync.store.example.test",
+  APP_LOCAL_DOMAIN: "agent-sync-org.lan.example.test",
+  HUB_GATEWAY_ALLOWED_HOSTS: `${TUNNEL},.ts.net,host.docker.internal`,
+  // The test connects from 127.0.0.1, so it stands in for the Hub's proxy.
+  HUB_TRUSTED_PROXY_CIDRS: "127.0.0.1/32,172.30.0.0/16",
+};
+
+type Answer = { status: number; headers: IncomingHttpHeaders; text: string };
+
+// node:http, not fetch: a test must send any Host, Origin and Sec-Fetch-* header.
+function call(port: number, method: string, path: string, headers: Record<string, string> = {}, body?: string): Promise<Answer> {
+  return within(new Promise<Answer>((resolve, reject) => {
+    const sent = httpRequest({ host: "127.0.0.1", port, method, path, headers: { ...(body === undefined ? {} : { "content-length": String(Buffer.byteLength(body)) }), ...headers } }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () => resolve({ status: response.statusCode ?? 0, headers: response.headers, text: Buffer.concat(chunks).toString("utf8") }));
+      response.on("error", reject);
+    });
+    sent.on("error", reject);
+    sent.end(body);
+  }), 20_000, `${method} ${path}`);
+}
+
+type Stream = { status: number; waitFor(text: string): Promise<void>; ended: Promise<void>; close(): void };
+
+function openStream(port: number, headers: Record<string, string>): Promise<Stream> {
+  return within(new Promise<Stream>((resolve, reject) => {
+    const sent = httpRequest({ host: "127.0.0.1", port, path: "/api/console/events", headers }, (response) => {
+      let text = "";
+      const waiting: Array<() => void> = [];
+      response.setEncoding("utf8");
+      response.on("data", (chunk: string) => {
+        text += chunk;
+        for (const check of waiting) check();
+      });
+      const ended = new Promise<void>((done) => {
+        response.on("end", done);
+        response.on("close", done);
+      });
+      response.on("error", () => {});
+      resolve({
+        status: response.statusCode ?? 0,
+        waitFor: (expected) => within(new Promise<void>((found) => {
+          const check = (): void => { if (text.includes(expected)) found(); };
+          waiting.push(check);
+          check();
+        }), 5_000, `${expected} on the stream`),
+        ended,
+        close: () => sent.destroy(),
+      });
+    });
+    sent.on("error", reject);
+    sent.end();
+  }), 5_000, "opening the stream");
+}
+
+/** The `name=value` of the first cookie an answer sets. */
+const cookieOf = (answer: Answer): string => String(answer.headers["set-cookie"]?.[0] ?? "").split(";")[0];
+
+type SignIn = { key: string; host?: string; origin?: string; client?: string; headers?: Record<string, string>; body?: string };
+
+function signIn(port: number, options: SignIn): Promise<Answer> {
+  const host = options.host ?? TUNNEL;
+  const headers: Record<string, string> = { host, origin: options.origin ?? PUBLIC_ORIGIN, "content-type": "application/x-www-form-urlencoded", ...(options.client ? { "x-forwarded-for": options.client } : {}), ...options.headers };
+  return call(port, "POST", "/signin", headers, options.body ?? new URLSearchParams({ key: options.key }).toString());
+}
+
+/** A signed-in cookie, or a failure. */
+async function session(port: number, options: SignIn): Promise<string> {
+  const answer = await signIn(port, options);
+  assert(answer.status === 303 && cookieOf(answer) !== "", `sign-in answered ${answer.status}: ${answer.text.slice(0, 200)}`);
+  return cookieOf(answer);
+}
+
+type Rig = { hub: HubServer; port: number; key: string; token: string; stateFile: string; advance(ms: number): void; close(): Promise<void> };
+
+async function rig(dir: string, env: Record<string, string> = HUB_ENV, atlas: ConsoleServer = HUB_CONSOLE): Promise<Rig> {
+  const key = newKey();
+  const token = randomBytes(32).toString("base64url");
+  const stateFile = join(dir, `state-${randomBytes(4).toString("hex")}`, RUN_LOG_FILE);
+  let clock = Date.parse("2026-12-03T00:00:00Z");
+  const hub = createHubServer(atlas, { env, verify: keyVerifier(key), token, bind: "127.0.0.1", now: () => clock, events: createEventHub({ file: stateFile, pollMs: 50, keepaliveMs: 100 }) });
+  await new Promise<void>((resolve) => hub.server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (hub.server.address() as AddressInfo).port;
+  return { hub, port, key, token, stateFile, advance: (ms) => { clock += ms; }, close: () => new Promise((resolve) => hub.close(resolve)) };
+}
+
+async function withTemp<T>(prefix: string, run: (dir: string) => Promise<T>): Promise<T> {
+  // realpath: on macOS the temporary folder sits behind a symbolic link.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), `agent-sync-${prefix}-`)));
+  try {
+    return await run(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function hostChecks(): void {
+  const parsed = (value: string) => JSON.stringify(parseAuthority(value));
+  assert(parsed("Agent.Example.TEST:443") === JSON.stringify({ name: "agent.example.test", port: 443 }), "a Host was not lowercased");
+  assert(parsed("[FD00:0::1]:80") === JSON.stringify({ name: "[fd00::1]", port: 80 }), `an IPv6 Host was not made canonical: ${parsed("[FD00:0::1]:80")}`);
+  for (const value of ["", ":80", "::1", "a b", "name:70000", "user@host", "host/path", "[10.0.0.1]"]) assert(parseAuthority(value) === null, `${JSON.stringify(value)} parsed as a Host`);
+
+  const allowed = (env: Record<string, string>, host: string): boolean => {
+    const authority = parseAuthority(host);
+    return authority !== null && hostAllowed(hostRules(env), authority);
+  };
+  const cases: Array<[Record<string, string>, string[], string[]]> = [
+    [{ APP_PUBLIC_HOSTNAME: "Agent.example.test" }, ["agent.example.test", "AGENT.EXAMPLE.TEST:443"], ["agent.example.test:80", "agent.example.test:8443", "other.example.test", "agent.example.test.attacker.test"]],
+    [{ APP_PUBLIC_URL: "https://x.example.test" }, ["x.example.test", "x.example.test:443"], ["x.example.test:80"]],
+    [{ APP_URL: "http://192.168.1.5:18802" }, ["192.168.1.5:18802"], ["192.168.1.5", "192.168.1.5:80", "192.168.1.6:18802"]],
+    [{ APP_BASE_URL: "http://base.example.test" }, ["base.example.test", "base.example.test:80"], ["base.example.test:443"]],
+    [{ APP_INTERNAL_AUTHORITY: "[fd00::1]:18802" }, ["[fd00:0:0::1]:18802"], ["[fd00::2]:18802", "[fd00::1]"]],
+    [{ APP_DOMAIN: "app.example.test" }, ["app.example.test", "app.example.test:80", "app.example.test:443"], ["app.example.test:8080"]],
+    [{ APP_LOCAL_DOMAIN: "a-org.lan.test:8443" }, ["a-org.lan.test:8443"], ["a-org.lan.test", "a-org.lan.test:443"]],
+    [{ HUB_GATEWAY_ALLOWED_HOSTS: ".ts.net, host.docker.internal ,gateway.test:9000" }, ["node.tail1234.ts.net", "x.y.ts.net:12345", "host.docker.internal", "host.docker.internal:18802", "gateway.test:9000"], ["ts.net", "evilts.net", "node.ts.net.attacker.test", "gateway.test", "gateway.test:80", "192.168.0.1"]],
+    // A suffix never allows an address, and a value that is no host allows nothing.
+    [{ HUB_GATEWAY_ALLOWED_HOSTS: ".1,.168.1.1,bad host,/,", APP_URL: "ftp://files.example.test", APP_DOMAIN: "not a host" }, [], ["192.168.1.1", "files.example.test", "anything"]],
+    [{}, [], ["localhost", "127.0.0.1", "127.0.0.1:8787"]],
+  ];
+  for (const [env, yes, no] of cases) {
+    for (const host of yes) assert(allowed(env, host), `${host} is not allowed with ${JSON.stringify(env)}`);
+    for (const host of no) assert(!allowed(env, host), `${host} is allowed with ${JSON.stringify(env)}`);
+  }
+  const origins = [...baseOrigins({ APP_PUBLIC_HOSTNAME: PUBLIC, APP_PUBLIC_URL: `${PUBLIC_ORIGIN}:443/path`, APP_URL: "http://127.0.0.1:18802", APP_BASE_URL: "not a url" })].sort();
+  assert(JSON.stringify(origins) === JSON.stringify(["http://127.0.0.1:18802", PUBLIC_ORIGIN].sort()), `the app's origins are ${origins.join(", ")}`);
+  assert(hubRequested(["--hub"], {}) && hubRequested([], { CI_AGENT_SYNC_HUB: "1" }) && !hubRequested(["--port", "0"], {}) && !hubRequested([], { CI_AGENT_SYNC_HUB: "0" }), "Hub mode is not chosen by --hub or CI_AGENT_SYNC_HUB=1 alone");
+}
+
+function proxyChecks(): void {
+  const trusted = trustedProxies("10.0.0.0/8, 172.18.0.2 ,fd00::/8, ::ffff:192.168.1.0/120,junk,1.2.3.4/33,2001:db8::1/129,10.0.0.0/8/9,");
+  for (const address of ["10.1.2.3", "::ffff:10.0.0.1", "::FFFF:10.200.0.1", "172.18.0.2", "fd00::5", "fd12:3456::1", "192.168.1.77", "::ffff:192.168.1.1"]) assert(trusted(address), `${address} is not trusted`);
+  for (const address of ["11.0.0.1", "172.18.0.3", "fe80::1", "192.168.2.1", "1.2.3.4", "2001:db8::1", "", "garbage", "::1"]) assert(!trusted(address), `${address} is trusted`);
+  assert(!trustedProxies(undefined)("127.0.0.1"), "an unset list trusts an address");
+
+  const client = (peer: string, forwarded: string | string[] | undefined) => clientAddress(peer, forwarded, trusted);
+  assert(client("::ffff:10.0.0.9", "198.51.100.7, 203.0.113.7, 10.0.0.2") === "203.0.113.7", "X-Forwarded-For was not walked from the right past the trusted proxies");
+  assert(client("10.0.0.9", ["198.51.100.1", "203.0.113.8:5555, 10.0.0.2"]) === "203.0.113.8", "a repeated header or a ported entry was misread");
+  assert(client("10.0.0.9", "[2001:db8::7]:443") === "2001:db8::7", "a bracketed IPv6 entry was misread");
+  // An untrusted peer is the client, whatever it claims.
+  assert(client("203.0.113.99", "198.51.100.1") === "203.0.113.99", "X-Forwarded-For was taken from an untrusted peer");
+  assert(client("10.0.0.9", "10.0.0.3, 10.0.0.2") === "10.0.0.9" && client("10.0.0.9", "198.51.100.1, nonsense") === "10.0.0.9" && client("10.0.0.9", undefined) === "10.0.0.9", "without a client address the peer is not the client");
+}
+
+function keyChecks(): void {
+  const key = newKey();
+  const verify = keyVerifier(key);
+  assert(verify(key), "the key does not verify");
+  for (const wrong of ["", key.slice(0, -1), `${key}x`, `${key} `, ` ${key}`, key.toUpperCase() === key ? key.toLowerCase() : key.toUpperCase(), "x".repeat(10_000)]) assert(!verify(wrong), `a wrong key of length ${wrong.length} verified`);
+  assert(keyVerifier(key)(key), "a second verifier does not verify");
+
+  const env = { ...HUB_ENV };
+  const problem = (value: string | undefined, extra: Record<string, string> = {}) => startupProblem(value, { ...env, ...extra });
+  assert(problem(undefined)?.includes("needs the app's sign-in key in CI_AGENT_SYNC_KEY") === true && problem("")?.includes("CI_AGENT_SYNC_KEY") === true, "a missing key starts Hub mode");
+  assert(problem("k".repeat(23))?.includes("shorter than 24") === true && problem("k".repeat(257))?.includes("longer than 256") === true, "a key outside 24 to 256 characters starts Hub mode");
+  assert(problem("k".repeat(24)) === null && problem("k".repeat(256)) === null && problem(key) === null, `a good key is refused: ${problem(key)}`);
+  // What the Hub's env file does to a key can make it too short.
+  assert(KEY_ADVICE.includes("no $ or spaces and no quote at the start") && problem("k".repeat(23))?.includes(KEY_ADVICE) === true, "the refusal does not say what the Hub does to a key");
+  for (const variable of ["CI_AGENT_SYNC_DESKTOP", "CI_AGENT_SYNC_TUI"]) assert(problem(key, { [variable]: "1" })?.includes(`unset CI_AGENT_SYNC_DESKTOP and CI_AGENT_SYNC_TUI`) === true, `${variable} starts Hub mode`);
+  assert(startupProblem(key, {})?.includes("no allowed host") === true && startupProblem(key, { HUB_GATEWAY_ALLOWED_HOSTS: "bad host" })?.includes("no allowed host") === true, "an empty allowlist starts Hub mode");
+  const secret = "k".repeat(300);
+  assert(problem(secret)?.includes(secret) === false && problem("kkkkkkkkkkkkkkkkkkkkkkk")?.includes("kkkkkkkkkkkkkkkkkkkkkkk") === false, "a refusal repeats the key");
+
+  const own = { CI_AGENT_SYNC_KEY: key, OTHER: "1" } as Record<string, string | undefined>;
+  assert(takeKey(own) === key && !("CI_AGENT_SYNC_KEY" in own) && own.OTHER === "1", "the key stayed in the environment");
+}
+
+/** The key leaves process.env as soon as it is read, and no child is given it even if it is set again. */
+function childEnvChecks(): void {
+  const saved = process.env.CI_AGENT_SYNC_KEY;
+  try {
+    const key = newKey();
+    process.env.CI_AGENT_SYNC_KEY = key;
+    assert(takeKey(process.env) === key && process.env.CI_AGENT_SYNC_KEY === undefined, "takeKey left the key in process.env");
+    process.env.CI_AGENT_SYNC_KEY = key;
+    const child = childEnv({ CI_AGENT_SYNC_KEY: key });
+    assert(child.CI_AGENT_SYNC_KEY === undefined && !Object.values(child).includes(key), "childEnv passes the key to a child");
+  } finally {
+    if (saved === undefined) delete process.env.CI_AGENT_SYNC_KEY;
+    else process.env.CI_AGENT_SYNC_KEY = saved;
+  }
+}
+
+function limiterChecks(): void {
+  let clock = 1_000_000;
+  const limiter = new SignInLimiter(() => clock);
+  const failTimes = (client: string, count: number) => { for (let index = 0; index < count; index += 1) limiter.fail(client); };
+  // Four failures, then a window later four more: never five within one window.
+  failTimes("a", CLIENT_FAILURES - 1);
+  clock += FAILURE_WINDOW_MS;
+  failTimes("a", CLIENT_FAILURES - 1);
+  assert(limiter.wait("a") === 0, "failures older than the window count");
+  // Each block doubles, up to a day.
+  const waits: number[] = [];
+  for (let trip = 0; trip < 9; trip += 1) {
+    clock += (limiter.wait("b") || 0) * 1000;
+    failTimes("b", CLIENT_FAILURES);
+    waits.push(limiter.wait("b"));
+  }
+  assert(JSON.stringify(waits) === JSON.stringify([900, 1800, 3600, 7200, 14400, 28800, 57600, 86400, 86400]), `the blocks are ${waits.join(", ")} s`);
+  // A client quiet for a day after its block starts again from the first block.
+  clock += (limiter.wait("b") || 0) * 1000 + MAX_BLOCK_MS + 1;
+  failTimes("b", CLIENT_FAILURES);
+  assert(limiter.wait("b") === 900, `a forgotten client is blocked for ${limiter.wait("b")} s`);
+  limiter.succeed("b");
+  assert(limiter.wait("b") === 0, "a success left a block");
+}
+
+function sessionChecks(): void {
+  let clock = 5_000_000;
+  const ended: string[] = [];
+  const store = new SessionStore(() => clock, (id) => ended.push(id));
+  const first = store.create("a.test");
+  assert(/^[A-Za-z0-9_-]{43}$/u.test(first) && first !== store.create("a.test"), "a session id is not 32 fresh random bytes");
+  assert(store.use(first, "a.test") && !store.use(first, "b.test") && !store.use("nope", "a.test"), "a session is not tied to its host");
+  clock += SESSION_IDLE_MS - 1;
+  assert(store.use(first, "a.test"), "a session idle for less than an hour ended");
+  clock += SESSION_IDLE_MS;
+  assert(!store.use(first, "a.test") && ended.includes(first), "a session idle for an hour lives");
+  const long = store.create("a.test");
+  for (let elapsed = 0; elapsed + SESSION_IDLE_MS / 2 < SESSION_LIFETIME_MS; elapsed += SESSION_IDLE_MS / 2) {
+    clock += SESSION_IDLE_MS / 2;
+    assert(store.use(long, "a.test"), `a session in use ended after ${elapsed / 60_000} minutes`);
+  }
+  clock += SESSION_IDLE_MS / 2;
+  assert(!store.use(long, "a.test"), "a session lives past twelve hours");
+
+  const full = new SessionStore(() => clock, (id) => ended.push(id));
+  const made = Array.from({ length: MAX_SESSIONS }, () => { clock += 1; return full.create("a.test"); });
+  clock += 1;
+  full.use(made[0], "a.test");
+  const extra = full.create("a.test");
+  assert(full.size === MAX_SESSIONS && ended.includes(made[1]) && !ended.includes(made[0]) && full.use(extra, "a.test") && full.use(made[0], "a.test") && !full.use(made[1], "a.test"), "a full store did not end the least recently seen session");
+
+  assert(sessionCookie("abc", true) === `${SECURE_COOKIE}=abc; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200`, `the https cookie is ${sessionCookie("abc", true)}`);
+  assert(sessionCookie("abc", false) === `${PLAIN_COOKIE}=abc; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200`, `the http cookie is ${sessionCookie("abc", false)}`);
+
+  const wrapped = withoutGatewayStatus({ status: 502, type: "text/plain; charset=utf-8", body: "upstream broke\n" });
+  assert(wrapped.status === 503 && JSON.parse(wrapped.body).message === "upstream broke", "a text 502 was not answered as 503 JSON");
+  const kept = withoutGatewayStatus({ status: 504, type: "application/json; charset=utf-8", body: '{"ok":false}' });
+  assert(kept.status === 503 && kept.body === '{"ok":false}', "a JSON 504 body changed");
+  assert(withoutGatewayStatus({ status: 500, type: "text/plain", body: "x" }).status === 500, "another status changed");
+}
+
+/** Hosts, sign-in, cookies, sessions, origins, actions, the prototype frame, the live stream and sign-out. */
+async function serverChecks(dir: string): Promise<void> {
+  const workspace = join(dir, "ws");
+  mkdirSync(join(workspace, "demo", ".git"), { recursive: true });
+  mkdirSync(join(workspace, "demo", "prototype"));
+  writeFileSync(join(workspace, "demo", "prototype", "flow.html"), FLOW_HTML);
+  const savedRoot = process.env.CI_ROOT;
+  process.env.CI_ROOT = workspace;
+  const server = await rig(dir);
+  const { port, key, token } = server;
+  const get = (path: string, headers: Record<string, string> = {}, host = TUNNEL) => call(port, "GET", path, { host, ...headers });
+  const navigation = { accept: "text/html,application/xhtml+xml", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+  const opened: Stream[] = [];
+  try {
+    // The health check answers on any host, and says nothing else.
+    for (const host of ["whatever.invalid", "10.9.8.7:1", TUNNEL]) {
+      const health = await get("/healthz", {}, host);
+      assert(health.status === 200 && health.text === '{"ok":true}', `/healthz on ${host} answered ${health.status}: ${health.text}`);
+    }
+    assert((await call(port, "HEAD", "/healthz", { host: "whatever.invalid" })).status === 200, "HEAD /healthz is refused");
+
+    // Only the app's hosts are answered: not the listening address, nor a name that looks like one.
+    for (const host of ["evil.example.test", `127.0.0.1:${port}`, "localhost", "[::1]:18802", `${PUBLIC}:8443`, "node.tail.ts.net.evil.test"]) {
+      for (const path of ["/", "/signin", "/api/overview"]) {
+        const refused = await get(path, {}, host);
+        assert(refused.status === 421 && refused.text === "This console does not answer under this host name\n" && String(refused.headers["content-type"]).startsWith("text/plain"), `${host}${path} answered ${refused.status}`);
+      }
+    }
+    assert((await call(port, "POST", "/healthz", { host: "evil.example.test" })).status === 421, "a POST skipped the host check");
+    for (const host of [PUBLIC, TUNNEL, LOCAL, "agent-sync.store.example.test", "agent-sync-org.lan.example.test:443", "host.docker.internal:18802", "agent-sync.tail1234.ts.net"]) {
+      assert((await get("/signin", {}, host)).status === 200, `${host} is refused`);
+    }
+
+    // Without a session: a page is sent to the sign-in page, everything else is told to sign in.
+    for (const path of ["/", "/setup", "/console/console.js", "/assets/ci-common/tokens.css", "/docs/hub.md", "/api/console/events"]) {
+      const page = await get(path, navigation);
+      assert(page.status === 303 && page.headers.location === "/signin" && page.text === "", `a navigation to ${path} answered ${page.status}`);
+    }
+    assert((await get("/", { accept: "text/html" })).status === 303 && (await get("/", { "sec-fetch-dest": "document" })).status === 303 && (await get("/", { ...navigation, "sec-fetch-site": "same-origin" })).status === 303 && (await get("/", { ...navigation, "sec-fetch-site": "none" })).status === 303, "a navigation was not redirected");
+    for (const path of ["/console/console.js", "/assets/ci-common/tokens.css", "/api/overview", "/api/console/runtime", "/api/console/events", "/api/console/prototype?repo=demo&name=flow", "/api/check/doctor", "/docs/hub.md", "/"]) {
+      const refused = await get(path);
+      assert(refused.status === 401 && refused.text === '{"error":"Sign in required","signIn":"/signin"}' && String(refused.headers["content-type"]).startsWith("application/json"), `${path} without a session answered ${refused.status}: ${refused.text.slice(0, 200)}`);
+    }
+    const posted = await call(port, "POST", "/api/action/render", { host: TUNNEL, origin: PUBLIC_ORIGIN, "content-type": "application/json", [TOKEN_HEADER]: token }, '{"confirm":true}');
+    assert(posted.status === 401, `an action without a session answered ${posted.status}`);
+    // A link from another site arrives without the Strict cookie: the page loads again from here.
+    for (const site of ["cross-site", "same-site"]) {
+      const reload = await get('/?next=1&q="x"', { ...navigation, "sec-fetch-site": site });
+      assert(reload.status === 200 && reload.headers["content-security-policy"] === RELOAD_POLICY && String(reload.headers["content-type"]).startsWith("text/html"), `a ${site} navigation answered ${reload.status}`);
+      assert(reload.text.includes('<meta http-equiv="refresh" content="0;url=/?next=1&amp;q=%22x%22">') && reload.text.includes('<a href="/">Continue</a>') && !/<script/iu.test(reload.text) && !reload.headers.location, `the reload page is wrong: ${reload.text}`);
+    }
+    const doubled = await get("//evil.test/path", { ...navigation, "sec-fetch-site": "cross-site" });
+    assert(doubled.status === 200 && doubled.text.includes('href="/path"') && !doubled.text.includes("evil.test"), `the reload page can leave this server: ${doubled.text}`);
+    assert((await get("/api/overview", { "sec-fetch-site": "cross-site", ...navigation })).status === 403, "another site read the API through a navigation");
+
+    // The sign-in page: one password field, no script, and a referrer so the form names its origin.
+    const form = await get("/signin", navigation);
+    assert(form.status === 200 && form.headers["content-security-policy"] === SIGN_IN_POLICY && SIGN_IN_POLICY === "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'", `the sign-in page's policy is ${form.headers["content-security-policy"]}`);
+    assert(form.headers["referrer-policy"] === "same-origin" && form.headers["x-content-type-options"] === "nosniff" && form.headers["cache-control"] === "no-store", "the sign-in page's headers are wrong");
+    assert((form.text.match(/<input\b/gu) ?? []).length === 1 && form.text.includes('name="key" type="password" autocomplete="current-password"') && form.text.includes('<form method="post">') && !/<script|\bon[a-z]+=/iu.test(form.text), `the sign-in page is wrong: ${form.text}`);
+    assert((await call(port, "HEAD", "/signin", { host: TUNNEL })).status === 200 && (await call(port, "PUT", "/signin", { host: TUNNEL })).status === 405, "the sign-in page's methods are wrong");
+
+    // Sign-in takes its form, from this app, with the key.
+    const refusals: Array<[string, SignIn, number]> = [
+      ["from another origin", { key, origin: "https://attacker.test" }, 403],
+      ["from a sibling app", { key, origin: "https://other-app.example.test" }, 403],
+      ["from a sibling of the same site", { key, headers: { "sec-fetch-site": "same-site" } }, 403],
+      ["cross-site", { key, headers: { "sec-fetch-site": "cross-site" } }, 403],
+      ["with Origin: null", { key, origin: "null" }, 403],
+      ["as JSON", { key, headers: { "content-type": "application/json" }, body: JSON.stringify({ key }) }, 415],
+      ["over 4 KB", { key, body: `key=${key}&padding=${"x".repeat(4_100)}` }, 413],
+      ["with a wrong key", { key: newKey(), client: "198.51.100.250" }, 401],
+      ["with no key", { key: "", client: "198.51.100.250" }, 401],
+    ];
+    for (const [label, options, status] of refusals) {
+      const answer = await signIn(port, options);
+      assert(answer.status === status && !answer.headers["set-cookie"] && !answer.text.includes(key), `sign-in ${label} answered ${answer.status}: ${answer.text.slice(0, 200)}`);
+    }
+    const noOrigin = await call(port, "POST", "/signin", { host: TUNNEL, "content-type": "application/x-www-form-urlencoded" }, `key=${key}`);
+    const siteOnly = await call(port, "POST", "/signin", { host: TUNNEL, "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin" }, `key=${key}`);
+    assert(noOrigin.status === 403 && siteOnly.status === 403, `sign-in without an Origin answered ${noOrigin.status} and ${siteOnly.status}`);
+    const wrong = await signIn(port, { key: newKey(), client: "198.51.100.251" });
+    assert(wrong.text.includes("That key did not match.") && wrong.text.includes('name="key"'), "a failed sign-in does not show the form again");
+
+    // On the Public Web path the Host is the tunnel and the Origin the public name.
+    const planted = "client-chosen-session-id";
+    const signed = await signIn(port, { key, headers: { cookie: `${SECURE_COOKIE}=${planted}`, "sec-fetch-site": "same-origin" } });
+    const cookie = cookieOf(signed);
+    assert(signed.status === 303 && signed.headers.location === "/", `sign-in answered ${signed.status}`);
+    assert(new RegExp(`^${SECURE_COOKIE}=[A-Za-z0-9_-]{43}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200$`, "u").test(String(signed.headers["set-cookie"]?.[0])) && !cookie.includes(planted), `the https cookie is ${signed.headers["set-cookie"]}`);
+    const local = await signIn(port, { key, host: LOCAL, origin: `http://${LOCAL}` });
+    assert(local.status === 303 && new RegExp(`^${PLAIN_COOKIE}=[A-Za-z0-9_-]{43}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200$`, "u").test(String(local.headers["set-cookie"]?.[0])), `the http cookie is ${local.headers["set-cookie"]}`);
+
+    // With a session the console works, and says it is in Hub mode.
+    const withSession = (path: string, headers: Record<string, string> = {}, host = TUNNEL) => get(path, { cookie, ...headers }, host);
+    const page = await withSession("/", navigation);
+    assert(page.status === 200 && page.headers["content-security-policy"] === PAGE_POLICY && page.text.includes(`<meta name="agent-atlas-token" content="${token}" />`), `the console page answered ${page.status}`);
+    const runtime = await withSession("/api/console/runtime");
+    assert(runtime.status === 200 && JSON.parse(runtime.text).hub === true && JSON.parse(runtime.text).name === "CI Agent Sync", `runtime is ${runtime.text}`);
+    for (const path of ["/api/overview", "/assets/ci-common/tokens.css", "/console/console.js", "/api/console/catalog"]) assert((await withSession(path)).status === 200, `${path} is refused with a session`);
+    const local200 = await get("/api/console/runtime", { cookie: cookieOf(local) }, LOCAL);
+    assert(local200.status === 200, `the local session answered ${local200.status}`);
+    // A session works only on the host it started on, and __Host-agent-sync is read first.
+    for (const host of [PUBLIC, LOCAL, "agent-sync.store.example.test"]) assert((await withSession("/api/console/runtime", {}, host)).status === 401, `a session of the tunnel host works on ${host}`);
+    assert((await get("/api/console/runtime", { cookie: `${PLAIN_COOKIE}=junk; ${SECURE_COOKIE}=${cookie.split("=")[1]}` })).status === 200, "the secure cookie was not read first");
+
+    // The API takes the app's own origins and nothing from another one, even a sibling app of the same site.
+    for (const [headers, status] of [
+      [{ origin: PUBLIC_ORIGIN }, 200], [{ origin: `https://${TUNNEL}` }, 200], [{ "sec-fetch-site": "same-origin" }, 200], [{ "sec-fetch-site": "none" }, 200],
+      [{ origin: "https://attacker.test" }, 403], [{ origin: "https://sibling.example.test" }, 403], [{ origin: "null" }, 403],
+      [{ "sec-fetch-site": "same-site" }, 403], [{ "sec-fetch-site": "cross-site" }, 403], [{ origin: PUBLIC_ORIGIN, "sec-fetch-site": "same-site" }, 403],
+    ] as Array<[Record<string, string>, number]>) {
+      const answer = await withSession("/api/console/runtime", headers);
+      assert(answer.status === status, `/api/console/runtime with ${JSON.stringify(headers)} answered ${answer.status}, not ${status}`);
+    }
+    // A local action keeps the page token and confirm: true as a second layer.
+    const action = (headers: Record<string, string>, body = "{}") => call(port, "POST", "/api/action/render", { host: TUNNEL, cookie, ...headers }, body);
+    const fromPage = { origin: PUBLIC_ORIGIN, "content-type": "application/json", [TOKEN_HEADER]: token };
+    for (const [headers, status, text] of [
+      [{ "content-type": "application/json", [TOKEN_HEADER]: token }, 403, "A POST needs a same-origin request"],
+      [{ origin: PUBLIC_ORIGIN, "content-type": "application/json" }, 403, "Reload the console page and try again"],
+      [{ ...fromPage, [TOKEN_HEADER]: "x".repeat(43) }, 403, "Reload the console page and try again"],
+      [{ ...fromPage, "content-type": "text/plain" }, 415, "Local actions need a JSON body"],
+      [fromPage, 400, "This local action requires explicit confirmation"],
+      [{ "sec-fetch-site": "same-origin", "content-type": "application/json", [TOKEN_HEADER]: token }, 400, "This local action requires explicit confirmation"],
+    ] as Array<[Record<string, string>, number, string]>) {
+      const answer = await action(headers);
+      assert(answer.status === status && JSON.parse(answer.text).message === text, `an action with ${Object.keys(headers).join(", ")} answered ${answer.status}: ${answer.text}`);
+    }
+    const simulate = await withSession("/api/console/simulate?repo=demo&spec=x&history=");
+    assert(simulate.status === 403 && JSON.parse(simulate.text).message === "Reload the console page and try again", `a simulation without the token answered ${simulate.status}`);
+    assert((await call(port, "POST", "/api/console/runtime", { host: TUNNEL, cookie, origin: PUBLIC_ORIGIN })).status === 405, "a POST outside the actions was served");
+
+    // A prototype frame posts to, and may be framed by, only an origin of this app that the frame names.
+    const frame = async (parent: string, headers: Record<string, string> = {}) => withSession(`/api/console/prototype?repo=demo&name=flow${parent ? `&parent=${encodeURIComponent(parent)}` : ""}`, { "sec-fetch-site": "same-origin", "sec-fetch-dest": "iframe", ...headers });
+    for (const parent of [PUBLIC_ORIGIN, `https://${TUNNEL}`]) {
+      const served = await frame(parent);
+      assert(served.status === 200 && served.headers["content-security-policy"] === `${PROTOTYPE_SANDBOX}; frame-ancestors 'self' ${parent}` && served.text.includes('<script data-agent-atlas="comment-mode">') && served.text.includes(JSON.stringify(parent)) && !served.text.includes(token), `the frame for ${parent} answered ${served.status}: ${served.headers["content-security-policy"]}`);
+    }
+    for (const parent of ["", "https://attacker.test", `${PUBLIC_ORIGIN}/`, `${PUBLIC_ORIGIN} https://attacker.test`, "https://AGENT-SYNC.example.test"]) {
+      const served = await frame(parent);
+      assert(served.status === 200 && served.headers["content-security-policy"] === `${PROTOTYPE_SANDBOX}; frame-ancestors 'self'` && served.headers["x-frame-options"] === "SAMEORIGIN" && served.text.includes("<title>Save flow</title>") && !served.text.includes("data-agent-atlas") && !served.text.includes("postMessage"), `the frame without a valid parent (${parent}) answered ${served.status}: ${served.headers["content-security-policy"]}`);
+    }
+    assert((await frame(PUBLIC_ORIGIN, { "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" })).status === 403, "a prototype opened as a page of its own");
+
+    // The live check events stream to a session, and end when it signs out.
+    const stream = await openStream(port, { host: TUNNEL, cookie, "sec-fetch-site": "same-origin" });
+    opened.push(stream);
+    assert(stream.status === 200, `the stream answered ${stream.status}`);
+    await stream.waitFor("event: ready");
+    const record: RunRecord = { v: 1, type: "check.finished", run: "hubstream1", pid: process.pid, at: new Date().toISOString(), repo: join(workspace, "demo"), source: "cli", frozen: false, status: "ok", stages: [] };
+    mkdirSync(join(server.stateFile, ".."), { recursive: true });
+    appendFileSync(server.stateFile, "");
+    assert(appendRun(record, { dir: join(server.stateFile, "..") }), "the run log was not written");
+    await stream.waitFor('"run":"hubstream1"');
+    const refusedSignOut = await call(port, "POST", "/signout", { host: TUNNEL, cookie, origin: "https://attacker.test" });
+    const bareSignOut = await call(port, "POST", "/signout", { host: TUNNEL, cookie });
+    assert(refusedSignOut.status === 403 && bareSignOut.status === 403 && (await withSession("/api/console/runtime")).status === 200, "another origin signed the session out");
+    const out = await call(port, "POST", "/signout", { host: TUNNEL, cookie, origin: PUBLIC_ORIGIN });
+    const cleared = out.headers["set-cookie"] ?? [];
+    assert(out.status === 303 && out.headers.location === "/signin" && cleared.length === 2 && cleared[0].startsWith(`${SECURE_COOKIE}=; `) && cleared[1].startsWith(`${PLAIN_COOKIE}=; `) && cleared.every((value) => value.endsWith("Max-Age=0")), `sign-out answered ${out.status}: ${cleared.join(" | ")}`);
+    await within(stream.ended, 5_000, "the stream of a signed-out session ending");
+    assert((await withSession("/api/console/runtime")).status === 401, "a signed-out session still works");
+    assert((await get("/api/console/runtime", { cookie: cookieOf(local) }, LOCAL)).status === 200, "sign-out ended another session");
+
+    // Signing in again replaces the browser's earlier session.
+    const earlier = await session(port, { key });
+    const later = await session(port, { key, headers: { cookie: earlier } });
+    assert(later !== earlier && (await get("/api/console/runtime", { cookie: earlier })).status === 401 && (await get("/api/console/runtime", { cookie: later })).status === 200, "a new sign-in kept the old session");
+
+    // Sessions end an hour after their last request and twelve hours after they start.
+    const idle = await session(port, { key });
+    server.advance(SESSION_IDLE_MS - 1_000);
+    assert((await get("/api/console/runtime", { cookie: idle })).status === 200, "a session idle for under an hour ended");
+    server.advance(SESSION_IDLE_MS);
+    assert((await get("/api/console/runtime", { cookie: idle })).status === 401, "a session idle for an hour lives");
+    const long = await session(port, { key });
+    for (let step = 0; step < 14; step += 1) {
+      server.advance(SESSION_IDLE_MS * 0.85);
+      assert((await get("/api/console/runtime", { cookie: long })).status === 200, `a session in use ended at step ${step}`);
+    }
+    server.advance(SESSION_IDLE_MS * 0.15);
+    assert((await get("/api/console/runtime", { cookie: long })).status === 401, "a session lives past twelve hours");
+    // An open stream is not activity: it ends with its session.
+    const waiting = await session(port, { key });
+    const quiet = await openStream(port, { host: TUNNEL, cookie: waiting });
+    opened.push(quiet);
+    await quiet.waitFor("event: ready");
+    server.advance(SESSION_IDLE_MS);
+    server.hub.sessions.sweep();
+    await within(quiet.ended, 5_000, "the stream of an expired session ending");
+
+    // At most 32 sessions: a new one ends the least recently seen, and its streams.
+    const oldest = await session(port, { key });
+    const watched = await openStream(port, { host: TUNNEL, cookie: oldest });
+    opened.push(watched);
+    await watched.waitFor("event: ready");
+    const others: string[] = [];
+    for (let index = 0; index < MAX_SESSIONS; index += 1) {
+      server.advance(1);
+      others.push(await session(port, { key }));
+    }
+    await within(watched.ended, 5_000, "the stream of an evicted session ending");
+    assert(server.hub.sessions.size === MAX_SESSIONS && (await get("/api/console/runtime", { cookie: oldest })).status === 401 && (await get("/api/console/runtime", { cookie: others[0] })).status === 200, `eviction kept ${server.hub.sessions.size} sessions`);
+  } finally {
+    for (const stream of opened) stream.close();
+    await server.close();
+    if (savedRoot === undefined) delete process.env.CI_ROOT;
+    else process.env.CI_ROOT = savedRoot;
+  }
+}
+
+/** Failed sign-ins by client, from the proxy's X-Forwarded-For, and over everyone. */
+async function rateLimitChecks(dir: string): Promise<void> {
+  const server = await rig(dir);
+  const { port, key } = server;
+  try {
+    const wrong = (client: string) => signIn(port, { key: newKey(), client });
+    // The client is the last address outside the trusted proxies; entries to its left are its own claim.
+    for (let index = 0; index < CLIENT_FAILURES; index += 1) {
+      const answer = await wrong(`${randomBytes(1)[0]}.0.0.1, 198.51.100.1, 172.30.0.9`);
+      assert(answer.status === 401, `failure ${index + 1} answered ${answer.status}`);
+    }
+    const blocked = await wrong("198.51.100.1");
+    assert(blocked.status === 429 && blocked.headers["retry-after"] === "900" && blocked.text.includes("Try again in 15 minutes."), `the sixth failure answered ${blocked.status} ${blocked.headers["retry-after"]}`);
+    const right = await signIn(port, { key, client: "198.51.100.1" });
+    assert(right.status === 429 && !right.headers["set-cookie"], "a blocked client's key was compared");
+    assert((await signIn(port, { key, client: "198.51.100.2" })).status === 303, "another client is blocked too");
+    server.advance(FAILURE_WINDOW_MS - 1_000);
+    assert((await wrong("198.51.100.1")).headers["retry-after"] === "1", "the first block is not 15 minutes");
+    server.advance(1_000);
+    for (let index = 0; index < CLIENT_FAILURES; index += 1) assert((await wrong("198.51.100.1")).status === 401, "a client is blocked after its block ran out");
+    const again = await wrong("198.51.100.1");
+    assert(again.status === 429 && again.headers["retry-after"] === "1800", `the second block is ${again.headers["retry-after"]} s`);
+    // A success clears the client's count.
+    for (let index = 0; index < CLIENT_FAILURES - 1; index += 1) await wrong("198.51.100.3");
+    assert((await signIn(port, { key, client: "198.51.100.3" })).status === 303, "four failures block");
+    for (let index = 0; index < CLIENT_FAILURES - 1; index += 1) assert((await wrong("198.51.100.3")).status === 401, "a success did not clear the count");
+  } finally {
+    await server.close();
+  }
+
+  const everyone = await rig(dir);
+  try {
+    for (let index = 0; index < GLOBAL_FAILURES; index += 1) {
+      const answer = await signIn(everyone.port, { key: newKey(), client: `203.0.113.${Math.floor(index / (CLIENT_FAILURES - 1))}` });
+      assert(answer.status === 401, `failure ${index + 1} of all answered ${answer.status}`);
+    }
+    const fresh = await signIn(everyone.port, { key: everyone.key, client: "203.0.113.200" });
+    assert(fresh.status === 429 && fresh.headers["retry-after"] === "900", `after ${GLOBAL_FAILURES} failures a new client got ${fresh.status}`);
+    everyone.advance(FAILURE_WINDOW_MS);
+    assert((await signIn(everyone.port, { key: everyone.key, client: "203.0.113.200" })).status === 303, "the global limit does not drain");
+  } finally {
+    await everyone.close();
+  }
+}
+
+/** Per-port Tailscale Serve skips the Hub and shares its host name with every app: no sign-in there. */
+async function perPortChecks(dir: string): Promise<void> {
+  const server = await rig(dir);
+  const { port, key } = server;
+  try {
+    const host = "hub-node.tail1234.ts.net:18802";
+    for (const answer of [await call(port, "GET", "/signin", { host }), await signIn(port, { key, host, origin: `https://${host}` })]) {
+      assert(answer.status === 403 && !answer.headers["set-cookie"] && !/<form|<input/iu.test(answer.text) && answer.text.includes("Public Web or Tailscale Services"), `the per-port address answered ${answer.status}: ${answer.text}`);
+    }
+    for (const good of ["agent-sync.tail1234.ts.net", "agent-sync.tail1234.ts.net:443"]) {
+      assert((await call(port, "GET", "/signin", { host: good })).text.includes('name="key"'), `${good} has no sign-in form`);
+      assert((await signIn(port, { key, host: good, origin: "https://agent-sync.tail1234.ts.net" })).status === 303, `${good} refused the key`);
+    }
+  } finally {
+    await server.close();
+  }
+}
+
+/** An upstream failure is answered as 503, since the Hub swaps any 502 or 504 for its starting page. */
+async function gatewayChecks(dir: string): Promise<void> {
+  const failing: ConsoleServer = { ...HUB_CONSOLE, handle: async (request) => ({ status: request.url === "/api/overview" ? 504 : 502, type: "text/plain; charset=utf-8", body: "Quint did not finish\n" }) };
+  const server = await rig(dir, HUB_ENV, failing);
+  try {
+    const cookie = await session(server.port, { key: server.key });
+    for (const path of ["/api/overview", "/api/console/runtime"]) {
+      const answer = await call(server.port, "GET", path, { host: TUNNEL, cookie });
+      assert(answer.status === 503 && JSON.parse(answer.text).message === "Quint did not finish", `${path} answered ${answer.status}: ${answer.text}`);
+    }
+  } finally {
+    await server.close();
+  }
+}
+
+/** The environment of a console started by these tests: this one, without any Hub or console setting. */
+function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(APP_|HUB_|CI_AGENT_SYNC_(KEY|HUB|DESKTOP|TUI|PORT)$)/u.test(name)));
+  return { ...env, ...extra };
+}
+
+const cliArguments = (args: string[]) => ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "atlas", ...args];
+
+type Started = { child: ChildProcess; port: number; line: string; output(): string; stop(): Promise<number | null> };
+
+function startConsole(args: string[], env: NodeJS.ProcessEnv, descriptor?: string): Promise<Started> {
+  const child = spawn(process.execPath, cliArguments(args), { cwd: ROOT, env, stdio: descriptor === undefined ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", "pipe"] });
+  if (descriptor !== undefined) (child.stdio[3] as Writable).end(descriptor);
+  let output = "";
+  const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+  const stop = async (): Promise<number | null> => {
+    child.kill("SIGTERM");
+    return within(exited, 10_000, "the console stopping");
+  };
+  return within(new Promise<Started>((resolve, reject) => {
+    const read = (chunk: Buffer): void => {
+      output += String(chunk);
+      const match = /^.*listening (?:on|at) \S*?:(\d+)\b.*$/mu.exec(output);
+      if (match) resolve({ child, port: Number(match[1]), line: match[0], output: () => output, stop });
+    };
+    child.stdout?.on("data", read);
+    child.stderr?.on("data", read);
+    child.once("exit", (code) => reject(new Error(`the console exited ${code} before it listened: ${output}`)));
+  }), 20_000, "the console starting").catch((error: unknown) => {
+    child.kill("SIGKILL");
+    throw error;
+  });
+}
+
+async function cliChecks(dir: string): Promise<string[]> {
+  const skipped: string[] = [];
+  const key = newKey();
+  const run = (args: string[], env: Record<string, string>) => spawnSync(process.execPath, cliArguments(args), { cwd: ROOT, env: cleanEnv(env), encoding: "utf8", timeout: 30_000 });
+  const refusals: Array<[string, string[], Record<string, string>, string]> = [
+    ["without a key", ["--hub", "--port", "0"], HUB_ENV, "needs the app's sign-in key in CI_AGENT_SYNC_KEY"],
+    ["with a short key", ["--hub", "--port", "0"], { ...HUB_ENV, CI_AGENT_SYNC_KEY: key.slice(0, 23) }, "shorter than 24 characters"],
+    ["with a long key", ["--hub", "--port", "0"], { ...HUB_ENV, CI_AGENT_SYNC_KEY: key.repeat(9) }, "longer than 256 characters"],
+    ["inside the desktop app", ["--hub", "--port", "0"], { ...HUB_ENV, CI_AGENT_SYNC_KEY: key, CI_AGENT_SYNC_DESKTOP: "1" }, "unset CI_AGENT_SYNC_DESKTOP"],
+    ["inside the terminal console", ["--port", "0"], { ...HUB_ENV, CI_AGENT_SYNC_HUB: "1", CI_AGENT_SYNC_KEY: key, CI_AGENT_SYNC_TUI: "1" }, "unset CI_AGENT_SYNC_DESKTOP and CI_AGENT_SYNC_TUI"],
+    ["with no allowed host", ["--hub", "--port", "0"], { CI_AGENT_SYNC_KEY: key }, "Hub mode has no allowed host"],
+    ["with a bad key descriptor", ["--hub", "--port", "0", "--key-fd", "1"], HUB_ENV, "Invalid --key-fd"],
+    ["with a bad port", ["--hub", "--port", "70000"], { ...HUB_ENV, CI_AGENT_SYNC_KEY: key }, "Invalid port"],
+  ];
+  for (const [label, args, env, message] of refusals) {
+    const result = run(args, env);
+    const output = `${result.stdout}${result.stderr}`;
+    assert(result.status === 2 && output.includes(message), `Hub mode ${label} exited ${result.status}: ${output}`);
+    assert(!output.includes(key) && !output.includes(key.slice(0, 23)), `Hub mode ${label} printed the key`);
+  }
+
+  // CI_AGENT_SYNC_HUB=1 starts Hub mode too, and says so without the key.
+  const hub = await startConsole(["--port", "0", "--bind", "127.0.0.1"], cleanEnv({ ...HUB_ENV, CI_AGENT_SYNC_HUB: "1", CI_AGENT_SYNC_KEY: key }));
+  try {
+    assert(/^CI Agent Sync \(Hub mode\) listening on 127\.0\.0\.1:\d+; allowed hosts: 7$/u.test(hub.line), `the listen line is ${hub.line}`);
+    const health = await call(hub.port, "GET", "/healthz", { host: "anything.invalid" });
+    assert(health.text === '{"ok":true}', `Hub mode's /healthz is ${health.text}`);
+    assert((await call(hub.port, "GET", "/api/overview", { host: `127.0.0.1:${hub.port}` })).status === 421, "Hub mode answers under the listening address");
+  } finally {
+    const code = await hub.stop();
+    assert(code === 0 && !hub.output().includes(key), `Hub mode stopped with ${code}`);
+  }
+
+  if (process.platform === "win32") {
+    skipped.push("hub: --key-fd and the child environment (POSIX file descriptors and a shell script)");
+  } else {
+    // The container hands the key over on a descriptor, and Hub mode binds 0.0.0.0 by default.
+    const handed = await startConsole(["--hub", "--port", "0", "--key-fd", "3"], cleanEnv(HUB_ENV), `${key}\n`);
+    try {
+      assert(handed.line.startsWith("CI Agent Sync (Hub mode) listening on 0.0.0.0:"), `the listen line is ${handed.line}`);
+      assert((await signIn(handed.port, { key, host: LOCAL, origin: `http://${LOCAL}` })).status === 303, "the key from the descriptor is refused");
+    } finally {
+      await handed.stop();
+    }
+
+    // No child the console starts gets the key: a stand-in for Ruby writes down what it was given.
+    const bin = join(dir, "bin");
+    const seen = join(dir, "child-env.txt");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "ruby"), `#!/bin/sh\nenv > '${seen}'\necho '{}'\n`);
+    chmodSync(join(bin, "ruby"), 0o755);
+    const child = await startConsole(["--hub", "--port", "0", "--bind", "127.0.0.1"], cleanEnv({ ...HUB_ENV, CI_AGENT_SYNC_KEY: key, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` }));
+    try {
+      const cookie = await session(child.port, { key, host: LOCAL, origin: `http://${LOCAL}` });
+      const checked = await call(child.port, "GET", "/api/check/fleet", { host: LOCAL, cookie });
+      assert(checked.status === 200 && existsSync(seen), `the stand-in for Ruby did not run: ${checked.status} ${checked.text}`);
+      const given = readFileSync(seen, "utf8");
+      assert(given.includes("APP_INTERNAL_AUTHORITY=") && !given.includes("CI_AGENT_SYNC_KEY") && !given.includes(key), "a child of Hub mode was given the key");
+    } finally {
+      await child.stop();
+    }
+  }
+
+  // Loopback mode answers /signin as any other path it does not serve.
+  const loopback = await startConsole(["--port", "0"], cleanEnv({}));
+  try {
+    assert(loopback.line === `CI Agent Sync listening at http://127.0.0.1:${loopback.port}/`, `the loopback listen line is ${loopback.line}`);
+    const get = await call(loopback.port, "GET", "/signin");
+    const post = await call(loopback.port, "POST", "/signin", { "content-type": "application/x-www-form-urlencoded" }, "key=anything");
+    assert(get.status === 404 && get.text === "Not found\n" && !get.headers["set-cookie"], `loopback GET /signin answered ${get.status}: ${get.text}`);
+    assert(post.status === 405 && JSON.parse(post.text).message === "Only the named local actions accept POST", `loopback POST /signin answered ${post.status}: ${post.text}`);
+    const runtime = JSON.parse((await call(loopback.port, "GET", "/api/console/runtime")).text);
+    assert(runtime.status === "ok" && !("hub" in runtime), "loopback runtime says it is in Hub mode");
+  } finally {
+    await loopback.stop();
+  }
+  return skipped;
+}
+
+export async function hubModeChecks(): Promise<string[]> {
+  hostChecks();
+  proxyChecks();
+  keyChecks();
+  childEnvChecks();
+  limiterChecks();
+  sessionChecks();
+  return withTemp("hub-mode", async (dir) => {
+    await serverChecks(dir);
+    await rateLimitChecks(dir);
+    await perPortChecks(dir);
+    await gatewayChecks(dir);
+    return cliChecks(dir);
+  });
+}
