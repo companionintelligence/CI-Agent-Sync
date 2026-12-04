@@ -162,7 +162,10 @@ impl HomeView {
         match repo.filter(|_| wide) {
             Some(repo) => {
                 let registry = if repo.registry { "" } else { " · no registry" };
-                page.laid(with_right(0, name, Line::styled(format!("{}{registry}", text::clean(&repo.display)), theme.muted()), width));
+                // A path too long to sit beside the name is cut at its start, never mid-folder.
+                let room = width.saturating_sub(name.width() + 2 + text::width(registry));
+                let path = text::truncate_start(&text::clean(&repo.display), room.max(16));
+                page.laid(with_right(0, name, Line::styled(format!("{path}{registry}"), theme.muted()), width));
                 page.blank();
             }
             None => page.line(name),

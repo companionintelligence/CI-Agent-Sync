@@ -89,6 +89,25 @@ pub fn truncate(text: &str, max: usize) -> String {
     out
 }
 
+/// The end of `text` in `max` columns, after a leading `…` when it is longer: a path keeps the
+/// folder it names.
+pub fn truncate_start(text: &str, max: usize) -> String {
+    if width(text) <= max {
+        return text.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let graphemes: Vec<&str> = text.graphemes(true).collect();
+    let mut start = graphemes.len();
+    let mut used = 1;
+    while start > 0 && used + width(graphemes[start - 1]) <= max {
+        start -= 1;
+        used += width(graphemes[start]);
+    }
+    format!("…{}", graphemes[start..].concat())
+}
+
 /// Plain text split into lines and word-wrapped to `width` columns.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut out = Vec::new();
@@ -263,5 +282,9 @@ mod tests {
         assert_eq!(truncate("short", 10), "short");
         assert_eq!(truncate("a longer label", 8), "a longe…");
         assert_eq!(truncate("abc", 0), "");
+        assert_eq!(truncate_start("~/short", 10), "~/short");
+        assert_eq!(truncate_start("~/devel/ci/demo-broken", 12), "…demo-broken");
+        assert_eq!(truncate_start("漢字漢字", 5), "…漢字");
+        assert_eq!(truncate_start("abc", 0), "");
     }
 }
