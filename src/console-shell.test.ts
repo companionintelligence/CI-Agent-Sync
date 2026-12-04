@@ -1621,6 +1621,7 @@ async function readOnlyConsoleChecks(): Promise<void> {
   assert(offered.focusKey("sign-off") && !offered.focusKey("sign-off")!.disabled, "a writable repository cannot sign off");
   await offered.go("#/setup?section=agents");
   assert(offered.focusKey("link-skills") && !offered.focusKey("link-skills")!.disabled, "a writable repository cannot link");
+  assert(offered.focusKey("link-agents"), "a writable repository's checklist offers no skill link");
 
   const page = await openConsole({ answers: answers(true) });
   const content = () => page.content().textContent;
@@ -1639,6 +1640,7 @@ async function readOnlyConsoleChecks(): Promise<void> {
   assert(content().includes("No literate specs yet") && content().includes(reason) && !page.content().querySelector('[data-focus="new-spec"]'), `the Rules tab of a read-only repository reads ${content().slice(0, 300)}`);
   await page.go("#/setup?section=agents&do=link");
   assert(page.focusKey("link-skills")?.disabled && !page.dialog() && page.content().querySelector("#setup-agents")?.textContent.includes(reason), `the agents section of a read-only repository offers ${describe(page.focusKey("link-skills"))}`);
+  assert(page.focusKey("setup:agents") && !page.focusKey("link-agents"), `the checklist of a read-only repository offers ${describe(page.focusKey("link-agents"))}`);
   assert(page.requests.every((request) => !request.line.startsWith("POST ")), `a read-only repository was written: ${page.requests.map((request) => request.line).join(", ")}`);
 
   // A link that kept a path as it is says so, and not that the skills were linked.

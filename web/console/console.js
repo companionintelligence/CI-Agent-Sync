@@ -2500,7 +2500,7 @@ ${href2}`;
       setup2 ? h("p", { class: "muted setup-progress" }, `${setup2.label} done`) : null
     );
   }
-  function stepActions(setup2, step, open2) {
+  function stepActions(setup2, step, open2, readOnly) {
     if (step.id === "tools") {
       const probing2 = toolsProbing();
       return h(
@@ -2514,13 +2514,14 @@ ${href2}`;
     return h(
       "div",
       { class: "row wrap" },
-      step.state === "done" ? null : h("a", { class: "secondary-button", href: href("setup", { section: "agents" }), "data-focus": "link-agents" }, "Link skills"),
+      // A read-only repository takes no skill link; the step's own name still opens the section.
+      step.state === "done" || readOnly ? null : h("a", { class: "secondary-button", href: href("setup", { section: "agents" }), "data-focus": "link-agents" }, "Link skills"),
       h("a", { class: "link-button", href: href("setup", { section: "skills" }) }, "Skills"),
       h("span", { class: "muted", "aria-hidden": "true" }, "\xB7"),
       h("a", { class: "link-button", href: href("setup", { section: "harnesses" }) }, "Harnesses & MCP")
     );
   }
-  function checklist(setup2, open2) {
+  function checklist(setup2, open2, readOnly) {
     return h(
       "ol",
       { class: "checklist" },
@@ -2543,7 +2544,7 @@ ${href2}`;
             ),
             h("p", { class: "muted" }, step.detail),
             command ? commandLine(command) : null,
-            stepActions(setup2, step, open2)
+            stepActions(setup2, step, open2, readOnly)
           )
         );
       })
@@ -2604,6 +2605,7 @@ ${href2}`;
     const id = store.repo;
     const open2 = params.get("section") ?? "";
     const section = Object.hasOwn(SECTIONS, open2) ? SECTIONS[open2] : void 0;
+    const status = loadStatus(id).catch(() => peekStatus(id));
     let setup2 = toolsProbing() ? peekSetup(id) : void 0;
     let problem;
     if (!setup2) {
@@ -2613,12 +2615,13 @@ ${href2}`;
         problem = error;
       }
     }
+    const readOnly = (await status)?.read_only !== void 0;
     const body = section ? await openSection(open2, section, params, setup2) : null;
     return h(
       "div",
       { class: "view setup" },
       head2(setup2),
-      setup2 ? checklist(setup2, open2) : checklistFailed(problem),
+      setup2 ? checklist(setup2, open2, readOnly) : checklistFailed(problem),
       more(open2),
       body,
       h("div", { class: "quiet-note" }, h("strong", null, "Privacy boundary. "), inHub() ? HUB_PRIVACY_NOTE : "This console listens on loopback only. Credential values stay in 1Password, native sessions stay in each app, and every write needs your confirmation and the page token.")

@@ -7,7 +7,7 @@ import { commandLine, emptyState, h, type Child } from "../dom.ts";
 import { ApiError } from "../api.ts";
 import { href } from "../routes.ts";
 import { HUB_PRIVACY_NOTE, inHub, restartHelp } from "../hub.ts";
-import { forgetSetup, inRepo, loadSetup, peekSetup, type SetupStatus } from "../status.ts";
+import { forgetSetup, inRepo, loadSetup, loadStatus, peekSetup, peekStatus, type SetupStatus } from "../status.ts";
 import { currentRepo, emit, store } from "../store.ts";
 import { harnessesSection } from "./agents.ts";
 import { operateSection } from "./operate.ts";
@@ -58,7 +58,7 @@ function head(setup: SetupStatus | undefined): HTMLElement {
   );
 }
 
-function stepActions(setup: SetupStatus, step: SetupStep, open: string): Child {
+function stepActions(setup: SetupStatus, step: SetupStep, open: string, readOnly: boolean): Child {
   if (step.id === "tools") {
     const probing = toolsProbing();
     return h(
@@ -72,14 +72,15 @@ function stepActions(setup: SetupStatus, step: SetupStep, open: string): Child {
   return h(
     "div",
     { class: "row wrap" },
-    step.state === "done" ? null : h("a", { class: "secondary-button", href: href("setup", { section: "agents" }), "data-focus": "link-agents" }, "Link skills"),
+    // A read-only repository takes no skill link; the step's own name still opens the section.
+    step.state === "done" || readOnly ? null : h("a", { class: "secondary-button", href: href("setup", { section: "agents" }), "data-focus": "link-agents" }, "Link skills"),
     h("a", { class: "link-button", href: href("setup", { section: "skills" }) }, "Skills"),
     h("span", { class: "muted", "aria-hidden": "true" }, "·"),
     h("a", { class: "link-button", href: href("setup", { section: "harnesses" }) }, "Harnesses & MCP"),
   );
 }
 
-function checklist(setup: SetupStatus, open: string): HTMLElement {
+function checklist(setup: SetupStatus, open: string, readOnly: boolean): HTMLElement {
   return h(
     "ol",
     { class: "checklist" },
@@ -103,7 +104,7 @@ function checklist(setup: SetupStatus, open: string): HTMLElement {
           ),
           h("p", { class: "muted" }, step.detail),
           command ? commandLine(command) : null,
-          stepActions(setup, step, open),
+          stepActions(setup, step, open, readOnly),
         ),
       );
     }),
@@ -171,6 +172,8 @@ export async function setupView(params: URLSearchParams): Promise<Child> {
   const id = store.repo;
   const open = params.get("section") ?? "";
   const section = Object.hasOwn(SECTIONS, open) ? SECTIONS[open] : undefined;
+  // Whether the repository takes writes is in its status, not in the checklist.
+  const status = loadStatus(id).catch(() => peekStatus(id));
   // While the tools are checked again, the last checklist stays up.
   let setup = toolsProbing() ? peekSetup(id) : undefined;
   let problem: unknown;
@@ -181,12 +184,13 @@ export async function setupView(params: URLSearchParams): Promise<Child> {
       problem = error;
     }
   }
+  const readOnly = (await status)?.read_only !== undefined;
   const body = section ? await openSection(open, section, params, setup) : null;
   return h(
     "div",
     { class: "view setup" },
     head(setup),
-    setup ? checklist(setup, open) : checklistFailed(problem),
+    setup ? checklist(setup, open, readOnly) : checklistFailed(problem),
     more(open),
     body,
     h("div", { class: "quiet-note" }, h("strong", null, "Privacy boundary. "), inHub() ? HUB_PRIVACY_NOTE : "This console listens on loopback only. Credential values stay in 1Password, native sessions stay in each app, and every write needs your confirmation and the page token."),
