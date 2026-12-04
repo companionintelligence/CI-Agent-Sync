@@ -1614,7 +1614,8 @@ async function readOnlyConsoleChecks(): Promise<void> {
   const offered = await openConsole({ answers: answers(false) });
   assert(offered.focusKey("home-new-spec") && offered.focusKey("new-spec"), "a writable repository is offered no new spec, so the checks below prove nothing");
   await offered.press("k", { metaKey: true });
-  assert(["New spec", "Sign off"].every((label) => paletteLabels(offered, "Do").includes(label)), `a writable repository's palette offers ${paletteLabels(offered, "Do").join(", ")}`);
+  const review = (page: ConsoleUnderTest) => paletteItem(page, "Go to", "Review 1 change")?.querySelector("small")?.textContent;
+  assert(["New spec", "Sign off", "Link skills"].every((label) => paletteLabels(offered, "Do").includes(label)) && review(offered) === "Read each change, then sign off", `a writable repository's palette offers ${paletteLabels(offered, "Do").join(", ")}, and Review says ${review(offered)}`);
   await offered.press("k", { metaKey: true });
   await offered.go("#/spec?view=review");
   assert(offered.focusKey("sign-off") && !offered.focusKey("sign-off")!.disabled, "a writable repository cannot sign off");
@@ -1627,7 +1628,7 @@ async function readOnlyConsoleChecks(): Promise<void> {
   assert(!page.focusKey("home-new-spec") && !page.focusKey("new-spec"), "a read-only repository is still offered a new spec");
   await page.press("k", { metaKey: true });
   const actions = paletteLabels(page, "Do");
-  assert(actions.includes("Run check") && !actions.includes("New spec") && !actions.includes("Sign off"), `a read-only repository's palette offers ${actions.join(", ")}`);
+  assert(actions.includes("Run check") && ["New spec", "Sign off", "Link skills"].every((label) => !actions.includes(label)) && review(page) === "Read each change", `a read-only repository's palette offers ${actions.join(", ")}, and Review says ${review(page)}`);
   await page.press("k", { metaKey: true });
   await page.go("#/home?do=new-spec");
   assert(!page.dialog() && page.document.getElementById("toasts")?.textContent.includes(reason), `do=new-spec on a read-only repository opened ${dialogTitle(page)}`);

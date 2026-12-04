@@ -110,7 +110,7 @@ function goItems(): Item[] {
   ];
   if (current) list.push(go("Edit source", about, scoped({ view: "source" })), go("Side by side", about, scoped({ view: "split" })));
   const waiting = waitingCount();
-  if (waiting) list.push(go(`Review ${plural(waiting, "change")}`, "Read each change, then sign off", reviewRoute()));
+  if (waiting) list.push(go(`Review ${plural(waiting, "change")}`, peekStatus(store.repo)?.read_only ? "Read each change" : "Read each change, then sign off", reviewRoute()));
   const section = (label: string, name: string, detail = "Setup") => go(label, detail, href("setup", { section: name }));
   list.push(
     go("Setup", "Get this machine and the repository ready", href("setup")),
@@ -151,7 +151,7 @@ function doItems(): Item[] {
   const rule = onSpec ? address.params.get("rule") : null;
   const list: Item[] = [];
   if (!store.running.has(repo) && status?.check.state !== "running") list.push(act("Run check", "Asks first", () => askRunCheck(repo)));
-  // A read-only repository takes no new spec and no sign-off.
+  // A read-only repository takes no new spec, sign-off or skill link.
   if (!status?.read_only) list.push(act("New spec", "Asks first", () => void askNewSpec(repo)));
   if (waitingCount() && !status?.read_only) list.push(act("Sign off", "Asks first", visit(`${reviewRoute()}&do=signoff`)));
   if (current && rule) list.push(act("Edit rule", rule, visit(href("spec", { spec: current.file, tab: "rules", rule, do: "edit" }))));
@@ -166,7 +166,7 @@ function doItems(): Item[] {
       if (problem.kind === "rule" && problem.seed && problem.spec === current?.file) list.push(act("Replay", problem.title, revisit(problem.route)));
     }
   }
-  list.push(act("Link skills", "Asks first", visit(href("setup", { section: "agents", do: "link" }))));
+  if (!status?.read_only) list.push(act("Link skills", "Asks first", visit(href("setup", { section: "agents", do: "link" }))));
   if (!toolsProbing()) {
     list.push(act("Check tools again", "Setup", () => {
       visit(href("setup", { section: "tools" }))();

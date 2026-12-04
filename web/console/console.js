@@ -1490,7 +1490,7 @@ ${href2}`;
     ];
     if (current) list.push(go("Edit source", about, scoped({ view: "source" })), go("Side by side", about, scoped({ view: "split" })));
     const waiting2 = waitingCount();
-    if (waiting2) list.push(go(`Review ${plural2(waiting2, "change")}`, "Read each change, then sign off", reviewRoute()));
+    if (waiting2) list.push(go(`Review ${plural2(waiting2, "change")}`, peekStatus(store.repo)?.read_only ? "Read each change" : "Read each change, then sign off", reviewRoute()));
     const section = (label, name, detail = "Setup") => go(label, detail, href("setup", { section: name }));
     list.push(
       go("Setup", "Get this machine and the repository ready", href("setup")),
@@ -1544,7 +1544,7 @@ ${href2}`;
         if (problem.kind === "rule" && problem.seed && problem.spec === current?.file) list.push(act2("Replay", problem.title, revisit(problem.route)));
       }
     }
-    list.push(act2("Link skills", "Asks first", visit2(href("setup", { section: "agents", do: "link" }))));
+    if (!status?.read_only) list.push(act2("Link skills", "Asks first", visit2(href("setup", { section: "agents", do: "link" }))));
     if (!toolsProbing()) {
       list.push(act2("Check tools again", "Setup", () => {
         visit2(href("setup", { section: "tools" }))();
