@@ -1271,6 +1271,43 @@ async function liveScopeChecks(): Promise<void> {
 }
 
 /**
+ * Saving prototype notes asks the status and the dots again and repaints the counts, but does
+ * not draw the Spec screen again: the prototype in its frame keeps its state.
+ */
+async function notesSaveChecks(): Promise<void> {
+  const note = { id: "n1", prototype: "home", selector: "h1", text: "Notes", x: 0.5, y: 0.5, comment: "Make the heading larger", status: "open", created_at: AT };
+  const prototypes = { status: "ok", repo: "demo-notes", folder: true, prototypes: [{ name: "home", file: "prototype/home.html", bytes: 2048, modified: AT, title: "Home" }], skipped: 0, notes: [note], base: "b1" };
+  const status = fixture("status-demo-notes");
+  status.counts.notes = { ...status.counts.notes, open: 1, done: 0 };
+  const page = await openConsole({
+    repo: "demo-notes",
+    hash: "#/spec?tab=coverage",
+    answers: {
+      "/api/console/specs": oneSpec("demo-notes"),
+      "/api/console/prototypes": prototypes,
+      "/api/console/status": () => status,
+      "/api/action/prototype-notes": () => {
+        status.counts.notes = { ...status.counts.notes, open: 0, done: 1 };
+        return { kind: "prototype-notes", status: "ok", base: "b2", count: 1, message: "Saved 1 note" };
+      },
+    },
+  });
+  const counts = () => page.content().querySelector("[data-notes-count]")?.textContent;
+  const frame = page.content().querySelector("iframe");
+  assert(frame && counts() === "1 open · 0 done", `Coverage did not show the prototype and its note: ${counts()}`);
+  await page.click(button(page.content().querySelector('li[data-note="n1"]'), "Mark done"));
+  await page.click(button(page.content().querySelector(".proto-save"), "Save notes"));
+  assert(dialogTitle(page) === "Save the notes?", `saving the notes asked ${dialogTitle(page)}`);
+  const dots = page.asked("GET /api/console/repos");
+  await page.click(footerButton(page, "Save notes"));
+  await page.runTimers();
+  assert(page.asked("POST /api/action/prototype-notes") === 1, "the confirmed save wrote nothing");
+  assert(frame.isConnected && page.content().querySelector("iframe") === frame, "saving the notes drew the screen again, which reloads the prototype");
+  assert(counts() === "0 open · 1 done", `the note counts did not repaint after saving: ${counts()}`);
+  assert(page.asked("GET /api/console/repos") === dots + 1, "saving the notes did not ask for the dots again");
+}
+
+/**
  * Review without spec= opens at the first spec with changes waiting, so the crumbs, the left
  * column and the palette name that spec, not the first one in the list.
  */
@@ -1332,6 +1369,7 @@ export async function consoleShellChecks(): Promise<void> {
   await paletteChecks();
   await paletteReplayChecks();
   await liveScopeChecks();
+  await notesSaveChecks();
   await reviewSpecChecks();
   await specLoadingChecks();
 }

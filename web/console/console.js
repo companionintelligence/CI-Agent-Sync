@@ -4212,7 +4212,7 @@ ${rule.key}`;
       if (!ok) return;
       let saved = false;
       try {
-        const result = await track("Save prototype notes", () => act("prototype-notes", { repo, notes: state.notes, base: state.base }));
+        const result = await track("Save prototype notes", () => act("prototype-notes", { repo, notes: state.notes, base: state.base }), void 0, repo);
         state.loaded = clone(state.notes);
         state.base = result.base;
         saved = true;
@@ -4239,8 +4239,8 @@ ${rule.key}`;
       }
       draw();
       if (saved) {
-        forgetStatus(repo);
-        emit();
+        loadStatus(repo).catch(() => void 0);
+        refreshDots();
       }
     };
     const drawFooter = () => {

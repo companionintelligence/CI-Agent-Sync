@@ -13,8 +13,8 @@
 
 import { confirmDialog, copy, emptyState, h, mount, pill, toast, type Child } from "../dom.ts";
 import { ApiError, act, get } from "../api.ts";
-import { emit, store, track } from "../store.ts";
-import { forgetStatus } from "../status.ts";
+import { refreshDots, store, track } from "../store.ts";
+import { loadStatus } from "../status.ts";
 import { COMMENT_MODE_MESSAGE, NOTE_LIMITS, NOTES_FILE, isCommentPoint, mergeNotes, validateNotes, type CommentPoint, type PrototypeNote } from "../../../../src/prototype-notes.ts";
 import { specHref } from "./spec-common.ts";
 
@@ -340,7 +340,7 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
     if (!ok) return;
     let saved = false;
     try {
-      const result = await track("Save prototype notes", () => act<NotesSaved>("prototype-notes", { repo, notes: state.notes, base: state.base }));
+      const result = await track("Save prototype notes", () => act<NotesSaved>("prototype-notes", { repo, notes: state.notes, base: state.base }), undefined, repo);
       state.loaded = clone(state.notes);
       state.base = result.base;
       saved = true;
@@ -368,9 +368,11 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
     }
     draw();
     if (saved) {
-      // The counts of open and done notes are part of the repository's status.
-      forgetStatus(repo);
-      emit();
+      // The counts of open and done notes are part of the repository's status, which track() has
+      // forgotten: ask again, so the screen repaints them where they are and the left column its
+      // dot. Drawing the screen again would reload the prototype in its frame.
+      loadStatus(repo).catch(() => undefined);
+      refreshDots();
     }
   };
 
