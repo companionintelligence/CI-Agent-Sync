@@ -3,14 +3,16 @@
 // it against this store's TypeScript and Node types, load its literate specs, find its CI
 // workflow and manifest up to date, and run the CI gate (`spec check --frozen`) before and after
 // a sign-off. Then pack the npm package into a temporary folder: every blueprint file has to
-// ship, under names the tarball check accepts. Returns notes for what it could not run here.
+// ship, under names the tarball check accepts, and the package's documents may link only to
+// files it ships. Returns notes for what it could not run here.
 
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, sep } from "node:path";
 import { blueprints } from "./blueprints.ts";
 import { CI_TEMPLATE_FILE, CI_WORKFLOW, ciTemplate } from "./ci-init.ts";
 import { ROOT, commandPath, runCommand, runCommandAsync, type CommandResult } from "./core.ts";
+import { checkDocs } from "./docs-check.ts";
 import { MANIFEST_FILE, readManifest, renderManifest } from "./managed-files.ts";
 import { resolveQuint } from "./quint-ir.ts";
 import { loadLiterateSpecs } from "./spec-literate.ts";
@@ -121,6 +123,14 @@ function packageChecks(npm: string): void {
     assert(listing.exitCode === 0, `tar could not list ${tarball}: ${output(listing)}`);
     const entries = new Set(listing.stdout.split("\n").filter(Boolean));
     assert(entries.has(`package/${CI_TEMPLATE_FILE}`), `the npm package leaves out ${CI_TEMPLATE_FILE}, so \`agentctl ci init\` breaks in an npm install`);
+    // An installed copy has only what ships: a relative link to a file left out is dead there.
+    const unpacked = join(out, "unpacked");
+    mkdirSync(unpacked);
+    const extracted = runCommand("tar", ["-xzf", tarball, "-C", unpacked], { timeoutMs: 60_000 });
+    assert(extracted.exitCode === 0, `tar could not unpack ${tarball}: ${output(extracted)}`);
+    const documents = [...entries].filter((entry) => entry.endsWith(".md")).map((entry) => entry.slice("package/".length));
+    const dead = checkDocs({ root: join(unpacked, "package"), files: documents, commands: new Set(), git: false }).problems.filter((problem) => problem.rule === "link" || problem.rule === "anchor");
+    assert(documents.includes("docs/hub.md") && dead.length === 0, `the npm package's documents link to files or headings it lacks:\n${dead.map((problem) => `  ${problem.file}:${problem.line}: ${problem.target}: ${problem.message}`).join("\n")}`);
     const shipped: string[] = [];
     for (const blueprint of blueprints()) {
       for (const file of blueprintFiles(join(ROOT, blueprint.path))) {
