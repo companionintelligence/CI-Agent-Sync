@@ -11,12 +11,15 @@ import { isDeepStrictEqual } from "node:util";
 import { applyScaffold, planScaffold } from "./blueprints.ts";
 import { repoRef } from "./console-api.ts";
 import { ROOT } from "./core.ts";
+import { QUINT_PINNED, quintVersion } from "./quint-ir.ts";
 import { repoStatus, setupStatus, setupText, statusText } from "./repo-status.ts";
 import { MAX_RECORD_BYTES, appendRun, beginRun, runLogPath, type RunCheck, type RunRecord, type RunRule } from "./run-log.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
 import { writeLockFile } from "./spec-lock.ts";
 import { nextStep, reproducingSeed, runSpecPipeline, type StageOutcome } from "./spec-pipeline.ts";
-import type { RepoRef, RepoStatus, RuleStatus, SetupStatus } from "./status-contract.ts";
+import { replay } from "./spec-replay.ts";
+import { simulatorQuint } from "./spec-simulate.ts";
+import type { ReplayPayload, RepoRef, RepoStatus, RuleStatus, SetupStatus, StatusError } from "./status-contract.ts";
 import type { Check } from "./verification.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -516,6 +519,46 @@ async function seedChecks(ws: string): Promise<string[]> {
   return [];
 }
 
+// ── replay ──────────────────────────────────────────────────────────────────────────
+
+/** Refusals need no Quint; with it, the seed a real check records replays to the same violation. */
+async function replayChecks(ws: string): Promise<string[]> {
+  const repo = breakRules(demoNotes(join(ws, "replayed")));
+  const refusal = async (expected: number, ...args: Parameters<typeof replay>): Promise<void> => {
+    const reply = await replay(...args);
+    assert(reply.status === expected && reply.body.status === "error" && (reply.body as StatusError).message.length > 0, `replay ${JSON.stringify(args.slice(1))} answers ${reply.status} ${JSON.stringify(reply.body)}`);
+  };
+  await refusal(404, repo, "nothing", "alwaysBounded", SEED);
+  await refusal(404, repo, "../notes", "alwaysBounded", SEED);
+  await refusal(404, repo, null, "alwaysBounded", SEED);
+  // Only an invariant the check runs has a run to replay.
+  for (const property of ["sometimesFull", "canAdd", "add", "alwaysNothing", null]) await refusal(400, repo, "notes", property, SEED);
+  for (const seed of ["", "banana", "0x", "0x12345678901234567", "1".repeat(20), null]) await refusal(400, repo, "notes", "alwaysBounded", seed);
+  await refusal(500, repo, "notes", "alwaysBounded", SEED, { quint: null });
+  // A repository that cannot be read answers 500 with no path of this machine.
+  const unreadable = join(ws, "unreadable");
+  mkdirSync(join(unreadable, "spec", "notes.md"), { recursive: true });
+  const broken = await replay(unreadable, "notes", "alwaysBounded", SEED, { quint: null });
+  assert((broken.status === 404 || broken.status === 500) && !JSON.stringify(broken.body).includes(unreadable), `an unreadable spec answers ${broken.status} ${JSON.stringify(broken.body)}`);
+
+  const quint = simulatorQuint();
+  if (!quint) return ["replaying a broken run needs Quint, so it did not run"];
+  const checked = await runSpecPipeline(repo);
+  const found = checked.properties.find((property) => property.decl === "alwaysBounded");
+  assert(found?.status === "broken" && found.seed, `the real check did not break alwaysBounded with a seed: ${JSON.stringify(found)}`);
+  const reply = await replay(repo, "notes", "alwaysBounded", found.seed);
+  const body = reply.body as ReplayPayload;
+  assert(reply.status === 200 && body.reproduced, `the recorded seed did not break the rule again: ${JSON.stringify(reply.body)}`);
+  // Only the spec's events, and three adds: no fewer notes break `<= 2`.
+  assert(body.history.every(([event]) => event === "add" || event === "archive") && body.history.filter(([event]) => event === "add").length === 3, `the replayed history reads ${JSON.stringify(body.history)}`);
+  assert(body.message === `${body.history.length} steps from the initial state break the rule.` && body.rule.endsWith("The notebook never holds more than its limit"), `the replay reads ${JSON.stringify(body)}`);
+  const held = await replay(repo, "notes", "alwaysIdsIssued", found.seed);
+  assert(held.status === 200 && !(held.body as ReplayPayload).reproduced && (held.body as ReplayPayload).message === "The run no longer breaks the rule: the spec or Quint changed since the check.", `a rule that holds replays as ${JSON.stringify(held.body)}`);
+  if ((await quintVersion(quint, repo)) !== QUINT_PINNED) return [`the replay example was recorded with Quint ${QUINT_PINNED}, so it was not compared with another version's`];
+  same((await replay(repo, "notes", "alwaysBounded", SEED)).body, "replay-demo-broken");
+  return [];
+}
+
 // ── the CLI's text ──────────────────────────────────────────────────────────────────
 
 const NOTES_TEXT = `demo-notes  ~/devel/ci/demo-notes
@@ -651,6 +694,7 @@ export async function repoStatusChecks(): Promise<string[]> {
     outcomeChecks(ws);
     recordSizeChecks(ws);
     skipped.push(...(await seedChecks(ws)));
+    skipped.push(...(await replayChecks(ws)));
     textChecks();
     speedChecks(ws);
     assert(repoRef(null, ROOT).id === "self" && repoRef("self", ROOT).name === "CI-Agent-Sync", "the store is not named as the console names it");

@@ -525,6 +525,27 @@ export function synthesizeLiterateQuintModule(spec: LiterateSpec): string {
   return analyzeAndSynthesizeQuintModule(spec).code;
 }
 
+/** A spec with Quint for the check to run. */
+export const hasQuint = (spec: LiterateSpec): boolean => spec.declarations.length > 0 || spec.rules.some((rule) => rule.quintBlocks.length > 0);
+
+export type LaidOutModule = { readonly spec: LiterateSpec; readonly absQnt: string; readonly synth: SynthesizedModule };
+
+/**
+ * Each spec's traceable module under `dir`, laid out as its Markdown is under the spec folder,
+ * so relative imports resolve. The check and a replay run these same files.
+ */
+export function layOutModules(specDir: string, specs: ReadonlyArray<LiterateSpec>, dir: string): LaidOutModule[] {
+  return specs.map((spec) => {
+    const synth = analyzeAndSynthesizeQuintModule(spec, { traceable: true });
+    const relUnderSpec = posix.relative(specDir, spec.file);
+    const relQnt = relUnderSpec.startsWith("..") ? `${spec.moduleName}.qnt` : relUnderSpec.replace(/\.md$/u, ".qnt");
+    const absQnt = join(dir, relQnt);
+    mkdirSync(dirname(absQnt), { recursive: true });
+    writeFileSync(absQnt, synth.code, "utf8");
+    return { spec, absQnt, synth };
+  });
+}
+
 const SKIP_SCAN_DIRS = new Set(["node_modules", "dist", ".git", "gen"]);
 
 function expandSubdirRoots(repo: string, parentRel: string, suffix?: string): string[] {
@@ -825,13 +846,11 @@ export async function runSpecPipeline(
 
   // 1-4: model, always, sometimes, replay
   let modelValid = loaded.issues.length === 0;
-  const specsWithQuint = loaded.specs.filter(
-    (s) => s.declarations.length > 0 || s.rules.some((r) => r.quintBlocks.length > 0),
-  );
+  const specsWithQuint = loaded.specs.filter(hasQuint);
   let quintTmpDir: string | undefined;
 
   try {
-    const synthesizedEntries: Array<{ spec: LiterateSpec; absQnt: string; synth: SynthesizedModule }> = [];
+    const synthesizedEntries: LaidOutModule[] = [];
 
     // 1. model
     if (!modelValid) {
@@ -851,16 +870,8 @@ export async function runSpecPipeline(
       stages.push({ stage: "model", status: "skipped", reason: `no literate specs in ${loaded.config.specDir}/` });
     } else if (quintBin && specsWithQuint.length > 0) {
       quintTmpDir = mkdtempSync(join(tmpdir(), "agent-sync-pipeline-"));
-      for (const s of specsWithQuint) {
-        // Traceable, so a seed recorded for a broken property replays on the same module.
-        const synth = analyzeAndSynthesizeQuintModule(s, { traceable: true });
-        const relUnderSpec = posix.relative(loaded.config.specDir, s.file);
-        const relQnt = relUnderSpec.startsWith("..") ? `${s.moduleName}.qnt` : relUnderSpec.replace(/\.md$/u, ".qnt");
-        const absQnt = join(quintTmpDir, relQnt);
-        mkdirSync(dirname(absQnt), { recursive: true });
-        writeFileSync(absQnt, synth.code, "utf8");
-        synthesizedEntries.push({ spec: s, absQnt, synth });
-      }
+      // Traceable, so a seed recorded for a broken property replays on the same module.
+      synthesizedEntries.push(...layOutModules(loaded.config.specDir, specsWithQuint, quintTmpDir));
 
       const typecheckFailures: Array<{ file: string; detail: string }> = [];
       for (const entry of synthesizedEntries) {
