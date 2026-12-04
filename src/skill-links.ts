@@ -33,7 +33,7 @@ export const LINK_TEMPLATES = {
   claudeMd: { id: "claude-md", version: 1 },
   claudeImport: { id: "claude-md-import", version: 1 },
   gitignore: { id: "gitignore-links", version: 2 },
-  guardrails: { id: "claude-guardrails", version: 1 },
+  guardrails: { id: "claude-guardrails", version: 2 },
 } as const;
 const LINK_TEMPLATE_IDS = new Set<string>(Object.values(LINK_TEMPLATES).map((template) => template.id));
 
@@ -194,11 +194,23 @@ function planLinkAt(repo: string, rel: string, skill: string, wanted: boolean, k
   return recorded ? step("skip", "relinked by hand; left alone and dropped from the link record", { entry: null, ignore: true }) : undefined;
 }
 
-/** The guardrails a Claude Code project gets: generated code and the sign-off ledger are not edited by hand. */
+/**
+ * The guardrails a Claude Code project gets: generated code and the sign-off ledger are not
+ * edited by hand, and a command that signs specs off asks first. A rule matches a command by
+ * how it starts, so there is one for every installed spelling of `spec accept`: both names, from
+ * PATH or this checkout's bin/, and the short `accept`. `agentctl` written again as the first
+ * word reaches the same commands where a name passes it on.
+ */
 export const GUARDRAILS = {
   permissions: {
     deny: ["Edit(gen/**)", "Write(gen/**)", "Edit(spec/lock.json)", "Write(spec/lock.json)", "Edit(.spec-cache/**)", "Write(.spec-cache/**)"],
-    ask: ["Bash(agentctl spec accept:*)", "Bash(./bin/agentctl spec accept:*)"],
+    ask: [
+      "Bash(agentctl spec accept:*)", "Bash(./bin/agentctl spec accept:*)",
+      "Bash(agentctl accept:*)", "Bash(./bin/agentctl accept:*)",
+      "Bash(agent-sync spec accept:*)", "Bash(./bin/agent-sync spec accept:*)",
+      "Bash(agent-sync accept:*)", "Bash(./bin/agent-sync accept:*)",
+      "Bash(agentctl agentctl:*)", "Bash(agent-sync agentctl:*)", "Bash(./bin/agent-sync agentctl:*)",
+    ],
   },
 };
 
