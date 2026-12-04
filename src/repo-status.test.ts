@@ -1150,6 +1150,11 @@ case "$1" in
   --version) echo 0.34.0 ;;
   typecheck) ;;
   run)
+    counting=
+    for arg in "$@"; do
+      [ -n "$counting" ] && printf '%s was observed in 200 trace(s) out of 200 explored\\n' "$arg"
+      [ "$arg" = --witnesses ] && counting=1
+    done
     case "$*" in
       *sometimes*) printf '%s\\n' '[violation] Found an issue (5ms).' 'Use --seed=0x2a --backend=rust to reproduce.'; exit 1 ;;
       *) printf '%s\\n' '[ok] No violation found (5ms).' 'Trace length statistics: max=11, min=11, average=11.00' 'Use --seed=0x1f --backend=rust to reproduce.' ;;
@@ -1325,7 +1330,8 @@ async function unsteppedChecks(ws: string): Promise<string[]> {
   write(stub, "#!/bin/sh\n[ \"$1\" = run ] || exit 0\ncase \"$*\" in *--witnesses*) echo 'Unknown arguments: hide, witnesses' >&2; exit 1 ;; esac\nprintf '%s\\n' '[ok] No violation found (5ms).' 'Trace length statistics: max=11, min=11, average=11.00'\n");
   chmodSync(stub, 0o755);
   const alone = await runSpecPipeline(older);
-  assert(alone.stages.find((line) => line.stage === "always")?.status === "ok" && !alone.checks.some((check) => check.id.startsWith("event.")), `a quint without --witnesses reads ${JSON.stringify(alone.stages)}`);
+  const counted = alone.stages.find((line) => line.stage === "always");
+  assert(counted?.status === "ok" && counted.reason.endsWith("; events not counted: quint printed no witness counts") && !alone.checks.some((check) => check.id.startsWith("event.")), `a quint without --witnesses reads ${JSON.stringify(alone.stages)}`);
 
   // Laws, step and liveness rules never run here: alone they ask for no model, and none passes.
   const laws = checked("laws", [["Counts are ordered", "pure def lawOrdered(n: int): bool = n <= n + 1"]]);

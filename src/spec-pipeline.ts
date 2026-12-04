@@ -898,8 +898,11 @@ function witnessCounts(output: string): Map<string, number> {
 /** The lines `--witnesses` adds to quint's output, left out of what a check quotes. */
 const WITNESS_LINES = /^(?:Warning: --witnesses is deprecated.*|Observations:|.+ was observed in \d+ trace\(s\) out of .*)(?:\r?\n|$)/gmu;
 
-/** The events each module's runs took, and whether a run that explored every sample was among them. */
-type Firing = Map<string, { readonly entry: LaidOutModule; readonly taken: Set<string>; explored: boolean }>;
+/**
+ * The events each module's runs took, whether a run that explored every sample was among
+ * them, and whether a passing run came without counts.
+ */
+type Firing = Map<string, { readonly entry: LaidOutModule; readonly taken: Set<string>; explored: boolean; uncounted: boolean }>;
 
 /**
  * Simulate one property, counting the runs that took each event and keeping the variable that
@@ -918,11 +921,12 @@ async function simulateProperty(quintBin: string, entry: LaidOutModule, args: Re
   if (result.exitCode !== 0 && /Unknown arguments?: [^\n]*\b(?:witnesses|hide)\b/u.test(output)) ({ result, output } = await simulate([]));
   const run = readRun(result, output);
   const counts = witnessCounts(output);
-  if (fired && counts.size) {
-    const module = firing.get(entry.absQnt) ?? { entry, taken: new Set<string>(), explored: false };
+  if (fired) {
+    const module = firing.get(entry.absQnt) ?? { entry, taken: new Set<string>(), explored: false, uncounted: false };
     for (const event of entry.synth.events) if ((counts.get(watched(fired, event.name)) ?? 0) > 0) module.taken.add(event.name);
     // A run that broke the property stopped early, so only one that passed shows what none takes.
-    if (run.found === "passed") module.explored = true;
+    if (run.found === "passed" && counts.size) module.explored = true;
+    else if (run.found === "passed" && entry.synth.events.length) module.uncounted = true;
     firing.set(entry.absQnt, module);
   }
   return { run, output: output.replace(WITNESS_LINES, ""), exitCode: result.exitCode };
@@ -932,6 +936,9 @@ async function simulateProperty(quintBin: string, entry: LaidOutModule, args: Re
 function neverFired(firing: Firing): ReadonlyArray<{ readonly module: string; readonly event: string }> {
   return [...firing.values()].filter((module) => module.explored).flatMap((module) => module.entry.synth.events.filter((event) => !module.taken.has(event.name)).map((event) => ({ module: module.entry.spec.moduleName, event: event.name })));
 }
+
+/** What a stage's reason adds when quint passed a run and counted no events in it. */
+const UNCOUNTED = "events not counted: quint printed no witness counts";
 
 /** Openings of stage reasons, which stageFix reads. */
 const NEVER_FIRED = "no simulated run fired";
@@ -1193,9 +1200,10 @@ export async function runSpecPipeline(
 
       // An event no run takes is checked against nothing; the stage whose runs counted it says so.
       const unfired = neverFired(firing);
+      const at = stages.findIndex((item) => item.stage === (alwaysTargets.length ? "always" : "sometimes"));
+      if ([...firing.values()].some((module) => module.uncounted && !module.explored)) stages[at] = { ...stages[at], reason: `${stages[at].reason}; ${UNCOUNTED}` };
       if (unfired.length) {
         for (const { module, event } of unfired) checks.push({ id: `event.${module}.${event}`, status: "warn", detail: `never fired: no simulated run took ${event}, so nothing was checked after it; check its guard and the values the step picks for it` });
-        const at = stages.findIndex((item) => item.stage === (alwaysTargets.length ? "always" : "sometimes"));
         const stage = stages[at];
         const warning = `${NEVER_FIRED} ${unfired.map(({ module, event }) => `${module}.${event}`).join(", ")}`;
         stages[at] = stage.status === "ok" ? { ...stage, status: "warn", reason: `${warning}; ${stage.reason}` } : { ...stage, reason: `${stage.reason}; ${warning}` };
