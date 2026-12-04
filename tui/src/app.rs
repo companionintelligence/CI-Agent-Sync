@@ -1065,7 +1065,7 @@ impl App {
         ] {
             items.push(PaletteItem::new("Console", title, detail, PaletteAction::Command(command)));
         }
-        for (command, detail) in crate::ui::copy_commands(self.store.catalog.as_ref()) {
+        for (command, detail) in crate::handoff::copy_commands(self.store.catalog.as_ref()) {
             items.push(PaletteItem::new("Copy", command.clone(), detail, PaletteAction::Copy(command)));
         }
         self.overlays.push(Overlay::Palette(Box::new(Palette::new(items))));
@@ -1288,17 +1288,17 @@ impl App {
                         self.overlays.pop();
                     }
                     KeyCode::Char('p') => {
-                        let prompt = crate::ui::sync_prompt(self.store.current_run().map(|saved| &saved.run));
+                        let prompt = crate::handoff::sync_prompt(self.store.current_run().map(|saved| &saved.run));
                         self.copy(prompt);
                     }
                     KeyCode::Char('l') => {
-                        let prompt = crate::ui::sync_prompt(self.store.current_run().map(|saved| &saved.run));
-                        let command = crate::ui::claude_command(self.store.current_repo(), &prompt);
+                        let prompt = crate::handoff::sync_prompt(self.store.current_run().map(|saved| &saved.run));
+                        let command = crate::handoff::claude_command(self.store.current_repo(), &prompt);
                         self.copy(command);
                     }
                     KeyCode::Char('x') => {
-                        let prompt = crate::ui::sync_prompt(self.store.current_run().map(|saved| &saved.run));
-                        let command = crate::ui::codex_command(self.store.current_repo(), &prompt);
+                        let prompt = crate::handoff::sync_prompt(self.store.current_run().map(|saved| &saved.run));
+                        let command = crate::handoff::codex_command(self.store.current_repo(), &prompt);
                         self.copy(command);
                     }
                     KeyCode::Char('C') => self.command(Command::ClearJobs),

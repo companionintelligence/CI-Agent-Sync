@@ -5,7 +5,9 @@
 //!   loopback port and stops it on exit (or [`launch::attach`]es to a running one).
 //! - [`api`] is a typed client for every route and action; [`http`] is the small HTTP/1.1
 //!   client under it, loopback only. Every write needs a [`widgets::confirm::Confirmed`].
-//! - [`live`] follows the live check events; [`store`] holds what every view reads.
+//! - [`live`] follows the live check events; [`status`] mirrors the repository status
+//!   contract; [`store`] holds what every view reads.
+//! - [`handoff`] writes the commands and prompts to copy.
 //! - [`app`] is the state machine (keys, routes, overlays, jobs, live events); [`ui`] draws it
 //!   with [`theme`] colours; [`views`] are the screens and [`widgets`] what they draw with.
 //! - [`terminal`] enters and always restores the terminal.
@@ -16,6 +18,7 @@ pub mod api;
 pub mod app;
 pub mod args;
 pub mod codec;
+pub mod handoff;
 pub mod http;
 pub mod launch;
 pub mod line_diff;

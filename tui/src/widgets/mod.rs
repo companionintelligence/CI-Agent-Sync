@@ -8,11 +8,13 @@
 //! - [`table`]: a table whose cells wrap, with a selected row.
 //! - [`toast`]: short-lived messages in the corner.
 //! - [`palette`]: the command palette (jump to a view, copy a command).
+//! - [`page`]: a scrolling page whose items the arrows and clicks select.
 //! - helpers here: [`pill`], [`heading`], [`kv`], [`bullet`], [`hint_line`], [`centered`].
 
 pub mod confirm;
 pub mod diff;
 pub mod editor;
+pub mod page;
 pub mod palette;
 pub mod table;
 pub mod toast;
