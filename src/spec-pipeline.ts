@@ -646,6 +646,22 @@ export function citationsIn(text: string): { readonly specs: string[]; readonly 
   };
 }
 
+/** A comment citing a heading of a file, as `// <file>.md, "<heading>"`: the file, up to where the heading opens. */
+const HEADING_CITATION = /\/\/[ \t]*(?:@spec[ \t]+)?([A-Za-z0-9_@./-]+\.md)[ \t]*,[ \t]*"/gu;
+
+/** The headings a test's comments cite that the spec they name does not have. */
+function missingHeadings(text: string, headings: ReadonlyMap<string, ReadonlyArray<string>>): Array<{ spec: string; heading: string }> {
+  return text.split(/\r?\n/u).flatMap((line) => [...line.matchAll(HEADING_CITATION)].flatMap((match) => {
+    const known = headings.get(match[1]);
+    const rest = line.slice(match.index + match[0].length);
+    // A heading may hold quotes of its own, so each is tried as it is written.
+    if (!known || known.some((heading) => rest.startsWith(`${heading}"`))) return [];
+    const written = rest.trimEnd();
+    const end = written.endsWith('"') && !written.includes('",') ? written.length - 1 : written.indexOf('"');
+    return [{ spec: match[1], heading: end < 0 ? written : written.slice(0, end) }];
+  }));
+}
+
 /** Audit test files and drivers for spec/story citations and type-only `gen/` imports in drivers. */
 export function auditTestCitations(
   repo: string,
@@ -653,6 +669,8 @@ export function auditTestCitations(
 ): { checkedFiles: number; citedFiles: number; issues: CitationIssue[] } {
   const issues: CitationIssue[] = [];
   const validSpecFiles = new Set(specs.map((s) => s.file));
+  // A literate spec is cited by its headings: its title, a story (with or without "Story:") or a rule.
+  const headings = new Map(specs.map((spec) => [spec.file, [spec.title, ...spec.stories.flatMap((story) => [story.title, story.title.replace(/^Story:\s*/u, "")]), ...spec.rules.map((rule) => rule.heading)].filter(Boolean)]));
   let checkedFiles = 0;
   let citedFiles = 0;
   for (const { rel, driver } of testFiles(repo)) {
@@ -680,6 +698,9 @@ export function auditTestCitations(
           issues.push({ file: rel, reason: `cites missing spec "${ref}"` });
         }
       }
+    }
+    for (const cited of missingHeadings(content, headings)) {
+      issues.push({ file: rel, reason: `cites "${cited.heading}", a heading ${cited.spec} does not have` });
     }
   }
   return { checkedFiles, citedFiles, issues };
@@ -1396,7 +1417,7 @@ export const STAGE_FIXES: Readonly<Record<StageName, { readonly error: string; r
   replay: { error: "A seeded trace no longer replays against the core. Run `agentctl spec gen --repo .`; if it still fails, the core drifted from the model." },
   types: { error: "Fix the first type error (`npx tsc --noEmit`). Change the spec or the shell, never gen/ by hand." },
   proof: { error: "A `//@` contract did not prove. Add the missing precondition or split the function; record it with `agentctl spec accept --unproved` only after review." },
-  tests: { error: "Cite the rule each test checks (`// spec/<area>/index.md, \"<rule>\"`) and import gen/ as types only.", warn: "No test cites a spec rule yet. Add the citation comment to the tests that check spec behaviour." },
+  tests: { error: "Cite the rule each test checks, by its heading as the spec writes it (`// spec/<area>/index.md, \"<rule>\"`), and import gen/ as types only.", warn: "No test cites a spec rule yet. Add the citation comment to the tests that check spec behaviour." },
   traces: { error: "A recorded JSONL trace does not conform. Rerun its driver and compare the first step that differs from the model.", warn: "A trace of the initial state alone shows no behaviour. Record the steps that follow it, or delete the file." },
   explore: { error: "Bombadil found a property violation. Reproduce it with the saved seed, then fix the UI path." },
   review: { error: "Unaccepted spec changes in a frozen check. Run `agentctl spec review --repo .`, then sign off with `agentctl spec accept --repo . --apply` and commit spec/lock.json.", warn: "Unaccepted spec changes. Run `agentctl spec review --repo .`, read each finding, then sign off with `agentctl spec accept --repo . --apply`." },

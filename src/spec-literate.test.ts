@@ -187,6 +187,37 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
     assert(citationBad.issues.some((i) => i.file === "test/drivers/bad.ts" && i.reason.includes("types only")), "runtime driver import not caught");
     rmSync(join(repo, "test/drivers/bad.ts"));
 
+    // A cited heading is one the cited spec has: its title, a story or a rule, quotes and all. A file alone may be cited.
+    const quoted = parseLiterateSpec(`# Quoted\n\n## Story: Words\n\n### A "draft" stays a draft\n\n\`\`\`quint\npure val lawKept: bool = true\n\`\`\`\n`, "spec/quoted.md").spec!;
+    writeRel(repo, "test/headings.test.ts", [
+      "// @spec spec/billing/index.md",
+      '// spec/billing/audit.md, "Billing Audit"',
+      '// spec/billing/audit.md, "Audit"',
+      '// spec/billing/audit.md, "Story: Audit"',
+      '// spec/billing/audit.md, "Checks paid status", as the story asks',
+      'ok(); // spec/quoted.md, "A "draft" stays a draft"',
+      "",
+    ].join("\n"));
+    const cited = auditTestCitations(repo, [...loaded.specs, quoted]);
+    assert(cited.issues.length === 0, `headings the specs have read ${JSON.stringify(cited.issues)}`);
+    writeRel(repo, "test/headings.test.ts", [
+      '// spec/billing/index.md, "Drafts become paid once authorized"',
+      '// spec/billing/index.md, "Drafts become paid once authorised"',
+      '// @spec spec/billing/audit.md, "Drafts become paid once authorized"',
+      'ok(); // spec/quoted.md, "A "sent" stays a draft"',
+      "",
+    ].join("\n"));
+    const missing = auditTestCitations(repo, [...loaded.specs, quoted]).issues.map((issue) => `${issue.file}: ${issue.reason}`);
+    assert(JSON.stringify(missing) === JSON.stringify([
+      'test/headings.test.ts: cites "Drafts become paid once authorised", a heading spec/billing/index.md does not have',
+      'test/headings.test.ts: cites "Drafts become paid once authorized", a heading spec/billing/audit.md does not have',
+      'test/headings.test.ts: cites "A "sent" stays a draft", a heading spec/quoted.md does not have',
+    ]), `headings the specs lack read ${JSON.stringify(missing)}`);
+    writeRel(repo, "test/headings.test.ts", '// spec/billing/index.md, "Drafts become paid once authorised"\n');
+    const named = (await runSpecPipeline(repo)).stages.find((s) => s.stage === "tests")!;
+    assert(named.status === "error" && named.reason.includes('cites "Drafts become paid once authorised"'), `a heading no spec has reads ${JSON.stringify(named)}`);
+    rmSync(join(repo, "test/headings.test.ts"));
+
     const traceOk = validateJsonlTrace(readFileSync(join(repo, "test/traces/billing.jsonl"), "utf8"), "test/traces/billing.jsonl");
     assert(traceOk.ok && traceOk.steps === 1, "valid jsonl trace rejected");
     assert(!validateJsonlTrace('{"event":{"type":"pay"}}\n', "bad.jsonl").ok, "jsonl without initial state must fail");
