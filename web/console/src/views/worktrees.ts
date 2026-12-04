@@ -1,11 +1,12 @@
-// Worktrees: every git worktree of the picked repository, with the agent that made it and
-// why, from `agentctl worktrees`. Read-only: the view copies commands and runs nothing. The
-// server names a worktree by its folder, or by its path from the repository, never by an
-// absolute path.
+// Setup's Worktrees: every git worktree of the picked repository, with the agent that made it
+// and why, from `agentctl worktrees`. Read-only: the section copies commands and runs
+// nothing. The server names a worktree by its folder, or by its path from the repository,
+// never by an absolute path.
 
 import { commandBlock, commandLine, emptyState, h, pill, type Child, type Tone } from "../dom.ts";
 import { api, type Repo, type WorktreeRow, type WorktreeState, type WorktreesPayload } from "../api.ts";
 import { currentRepo, store } from "../store.ts";
+import type { SectionParts } from "./setup.ts";
 
 const STATES: Record<WorktreeState, { label: string; tone: Tone; hint: string }> = {
   main: { label: "main checkout", tone: "muted", hint: "The repository itself; it needs no record." },
@@ -82,28 +83,25 @@ function rowView(row: WorktreeRow, repo: Repo | undefined, repoFlag: string): HT
   return [main, h("tr", { class: ["worktree-fix", row.current ? "current" : ""].filter(Boolean).join(" ") }, h("td", { colspan: String(COLUMNS.length) }, commandLine(command)))];
 }
 
-export async function worktreesView(): Promise<Child> {
+export async function worktreesSection(): Promise<SectionParts> {
   const repo = currentRepo();
   const name = repo?.name ?? "this repository";
-  const head = h(
-    "header",
-    { class: "view-head" },
-    h("div", null, h("span", { class: "kicker" }, "Operate"), h("h1", null, "Worktrees"), h("p", { class: "lede" }, "Every worktree of ", h("strong", null, name), ", with the agent that made it and why. Agents record their worktrees with ", h("code", null, "agentctl worktrees add"), "; this view only reads.")),
-  );
+  const section = (body: Child): SectionParts => ({
+    title: "Worktrees",
+    lede: ["Every worktree of ", h("strong", null, name), ", with the agent that made it and why. Agents record their worktrees with ", h("code", null, "agentctl worktrees add"), "; this view only reads."],
+    body,
+  });
   let payload: WorktreesPayload;
   try {
     payload = await api.worktrees(store.repo);
   } catch (error) {
-    return h("div", { class: "view" }, head, emptyState("The worktrees could not be listed", error instanceof Error ? error.message : String(error)));
+    return section(emptyState("The worktrees could not be listed", error instanceof Error ? error.message : String(error)));
   }
   const repoFlag = repo && !repo.self ? ` --repo ${shellPath(repo.display)}` : "";
   const folder = repo?.self ? "CI-Agent-Sync" : repo?.name ?? "repo";
   const add = `./bin/agentctl worktrees add ../${folder}-<task>${repoFlag} --branch <owner>/<task> --agent claude-code --why "<what it is for, in one line>"`;
   const summary = payload.summary;
-  return h(
-    "div",
-    { class: "view" },
-    head,
+  return section([
     h(
       "div",
       { class: "signal-row" },
@@ -132,7 +130,7 @@ export async function worktreesView(): Promise<Child> {
     h(
       "section",
       { class: "panel" },
-      h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "New worktree"), h("h2", null, "One task, one worktree, one branch")),
+      h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "New worktree"), h("h3", null, "One task, one worktree, one branch")),
       h("p", { class: "muted small" }, "Makes the worktree on a new branch with git worktree add, then records who made it and why. A relative path is taken from the repository's folder. Pass --base to branch from something other than HEAD."),
       commandBlock(add, "Make and record a worktree"),
     ),
@@ -149,5 +147,5 @@ export async function worktreesView(): Promise<Child> {
       " change only that file; no worktree or branch is ever deleted.",
       commandLine(`./bin/agentctl worktrees list${repoFlag}`),
     ),
-  );
+  ]);
 }

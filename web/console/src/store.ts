@@ -1,18 +1,18 @@
-// Console state: the catalog, the workspace repositories, the chosen repository and the last
-// run of each check. Only preferences and run summaries are kept in localStorage; no payload
-// that came from a repository is stored.
+// Console state: the catalog, the workspace repositories and their dots, the chosen
+// repository and this session's jobs. Only preferences are kept in localStorage; no payload
+// that came from a repository is stored. Each repository's status is status.ts's to keep.
 
 import { api, type Catalog, type Repo, type Runtime, type SpecsPayload, type StageRun } from "./api.ts";
+import { forgetStatus } from "./status.ts";
+import { DOT_LABELS, type RepoDotFields } from "../../../src/status-contract.ts";
 
 /** "chrome" redraws the sidebar, top bar and drawer only; "view" also redraws the open view. */
 export type Scope = "chrome" | "view";
 type Listener = (scope: Scope) => void;
 
 const REPO_KEY = "ci-agent-sync.console.repo";
-const RUNS_KEY = "ci-agent-sync.console.runs";
 
 export type Job = { id: number; kind: string; repo: string; status: "running" | "ok" | "warn" | "error"; message: string; started: string; finished?: string };
-export type SavedRun = StageRun & { at: string };
 
 /**
  * The repositories with a check in flight, counted: this tab's own run and one started in a
@@ -42,10 +42,11 @@ export const store = {
   catalog: undefined as Catalog | undefined,
   runtime: undefined as Runtime | undefined,
   repos: [] as Repo[],
+  /** The newest dot of each repository: from the list, then from each refetch of it. */
+  dots: new Map<string, RepoDotFields>(),
   workspaceRoot: "",
   repo: localStorage.getItem(REPO_KEY) || "self",
   specs: new Map<string, SpecsPayload>(),
-  runs: readRuns(),
   running: new RunningRepos(),
   error: "",
 };
@@ -61,23 +62,54 @@ export function emit(scope: Scope = "view"): void {
   for (const listener of listeners) listener(scope);
 }
 
-function readRuns(): Record<string, SavedRun> {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(RUNS_KEY) || "{}");
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
+function dotsOf(repos: Repo[]): Map<string, RepoDotFields> {
+  const dots = new Map<string, RepoDotFields>();
+  for (const repo of repos) if (repo.dot) dots.set(repo.id, { dot: repo.dot, dot_label: repo.dot_label ?? DOT_LABELS[repo.dot] });
+  return dots;
+}
+
+function takeRepos(payload: { root: string; repos: Repo[] }): void {
+  store.repos = payload.repos;
+  store.workspaceRoot = payload.root;
+  store.dots = dotsOf(payload.repos);
 }
 
 export async function boot(): Promise<void> {
   const [catalog, repos, runtime] = await Promise.all([api.catalog(), api.repos(), api.runtime().catch(() => undefined)]);
   store.catalog = catalog;
   store.runtime = runtime;
-  store.repos = repos.repos;
-  store.workspaceRoot = repos.root;
+  takeRepos(repos);
   if (!store.repos.some((repo) => repo.id === store.repo)) store.repo = "self";
   emit();
+}
+
+/** Read the repository list again, after a new app. */
+export async function reloadRepos(): Promise<void> {
+  takeRepos(await api.repos());
+}
+
+let dotsPending = false;
+let dotsAsked = 0;
+
+/**
+ * Ask for the dots again, once for the events of a quarter of a second. Only the dots change
+ * (the left column repaints them in place); a failed or outdated answer changes nothing.
+ */
+export function refreshDots(): void {
+  if (dotsPending) return;
+  dotsPending = true;
+  window.setTimeout(async () => {
+    dotsPending = false;
+    const asked = ++dotsAsked;
+    try {
+      const payload = await api.repos();
+      if (asked !== dotsAsked) return;
+      store.dots = dotsOf(payload.repos);
+      emit("chrome");
+    } catch {
+      // The next event asks again.
+    }
+  }, 250);
 }
 
 export function currentRepo(): Repo | undefined {
@@ -112,19 +144,12 @@ export function addJob(kind: string, repo: string = store.repo, started: string 
   return job;
 }
 
-/** Keep a repository's last 10-stage run, here and in localStorage. */
-export function saveRun(id: string, run: SavedRun): void {
-  store.runs[id] = run;
-  try {
-    localStorage.setItem(RUNS_KEY, JSON.stringify(store.runs));
-  } catch {
-    // Storage full or disabled: the run stays in this tab.
-  }
-}
-
-/** Run an action as a job the Activity drawer shows, with its outcome and message. */
-export async function track<T extends { status?: string; message?: string }>(kind: string, work: () => Promise<T>, describe: (result: T) => string = (result) => result.message ?? result.status ?? "done"): Promise<T> {
-  const job = addJob(kind);
+/**
+ * Run an action as a job the Activity drawer shows, with its outcome and message. It may have
+ * written, so the repository's status is asked again afterwards.
+ */
+export async function track<T extends { status?: string; message?: string }>(kind: string, work: () => Promise<T>, describe: (result: T) => string = (result) => result.message ?? result.status ?? "done", repo: string = store.repo): Promise<T> {
+  const job = addJob(kind, repo);
   emit("chrome");
   try {
     const result = await work();
@@ -137,6 +162,7 @@ export async function track<T extends { status?: string; message?: string }>(kin
     throw error;
   } finally {
     job.finished = new Date().toISOString();
+    forgetStatus(repo);
     emit("chrome");
   }
 }
@@ -151,17 +177,19 @@ export function toggleDrawer(open = !store.drawer): void {
   emit("chrome");
 }
 
-export async function runChecks(): Promise<StageRun> {
-  const id = store.repo;
+/** Check a repository (the chosen one unless said), as a job. */
+export async function runChecks(id: string = store.repo): Promise<StageRun> {
   store.running.add(id);
+  forgetStatus(id);
   emit();
   try {
-    const run = await track("10-stage check", () => api.specCheck(id), (result) => result.next?.action ?? result.status);
-    saveRun(id, { ...run, at: new Date().toISOString() });
+    const run = await track("Check", () => api.specCheck(id), (result) => result.next?.action ?? result.status, id);
     store.specs.delete(id);
     return run;
   } finally {
     store.running.delete(id);
+    forgetStatus(id);
+    refreshDots();
     emit();
   }
 }

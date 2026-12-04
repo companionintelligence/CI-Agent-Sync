@@ -167,6 +167,63 @@
     window.setTimeout(() => item.remove(), 5200);
   }
 
+  // web/console/src/routes.ts
+  function isScreen(path) {
+    return path === "home" || path === "spec" || path === "setup" || path === "new";
+  }
+  function search(values) {
+    const query = new URLSearchParams();
+    for (const [name, value] of Object.entries(values)) if (value !== void 0) query.append(name, value);
+    return query;
+  }
+  function href(id, params = {}) {
+    const text2 = (params instanceof URLSearchParams ? params : search(params)).toString();
+    return `#/${id}${text2 ? `?${text2}` : ""}`;
+  }
+  var LENSES = /* @__PURE__ */ new Map([
+    ["stories", { tab: "rules" }],
+    ["states", { tab: "rules", try: "1" }],
+    ["split", { view: "split" }],
+    ["source", { view: "source" }],
+    ["review", { view: "review" }],
+    ["prototypes", { tab: "coverage" }]
+  ]);
+  function moved(path, query) {
+    const value = (name) => query.get(name) || void 0;
+    switch (path) {
+      case "pipeline":
+        return value("phase") ? ["setup", { section: "workflows", phase: value("phase") }] : ["home", { details: "check" }];
+      case "specs": {
+        const lens = LENSES.get(query.get("lens") ?? "") ?? {};
+        return ["spec", { spec: value("spec"), view: lens.view, tab: lens.tab, proto: value("proto"), rule: value("rule"), try: lens.try }];
+      }
+      case "blueprints":
+        return ["new", {}];
+      case "toolchains":
+        return ["setup", { section: "tools" }];
+      case "skills":
+        return ["setup", { section: "skills", skill: value("skill") }];
+      case "agents":
+        return ["setup", { section: "harnesses" }];
+      case "workflows":
+      case "operate":
+      case "worktrees":
+        return ["setup", { section: path }];
+      default:
+        return ["home", {}];
+    }
+  }
+  function resolveHash(hash) {
+    const text2 = hash.replace(/^#\/?/u, "");
+    const cut = text2.indexOf("?");
+    const path = cut < 0 ? text2 : text2.slice(0, cut);
+    const query = new URLSearchParams(cut < 0 ? "" : text2.slice(cut + 1));
+    if (isScreen(path)) return { id: path, params: query };
+    const [id, values] = moved(path, query);
+    const params = search({ ...values, repo: query.get("repo") ?? void 0 });
+    return { id, params, redirect: href(id, params) };
+  }
+
   // web/console/src/api.ts
   var TOKEN = document.querySelector('meta[name="agent-atlas-token"]')?.content ?? "";
   var TAB_ID = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -223,9 +280,131 @@
     backup: () => act("backup")
   };
 
+  // web/console/src/status.ts
+  var statuses = /* @__PURE__ */ new Map();
+  var lastStatuses = /* @__PURE__ */ new Map();
+  var listeners = /* @__PURE__ */ new Set();
+  var setup;
+  var lastSetups = /* @__PURE__ */ new Map();
+  function loadStatus(repo) {
+    const kept = statuses.get(repo);
+    if (kept?.value) return Promise.resolve(kept.value);
+    if (kept?.pending) return kept.pending;
+    const entry = {};
+    statuses.set(repo, entry);
+    entry.pending = get(`/api/console/status?repo=${encodeURIComponent(repo)}`).then(
+      (value) => {
+        entry.pending = void 0;
+        if (statuses.get(repo) !== entry) return value;
+        entry.value = value;
+        lastStatuses.set(repo, value);
+        for (const listener of listeners) {
+          try {
+            listener(repo, value);
+          } catch (error) {
+            console.error(error);
+          }
+        }
+        return value;
+      },
+      (error) => {
+        if (statuses.get(repo) === entry) statuses.delete(repo);
+        throw error;
+      }
+    );
+    return entry.pending;
+  }
+  function peekStatus(repo) {
+    return lastStatuses.get(repo);
+  }
+  function forgetStatus(repo) {
+    if (repo === void 0) statuses.clear();
+    else statuses.delete(repo);
+  }
+  function onStatus(listener) {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+  function loadSetup(repo, fresh = false) {
+    if (!fresh && setup?.repo === repo) {
+      if (setup.value) return Promise.resolve(setup.value);
+      if (setup.pending) return setup.pending;
+    }
+    const entry = { repo };
+    setup = entry;
+    const query = new URLSearchParams({ repo });
+    if (fresh) query.set("fresh", "1");
+    entry.pending = get(`/api/console/setup?${query.toString()}`).then(
+      (value) => {
+        entry.pending = void 0;
+        if (setup !== entry) return value;
+        entry.value = value;
+        lastSetups.set(repo, value);
+        return value;
+      },
+      (error) => {
+        if (setup === entry) setup = void 0;
+        throw error;
+      }
+    );
+    return entry.pending;
+  }
+  function peekSetup(repo) {
+    return lastSetups.get(repo);
+  }
+  function forgetSetup() {
+    setup = void 0;
+  }
+  function shellQuote(text2) {
+    return `'${text2.replaceAll("'", "'\\''")}'`;
+  }
+  function shellPath(display) {
+    if (/^~?[A-Za-z0-9._/-]*$/u.test(display)) return display;
+    if (display.startsWith("~/")) return `"$HOME"/${shellQuote(display.slice(2))}`;
+    return shellQuote(display);
+  }
+  function inRepo(repo, command) {
+    return repo.id === "self" ? command : `cd ${shellPath(repo.display)} && ${command}`;
+  }
+  function ago(iso, now = Date.now()) {
+    const seconds2 = Math.max(0, Math.round((now - Date.parse(iso)) / 1e3));
+    if (!Number.isFinite(seconds2) || seconds2 < 45) return "just now";
+    const minutes = Math.round(seconds2 / 60);
+    if (minutes < 60) return `${minutes} min ago`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 36) return `${hours} h ago`;
+    const days = Math.round(hours / 24);
+    return `${days} day${days === 1 ? "" : "s"} ago`;
+  }
+
+  // src/status-contract.ts
+  var DOT_LABELS = {
+    none: "Not checked",
+    running: "Checking",
+    failing: "Failing",
+    attention: "Needs you",
+    green: "No failures"
+  };
+  function dotOf(state) {
+    switch (state) {
+      case "running":
+        return "running";
+      case "failing":
+        return "failing";
+      case "all-green":
+        return "green";
+      case "no-specs":
+      case "never-checked":
+        return "none";
+      default:
+        return "attention";
+    }
+  }
+
   // web/console/src/store.ts
   var REPO_KEY = "ci-agent-sync.console.repo";
-  var RUNS_KEY = "ci-agent-sync.console.runs";
   var RunningRepos = class {
     constructor() {
       __publicField(this, "counts", /* @__PURE__ */ new Map());
@@ -248,37 +427,59 @@
     catalog: void 0,
     runtime: void 0,
     repos: [],
+    /** The newest dot of each repository: from the list, then from each refetch of it. */
+    dots: /* @__PURE__ */ new Map(),
     workspaceRoot: "",
     repo: localStorage.getItem(REPO_KEY) || "self",
     specs: /* @__PURE__ */ new Map(),
-    runs: readRuns(),
     running: new RunningRepos(),
     error: ""
   };
-  var listeners = /* @__PURE__ */ new Set();
+  var listeners2 = /* @__PURE__ */ new Set();
   function subscribe(listener) {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
+    listeners2.add(listener);
+    return () => listeners2.delete(listener);
   }
-  function emit(scope2 = "view") {
-    for (const listener of listeners) listener(scope2);
+  function emit(scope = "view") {
+    for (const listener of listeners2) listener(scope);
   }
-  function readRuns() {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(RUNS_KEY) || "{}");
-      return parsed && typeof parsed === "object" ? parsed : {};
-    } catch {
-      return {};
-    }
+  function dotsOf(repos) {
+    const dots = /* @__PURE__ */ new Map();
+    for (const repo of repos) if (repo.dot) dots.set(repo.id, { dot: repo.dot, dot_label: repo.dot_label ?? DOT_LABELS[repo.dot] });
+    return dots;
+  }
+  function takeRepos(payload) {
+    store.repos = payload.repos;
+    store.workspaceRoot = payload.root;
+    store.dots = dotsOf(payload.repos);
   }
   async function boot() {
     const [catalog, repos, runtime] = await Promise.all([api.catalog(), api.repos(), api.runtime().catch(() => void 0)]);
     store.catalog = catalog;
     store.runtime = runtime;
-    store.repos = repos.repos;
-    store.workspaceRoot = repos.root;
+    takeRepos(repos);
     if (!store.repos.some((repo) => repo.id === store.repo)) store.repo = "self";
     emit();
+  }
+  async function reloadRepos() {
+    takeRepos(await api.repos());
+  }
+  var dotsPending = false;
+  var dotsAsked = 0;
+  function refreshDots() {
+    if (dotsPending) return;
+    dotsPending = true;
+    window.setTimeout(async () => {
+      dotsPending = false;
+      const asked2 = ++dotsAsked;
+      try {
+        const payload = await api.repos();
+        if (asked2 !== dotsAsked) return;
+        store.dots = dotsOf(payload.repos);
+        emit("chrome");
+      } catch {
+      }
+    }, 250);
   }
   function currentRepo() {
     return store.repos.find((repo) => repo.id === store.repo);
@@ -304,15 +505,8 @@
     store.jobs.splice(50);
     return job;
   }
-  function saveRun(id, run) {
-    store.runs[id] = run;
-    try {
-      localStorage.setItem(RUNS_KEY, JSON.stringify(store.runs));
-    } catch {
-    }
-  }
-  async function track(kind, work, describe = (result) => result.message ?? result.status ?? "done") {
-    const job = addJob(kind);
+  async function track(kind, work, describe = (result) => result.message ?? result.status ?? "done", repo = store.repo) {
+    const job = addJob(kind, repo);
     emit("chrome");
     try {
       const result = await work();
@@ -325,6 +519,7 @@
       throw error;
     } finally {
       job.finished = (/* @__PURE__ */ new Date()).toISOString();
+      forgetStatus(repo);
       emit("chrome");
     }
   }
@@ -336,206 +531,202 @@
     store.drawer = open2;
     emit("chrome");
   }
-  async function runChecks() {
-    const id = store.repo;
+  async function runChecks(id = store.repo) {
     store.running.add(id);
+    forgetStatus(id);
     emit();
     try {
-      const run = await track("10-stage check", () => api.specCheck(id), (result) => result.next?.action ?? result.status);
-      saveRun(id, { ...run, at: (/* @__PURE__ */ new Date()).toISOString() });
+      const run = await track("Check", () => api.specCheck(id), (result) => result.next?.action ?? result.status, id);
       store.specs.delete(id);
       return run;
     } finally {
       store.running.delete(id);
+      forgetStatus(id);
+      refreshDots();
       emit();
     }
   }
 
-  // web/console/src/palette.ts
-  var VIEWS = [
-    ["overview", "Overview"],
-    ["pipeline", "Pipeline"],
-    ["specs", "Specs"],
-    ["blueprints", "Blueprints"],
-    ["toolchains", "Toolchains"],
-    ["skills", "Skills"],
-    ["agents", "Harnesses & MCP"],
-    ["workflows", "Workflows"],
-    ["operate", "Operate"],
-    ["worktrees", "Worktrees"]
-  ];
-  var BASE_COMMANDS = [
-    ["./bin/agentctl doctor --json", "Check the machine"],
-    ["./bin/agentctl spec toolchains", "Probe the pinned verification toolchains"],
-    ["./bin/agentctl spec check --repo .", "Run the 10-stage check"],
-    ["./bin/agentctl spec studio --repo .", "Open Spec Studio for side-by-side review"],
-    ["./bin/agentctl skills plan", "Where each default skill is installed"],
-    ["./bin/agentctl render --agent all", "Generate portable config"],
-    ["./bin/agentctl backup --dry-run", "Preview a redacted backup"],
-    ["./bin/agentctl sync", "Plan a sync (no writes)"],
-    ["./bin/agentctl platform preflight --json", "Read-only platform preflight"],
-    ["./bin/agentctl worktrees list", "Who made each worktree of this repository, and why"]
-  ];
-  function items() {
-    const catalog = store.catalog;
-    const list = VIEWS.map(([id, label]) => ({ label, detail: "Go to view", kind: "view", run: () => {
-      window.location.hash = `/${id}`;
-    } }));
-    const commands = new Map(BASE_COMMANDS);
-    for (const phase of catalog?.phases ?? []) commands.set(`./bin/${phase.command}`, `${phase.title}: ${phase.gate}`);
-    for (const pack of catalog?.workflows ?? []) if (pack.command) commands.set(pack.command, `Workflow \xB7 ${pack.name}`);
-    for (const blueprint of catalog?.blueprints ?? []) commands.set(`./bin/${blueprint.command}`, `Blueprint \xB7 ${blueprint.name}`);
-    for (const [command, detail] of commands) list.push({ label: command, detail, kind: "command", run: (button) => void copy(command, button) });
-    return list;
-  }
-  var open = null;
-  function openPalette() {
-    if (open) return;
-    const all = items();
-    const input = h("input", { type: "search", placeholder: "Type a view or a command\u2026", "aria-label": "Search views and commands", autocomplete: "off" });
-    const list = h("ul", { class: "palette-list", role: "listbox" });
-    let selected = 0;
-    let shown = all;
-    const draw = () => {
-      const query = input.value.trim().toLowerCase();
-      shown = all.filter((item) => !query || `${item.label} ${item.detail}`.toLowerCase().includes(query)).slice(0, 40);
-      selected = Math.min(selected, Math.max(shown.length - 1, 0));
-      list.replaceChildren(
-        ...shown.map(
-          (item, index) => h(
-            "li",
-            { role: "option", class: index === selected ? "selected" : "", "aria-selected": index === selected ? "true" : "false", onclick: (event) => choose(index, event.currentTarget) },
-            h("span", { class: `palette-kind kind-${item.kind}` }, item.kind === "view" ? "View" : "Copy"),
-            h("span", { class: item.kind === "command" ? "palette-label mono" : "palette-label" }, item.label),
-            h("small", null, item.detail)
-          )
-        )
-      );
-    };
-    const close = () => {
-      open?.remove();
-      open = null;
-    };
-    const choose = (index, element) => {
-      const item = shown[index];
-      if (!item) return;
-      if (item.kind === "view") {
-        item.run();
-        close();
-      } else {
-        item.run(element?.querySelector("small") ?? void 0);
-      }
-    };
-    input.addEventListener("input", () => {
-      selected = 0;
-      draw();
-    });
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "ArrowDown") {
-        selected = Math.min(selected + 1, shown.length - 1);
-        draw();
-        event.preventDefault();
-      }
-      if (event.key === "ArrowUp") {
-        selected = Math.max(selected - 1, 0);
-        draw();
-        event.preventDefault();
-      }
-      if (event.key === "Enter") {
-        choose(selected, list.children[selected]);
-        event.preventDefault();
-      }
-      if (event.key === "Escape") close();
-    });
-    open = h("div", { class: "palette-backdrop", onclick: (event) => {
-      if (event.target === open) close();
-    } }, h("div", { class: "palette", role: "dialog", "aria-modal": "true", "aria-label": "Command palette" }, input, list, h("footer", null, "Enter to open or copy \xB7 Esc to close \xB7 commands are copied, never run")));
-    document.body.appendChild(open);
-    draw();
-    input.focus();
-  }
-  function paletteKeys(event) {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-      event.preventDefault();
-      if (open) {
-        open.remove();
-        open = null;
-      } else {
-        openPalette();
-      }
+  // web/console/src/views/new-spec.ts
+  async function askNewSpec(repo = store.repo, options = {}) {
+    const input = h("input", { type: "text", placeholder: "notes or billing/refunds", "aria-label": "Spec area name", autocomplete: "off" });
+    const answer = confirmDialog("New spec", h("div", null, h("p", null, "Writes a starter ", h("code", null, "spec/<area>/index.md"), " with one story and rule. It never overwrites a file with content."), input), "Create spec");
+    if (options.focusName) input.focus();
+    if (!await answer) return;
+    try {
+      const result = await track("New spec", () => api.specNew(repo, input.value.trim()), void 0, repo);
+      toast(result.message ?? "Created", result.status === "ok" ? "ok" : "error");
+      store.specs.delete(repo);
+      forgetStatus(repo);
+      refreshDots();
+      emit();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), "error");
     }
   }
 
-  // web/console/src/views/pipeline.ts
-  function phaseStates(specs, run) {
-    const repo = currentRepo();
-    const stage = (id) => run?.stages.find((item) => item.stage === id)?.status;
-    const ofStages = (...ids) => {
-      if (!run) return "todo";
-      const statuses = ids.map(stage);
-      if (statuses.includes("error")) return "error";
-      if (statuses.includes("warn")) return "warn";
-      return statuses.every((status) => status === "ok") ? "done" : "todo";
-    };
-    const hasStories = (specs?.specs ?? []).some((spec) => spec.stories.length > 0);
-    const hasRules = (specs?.specs ?? []).some((spec) => spec.rules.length > 0);
-    const findings = specs?.review.findings.length ?? 0;
-    return {
-      idea: hasStories ? "done" : "todo",
-      spec: specs?.issues.length ? "error" : hasRules ? "done" : "todo",
-      verify: ofStages("model", "always", "sometimes", "replay"),
-      generate: repo?.gen ? "done" : "todo",
-      build: ofStages("types", "tests", "traces"),
-      review: specs?.review.lockPresent ? findings ? "warn" : "done" : "todo",
-      accept: specs?.review.lockPresent && !findings ? "done" : "todo",
-      ship: "todo"
-    };
+  // web/console/src/views/home.ts
+  var SPEC_MARKS = {
+    ok: { glyph: "\u2713", tone: "ok", word: "No failures" },
+    attention: { glyph: "!", tone: "warn", word: "Needs you" },
+    failing: { glyph: "\u2717", tone: "error", word: "Failing" },
+    unchecked: { glyph: "\u25CB", tone: "muted", word: "Not checked" }
+  };
+  var STEP_MARKS = {
+    done: { glyph: "\u2713", tone: "ok", word: "Done" },
+    current: { glyph: "\u25CF", tone: "accent", word: "Current" },
+    todo: { glyph: "\u25CB", tone: "muted", word: "Not yet" },
+    error: { glyph: "\u2717", tone: "error", word: "Failing" },
+    running: { glyph: "\u25CF", tone: "info", word: "Running" }
+  };
+  function repoName(id) {
+    return store.repos.find((repo) => repo.id === id)?.name ?? "CI Agent Sync";
   }
-  function runButton() {
-    const repo = currentRepo();
-    const running = store.running.has(store.repo);
+  function askRunCheck(id = store.repo, onOpen) {
+    if (store.running.has(id)) return;
+    const answer = confirmDialog(
+      "Run the check?",
+      h(
+        "div",
+        null,
+        h("p", null, "Checks every spec in ", h("strong", null, repoName(id)), ": its model, its rules on simulated runs and which tests cite them. No test is run."),
+        h("p", { class: "muted" }, "It runs the verification tools, from the repository's own checkout when it has them. Nothing is written except the tools' caches.")
+      ),
+      "Run check"
+    );
+    onOpen?.();
+    void answer.then(async (confirmed) => {
+      if (!confirmed) return;
+      try {
+        const run = await runChecks(id);
+        toast(run.status === "ok" ? "Check finished: nothing failed" : "Check finished with problems", run.status === "ok" ? "ok" : "error");
+      } catch (error) {
+        toast(error instanceof Error ? error.message : String(error), "error");
+      }
+    });
+  }
+  function head(name, meta) {
+    return h("header", { class: "view-head" }, h("div", null, h("h1", null, name), meta ? h("p", { class: "muted home-meta" }, meta) : null));
+  }
+  function metaLine(status) {
+    const row = store.repos.find((repo) => repo.id === status.repo.id);
+    const parts = [status.repo.display, `specs in ${status.config.spec_dir}/`, status.config.mode];
+    if (row && !row.registry) parts.push("no registry");
+    return parts.join(" \xB7 ");
+  }
+  function stepper(status) {
     return h(
-      "button",
-      {
-        class: "primary-button",
-        type: "button",
-        "data-focus": "run",
-        disabled: running,
-        onclick: async () => {
-          const confirmed = await confirmDialog(
-            "Run the 10-stage check?",
-            h(
-              "div",
-              null,
-              h("p", null, "Runs the model, invariants, witnesses, replay, types, proof, test-citation, trace, explore and review stages in ", h("strong", null, repo?.name ?? "this repository"), "."),
-              h("p", { class: "muted" }, "It runs the repository's pinned tools (Quint, tsc, LemmaScript, Dafny, Bombadil) from its own checkout. Nothing is written except the tools' caches.")
-            ),
-            "Run checks"
-          );
-          if (!confirmed) return;
-          try {
-            const run = await runChecks();
-            toast(run.status === "ok" ? "Checks finished: no stage failed" : "Checks finished: a stage failed", run.status === "ok" ? "ok" : "error");
-          } catch (error) {
-            toast(error instanceof Error ? error.message : String(error), "error");
-          }
-        }
-      },
-      running ? "Running checks\u2026" : "Run 10-stage check"
+      "ol",
+      { class: "steps" },
+      status.steps.map((step) => {
+        const mark = STEP_MARKS[step.state];
+        const words = [h("strong", null, step.label), h("span", { class: "sr-only" }, ` ${mark.word} `), h("small", null, step.detail)];
+        return h(
+          "li",
+          { class: `step state-${step.state} tone-${mark.tone}` },
+          h("span", { class: "step-top" }, h("span", { class: "step-mark", "aria-hidden": "true" }, mark.glyph)),
+          // The Check step opens the ten stages.
+          step.id === "check" ? h("a", { class: "step-words step-link", href: href("home", { details: "check" }), "data-focus": "step:check" }, words) : h("div", { class: "step-words" }, words)
+        );
+      })
     );
   }
-  function stageRail(run) {
-    const catalog = store.catalog;
-    const running = store.running.has(store.repo);
+  function keyedCommand(key, command) {
+    const line2 = commandLine(command);
+    line2.querySelector("button")?.setAttribute("data-focus", key);
+    return line2;
+  }
+  function nextStep(status) {
+    const { next, repo } = status;
+    const running = next.id === "running" || store.running.has(repo.id);
+    const button = running ? h("button", { class: "primary-button", type: "button", "data-focus": "next", disabled: true }, "Checking\u2026") : next.action ? h("button", { class: "primary-button", type: "button", "data-focus": "next", onclick: () => next.action === "run-check" ? askRunCheck(repo.id) : void askNewSpec(repo.id) }, next.label) : h("a", { class: "primary-button", "data-focus": "next", href: next.route }, next.label);
+    const detail = running && next.id !== "running" ? "" : next.detail;
+    const command = !running && next.command && status.state !== "no-specs" ? keyedCommand("next-copy", inRepo(repo, next.command)) : null;
+    return h("div", { class: "next" }, h("div", { class: "next-row" }, button, detail ? h("p", { class: "muted" }, detail) : null), command);
+  }
+  function countCard(key, name, count, to) {
+    return h("a", { class: "count-card", href: to, "data-focus": `count:${key}` }, h("span", { class: "count-name" }, name), h("strong", null, count.label), count.sub ? h("small", null, count.sub) : null);
+  }
+  function countGrid(status) {
+    const { counts, next, specs } = status;
+    const first = specs[0]?.file;
+    const broken = specs.find((spec) => spec.rules.broken > 0)?.file;
+    const untested = specs.find((spec) => spec.stories.tested < spec.stories.total)?.file;
+    return h(
+      "div",
+      { class: "count-grid" },
+      countCard("rules", "Rules", counts.rules, href("spec", broken ? { spec: broken, tab: "problems" } : { spec: first, tab: "rules" })),
+      countCard("stories", "Stories", counts.stories, href("spec", { spec: untested ?? first, tab: "coverage" })),
+      countCard("signoff", "Sign-off", counts.signoff, next.id === "review" ? next.route : href("spec", { view: "review" })),
+      countCard("notes", "Notes", counts.notes, next.id === "notes" ? next.route : href("spec", { spec: first, tab: "coverage" }))
+    );
+  }
+  function specRow(spec) {
+    const mark = SPEC_MARKS[spec.state];
+    return h(
+      "li",
+      null,
+      h(
+        "a",
+        { class: "spec-row", href: spec.route, "data-focus": `row:${spec.file}` },
+        h("span", { class: `dot glyph tone-${mark.tone}`, "aria-hidden": "true" }, mark.glyph),
+        h("span", { class: "spec-row-words" }, h("strong", null, spec.title), h("span", { class: "sr-only" }, ` ${mark.word} `), h("span", { class: "spec-row-file" }, spec.file), h("span", { class: "spec-row-label" }, spec.label))
+      )
+    );
+  }
+  function specList(status) {
+    const section = (...children2) => h("section", { class: "home-specs" }, h("h2", null, "Specs"), ...children2);
+    if (status.specs.length) return section(h("ul", { class: "spec-rows" }, status.specs.map(specRow)));
+    if (status.state === "no-specs") {
+      const command = status.next.id === "write" ? status.next.command : void 0;
+      return section(
+        h("p", null, "No specs yet. A spec is a Markdown file of stories and rules, with the model the check tests."),
+        command ? [h("p", { class: "muted" }, "Or in a terminal:"), commandLine(inRepo(status.repo, command))] : null
+      );
+    }
+    const registry = store.repos.find((repo) => repo.id === status.repo.id)?.registry !== false;
+    return section(
+      h("p", null, registry ? "No literate specs. Its registry checks are under Coverage." : "No literate specs."),
+      h(
+        "div",
+        { class: "row wrap" },
+        h("a", { class: "secondary-button", href: href("spec", { tab: "coverage" }), "data-focus": "open-coverage" }, "Open coverage"),
+        h("a", { class: "link-button", href: href("home", { do: "new-spec" }), "data-focus": "home-new-spec" }, "New spec")
+      )
+    );
+  }
+  function where(source) {
+    return source === "cli" ? "in a terminal" : "in the console";
+  }
+  function lastCheckWords(check2) {
+    if (check2.state === "running" && check2.running) return `Checking now, started ${ago(check2.running.at)} ${where(check2.running.source)}`;
+    if (!check2.last) return check2.state === "stopped" ? "The last check stopped before it finished" : "Not checked yet";
+    const since = check2.state === "stopped" ? " \xB7 a newer check stopped" : check2.stale ? " \xB7 specs changed since" : "";
+    return `Last check ${ago(check2.last.at)} ${where(check2.last.source)} \xB7 ${check2.last.summary}${since}`;
+  }
+  function lastCheck(check2, open2) {
+    const toggle = h("button", {
+      class: "link-button",
+      type: "button",
+      "data-focus": "details",
+      "aria-expanded": open2 ? "true" : "false",
+      onclick: () => {
+        window.history.replaceState(window.history.state, "", href("home", open2 ? {} : { details: "check" }));
+        emit();
+      }
+    }, open2 ? "Hide details" : "Check details");
+    return h("div", { class: "last-check" }, h("p", { class: "muted" }, lastCheckWords(check2)), toggle);
+  }
+  function stageRail(check2, running) {
+    const outcomes = new Map(check2.last?.stages.map((line2) => [line2.stage, line2]));
     return h(
       "ol",
       { class: `stage-rail${running ? " running" : ""}` },
-      catalog.stages.map((stage, index) => {
-        const outcome = run?.stages.find((item) => item.stage === stage.id);
-        const tone = outcome ? statusTone(outcome.status) : "muted";
+      store.catalog.stages.map((stage, index) => {
+        const outcome = outcomes.get(stage.id);
         return h(
           "li",
-          { class: `stage tone-${tone}`, title: outcome ? `${outcome.status}: ${outcome.reason}` : stage.detail },
+          { class: `stage tone-${outcome ? statusTone(outcome.status) : "muted"}`, title: outcome ? `${outcome.status}: ${outcome.reason}` : stage.detail },
           h("span", { class: "stage-index" }, String(index + 1)),
           h("strong", null, stage.title),
           h("small", null, outcome ? outcome.status : stage.tool)
@@ -543,44 +734,13 @@
       })
     );
   }
-  async function pipelineView(params) {
-    const catalog = store.catalog;
-    const focus = params.get("phase");
-    let specs;
-    try {
-      specs = await loadSpecs();
-    } catch {
-      specs = void 0;
-    }
-    const run = store.runs[store.repo];
-    const states = phaseStates(specs, run);
-    const skillName = new Map(catalog.skills.first_party.map((skill) => [skill.id, skill.name]));
-    const timeline = h(
-      "ol",
-      { class: "timeline" },
-      catalog.phases.map(
-        (phase, index) => h(
-          "li",
-          // main.ts scrolls the focused step into view when the link is followed, not on a redraw.
-          { class: `timeline-step state-${states[phase.id]}${focus === phase.id ? " focused" : ""}`, id: `phase-${phase.id}`, "data-scroll-target": focus === phase.id },
-          h("div", { class: "timeline-mark" }, String(index + 1).padStart(2, "0")),
-          h(
-            "div",
-            { class: "timeline-body" },
-            h("div", { class: "timeline-title" }, h("h3", null, phase.title), pill(states[phase.id] === "done" ? "Done" : states[phase.id] === "todo" ? "Not yet" : states[phase.id] === "warn" ? "Needs review" : "Failing", states[phase.id] === "done" ? "ok" : states[phase.id] === "todo" ? "muted" : states[phase.id] === "warn" ? "warn" : "error")),
-            h("p", null, h("span", { class: "label" }, "Gate "), prose(phase.gate)),
-            h("p", { class: "muted" }, h("span", { class: "label" }, "Output "), prose(phase.output)),
-            commandLine(`./bin/${phase.command}`),
-            h("div", { class: "chip-row" }, h("span", { class: "label" }, "Skills"), phase.skills.map((id) => h("a", { class: "chip", href: `#/skills?skill=${id}` }, skillName.get(id) ?? id)))
-          )
-        )
-      )
-    );
-    const stageList = h(
+  function stageTable(check2) {
+    const outcomes = new Map(check2.last?.stages.map((line2) => [line2.stage, line2]));
+    return h(
       "div",
       { class: "stage-table", role: "table", "aria-label": "Check stages" },
-      catalog.stages.map((stage, index) => {
-        const outcome = run?.stages.find((item) => item.stage === stage.id);
+      store.catalog.stages.map((stage, index) => {
+        const outcome = outcomes.get(stage.id);
         return h(
           "div",
           { class: "stage-row", role: "row" },
@@ -591,98 +751,1516 @@
         );
       })
     );
+  }
+  function checkSummary(check2) {
+    const { last } = check2;
+    if (!last) return h("p", null, check2.state === "stopped" ? "The last check stopped before it finished." : "Not checked yet.");
+    const line2 = `Last check ${ago(last.at)} ${where(last.source)} \xB7 ${last.summary} \xB7 ${(last.duration_ms / 1e3).toFixed(1)} s${last.frozen ? " \xB7 Frozen" : ""}`;
+    const notice = check2.state === "stopped" ? "A newer check stopped before it finished." : check2.stale ? "The specs changed since this check." : "";
+    return [h("p", null, line2), notice ? h("p", { class: "check-notice tone-warn" }, notice) : null];
+  }
+  function testLines(status) {
+    const { tests } = status.check;
+    if (!tests) return h("p", { class: "muted small" }, "The console's check does not run the registry's tests. ", h("code", null, "agentctl spec check"), " in a terminal does.");
     return h(
-      "div",
-      { class: "view" },
+      "section",
+      { class: "test-lines" },
+      h("h3", null, `Tests from the last terminal check \xB7 ${ago(tests.at)}${tests.stale ? " (before the specs changed)" : ""}`),
       h(
-        "header",
-        { class: "view-head" },
-        h("div", null, h("span", { class: "kicker" }, "Pipeline"), h("h1", null, "Idea to ship"), h("p", { class: "lede" }, "Eight phases, each with a command and a gate. Agents follow the same path through the skills listed on each step. Run the check from the top bar."))
-      ),
-      h("section", { class: "panel" }, h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Delivery"), h("h2", null, "Phases and gates")), timeline),
-      h(
-        "section",
-        { class: "panel" },
-        h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Verification"), h("h2", null, run ? `10-stage check \xB7 ${run.status === "ok" ? "no stage failed" : "a stage failed"} \xB7 ${(run.duration_ms / 1e3).toFixed(1)} s` : "10-stage check")),
-        stageRail(run),
-        stageList,
-        h("p", { class: "muted small" }, "A skipped stage never counts as passed. Sign-off (", h("code", null, "spec accept"), ") is refused while any stage fails.")
+        "ul",
+        null,
+        tests.lines.map((line2) => h("li", null, pill(line2.status, statusTone(line2.status)), h("div", null, h("strong", null, line2.id), h("small", null, line2.detail), line2.command ? commandLine(inRepo(status.repo, line2.command)) : null)))
       )
     );
   }
-
-  // web/console/src/views/overview.ts
-  function stat(label, value, href, note) {
-    return h("a", { class: "stat", href }, h("span", { class: "stat-value" }, String(value)), h("span", { class: "stat-label" }, label), note ? h("small", null, note) : null);
-  }
-  async function overviewView() {
-    const catalog = store.catalog;
-    const repo = currentRepo();
-    let specs;
-    let specsError = "";
-    try {
-      specs = await loadSpecs();
-    } catch (error) {
-      specsError = error instanceof Error ? error.message : String(error);
-    }
-    const run = store.runs[store.repo];
-    const states = phaseStates(specs, run);
-    const findings = specs?.review.findings.length ?? 0;
+  function checkDetails(status) {
+    const { check: check2, repo } = status;
+    const running = check2.state === "running" || store.running.has(repo.id);
     return h(
-      "div",
-      { class: "view" },
+      "section",
+      { class: "panel check-details", "aria-labelledby": "check-details-title" },
       h(
         "header",
-        { class: "view-head" },
-        h("div", null, h("span", { class: "kicker" }, "Overview"), h("h1", null, repo?.name ?? "CI Agent Sync"), h("p", { class: "lede" }, "Spec-first development for privacy-first apps: write the stories, check them against a model, generate the core, prove what matters, and sign off before you ship."))
+        { class: "section-head" },
+        h("h2", { id: "check-details-title" }, "Check details"),
+        h("div", { class: "head-actions" }, h("button", { class: "secondary-button", type: "button", "data-focus": "details-run", disabled: running, onclick: () => askRunCheck(repo.id) }, running ? "Checking\u2026" : "Run check"))
       ),
+      keyedCommand("details-copy", inRepo(repo, "agentctl spec check")),
+      checkSummary(check2),
+      stageRail(check2, running),
+      stageTable(check2),
+      testLines(status),
+      h("p", { class: "muted small" }, "A skipped stage never counts as passed. Sign-off is refused while any stage fails.")
+    );
+  }
+  function failed(id, error) {
+    const missing = error instanceof ApiError && error.status === 404;
+    return h(
+      "div",
+      { class: "view home" },
+      head(repoName(id)),
+      h(
+        "div",
+        { class: "empty error" },
+        h("strong", null, "The status of this repository did not load."),
+        h("p", null, error instanceof Error ? error.message : String(error)),
+        missing ? h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".") : null,
+        h("button", { class: "secondary-button", type: "button", "data-focus": "retry", onclick: () => {
+          forgetStatus(id);
+          emit();
+        } }, "Try again")
+      )
+    );
+  }
+  function homePending() {
+    return h("div", { class: "view home" }, head(repoName(store.repo)), h("div", { class: "loading" }, "Loading\u2026"));
+  }
+  async function homeView(params) {
+    const id = store.repo;
+    let status = store.running.has(id) ? peekStatus(id) : void 0;
+    if (status) {
+      const known = status;
+      loadStatus(id).then((fresh) => {
+        if (fresh !== known && store.repo === id && resolveHash(window.location.hash).id === "home") emit();
+      }, () => void 0);
+    } else {
+      try {
+        status = await loadStatus(id);
+      } catch (error) {
+        return failed(id, error);
+      }
+    }
+    const open2 = params.get("details") === "check";
+    return h("div", { class: "view home" }, head(status.repo.name, metaLine(status)), stepper(status), nextStep(status), countGrid(status), specList(status), lastCheck(status.check, open2), open2 ? checkDetails(status) : null);
+  }
+
+  // web/console/src/views/operate.ts
+  var results = /* @__PURE__ */ new Map();
+  var busy = /* @__PURE__ */ new Set();
+  var WRITES = {
+    render: {
+      title: "Generate portable config",
+      body: "Renders every harness's portable artifacts under local/rendered/. Native app state is not touched.",
+      confirm: "Writes portable artifacts under local/rendered/ in this store. No harness configuration or credential is changed."
+    },
+    backup: {
+      title: "Create redacted backup",
+      body: "Snapshots the agent configs found on this machine under local/backups/, with credential values redacted.",
+      confirm: "Copies the agent configs on this machine into local/backups/, redacting credential values. Sessions, OAuth stores and databases are skipped."
+    }
+  };
+  var CHECKS = {
+    "backup-plan": { title: "Preview backup", body: "Lists the files a backup would include, and skips missing ones.", command: "./bin/agentctl backup --dry-run" },
+    doctor: { title: "Doctor", body: "Commands, configs, endpoints and the credential backend on this machine.", command: "./bin/agentctl doctor --json" },
+    fleet: { title: "Fleet smoke", body: "Tailscale and Hub liveness for the named targets.", command: "./bin/agentctl fleet smoke --json" },
+    marketplace: { title: "Marketplace audit", body: "Release tags, Hub and Memory wiring, and image pins.", command: "./bin/agentctl marketplace audit --strict" }
+  };
+  function isWrite(kind) {
+    return kind in WRITES;
+  }
+  async function write(kind) {
+    const { title, confirm } = WRITES[kind];
+    if (!await confirmDialog(title, h("p", null, confirm), title)) return;
+    const repo = store.repo;
+    try {
+      const value = await track(title, () => kind === "render" ? api.render() : api.backup());
+      results.set(kind, value);
+      toast(value.message ?? "Done", "ok");
+    } catch (error) {
+      results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
+    }
+    forgetSetup();
+    forgetStatus(repo);
+    emit();
+  }
+  async function check(kind) {
+    if (busy.has(kind)) return;
+    const { title } = CHECKS[kind];
+    busy.add(kind);
+    emit();
+    try {
+      results.set(kind, await track(title, () => api.check(kind), (value) => value.message || summarize(value.data) || value.status));
+    } catch (error) {
+      results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      busy.delete(kind);
+      emit();
+    }
+  }
+  function runOperation(kind) {
+    void (isWrite(kind) ? write(kind) : check(kind));
+  }
+  function summarize(data) {
+    if (!data || typeof data !== "object") return "";
+    const record = data;
+    const summary2 = record.summary;
+    if (summary2) return Object.entries(summary2).map(([key, value]) => `${value} ${key}`).join(" \xB7 ");
+    const checks = record.checks;
+    if (Array.isArray(checks)) return `${checks.length} checks`;
+    const records = record.records;
+    if (Array.isArray(records)) return `${records.length} files in the plan`;
+    return "";
+  }
+  function checkCard(kind) {
+    const { title, body, command } = CHECKS[kind];
+    const result = results.get(kind);
+    return h(
+      "article",
+      { class: "op-card" },
+      h("header", null, h("h3", null, title), result ? pill(result.status, statusTone(result.status)) : pill("read-only", "muted")),
+      h("p", { class: "small" }, body),
+      result ? h("p", { class: "small mono" }, result.message || summarize(result.data) || `exit ${result.exit_code ?? 0}`) : null,
+      h("footer", null, h("button", { class: "secondary-button", type: "button", "data-focus": `run:${kind}`, disabled: busy.has(kind), onclick: () => void check(kind) }, busy.has(kind) ? "Running\u2026" : "Run"), commandLine(command))
+    );
+  }
+  function writeCard(kind) {
+    const { title, body } = WRITES[kind];
+    const result = results.get(kind);
+    return h(
+      "article",
+      { class: "op-card" },
+      h("header", null, h("h3", null, title), result ? pill(result.status, statusTone(result.status)) : pill("local write", "warn")),
+      h("p", { class: "small" }, body),
+      result?.message ? h("p", { class: "small mono" }, result.message) : null,
+      h("footer", null, h("button", { class: "primary-button", type: "button", "data-focus": `run:${kind}`, onclick: () => void write(kind) }, title))
+    );
+  }
+  function operateSection() {
+    return {
+      title: "Operate",
+      lede: "Read-only checks report evidence. The two local actions write only under the ignored local/ folder, and only after you confirm.",
+      body: [
+        h("div", { class: "op-grid" }, writeCard("render"), writeCard("backup"), checkCard("backup-plan"), checkCard("doctor"), checkCard("fleet"), checkCard("marketplace")),
+        h("div", { class: "quiet-note" }, h("strong", null, "Not here on purpose. "), "Sync, credential import, fleet changes and deploys stay in the terminal, where each one shows its plan and asks before it writes.", commandLine("./bin/agentctl sync"))
+      ]
+    };
+  }
+
+  // web/console/src/views/toolchains.ts
+  var probe;
+  var probing = false;
+  function toolsProbing() {
+    return probing;
+  }
+  async function checkToolsAgain(repo, probeTable) {
+    if (probing) return;
+    probing = true;
+    const checklist2 = loadSetup(repo, true);
+    emit();
+    const report = (error) => toast(error instanceof Error ? error.message : String(error), "error");
+    try {
+      await checklist2.catch(report);
+      if (probeTable) {
+        const result = await track("Probe toolchains", () => api.toolchains(), (value) => `${value.checks.filter((check2) => check2.status === "ok").length} of ${value.checks.length} installed`);
+        probe = result.checks;
+      }
+    } catch (error) {
+      report(error);
+    } finally {
+      probing = false;
+      emit();
+    }
+  }
+  var RING_NOTES = {
+    adopt: "Use by default",
+    trial: "Use on real work, with the pins",
+    assess: "Read about it, try it aside",
+    hold: "Do not start new work with it"
+  };
+  function toolsSection() {
+    const catalog = store.catalog;
+    const byId = new Map((probe ?? []).map((check2) => [check2.id.replace(/^toolchain\./u, ""), check2]));
+    const probeButton = h("button", {
+      class: "primary-button",
+      type: "button",
+      "data-focus": "probe",
+      disabled: probing,
+      onclick: () => void checkToolsAgain(store.repo, true)
+    }, probing ? "Probing\u2026" : probe ? "Probe again" : "Probe this machine");
+    const rings = ["adopt", "trial", "assess", "hold"];
+    return {
+      title: `Toolchains \xB7 ${catalog.toolchains.length}`,
+      lede: "Every check runs a pinned version with telemetry off. The probe runs each tool's version command with a timeout; it installs nothing.",
+      controls: probeButton,
+      body: [
+        h("div", { class: "ring-legend" }, rings.map((ring) => h("span", null, pill(ring, statusTone(ring)), " ", RING_NOTES[ring]))),
+        h(
+          "div",
+          { class: "table-wrap" },
+          h(
+            "table",
+            { class: "table" },
+            h("thead", null, h("tr", null, ["Tool", "Ring", "Pin", "On this machine", "Purpose"].map((label) => h("th", null, label)))),
+            h(
+              "tbody",
+              null,
+              catalog.toolchains.map((tool) => {
+                const check2 = byId.get(tool.id);
+                return h(
+                  "tr",
+                  null,
+                  h("td", null, h("strong", null, tool.name), h("small", null, tool.kind)),
+                  h("td", null, pill(tool.ring, statusTone(tool.ring))),
+                  h("td", { class: "mono" }, tool.version || "\u2014"),
+                  h("td", null, check2 ? [pill(check2.status === "ok" ? check2.version ?? "ok" : check2.status, statusTone(check2.status === "not-installed" ? "missing" : check2.status)), h("small", null, check2.detail)] : h("span", { class: "muted small" }, "not probed")),
+                  h("td", null, h("p", { class: "small" }, prose(tool.purpose)), tool.traps ? h("small", { class: "muted" }, `${tool.traps} known trap${tool.traps === 1 ? "" : "s"} in toolchains.yaml`) : null)
+                );
+              })
+            )
+          )
+        ),
+        commandLine("./bin/agentctl spec toolchains")
+      ]
+    };
+  }
+
+  // web/console/src/palette.ts
+  var hooks;
+  function configurePalette(shell2) {
+    hooks = shell2;
+  }
+  var QUINT_KEY = "ci-agent-sync.console.quint";
+  var KIND_LABELS = { go: "Go to", do: "Do", copy: "Copy" };
+  var BASE_COMMANDS = [
+    ["./bin/agentctl doctor --json", "Check the machine"],
+    ["./bin/agentctl spec toolchains", "Probe the pinned verification toolchains"],
+    ["./bin/agentctl spec check --repo .", "Run the check"],
+    ["./bin/agentctl spec studio --repo .", "Open Spec Studio for side-by-side review"],
+    ["./bin/agentctl skills plan", "Where each default skill is installed"],
+    ["./bin/agentctl render --agent all", "Generate portable config"],
+    ["./bin/agentctl backup --dry-run", "Preview a redacted backup"],
+    ["./bin/agentctl sync", "Plan a sync (no writes)"],
+    ["./bin/agentctl platform preflight --json", "Read-only platform preflight"],
+    ["./bin/agentctl worktrees list", "Who made each worktree of this repository, and why"]
+  ];
+  function visit(address) {
+    return () => {
+      window.location.hash = address.replace(/^#/u, "");
+    };
+  }
+  function go(label, detail, address) {
+    return { kind: "go", label, detail, run: visit(address) };
+  }
+  function act2(label, detail, run) {
+    return { kind: "do", label, detail, run };
+  }
+  function copyItem(label, detail, text2, mono = false) {
+    return { kind: "copy", label, detail, mono, run: (flash2) => void copy(text2(), flash2) };
+  }
+  function plural(count, one, many = `${one}s`) {
+    return `${count} ${count === 1 ? one : many}`;
+  }
+  function specList2() {
+    const status = peekStatus(store.repo);
+    if (status) return status.specs.map(({ file, title, route }) => ({ file, title, route }));
+    return (store.specs.get(store.repo)?.specs ?? []).map((spec) => ({ file: spec.file, title: spec.title || spec.moduleName, route: href("spec", { spec: spec.file }) }));
+  }
+  function waitingCount() {
+    return peekStatus(store.repo)?.counts.signoff.waiting ?? 0;
+  }
+  function reviewRoute() {
+    const next = peekStatus(store.repo)?.next;
+    return next?.id === "review" ? next.route : href("spec", { view: "review" });
+  }
+  function goItems() {
+    const catalog = store.catalog;
+    const repo = currentRepo();
+    const specs = specList2();
+    const address = resolveHash(window.location.hash);
+    const onScreen = address.id === "spec" ? specs.find((spec) => spec.file === address.params.get("spec")) : void 0;
+    const current = onScreen ?? specs[0];
+    const scoped = (values) => href("spec", { spec: current?.file, ...values });
+    const about = current ? current.title : repo?.name ?? "This repository";
+    const list = [
+      go("Home", repo?.name ?? "This repository", href("home")),
+      go("Check details", "The last check, stage by stage", href("home", { details: "check" })),
+      ...specs.map((spec) => go(`${spec.title} \xB7 ${spec.file}`, "Spec", spec.route)),
+      go("Problems", about, scoped({ tab: "problems" })),
+      go("Rules", about, scoped({ tab: "rules" })),
+      go("Coverage", about, scoped({ tab: "coverage" })),
+      go("Prototype notes", about, scoped({ tab: "coverage" }))
+    ];
+    if (current) list.push(go("Edit source", about, scoped({ view: "source" })), go("Side by side", about, scoped({ view: "split" })));
+    const waiting = waitingCount();
+    if (waiting) list.push(go(`Review ${plural(waiting, "change")}`, "Read each change, then sign off", reviewRoute()));
+    const section = (label, name, detail = "Setup") => go(label, detail, href("setup", { section: name }));
+    list.push(
+      go("Setup", "Get this machine and the repository ready", href("setup")),
+      section("Install the verification tools", "tools", catalog ? `Setup \xB7 Toolchains \xB7 ${catalog.toolchains.length}` : "Setup"),
+      section("Connect your agents", "agents"),
+      section("Add the CI check", "ci"),
+      section(catalog ? `Skills \xB7 ${catalog.skills.first_party.length}` : "Skills", "skills"),
+      section(catalog ? `Harnesses & MCP \xB7 ${plural(catalog.harnesses.length, "harness", "harnesses")} \xB7 ${plural(catalog.mcp_servers.length, "MCP server")}` : "Harnesses & MCP", "harnesses"),
+      section(catalog ? `Workflows \xB7 ${plural(catalog.workflows.length, "pack")}` : "Workflows", "workflows"),
+      section("Operate", "operate"),
+      section("Worktrees", "worktrees"),
+      go(catalog ? `New app \xB7 ${plural(catalog.blueprints.length, "blueprint")}` : "New app", "Start from a blueprint", href("new")),
+      ...store.repos.filter((item) => item.self || item.specs || item.registry || item.id === store.repo).map((item) => go(`Repository \xB7 ${item.name}`, item.display, href("home", { repo: item.id }))),
+      { kind: "go", label: "Portable config wizard", detail: "Setup", run: () => {
+        window.location.href = "/setup";
+      } }
+    );
+    return list;
+  }
+  function toggleQuint(spec) {
+    const label = Array.from(document.querySelectorAll("label")).find((item) => item.textContent?.trim() === "Show Quint");
+    const box = label?.querySelector("input");
+    if (box) {
+      box.click();
+      return;
+    }
+    localStorage.setItem(QUINT_KEY, localStorage.getItem(QUINT_KEY) === "1" ? "0" : "1");
+    visit(href("spec", { spec: spec ?? void 0, tab: "rules" }))();
+  }
+  function doItems() {
+    const repo = store.repo;
+    const status = peekStatus(repo);
+    const specs = specList2();
+    const address = resolveHash(window.location.hash);
+    const onSpec = address.id === "spec";
+    const current = specs.find((spec) => onSpec && spec.file === address.params.get("spec")) ?? specs[0];
+    const rule = onSpec ? address.params.get("rule") : null;
+    const list = [];
+    if (!store.running.has(repo) && status?.check.state !== "running") list.push(act2("Run check", "Asks first", () => askRunCheck(repo)));
+    list.push(act2("New spec", "Asks first", () => void askNewSpec(repo)));
+    if (waitingCount()) list.push(act2("Sign off", "Asks first", visit(`${reviewRoute()}&do=signoff`)));
+    if (current && rule) list.push(act2("Edit rule", rule, visit(href("spec", { spec: current.file, tab: "rules", rule, do: "edit" }))));
+    if (current) {
+      list.push(
+        act2("Edit source", current.title, visit(href("spec", { spec: current.file, view: "source" }))),
+        act2("Try it", current.title, visit(href("spec", { spec: current.file, tab: "rules", try: "1", rule: rule ?? void 0 })))
+      );
+    }
+    if (onSpec) {
+      for (const problem of status?.problems ?? []) {
+        if (problem.kind === "rule" && problem.seed && problem.spec === current?.file) list.push(act2("Replay", problem.title, visit(problem.route)));
+      }
+    }
+    list.push(act2("Link skills", "Asks first", visit(href("setup", { section: "agents", do: "link" }))));
+    if (!toolsProbing()) {
+      list.push(act2("Check tools again", "Setup", () => {
+        visit(href("setup", { section: "tools" }))();
+        void checkToolsAgain(repo, true);
+      }));
+    }
+    list.push(act2("Create app", "Start from a blueprint", visit(href("new"))));
+    const operation = (label, detail, kind) => act2(label, detail, () => {
+      visit(href("setup", { section: "operate" }))();
+      runOperation(kind);
+    });
+    list.push(
+      operation("Generate portable config", "Asks first", "render"),
+      operation("Create redacted backup", "Asks first", "backup"),
+      operation("Preview backup", "Read-only", "backup-plan"),
+      operation("Run doctor", "Read-only", "doctor"),
+      operation("Run fleet smoke", "Read-only", "fleet"),
+      operation("Run marketplace audit", "Read-only", "marketplace"),
+      act2("Open activity", "This session's jobs", () => toggleDrawer(true))
+    );
+    if (store.jobs.some((job) => job.status !== "running")) list.push(act2("Clear activity", "This session's finished jobs", () => clearJobs()));
+    if (onSpec) list.push(act2(localStorage.getItem(QUINT_KEY) === "1" ? "Hide Quint" : "Show Quint", "Rules", () => toggleQuint(current?.file ?? null)));
+    list.push(act2("Change theme", "System, light or dark", () => hooks?.cycleTheme()));
+    return list;
+  }
+  function copyItems() {
+    const catalog = store.catalog;
+    const repo = currentRepo() ?? { id: "self", display: "." };
+    const next = peekStatus(store.repo)?.next;
+    const list = [];
+    if (next?.command) {
+      const command = inRepo(repo, next.command);
+      list.push(copyItem("Next step in a terminal", command, () => command));
+    }
+    for (const [command, detail] of [["agentctl status", "Where this repository stands"], ["agentctl spec check", "Check this repository"], ["agentctl review", "Read each change before signing off"]]) {
+      const line2 = inRepo(repo, command);
+      list.push(copyItem(line2, detail, () => line2, true));
+    }
+    if (hooks) {
+      const shell2 = hooks;
+      list.push(
+        copyItem("Copy sync prompt", "For an agent: bring code and specs back in line", () => shell2.syncCopies().prompt),
+        copyItem("Claude Code command", "Edits and the check only, no sign-off", () => shell2.syncCopies().claude),
+        copyItem("Codex command", "Edits and the check only, no sign-off", () => shell2.syncCopies().codex)
+      );
+    }
+    const commands = new Map(BASE_COMMANDS);
+    for (const phase of catalog?.phases ?? []) commands.set(`./bin/${phase.command}`, `${phase.title}: ${phase.gate}`);
+    for (const pack of catalog?.workflows ?? []) if (pack.command) commands.set(pack.command, `Workflow \xB7 ${pack.name}`);
+    for (const blueprint of catalog?.blueprints ?? []) commands.set(`./bin/${blueprint.command}`, `Blueprint \xB7 ${blueprint.name}`);
+    for (const [command, detail] of commands) list.push(copyItem(command, detail, () => command, true));
+    return list;
+  }
+  var open = null;
+  function close() {
+    if (!open) return;
+    const { backdrop, before } = open;
+    open = null;
+    backdrop.remove();
+    if (before?.isConnected) before.focus({ preventScroll: true });
+  }
+  function openPalette() {
+    if (open) return;
+    const all = [...goItems(), ...doItems(), ...copyItems()];
+    const input = h("input", { type: "search", placeholder: "Go to, do or copy\u2026", "aria-label": "Search", autocomplete: "off" });
+    const list = h("ul", { class: "palette-list", role: "listbox" });
+    let selected = 0;
+    let shown = all;
+    const draw = () => {
+      const query = input.value.trim().toLowerCase();
+      shown = all.filter((item) => !query || `${KIND_LABELS[item.kind]} ${item.label} ${item.detail}`.toLowerCase().includes(query));
+      selected = Math.min(selected, Math.max(shown.length - 1, 0));
+      list.replaceChildren(
+        ...shown.map(
+          (item, index) => h(
+            "li",
+            { role: "option", class: index === selected ? "selected" : "", "aria-selected": index === selected ? "true" : "false", onclick: (event) => choose(index, event.currentTarget) },
+            h("span", { class: `palette-kind kind-${item.kind === "go" ? "view" : item.kind}` }, KIND_LABELS[item.kind]),
+            h("span", { class: item.mono ? "palette-label mono" : "palette-label" }, item.label),
+            h("small", null, item.detail)
+          )
+        )
+      );
+    };
+    const choose = (index, element) => {
+      const item = shown[index];
+      if (!item) return;
+      if (item.kind === "copy") {
+        item.run(element?.querySelector("small") ?? void 0);
+        return;
+      }
+      close();
+      item.run();
+    };
+    const move = (step) => {
+      selected = Math.max(0, Math.min(selected + step, shown.length - 1));
+      draw();
+      list.children[selected]?.scrollIntoView({ block: "nearest" });
+    };
+    input.addEventListener("input", () => {
+      selected = 0;
+      draw();
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown") {
+        move(1);
+        event.preventDefault();
+      }
+      if (event.key === "ArrowUp") {
+        move(-1);
+        event.preventDefault();
+      }
+      if (event.key === "Enter") {
+        choose(selected, list.children[selected]);
+        event.preventDefault();
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    });
+    const backdrop = h("div", { class: "palette-backdrop", onclick: (event) => {
+      if (event.target === backdrop) close();
+    } }, h("div", { class: "palette", role: "dialog", "aria-modal": "true", "aria-label": "Command palette" }, input, list, h("footer", null, "Enter to go, do or copy \xB7 Esc to close \xB7 actions ask before they write")));
+    open = { backdrop, before: document.activeElement };
+    document.body.appendChild(backdrop);
+    draw();
+    input.focus();
+  }
+  function paletteKeys(event) {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      if (open) close();
+      else openPalette();
+      return true;
+    }
+    if (event.key === "Escape" && open) {
+      event.stopImmediatePropagation();
+      close();
+      return true;
+    }
+    return false;
+  }
+
+  // web/console/src/live-link.ts
+  var STREAM_EVENTS = ["check.started", "check.finished", "ready"];
+  var STATES = ["connecting", "live", "offline"];
+  var MAX_RUNNING = 80;
+  function asMessage(value) {
+    if (!value || typeof value !== "object") return void 0;
+    const item = value;
+    if (item.kind === "hello" || item.kind === "retry") return { kind: item.kind };
+    if (item.kind === "state" && STATES.includes(item.state)) return { kind: "state", state: item.state };
+    if (item.kind === "event" && STREAM_EVENTS.includes(item.type)) return { kind: "event", type: item.type, data: item.data };
+    return void 0;
+  }
+  function runOf(data) {
+    const run = data && typeof data === "object" ? data.run : void 0;
+    return typeof run === "string" ? run : void 0;
+  }
+  var LiveLink = class {
+    constructor(options) {
+      __publicField(this, "role", "follower");
+      __publicField(this, "state", "connecting");
+      __publicField(this, "options");
+      __publicField(this, "minDelay");
+      __publicField(this, "maxDelay");
+      __publicField(this, "delay");
+      __publicField(this, "stream");
+      // Bumped whenever a stream is dropped, so a late report from it is ignored.
+      __publicField(this, "generation", 0);
+      __publicField(this, "retry");
+      __publicField(this, "release");
+      // As the leader: the started event of each run still going, for tabs that open later.
+      __publicField(this, "running", /* @__PURE__ */ new Map());
+      // As the leader: the stream has sent `ready`, so `running` matches the server.
+      __publicField(this, "synced", false);
+      __publicField(this, "hidden", false);
+      __publicField(this, "stopped", false);
+      this.options = options;
+      this.minDelay = options.minDelayMs ?? 1e3;
+      this.maxDelay = options.maxDelayMs ?? 3e4;
+      this.delay = this.minDelay;
+    }
+    start() {
+      const { channel, lock } = this.options;
+      if (!channel || !lock) {
+        this.alone();
+        return;
+      }
+      channel.listen((value) => this.receive(value));
+      const hold = () => new Promise((letGo) => {
+        if (this.stopped || this.role === "alone") {
+          letGo();
+          return;
+        }
+        this.release = letGo;
+        this.role = "leader";
+        this.connect();
+      });
+      let asked2;
+      try {
+        asked2 = lock(hold);
+      } catch (error) {
+        asked2 = Promise.reject(error);
+      }
+      asked2.catch(() => {
+        if (!this.stopped && this.role === "follower") this.alone();
+      });
+      channel.post({ kind: "hello" });
+    }
+    /** The network or the tab is back: try again now. A follower asks the tab that streams. */
+    retryNow() {
+      if (this.stopped) return;
+      if (this.role === "follower") {
+        this.options.channel?.post({ kind: "retry" });
+        return;
+      }
+      if (this.state !== "offline" || this.hidden) return;
+      this.delay = this.minDelay;
+      this.connect();
+    }
+    /**
+     * A tab that streams alone lets go of its connection while hidden and opens it again when
+     * shown. The leader keeps its stream: the other tabs depend on it.
+     */
+    setHidden(hidden) {
+      if (this.stopped || this.role !== "alone" || hidden === this.hidden) return;
+      this.hidden = hidden;
+      if (hidden) {
+        this.drop();
+        this.setState("offline");
+        return;
+      }
+      this.delay = this.minDelay;
+      this.connect();
+    }
+    /** Close the stream, let go of the lock and leave the channel, for good. */
+    stop() {
+      if (this.stopped) return;
+      this.stopped = true;
+      this.drop();
+      this.release?.();
+      this.release = void 0;
+      this.options.channel?.close();
+    }
+    alone() {
+      this.role = "alone";
+      this.connect();
+    }
+    connect() {
+      this.drop();
+      this.setState("connecting");
+      const generation = this.generation;
+      const current = () => generation === this.generation && !this.stopped;
+      this.stream = this.options.connect({
+        open: () => {
+          if (!current()) return;
+          this.delay = this.minDelay;
+          this.setState("live");
+        },
+        error: () => {
+          if (!current()) return;
+          this.drop();
+          this.setState("offline");
+          const wait = this.delay + Math.floor((this.options.random ?? Math.random)() * 500);
+          this.delay = Math.min(this.delay * 2, this.maxDelay);
+          this.retry = setTimeout(() => {
+            this.retry = void 0;
+            if (!this.stopped) this.connect();
+          }, wait);
+        },
+        event: (type, data) => {
+          if (current()) this.deliver(type, data);
+        }
+      });
+    }
+    drop() {
+      this.generation += 1;
+      if (this.retry !== void 0) clearTimeout(this.retry);
+      this.retry = void 0;
+      this.stream?.close();
+      this.stream = void 0;
+      this.synced = false;
+    }
+    deliver(type, data) {
+      if (this.role === "leader") {
+        this.track(type, data);
+        this.options.channel?.post({ kind: "event", type, data });
+      }
+      this.options.onEvent(type, data);
+    }
+    track(type, data) {
+      const run = runOf(data);
+      if (type === "check.started" && run) {
+        this.running.set(run, data);
+        if (this.running.size > MAX_RUNNING) this.running.delete(this.running.keys().next().value);
+      } else if (type === "check.finished" && run) {
+        this.running.delete(run);
+      } else if (type === "ready") {
+        const listed = data && typeof data === "object" ? data.open : void 0;
+        const open2 = new Set(Array.isArray(listed) ? listed.map(String) : []);
+        for (const id of [...this.running.keys()]) if (!open2.has(id)) this.running.delete(id);
+        this.synced = true;
+      }
+    }
+    receive(value) {
+      const message3 = asMessage(value);
+      if (!message3 || this.stopped) return;
+      if (this.role === "leader") {
+        if (message3.kind === "hello") this.greet();
+        else if (message3.kind === "retry") this.retryNow();
+        return;
+      }
+      if (this.role !== "follower") return;
+      if (message3.kind === "state") this.setState(message3.state);
+      else if (message3.kind === "event") this.options.onEvent(message3.type, message3.data);
+    }
+    /**
+     * A tab opened: tell it whether the stream is live and which runs are going. Until the
+     * stream's own `ready` arrives the leader does not know the runs yet, and says nothing about
+     * them: that `ready` reaches every tab anyway.
+     */
+    greet() {
+      const channel = this.options.channel;
+      if (!channel) return;
+      channel.post({ kind: "state", state: this.state });
+      if (!this.synced) return;
+      for (const data of this.running.values()) channel.post({ kind: "event", type: "check.started", data });
+      channel.post({ kind: "event", type: "ready", data: { open: [...this.running.keys()] } });
+    }
+    setState(state) {
+      if (this.state === state) return;
+      this.state = state;
+      this.options.onState(state);
+      if (this.role === "leader") this.options.channel?.post({ kind: "state", state });
+    }
+  };
+
+  // web/console/src/live.ts
+  var live = { state: "connecting" };
+  var EVENTS_URL = "/api/console/events";
+  var SHARE_NAME = "ci-agent-sync.console.live";
+  var remote = /* @__PURE__ */ new Map();
+  var repaintChip;
+  function setState(state) {
+    if (live.state === state) return;
+    live.state = state;
+    repaintChip?.();
+  }
+  function repoName2(id) {
+    return store.repos.find((repo) => repo.id === id)?.name ?? id;
+  }
+  function where2(event) {
+    return event.source === "console" ? "another console tab" : "a terminal";
+  }
+  function headline(event) {
+    const stages = event.stages ?? [];
+    if (event.status === "stopped") return "stopped before it finished";
+    if (stages.length === 0) {
+      if (event.source === "console") return "it could not run";
+      return event.status === "ok" ? "registry checks passed" : "a registry check failed";
+    }
+    const count = (status) => stages.filter((stage) => stage.status === status).length;
+    const skipped = stages.filter((stage) => !["ok", "warn", "error"].includes(stage.status)).length;
+    return count("error") ? `${count("error")} failing` : count("warn") ? `${count("warn")} to review` : skipped ? `No failures \xB7 ${skipped} skipped` : "All green";
+  }
+  function drawsStatus() {
+    const { id, params } = resolveHash(window.location.hash);
+    if (id === "home") return true;
+    if (id === "setup") return params.get("section") === "workflows";
+    return id === "spec" && !params.get("view") && params.get("tab") === "problems";
+  }
+  function refreshPicked() {
+    const picked = store.repo;
+    const redraw = () => {
+      if (store.repo === picked) emit(drawsStatus() ? "view" : "chrome");
+    };
+    loadStatus(picked).then(redraw, redraw);
+  }
+  function changed(repo, ended) {
+    forgetStatus(repo);
+    if (ended) store.specs.delete(repo);
+    refreshDots();
+    emit("chrome");
+    if (repo === store.repo) refreshPicked();
+  }
+  function started(event) {
+    if (event.tab === TAB_ID || remote.has(event.run)) return;
+    const job = addJob(`Check in ${where2(event)}`, event.repo, event.at);
+    remote.set(event.run, { repo: event.repo, job });
+    store.running.add(event.repo);
+    changed(event.repo, false);
+  }
+  function finished(event) {
+    if (event.tab === TAB_ID) return;
+    const known = remote.get(event.run);
+    remote.delete(event.run);
+    if (known) store.running.delete(event.repo);
+    else if (event.status === "stopped") return;
+    const job = known?.job ?? addJob(`Check in ${where2(event)}`, event.repo, event.at);
+    const verdict = headline(event);
+    job.status = event.status === "ok" ? "ok" : event.status === "stopped" ? "warn" : "error";
+    job.message = event.status === "stopped" ? "Stopped before it finished" : event.next?.action ?? verdict;
+    job.finished = event.at;
+    toast(
+      event.status === "stopped" ? `Check stopped in ${where2(event)} before it finished: ${repoName2(event.repo)}` : `Check finished in ${where2(event)}: ${repoName2(event.repo)} - ${verdict}`,
+      event.status === "ok" ? "ok" : event.status === "stopped" ? "warn" : "error"
+    );
+    changed(event.repo, true);
+  }
+  function ready(open2) {
+    const still = new Set(open2);
+    const ended = [];
+    for (const [run, item] of remote) {
+      if (still.has(run)) continue;
+      remote.delete(run);
+      store.running.delete(item.repo);
+      item.job.status = "warn";
+      item.job.message = "Ended while this tab was offline; run the check again to see the outcome.";
+      item.job.finished = (/* @__PURE__ */ new Date()).toISOString();
+      ended.push(item.repo);
+    }
+    for (const repo of new Set(ended)) changed(repo, true);
+  }
+  function parse(message3) {
+    try {
+      return JSON.parse(String(message3.data));
+    } catch {
+      return void 0;
+    }
+  }
+  function isCheckEvent(value) {
+    return Boolean(value) && typeof value.run === "string" && typeof value.repo === "string" && typeof value.at === "string";
+  }
+  function dispatch(type, data) {
+    if (type === "ready") {
+      const open2 = data?.open;
+      ready(Array.isArray(open2) ? open2.map(String) : []);
+    } else if (isCheckEvent(data)) {
+      if (type === "check.started") started(data);
+      else finished(data);
+    }
+  }
+  function openStream(handlers) {
+    const source = new EventSource(EVENTS_URL);
+    source.onopen = () => handlers.open();
+    source.onerror = () => handlers.error();
+    for (const type of STREAM_EVENTS) source.addEventListener(type, (message3) => handlers.event(type, parse(message3)));
+    return { close: () => source.close() };
+  }
+  function sharing() {
+    if (typeof BroadcastChannel === "undefined" || typeof navigator === "undefined" || !navigator.locks) return void 0;
+    const tabs = new BroadcastChannel(SHARE_NAME);
+    return {
+      channel: {
+        post: (message3) => tabs.postMessage(message3),
+        listen: (receive) => {
+          tabs.onmessage = (message3) => receive(message3.data);
+        },
+        close: () => tabs.close()
+      },
+      lock: (hold) => navigator.locks.request(SHARE_NAME, hold)
+    };
+  }
+  var link;
+  function begin() {
+    link?.stop();
+    link = new LiveLink({ connect: openStream, ...sharing(), onState: setState, onEvent: dispatch });
+    link.start();
+    link.setHidden(document.hidden);
+  }
+  function cameBack() {
+    forgetStatus();
+    store.specs.clear();
+    refreshDots();
+    emit("chrome");
+    refreshPicked();
+  }
+  function startLive() {
+    document.addEventListener("visibilitychange", () => {
+      link?.setHidden(document.hidden);
+      if (document.hidden) return;
+      link?.retryNow();
+      cameBack();
+    });
+    if (typeof EventSource === "undefined") {
+      setState("offline");
+      return;
+    }
+    begin();
+    window.addEventListener("online", () => link?.retryNow());
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) begin();
+    });
+  }
+  function liveChip(place) {
+    const label = h("span");
+    const chip = h("span", null, h("span", { class: "status-dot", "aria-hidden": "true" }), label);
+    const paint = () => {
+      const word = live.state === "live" ? "Live" : live.state === "connecting" ? "Connecting" : "Offline";
+      const detail = live.state === "live" ? "Checks started in a terminal or another tab show up here as they run." : live.state === "connecting" ? "Connecting to the live check events." : "Live updates stopped; retrying with a growing delay.";
+      chip.className = `local-chip live-${live.state}`;
+      chip.title = `This console answers on 127.0.0.1 only. ${detail}`;
+      label.textContent = `${place} \xB7 ${word}`;
+    };
+    paint();
+    repaintChip = paint;
+    return chip;
+  }
+
+  // web/console/src/views/agents.ts
+  function counted(count, one, many) {
+    return `${count} ${count === 1 ? one : many}`;
+  }
+  function harnessesSection() {
+    const catalog = store.catalog;
+    const serverRisk = /* @__PURE__ */ new Map();
+    for (const bundle of catalog.bundles) for (const server of bundle.servers) if (bundle.high_risk) serverRisk.set(server, true);
+    return {
+      title: `Harnesses & MCP \xB7 ${counted(catalog.harnesses.length, "harness", "harnesses")} \xB7 ${counted(catalog.mcp_servers.length, "MCP server", "MCP servers")}`,
+      lede: "Provider routes, MCP bundles and skills travel between harnesses. Sessions, OAuth state and device identity stay in each app; credential values stay in 1Password.",
+      body: [
+        h(
+          "section",
+          { class: "panel" },
+          h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Harnesses"), h("h3", null, `${catalog.harnesses.length} agent harnesses`)),
+          h("div", { class: "card-grid" }, catalog.harnesses.map((harness2) => h("article", { class: "mini-card" }, h("h4", null, harness2.name), harness2.command ? h("code", null, harness2.command) : null, h("div", { class: "chip-row" }, harness2.capabilities.slice(0, 6).map((capability) => h("span", { class: "chip static" }, capability))))))
+        ),
+        h(
+          "section",
+          { class: "panel" },
+          h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Capability bundles"), h("h3", null, "What a profile can enable")),
+          h("div", { class: "card-grid" }, catalog.bundles.map((bundle) => h("article", { class: `mini-card${bundle.high_risk ? " risk" : ""}` }, h("header", null, h("h4", null, bundle.name), bundle.high_risk ? pill("high risk", "error") : pill("reviewed", "ok")), h("p", { class: "small" }, prose(bundle.description ?? "")), h("div", { class: "chip-row" }, bundle.servers.map((server) => h("span", { class: "chip static" }, server))))))
+        ),
+        h(
+          "section",
+          { class: "panel" },
+          h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "MCP registry"), h("h3", null, `${catalog.mcp_servers.length} reviewed servers, off until enabled`)),
+          h("div", { class: "table-wrap" }, h("table", { class: "table" }, h("thead", null, h("tr", null, ["Server", "Transport", "State", "Capability", "Clients"].map((label) => h("th", null, label)))), h("tbody", null, catalog.mcp_servers.map((server) => h("tr", null, h("td", null, h("strong", null, server.name), serverRisk.get(server.id) ? pill("high risk", "error") : null, h("small", null, server.owner)), h("td", { class: "mono" }, server.transport), h("td", null, pill(server.state.replaceAll("_", " "), server.state === "opt_in" ? "info" : "muted")), h("td", null, server.capability || "\u2014"), h("td", { class: "small" }, server.clients.join(", ")))))))
+        ),
+        h(
+          "section",
+          { class: "panel" },
+          h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Providers"), h("h3", null, "Model and companion routes")),
+          h("div", { class: "table-wrap" }, h("table", { class: "table" }, h("thead", null, h("tr", null, ["Provider", "Class", "Credential reference", "Primary clients"].map((label) => h("th", null, label)))), h("tbody", null, catalog.providers.map((provider) => h("tr", null, h("td", null, h("strong", null, provider.name)), h("td", null, pill(provider.class, provider.class === "companion" ? "accent" : "muted")), h("td", { class: "mono small" }, provider.env || provider.endpoint_env || "\u2014"), h("td", { class: "small" }, provider.clients.join(", "))))))),
+          h("p", { class: "muted small" }, "Only environment variable names are shown; values never reach the browser.")
+        )
+      ]
+    };
+  }
+
+  // web/console/src/views/skills.ts
+  var HARNESS_ORDER = ["claude", "codex", "opencode", "gemini", "copilot", "hermes", "openclaw", "pi", "vscode", "antigravity", "aider-desk", "chatgpt"];
+  var harness = localStorage.getItem("ci-agent-sync.console.harness") || "claude";
+  var plan;
+  var HARDENING = ["bug-review", "make-it-secure", "make-it-faster", "make-it-better", "make-it-complete"];
+  var choices = /* @__PURE__ */ new Map();
+  var linked;
+  window.addEventListener("hashchange", () => linked = void 0);
+  function choiceFor(repo) {
+    let choice = choices.get(repo);
+    if (!choice) choices.set(repo, choice = { agents: /* @__PURE__ */ new Set(["claude", "codex"]), guardrails: false });
+    return choice;
+  }
+  function repoName3(id) {
+    return store.repos.find((repo) => repo.id === id)?.name ?? "the repository";
+  }
+  function writes(op) {
+    return op.status === "create" || op.status === "upgrade";
+  }
+  function installFor(skill) {
+    return (skill.installs[harness] || "").replace("{commit}", "<reviewed-commit-sha>");
+  }
+  function skillCard(skill, focused) {
+    const step = installFor(skill);
+    return h(
+      "article",
+      { class: `skill${focused ? " highlight" : ""}`, id: `skill-${skill.id}`, "data-scroll-target": focused },
+      h("header", null, h("h3", null, skill.name), HARDENING.includes(skill.id) ? pill(`hardening ${HARDENING.indexOf(skill.id) + 1}/5`, "accent") : null),
+      h("p", null, prose(skill.purpose)),
+      skill.load_when ? h("p", { class: "muted small clamp", title: skill.load_when }, h("span", { class: "label" }, "Load when "), prose(skill.load_when)) : null,
+      h("p", { class: "muted small mono" }, `${skill.path} \xB7 ${skill.lines} lines`),
+      step ? commandLine(step) : h("p", { class: "muted small" }, `No reviewed install step for ${harness}.`)
+    );
+  }
+  async function askLinkSkills(repo = store.repo, options = {}) {
+    const choice = choiceFor(repo);
+    if (options.onlyIfNeeded) {
+      const needed = await api.linkPlan(repo, [...choice.agents], choice.guardrails).then((result) => result.status !== "error" && result.ops.some(writes), () => false);
+      if (!needed || store.repo !== repo) return;
+    }
+    const answer = confirmDialog("Link skills into this repository?", h("p", null, "Creates symlinks from ", h("strong", null, repoName3(repo)), " to this store's skills, a CLAUDE.md that imports AGENTS.md, and a managed .gitignore block, recorded in .agent-configs/managed.json. Existing files and folders, and files you edited, are never replaced."), "Link skills");
+    options.onOpen?.();
+    if (!await answer) return;
+    try {
+      const result = await track("Link skills", () => api.link(repo, [...choice.agents], choice.guardrails), (value) => `${value.ops.filter(writes).length} change(s) for ${value.agents.join(", ")}`, repo);
+      linked = { repo, result };
+      toast("Skills linked", "ok");
+      forgetSetup();
+      forgetStatus(repo);
+      refreshDots();
+      emit();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), "error");
+    }
+  }
+  async function linkPanel(repo) {
+    const choice = choiceFor(repo);
+    const display = store.repos.find((item) => item.id === repo)?.display ?? ".";
+    const out = h("div", { class: "link-plan" });
+    const show2 = (result) => {
+      out.replaceChildren(
+        h("ul", { class: "op-list" }, result.ops.map((op) => h("li", null, pill(op.status, op.status === "present" ? "ok" : writes(op) ? "info" : op.status === "kept" ? "warn" : "muted"), h("code", null, op.path), h("small", null, op.detail))))
+      );
+    };
+    const refresh = async () => {
+      try {
+        show2(await api.linkPlan(repo, [...choice.agents], choice.guardrails));
+      } catch (error) {
+        out.textContent = error instanceof Error ? error.message : String(error);
+      }
+    };
+    const box = (agent) => h("label", { class: "check" }, h("input", { type: "checkbox", "data-focus": `agent:${agent}`, checked: choice.agents.has(agent), onchange: (event) => {
+      event.target.checked ? choice.agents.add(agent) : choice.agents.delete(agent);
+      void refresh();
+    } }), agent);
+    const guardrails = h("label", { class: "check" }, h("input", { type: "checkbox", "data-focus": "guardrails", checked: choice.guardrails, onchange: (event) => {
+      choice.guardrails = event.target.checked;
+      void refresh();
+    } }), "Claude guardrails");
+    const apply = h("button", { class: "primary-button", type: "button", "data-focus": "link-skills", onclick: () => void askLinkSkills(repo) }, "Link skills");
+    if (linked?.repo === repo) show2(linked.result);
+    else await refresh();
+    return h(
+      "section",
+      { class: "panel" },
+      h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Project links"), h("h3", null, `One reviewed copy for every agent in ${repoName3(repo)}`)),
+      h("div", { class: "row wrap" }, ["claude", "codex", "gemini", "opencode", "cursor"].map(box), guardrails, apply),
+      out,
+      commandLine(`./bin/agentctl skills link --repo ${shellPath(display)}`)
+    );
+  }
+  async function agentsSection() {
+    return {
+      title: "Connect your agents",
+      lede: "Symlinks the first-party skills into each harness's project folder, so Claude Code, Codex and the rest read the same files from this store. The plan below changes nothing until you link.",
+      body: await linkPanel(store.repo)
+    };
+  }
+  async function presenceMatrix() {
+    plan ?? (plan = (await api.skillsPlan()).rows);
+    const skills = [...new Set(plan.map((row) => row.skill))];
+    const harnesses = HARNESS_ORDER.filter((id) => plan.some((row) => row.harness === id));
+    return h(
+      "section",
+      { class: "panel" },
+      h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "On this machine"), h("h3", null, "Default skills and packs by harness")),
+      h("div", { class: "table-wrap" }, h("table", { class: "table matrix" }, h("thead", null, h("tr", null, h("th", null, "Skill"), harnesses.map((id) => h("th", null, id)))), h("tbody", null, skills.map((skill) => h("tr", null, h("td", null, skill), harnesses.map((id) => {
+        const row = plan.find((item) => item.skill === skill && item.harness === id);
+        return h("td", { title: row?.action || row?.status }, row ? pill(row.status.replace("_", " "), statusTone(row.status === "manual_check" ? "info" : row.status)) : "");
+      })))))),
+      h("p", { class: "muted small" }, "Read-only: the plan never installs. Hover a cell for the reviewed install step.")
+    );
+  }
+  async function skillsSection(params) {
+    const catalog = store.catalog;
+    const focus = params.get("skill");
+    const select = h("select", { "aria-label": "Harness", "data-focus": "harness", onchange: (event) => {
+      harness = event.target.value;
+      localStorage.setItem("ci-agent-sync.console.harness", harness);
+      emit();
+    } }, HARNESS_ORDER.map((id) => h("option", { value: id, selected: id === harness }, id)));
+    const matrix = await presenceMatrix();
+    return {
+      title: `Skills \xB7 ${catalog.skills.first_party.length}`,
+      lede: "Open Agent Skills that every harness reads. Installs stay audit-first: read the SKILL.md, pin the commit you reviewed, then install or link.",
+      controls: h("label", { class: "inline-select" }, "Install for ", select),
+      // A skill's own address lands on its card (once, as every address does).
+      landsOnRow: catalog.skills.first_party.some((skill) => skill.id === focus),
+      body: [
+        h("div", { class: "skill-grid" }, catalog.skills.first_party.map((skill) => skillCard(skill, focus === skill.id))),
+        matrix,
+        h(
+          "section",
+          { class: "panel" },
+          h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Upstream"), h("h3", null, "Default skills and reviewed packs")),
+          h("ul", { class: "plain" }, catalog.skills.defaults.map((skill) => h("li", null, h("strong", null, skill.id), ` \xB7 ${skill.repository} @ ${skill.pinned_commit.slice(0, 10)} \xB7 ${skill.license}`, h("small", null, skill.purpose))), catalog.skills.packs.map((pack) => h("li", null, h("strong", null, pack.id), ` \xB7 ${pack.included} included, ${pack.excluded} excluded \xB7 ${pack.repository} @ ${pack.pinned_commit.slice(0, 10)}`, h("small", null, pack.purpose))))
+        )
+      ]
+    };
+  }
+
+  // web/console/src/views/workflows.ts
+  var WRITES2 = {
+    false: ["read-only", "ok"],
+    false_until_confirmed: ["writes after confirmation", "warn"],
+    true: ["writes, ledger required", "error"]
+  };
+  var PHASE_PILLS = {
+    done: ["Done", "ok"],
+    todo: ["Not yet", "muted"],
+    warn: ["Needs review", "warn"],
+    error: ["Failing", "error"]
+  };
+  function phaseStates(status, generated) {
+    const stage = (id) => status?.check.last?.stages.find((line2) => line2.stage === id)?.status;
+    const ofStages = (...ids) => {
+      const statuses2 = ids.map(stage);
+      if (statuses2.includes("error")) return "error";
+      if (statuses2.includes("warn")) return "warn";
+      return statuses2.every((item) => item === "ok") ? "done" : "todo";
+    };
+    const counts = status?.counts;
+    const issues = status?.problems.some((problem) => problem.kind === "issue");
+    const signoff = counts?.signoff;
+    return {
+      idea: counts?.stories.total ? "done" : "todo",
+      spec: issues ? "error" : counts?.rules.total ? "done" : "todo",
+      verify: ofStages("model", "always", "sometimes", "replay"),
+      generate: generated ? "done" : "todo",
+      build: ofStages("types", "tests", "traces"),
+      review: signoff?.lock ? signoff.waiting ? "warn" : "done" : "todo",
+      accept: signoff?.lock && !signoff.waiting ? "done" : "todo",
+      ship: "todo"
+    };
+  }
+  function packs() {
+    return h(
+      "div",
+      { class: "workflow-list" },
+      store.catalog.workflows.map((pack) => {
+        const [label, tone] = WRITES2[pack.writes] ?? [pack.writes, "muted"];
+        return h(
+          "article",
+          { class: "workflow" },
+          h("header", null, h("h3", null, pack.name), pill(label, tone)),
+          h("ol", { class: "sequence" }, pack.sequence.map((step) => h("li", null, step.replaceAll("-", " ")))),
+          h("div", { class: "meta" }, pack.profiles.length ? h("span", null, h("span", { class: "label" }, "Profiles "), pack.profiles.join(", ")) : null, pack.bundles.length ? h("span", null, h("span", { class: "label" }, "Bundles "), pack.bundles.join(", ")) : null, pack.output ? h("span", null, h("span", { class: "label" }, "Output "), pack.output) : null),
+          pack.requires.length ? h("div", { class: "chip-row" }, h("span", { class: "label" }, "Requires"), pack.requires.map((item) => h("span", { class: "chip static" }, item.replaceAll("_", " ")))) : null,
+          pack.command ? commandLine(pack.command) : null
+        );
+      })
+    );
+  }
+  function timeline(status, focus) {
+    const catalog = store.catalog;
+    const states = phaseStates(status, Boolean(currentRepo()?.gen));
+    const skillName = new Map(catalog.skills.first_party.map((skill) => [skill.id, skill.name]));
+    return h(
+      "ol",
+      { class: "timeline" },
+      catalog.phases.map((phase, index) => {
+        const state = states[phase.id] ?? "todo";
+        const [label, tone] = PHASE_PILLS[state];
+        return h(
+          "li",
+          // The address of a phase lands on it once, when it is followed, never on a redraw.
+          { class: `timeline-step state-${state}${focus === phase.id ? " focused" : ""}`, id: `phase-${phase.id}`, "data-scroll-target": focus === phase.id },
+          h("div", { class: "timeline-mark" }, String(index + 1).padStart(2, "0")),
+          h(
+            "div",
+            { class: "timeline-body" },
+            h("div", { class: "timeline-title" }, h("h4", null, phase.title), pill(label, tone)),
+            h("p", null, h("span", { class: "label" }, "Gate "), prose(phase.gate)),
+            h("p", { class: "muted" }, h("span", { class: "label" }, "Output "), prose(phase.output)),
+            commandLine(`./bin/${phase.command}`),
+            h("div", { class: "chip-row" }, h("span", { class: "label" }, "Skills"), phase.skills.map((id) => h("a", { class: "chip", href: href("setup", { section: "skills", skill: id }) }, skillName.get(id) ?? id)))
+          )
+        );
+      })
+    );
+  }
+  async function workflowsSection(params) {
+    const catalog = store.catalog;
+    const focus = params.get("phase");
+    const status = await loadStatus(store.repo).catch(() => void 0);
+    return {
+      title: `Workflows \xB7 ${catalog.workflows.length} packs`,
+      lede: "A portable task vocabulary. A harness may render a pack as a skill, prompt or command, but it keeps the approval policy.",
+      landsOnRow: catalog.phases.some((phase) => phase.id === focus),
+      body: [
+        packs(),
+        h(
+          "section",
+          { class: "panel" },
+          h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Delivery"), h("h3", null, "Delivery phases")),
+          h("p", { class: "muted" }, "Eight phases, each with a command and a gate. Agents follow the same path through the skills listed on each step. Run the check from Home."),
+          timeline(status, focus)
+        )
+      ]
+    };
+  }
+
+  // web/console/src/views/worktrees.ts
+  var STATES2 = {
+    main: { label: "main checkout", tone: "muted", hint: "The repository itself; it needs no record." },
+    registered: { label: "registered", tone: "ok", hint: "" },
+    unregistered: { label: "unregistered", tone: "warn", hint: "Nobody recorded who made it or why." },
+    missing: { label: "missing", tone: "error", hint: "Its folder is gone." },
+    orphaned: { label: "not a worktree", tone: "warn", hint: "Git no longer lists this folder as a worktree." }
+  };
+  function shellWord(text2) {
+    if (/^[A-Za-z0-9._/~@+-]*$/u.test(text2)) return text2;
+    return `'${text2.replaceAll("'", "'\\''")}'`;
+  }
+  function shellPath2(display) {
+    if (display.startsWith("~/") && !/^[A-Za-z0-9._/~@+-]*$/u.test(display)) return `~/${shellWord(display.slice(2))}`;
+    return shellWord(display);
+  }
+  function age(iso) {
+    const ms = Date.now() - Date.parse(iso);
+    if (!iso || !Number.isFinite(ms)) return "\u2014";
+    const minutes = Math.floor(Math.max(0, ms) / 6e4);
+    if (minutes < 1) return "<1 min";
+    if (minutes < 60) return `${minutes} min`;
+    const hours = Math.round(minutes / 60);
+    return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} d`;
+  }
+  function fix(row, repo, repoFlag) {
+    if (row.state === "unregistered") {
+      const path = row.where ?? `<path to ${row.name}>`;
+      return `./bin/agentctl worktrees record ${shellWord(path)}${repoFlag} --agent <who> --why "<what it is for>"`;
+    }
+    if (row.state === "missing") {
+      const git = repo && !repo.self ? `git -C ${shellPath2(repo.display)} worktree prune` : "git worktree prune";
+      return `${git} && ./bin/agentctl worktrees prune${repoFlag}`;
+    }
+    if (row.state === "orphaned") return `./bin/agentctl worktrees forget ${shellWord(row.where ?? `<path to ${row.name}>`)}${repoFlag}`;
+    return void 0;
+  }
+  var COLUMNS = ["Worktree", "State", "Branch", "Agent", "Why", "Age"];
+  function rowView(row, repo, repoFlag) {
+    const state = STATES2[row.state];
+    const command = fix(row, repo, repoFlag);
+    const classes = [row.current ? "current" : "", command ? "has-fix" : ""].filter(Boolean).join(" ");
+    const base = row.base ? `from ${row.base}${row.base_commit && !row.base_commit.startsWith(row.base) ? ` \xB7 ${row.base_commit}` : ""}` : "";
+    const main = h(
+      "tr",
+      { class: classes },
+      h("td", { class: "worktree-name" }, h("strong", null, row.name), row.current ? pill("picked", "info") : null, h("small", { class: "mono" }, row.where ?? "outside the repository's folder")),
+      h("td", { class: "worktree-state" }, pill(state.label, state.tone), state.hint ? h("small", null, state.hint) : null),
+      h("td", null, h("code", null, row.branch || "\u2014"), row.head ? h("small", { class: "mono" }, row.head) : null, base ? h("small", { class: "mono", title: "The ref the branch was made from, and its commit then" }, base) : null),
+      h("td", null, row.agent || h("span", { class: "muted" }, "\u2014")),
+      h("td", { class: "worktree-why" }, row.why ? h("p", null, row.why) : h("span", { class: "muted" }, "\u2014")),
+      h("td", { class: "mono small", title: row.created_at ? new Date(row.created_at).toLocaleString() : void 0 }, row.created_at ? age(row.created_at) : "\u2014")
+    );
+    if (!command) return [main];
+    return [main, h("tr", { class: ["worktree-fix", row.current ? "current" : ""].filter(Boolean).join(" ") }, h("td", { colspan: String(COLUMNS.length) }, commandLine(command)))];
+  }
+  async function worktreesSection() {
+    const repo = currentRepo();
+    const name = repo?.name ?? "this repository";
+    const section = (body) => ({
+      title: "Worktrees",
+      lede: ["Every worktree of ", h("strong", null, name), ", with the agent that made it and why. Agents record their worktrees with ", h("code", null, "agentctl worktrees add"), "; this view only reads."],
+      body
+    });
+    let payload;
+    try {
+      payload = await api.worktrees(store.repo);
+    } catch (error) {
+      return section(emptyState("The worktrees could not be listed", error instanceof Error ? error.message : String(error)));
+    }
+    const repoFlag = repo && !repo.self ? ` --repo ${shellPath2(repo.display)}` : "";
+    const folder = repo?.self ? "CI-Agent-Sync" : repo?.name ?? "repo";
+    const add = `./bin/agentctl worktrees add ../${folder}-<task>${repoFlag} --branch <owner>/<task> --agent claude-code --why "<what it is for, in one line>"`;
+    const summary2 = payload.summary;
+    return section([
       h(
         "div",
         { class: "signal-row" },
-        pill(repo?.registry ? "Registry" : "No registry", repo?.registry ? "ok" : "muted", ".agent-configs/specs.toml"),
-        pill(specs ? `${specs.specs.length} literate spec${specs.specs.length === 1 ? "" : "s"}` : "Specs unknown", specs?.specs.length ? "ok" : "muted"),
-        pill(specs?.review.lockPresent ? findings ? `${findings} awaiting sign-off` : "All signed off" : "No lock file", specs?.review.lockPresent ? findings ? "warn" : "ok" : "muted", "spec/lock.json"),
-        pill(`mode: ${specs?.config.mode ?? "typescript"}`, "info", "x.json mode"),
-        specsError ? pill("Spec load failed", "error", specsError) : null
+        pill(`${summary2.registered} registered`, summary2.registered ? "ok" : "muted"),
+        pill(`${summary2.unregistered} unregistered`, summary2.unregistered ? "warn" : "muted"),
+        pill(`${summary2.missing} missing`, summary2.missing ? "error" : "muted"),
+        summary2.orphaned ? pill(`${summary2.orphaned} not worktrees any more`, "warn") : null,
+        payload.registry.present ? null : pill("No registry yet", "muted", "Nothing has been recorded for this repository"),
+        payload.registry.problem ? pill("Registry unreadable", "error", payload.registry.problem) : null,
+        payload.registry.ignored ? pill(`${payload.registry.ignored} unreadable ${payload.registry.ignored === 1 ? "entry" : "entries"} kept`, "warn", "Entries without an absolute path stay in the registry file as written; fix them there to list them") : null
       ),
-      h(
-        "section",
-        { class: "panel" },
-        h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Delivery pipeline"), h("h2", null, "From idea to shipped, with a gate at every step")),
-        h(
-          "ol",
-          { class: "phase-strip" },
-          catalog.phases.map(
-            (phase, index) => h(
-              "li",
-              { class: `phase state-${states[phase.id] ?? "todo"}` },
-              h("a", { href: `#/pipeline?phase=${phase.id}` }, h("span", { class: "phase-index" }, String(index + 1).padStart(2, "0")), h("strong", null, phase.title), h("small", null, prose(phase.output)))
-            )
-          )
-        )
-      ),
-      h(
-        "section",
-        { class: "panel" },
-        h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "10-stage check"), h("h2", null, run ? `Last run ${new Date(run.at).toLocaleString()}` : "Not run in this console yet")),
-        stageRail(run)
-      ),
-      h(
+      payload.worktrees.length ? h(
         "div",
-        { class: "stat-grid" },
-        stat("Skills", catalog.counts.skills, "#/skills", "first-party, audit-first"),
-        stat("Toolchains", catalog.counts.toolchains, "#/toolchains", "pinned exactly"),
-        stat("Blueprints", catalog.counts.blueprints, "#/blueprints", "full-stack templates"),
-        stat("Harnesses", catalog.counts.harnesses, "#/agents", "one portable policy"),
-        stat("MCP servers", catalog.counts.mcp_servers, "#/agents", "reviewed, off by default"),
-        stat("Workflow packs", catalog.counts.workflows, "#/workflows", "approval-gated")
+        { class: "table-wrap" },
+        h(
+          "table",
+          { class: "table worktrees" },
+          h("thead", null, h("tr", null, COLUMNS.map((label) => h("th", null, label)))),
+          h("tbody", null, payload.worktrees.flatMap((row) => rowView(row, repo, repoFlag)))
+        )
+      ) : emptyState("No worktrees", "Git lists no worktree for this repository."),
+      h(
+        "section",
+        { class: "panel" },
+        h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "New worktree"), h("h3", null, "One task, one worktree, one branch")),
+        h("p", { class: "muted small" }, "Makes the worktree on a new branch with git worktree add, then records who made it and why. A relative path is taken from the repository's folder. Pass --base to branch from something other than HEAD."),
+        commandBlock(add, "Make and record a worktree")
       ),
       h(
         "div",
         { class: "quiet-note" },
-        h("strong", null, "Privacy boundary. "),
-        "This console listens on loopback only. Credential values stay in 1Password, native sessions stay in each app, and every write needs your confirmation and the page token."
+        h("strong", null, "Where the record lives. "),
+        "In the repository's git folder (",
+        h("code", null, ".git/ci-agent-sync/worktrees.json"),
+        "), shared by all of its worktrees and never committed. ",
+        h("code", null, "forget"),
+        " and ",
+        h("code", null, "prune"),
+        " change only that file; no worktree or branch is ever deleted.",
+        commandLine(`./bin/agentctl worktrees list${repoFlag}`)
       )
+    ]);
+  }
+
+  // web/console/src/views/setup.ts
+  var SECTIONS = {
+    tools: { name: "Toolchains", open: () => toolsSection() },
+    agents: { name: "Connect your agents", open: () => agentsSection() },
+    skills: { name: "Skills", open: (params) => skillsSection(params) },
+    harnesses: { name: "Harnesses & MCP", open: () => harnessesSection() },
+    ci: { name: "CI check", open: (_params, setup2) => ciSection(setup2) },
+    workflows: { name: "Workflows", open: (params) => workflowsSection(params) },
+    operate: { name: "Operate", open: () => operateSection() },
+    worktrees: { name: "Worktrees", open: () => worktreesSection() }
+  };
+  var STEP_MARKS2 = {
+    done: { glyph: "\u2713", tone: "ok", word: "Done" },
+    todo: { glyph: "\u25CB", tone: "muted", word: "To do" },
+    error: { glyph: "\u2717", tone: "error", word: "Problem" }
+  };
+  function head2(setup2) {
+    const name = setup2?.repo.name ?? currentRepo()?.name ?? "this repository";
+    return h(
+      "header",
+      { class: "view-head" },
+      h("div", null, h("h1", null, "Setup"), h("p", { class: "lede" }, `Get this machine and ${name} ready for spec-first work.`)),
+      setup2 ? h("p", { class: "muted setup-progress" }, `${setup2.label} done`) : null
+    );
+  }
+  function stepActions(setup2, step, open2) {
+    if (step.id === "tools") {
+      const probing2 = toolsProbing();
+      return h(
+        "div",
+        { class: "row wrap" },
+        h("a", { class: "secondary-button", href: href("setup", { section: "tools" }), "data-focus": "show-tools" }, "Show tools"),
+        h("button", { class: "secondary-button", type: "button", "data-focus": "check-tools", disabled: probing2, onclick: () => void checkToolsAgain(setup2.repo.id, open2 === "tools") }, probing2 ? "Checking\u2026" : "Check again")
+      );
+    }
+    if (step.id !== "agents") return null;
+    return h(
+      "div",
+      { class: "row wrap" },
+      step.state === "done" ? null : h("a", { class: "secondary-button", href: href("setup", { section: "agents" }), "data-focus": "link-agents" }, "Link skills"),
+      h("a", { class: "link-button", href: href("setup", { section: "skills" }) }, "Skills"),
+      h("span", { class: "muted", "aria-hidden": "true" }, "\xB7"),
+      h("a", { class: "link-button", href: href("setup", { section: "harnesses" }) }, "Harnesses & MCP")
+    );
+  }
+  function checklist(setup2, open2) {
+    return h(
+      "ol",
+      { class: "checklist" },
+      setup2.steps.map((step, index) => {
+        const mark = STEP_MARKS2[step.state];
+        const command = step.state !== "done" && step.command ? step.scope === "machine" ? step.command : inRepo(setup2.repo, step.command) : void 0;
+        return h(
+          "li",
+          { class: `setup-row state-${step.state}` },
+          h("span", { class: `dot glyph tone-${mark.tone}`, "aria-hidden": "true" }, mark.glyph),
+          h("span", { class: "setup-number", "aria-hidden": "true" }, String(index + 1)),
+          h(
+            "div",
+            { class: "setup-words" },
+            h(
+              "div",
+              { class: "setup-title" },
+              h("p", null, h("a", { href: step.route, "data-focus": `setup:${step.id}` }, step.label), h("span", { class: "sr-only" }, ` ${mark.word}`), step.optional ? h("span", { class: "muted" }, " \xB7 Optional") : null),
+              h("span", { class: "muted small setup-scope" }, step.scope === "machine" ? "This machine" : setup2.repo.name)
+            ),
+            h("p", { class: "muted" }, step.detail),
+            command ? commandLine(command) : null,
+            stepActions(setup2, step, open2)
+          )
+        );
+      })
+    );
+  }
+  function checklistFailed(error) {
+    const missing = error instanceof ApiError && error.status === 404;
+    return h(
+      "div",
+      { class: "empty error" },
+      h("strong", null, "The checklist did not load."),
+      h("p", null, error instanceof Error ? error.message : String(error)),
+      missing ? h("p", null, "Restart the console: ", h("code", null, "./bin/agent-atlas --open"), ".") : null,
+      h("button", { class: "secondary-button", type: "button", "data-focus": "retry", onclick: () => {
+        forgetSetup();
+        emit();
+      } }, "Try again")
+    );
+  }
+  function more(open2) {
+    const link2 = (section, label) => h("a", { href: href("setup", { section }), "aria-current": open2 === section ? "true" : void 0 }, label);
+    const dot = () => h("span", { class: "muted", "aria-hidden": "true" }, "\xB7");
+    return h("nav", { class: "setup-more", "aria-label": "More" }, h("strong", null, "More"), link2("workflows", "Workflows"), dot(), link2("operate", "Operate"), dot(), link2("worktrees", "Worktrees"), dot(), h("a", { href: "/setup" }, "Portable config wizard"));
+  }
+  function ciSection(setup2) {
+    const step = setup2?.steps.find((item) => item.id === "ci");
+    return {
+      title: "CI check",
+      lede: "A workflow that runs the spec check. The console never writes it.",
+      body: setup2 && step ? [
+        h("p", null, step.detail),
+        step.command ? [h("p", { class: "muted small" }, "Add or update it in a terminal:"), commandLine(inRepo(setup2.repo, step.command))] : null,
+        h("p", { class: "muted small" }, "See what it would change:"),
+        commandLine(inRepo(setup2.repo, step.check))
+      ] : h("p", { class: "muted" }, "The checklist did not load.")
+    };
+  }
+  async function openSection(id, section, params, setup2) {
+    let parts;
+    try {
+      parts = await section.open(params, setup2);
+    } catch (error) {
+      parts = { title: section.name, body: emptyState(`${section.name} could not load`, error instanceof Error ? error.message : String(error)) };
+    }
+    return h(
+      "section",
+      // The address of a section lands on it once, when it is followed.
+      { class: "setup-section", id: `setup-${id}`, "aria-labelledby": `setup-${id}-title`, "data-scroll-target": !parts.landsOnRow },
+      h("header", { class: "section-head" }, h("h2", { id: `setup-${id}-title` }, parts.title), parts.controls ? h("div", { class: "head-actions" }, parts.controls) : null),
+      parts.lede ? h("p", { class: "muted section-lede" }, parts.lede) : null,
+      parts.body
+    );
+  }
+  function setupPending() {
+    return h("div", { class: "view setup" }, head2(void 0), h("div", { class: "loading" }, "Loading\u2026"));
+  }
+  async function setupView(params) {
+    const id = store.repo;
+    const open2 = params.get("section") ?? "";
+    const section = Object.hasOwn(SECTIONS, open2) ? SECTIONS[open2] : void 0;
+    let setup2 = toolsProbing() ? peekSetup(id) : void 0;
+    let problem;
+    if (!setup2) {
+      try {
+        setup2 = await loadSetup(id);
+      } catch (error) {
+        problem = error;
+      }
+    }
+    const body = section ? await openSection(open2, section, params, setup2) : null;
+    return h(
+      "div",
+      { class: "view setup" },
+      head2(setup2),
+      setup2 ? checklist(setup2, open2) : checklistFailed(problem),
+      more(open2),
+      body,
+      h("div", { class: "quiet-note" }, h("strong", null, "Privacy boundary. "), "This console listens on loopback only. Credential values stay in 1Password, native sessions stay in each app, and every write needs your confirmation and the page token.")
+    );
+  }
+
+  // web/console/src/views/blueprints.ts
+  function agentPrompt(blueprint) {
+    return [
+      `Create a new ${blueprint.name.toLowerCase()} with CI Agent Sync.`,
+      `1. Run \`agentctl new ${blueprint.id} <dir> --apply\`, then \`npm install\` and \`npm test\` in <dir>.`,
+      "2. Run `agentctl skills link --repo <dir> --apply` and read AGENTS.md there.",
+      "3. Follow the loop: change spec/**/*.md first, run `agentctl spec check --repo .`, do what its `next:` line says.",
+      "4. Stop before sign-off and ask me to review: never run `agentctl spec accept` yourself.",
+      `Load these skills: ${blueprint.skills.join(", ")}.`
+    ].join("\n");
+  }
+  async function scaffoldFlow(blueprint) {
+    const input = h("input", { type: "text", placeholder: "my-notes", "aria-label": "New folder name", autocomplete: "off" });
+    const preview = h("div", { class: "muted small" }, `New folder under ${store.workspaceRoot || "the workspace"}`);
+    input.addEventListener("input", async () => {
+      const name = input.value.trim();
+      if (!name) return;
+      try {
+        const plan2 = await api.scaffoldPlan(blueprint.id, name);
+        preview.textContent = `${plan2.target}: ${plan2.files.length} files`;
+      } catch (error) {
+        preview.textContent = error instanceof Error ? error.message : String(error);
+      }
+    });
+    const ok = await confirmDialog(`New ${blueprint.name}`, h("div", null, h("p", null, "Copies the blueprint into a new, empty folder in your workspace and replaces its name. Nothing is installed or run."), input, preview), "Create app");
+    if (!ok || !input.value.trim()) return;
+    try {
+      const result = await track(`Scaffold ${blueprint.id}`, () => api.scaffold(blueprint.id, input.value.trim()));
+      toast(result.message, "ok");
+      const steps = result.next_steps.join("\n");
+      await confirmDialog("App created", h("div", null, h("p", null, `${result.files.length} files in `, h("code", null, result.target), ". Next, in a terminal:"), commandBlock(steps, "Next steps")), "Done");
+      await reloadRepos();
+      emit();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), "error");
+    }
+  }
+  function card(blueprint) {
+    const promptButton = h("button", { class: "secondary-button", type: "button", onclick: () => copy(agentPrompt(blueprint), promptButton) }, "Copy agent prompt");
+    return h(
+      "article",
+      { class: "blueprint" },
+      h("header", null, h("h2", null, blueprint.name), pill("privacy-first", "ok")),
+      h("p", null, prose(blueprint.summary)),
+      h("p", { class: "privacy" }, h("strong", null, "Privacy. "), prose(blueprint.privacy)),
+      h("dl", { class: "stack" }, Object.entries(blueprint.stack).map(([key, value]) => [h("dt", null, key), h("dd", null, value)])),
+      h("div", { class: "chip-row" }, h("span", { class: "label" }, "Skills"), blueprint.skills.map((id) => h("a", { class: "chip", href: href("setup", { section: "skills", skill: id }) }, id))),
+      h("div", { class: "chip-row" }, h("span", { class: "label" }, "Phases"), blueprint.pipeline.map((phase) => h("a", { class: "chip", href: href("setup", { section: "workflows", phase }) }, phase))),
+      commandLine(`./bin/${blueprint.command.replace("<dir>", "../my-app")}`),
+      h("footer", null, h("button", { class: "primary-button", type: "button", onclick: () => void scaffoldFlow(blueprint) }, "Create app"), promptButton)
+    );
+  }
+  function newAppView() {
+    const blueprints = store.catalog.blueprints;
+    return h(
+      "div",
+      { class: "view" },
+      h("header", { class: "view-head" }, h("div", null, h("span", { class: "kicker" }, "New app"), h("h1", null, "Start a privacy-first app"), h("p", { class: "lede" }, "Each blueprint copies into a new folder in your workspace. Nothing is installed or run."))),
+      blueprints.length ? h("div", { class: "blueprint-grid" }, blueprints.map(card)) : emptyState("No blueprints", "Add one to integrations/blueprints.yaml."),
+      h("div", { class: "quiet-note" }, h("strong", null, "From a terminal: "), h("code", null, "./bin/agentctl new list"), " shows every blueprint; without ", h("code", null, "--apply"), " it only lists the files it would write.")
     );
   }
 
@@ -863,16 +2441,16 @@
     return { added, removed };
   }
   function diffHunks(lines, context = 3) {
-    const changed2 = [];
+    const changed3 = [];
     lines.forEach((line2, index) => {
-      if (line2.op !== " ") changed2.push(index);
+      if (line2.op !== " ") changed3.push(index);
     });
-    if (changed2.length === 0) return [];
+    if (changed3.length === 0) return [];
     const hunks = [];
-    let from = Math.max(0, changed2[0] - context);
-    let to = Math.min(lines.length, changed2[0] + context + 1);
+    let from = Math.max(0, changed3[0] - context);
+    let to = Math.min(lines.length, changed3[0] + context + 1);
     let previousEnd = 0;
-    for (const index of changed2.slice(1)) {
+    for (const index of changed3.slice(1)) {
       if (index - context <= to) {
         to = Math.min(lines.length, index + context + 1);
         continue;
@@ -964,7 +2542,7 @@
         button.textContent = "Edit";
       }
     };
-    const close = async () => {
+    const close2 = async () => {
       const draft = drafts.get(key);
       if (draft && dirty(draft)) {
         const ok = await confirmDialog("Discard this draft?", h("p", null, "Your changes to ", h("strong", null, rule.heading), " are not saved. Closing the editor drops them."), "Discard draft", "danger");
@@ -1080,7 +2658,7 @@
         h("div", { class: "rule-editor-bar" }, status, h(
           "div",
           { class: "row" },
-          h("button", { class: "secondary-button", type: "button", onclick: () => void close() }, "Cancel"),
+          h("button", { class: "secondary-button", type: "button", onclick: () => void close2() }, "Cancel"),
           h("button", { class: "primary-button", type: "button", onclick: () => void save() }, "Save rule")
         ))
       );
@@ -1546,14 +3124,14 @@
     const before = new Map(state.loaded.map((note) => [note.id, note]));
     const now = new Set(state.notes.map((note) => note.id));
     let added = 0;
-    let changed2 = 0;
+    let changed3 = 0;
     for (const note of state.notes) {
       const old = before.get(note.id);
       if (!old) added += 1;
-      else if (!same(old, note)) changed2 += 1;
+      else if (!same(old, note)) changed3 += 1;
     }
     const removed = state.loaded.filter((note) => !now.has(note.id)).length;
-    return { added, changed: changed2, removed };
+    return { added, changed: changed3, removed };
   }
   function noteId() {
     const bytes = crypto.getRandomValues(new Uint8Array(6));
@@ -1637,7 +3215,7 @@
       item?.focus({ preventScroll: true });
     };
     const drawMarkers = () => {
-      const items2 = visible().map(
+      const items = visible().map(
         (note, index) => h("button", {
           class: `proto-marker${note.status === "done" ? " done" : ""}`,
           type: "button",
@@ -1648,9 +3226,9 @@
         }, String(index + 1))
       );
       if (pending && pending.repo === repo && pending.prototype === name) {
-        items2.push(h("span", { class: "proto-marker new", style: `left: ${(pending.point.x * 100).toFixed(2)}%; top: ${(pending.point.y * 100).toFixed(2)}%`, "aria-hidden": "true" }, "+"));
+        items.push(h("span", { class: "proto-marker new", style: `left: ${(pending.point.x * 100).toFixed(2)}%; top: ${(pending.point.y * 100).toFixed(2)}%`, "aria-hidden": "true" }, "+"));
       }
-      mount(markers, items2);
+      mount(markers, items);
     };
     const drawComposer = () => {
       if (!pending || pending.repo !== repo || pending.prototype !== name) {
@@ -1929,9 +3507,9 @@
   function inline(node, budget = 64) {
     const plain = scalar(node);
     if (plain !== void 0) return plain.length <= budget ? plain : void 0;
-    const join = (parts, open2, close) => {
+    const join = (parts, open2, close2) => {
       if (parts.some((part) => part === void 0)) return void 0;
-      const text2 = `${open2}${parts.join(", ")}${close}`;
+      const text2 = `${open2}${parts.join(", ")}${close2}`;
       return text2.length <= budget ? text2 : void 0;
     };
     switch (node.kind) {
@@ -1998,7 +3576,7 @@
     for (const child of children(node, path)) signatures(child.node, child.path, out);
     return out;
   }
-  function changed(ctx, path, node) {
+  function changed2(ctx, path, node) {
     return ctx.before !== void 0 && ctx.before.get(path) !== JSON.stringify(node);
   }
   function changeMark() {
@@ -2006,7 +3584,7 @@
   }
   function treeNode(label, node, path, depth, ctx) {
     ctx.budget.left -= 1;
-    const isChanged = changed(ctx, path, node);
+    const isChanged = changed2(ctx, path, node);
     const text2 = inline(node);
     if (text2 !== void 0) {
       return h("div", { class: `sim-leaf${isChanged ? " sim-changed" : ""}` }, h("span", { class: "sim-key" }, label), " ", h("code", { class: `sim-value kind-${node.kind}` }, text2), isChanged ? changeMark() : null);
@@ -2061,7 +3639,7 @@
   function seconds(ms) {
     return ms === void 0 ? "" : ` in ${(ms / 1e3).toFixed(ms < 1e4 ? 1 : 0)} s`;
   }
-  function headline(sim) {
+  function headline2(sim) {
     if (sim.result?.status !== "ok") return "Step through the spec";
     const steps = sim.result.steps ?? [];
     return steps.length ? `Step ${steps.length} \xB7 ${steps[steps.length - 1].label}` : "Initial state";
@@ -2081,12 +3659,12 @@
     if (failing.length) return [ran, " ", h("strong", null, `${failing.length} invariant${failing.length === 1 ? " fails" : "s fail"}: ${failing.map((item) => item.name).join(", ")}.`)];
     return [`${ran} ${(result.invariants ?? []).some((item) => item.holds === true) ? "Every invariant checked holds." : ""}`];
   }
-  function propertyList(items2, goals, onPick) {
-    if (!items2.length) return h("p", { class: "muted small" }, "None declared.");
+  function propertyList(items, goals, onPick) {
+    if (!items.length) return h("p", { class: "muted small" }, "None declared.");
     return h(
       "ul",
       { class: "sim-checks" },
-      items2.map((item) => {
+      items.map((item) => {
         const tone = item.holds === null ? "muted" : item.holds ? "ok" : goals ? "muted" : "error";
         const label = item.holds === null ? item.kind === "leadsTo" ? "whole runs" : "not checked" : goals ? item.holds ? "reached" : "not yet" : item.holds ? "holds" : "fails";
         const glyph = goals ? item.kind === "leadsTo" ? "\u219D" : "\u2691" : item.holds === false ? "\u2717" : item.holds ? "\u2713" : "\u2200";
@@ -2238,7 +3816,7 @@ ${spec.file}`;
     const draw = () => {
       const keep = focusKey2(host);
       const result = sim.result;
-      title.textContent = headline(sim);
+      title.textContent = headline2(sim);
       back.disabled = sim.history.length === 0;
       reset.disabled = sim.history.length === 0;
       const sections = [errorBox(sim, retry)];
@@ -2299,7 +3877,7 @@ ${spec.file}`;
     ["declassify", "\u21E5", "declassifies a secret"],
     ["helper", "\u25C7", "helper"]
   ];
-  var LENSES = ["stories", "states", "split", "source", "review", "prototypes"];
+  var LENSES2 = ["stories", "states", "split", "source", "review", "prototypes"];
   var LENS_TITLES = { stories: "Stories", states: "States", split: "Split", source: "Source", review: "Review", prototypes: "Prototypes" };
   var showQuint = localStorage.getItem("ci-agent-sync.console.quint") === "1";
   function glyphs(rule) {
@@ -2414,26 +3992,26 @@ ${spec.file}`;
     if (payload.repo.id !== store.repo) return h("div", { class: "loading" }, "Loading the specs\u2026");
     const id = payload.repo.id;
     const repo = currentRepo();
-    const head = h(
+    const head3 = h(
       "header",
       { class: "view-head" },
       h("div", null, h("span", { class: "kicker" }, "Specs"), h("h1", null, `${payload.specs.length} literate spec${payload.specs.length === 1 ? "" : "s"}`), h("p", { class: "lede" }, `${repo?.name ?? payload.repo.name} \xB7 ${payload.config.specDir}/ \xB7 mode ${payload.config.mode} (${payload.config.source})`)),
       h("div", { class: "head-actions" }, h("button", { class: "secondary-button", type: "button", onclick: () => void newSpecButton(id) }, "New spec"))
     );
-    const lens = LENSES.includes(params.get("lens") ?? "") ? params.get("lens") : "stories";
+    const lens = LENSES2.includes(params.get("lens") ?? "") ? params.get("lens") : "stories";
     if (!payload.specs.length) {
-      if (lens === "prototypes") return h("div", { class: "view" }, head, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Prototypes")), await prototypesLens(id, params)), registryPanel(payload));
+      if (lens === "prototypes") return h("div", { class: "view" }, head3, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Prototypes")), await prototypesLens(id, params)), registryPanel(payload));
       const pending3 = payload.review.findings.length;
-      if (lens === "review" && pending3) return h("div", { class: "view" }, head, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Review")), reviewLens(void 0, payload, params.get("rule"))), registryPanel(payload));
-      return h("div", { class: "view" }, head, emptyState("No literate specs in this repository", h("span", null, "Create one with New spec, or run ", h("code", null, "agentctl spec new --repo . --name <area>"), ". Pick another repository in the sidebar to browse its specs."), h("div", { class: "row wrap" }, pending3 ? h("a", { class: "secondary-button", href: "#/specs?lens=review" }, `Review ${pending3} change${pending3 === 1 ? "" : "s"}`) : null, h("a", { class: "secondary-button", href: "#/specs?lens=prototypes" }, "Open prototypes"))), registryPanel(payload));
+      if (lens === "review" && pending3) return h("div", { class: "view" }, head3, h("section", { class: "spec-main" }, h("header", { class: "spec-title" }, h("h2", null, "Review")), reviewLens(void 0, payload, params.get("rule"))), registryPanel(payload));
+      return h("div", { class: "view" }, head3, emptyState("No literate specs in this repository", h("span", null, "Create one with New spec, or run ", h("code", null, "agentctl spec new --repo . --name <area>"), ". Pick another repository in the sidebar to browse its specs."), h("div", { class: "row wrap" }, pending3 ? h("a", { class: "secondary-button", href: "#/specs?lens=review" }, `Review ${pending3} change${pending3 === 1 ? "" : "s"}`) : null, h("a", { class: "secondary-button", href: "#/specs?lens=prototypes" }, "Open prototypes"))), registryPanel(payload));
     }
     const selected = payload.specs.find((spec) => spec.file === params.get("spec")) ?? payload.specs[0];
     let highlight = params.get("rule");
-    const go = (next) => {
+    const go2 = (next) => {
       const query = new URLSearchParams({ spec: selected.file, lens, ...highlight ? { rule: highlight } : {}, ...next });
       window.location.hash = `/specs?${query.toString()}`;
     };
-    const pick = (key) => go({ rule: key, lens: lens === "states" ? "split" : lens });
+    const pick = (key) => go2({ rule: key, lens: lens === "states" ? "split" : lens });
     const rail = h(
       "nav",
       { class: "spec-rail", "aria-label": "Specs" },
@@ -2452,10 +4030,10 @@ ${spec.file}`;
     const tabs = h(
       "div",
       { class: "lens-tabs", role: "tablist" },
-      LENSES.map((item) => {
+      LENSES2.map((item) => {
         const drafted = item === "stories" ? draftCount(id, selected.file) : 0;
         const label = item === "review" ? `Review${payload.review.findings.length ? ` ${payload.review.findings.length}` : ""}` : drafted ? `Stories \xB7 ${drafted} unsaved` : item === "source" && hasSourceDraft(id, selected.file) ? "Source \xB7 unsaved" : LENS_TITLES[item];
-        return h("button", { type: "button", role: "tab", "aria-selected": item === lens ? "true" : "false", class: item === lens ? "active" : "", onclick: () => go({ lens: item }) }, label);
+        return h("button", { type: "button", role: "tab", "aria-selected": item === lens ? "true" : "false", class: item === lens ? "active" : "", onclick: () => go2({ lens: item }) }, label);
       }),
       h("label", { class: "toggle" }, h("input", { type: "checkbox", checked: showQuint, onchange: (event) => {
         showQuint = event.target.checked;
@@ -2479,7 +4057,7 @@ ${spec.file}`;
     return h(
       "div",
       { class: "view" },
-      head,
+      head3,
       h(
         "div",
         { class: "spec-layout" },
@@ -2511,1030 +4089,205 @@ ${spec.file}`;
     );
   }
 
-  // web/console/src/views/blueprints.ts
-  function agentPrompt(blueprint) {
-    return [
-      `Create a new ${blueprint.name.toLowerCase()} with CI Agent Sync.`,
-      `1. Run \`agentctl new ${blueprint.id} <dir> --apply\`, then \`npm install\` and \`npm test\` in <dir>.`,
-      "2. Run `agentctl skills link --repo <dir> --apply` and read AGENTS.md there.",
-      "3. Follow the loop: change spec/**/*.md first, run `agentctl spec check --repo .`, do what its `next:` line says.",
-      "4. Stop before sign-off and ask me to review: never run `agentctl spec accept` yourself.",
-      `Load these skills: ${blueprint.skills.join(", ")}.`
-    ].join("\n");
-  }
-  async function scaffoldFlow(blueprint) {
-    const input = h("input", { type: "text", placeholder: "my-notes", "aria-label": "New folder name", autocomplete: "off" });
-    const preview = h("div", { class: "muted small" }, `New folder under ${store.workspaceRoot || "the workspace"}`);
-    input.addEventListener("input", async () => {
-      const name = input.value.trim();
-      if (!name) return;
-      try {
-        const plan2 = await api.scaffoldPlan(blueprint.id, name);
-        preview.textContent = `${plan2.target}: ${plan2.files.length} files`;
-      } catch (error) {
-        preview.textContent = error instanceof Error ? error.message : String(error);
-      }
-    });
-    const ok = await confirmDialog(`New ${blueprint.name}`, h("div", null, h("p", null, "Copies the blueprint into a new, empty folder in your workspace and replaces its name. Nothing is installed or run."), input, preview), "Create project");
-    if (!ok || !input.value.trim()) return;
-    try {
-      const result = await track(`Scaffold ${blueprint.id}`, () => api.scaffold(blueprint.id, input.value.trim()));
-      toast(result.message, "ok");
-      const steps = result.next_steps.join("\n");
-      await confirmDialog("Project created", h("div", null, h("p", null, `${result.files.length} files in `, h("code", null, result.target), ". Next, in a terminal:"), commandBlock(steps, "Next steps")), "Done");
-      const repos = await api.repos();
-      store.repos = repos.repos;
-      emit();
-    } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), "error");
-    }
-  }
-  function card(blueprint) {
-    const promptButton = h("button", { class: "secondary-button", type: "button", onclick: () => copy(agentPrompt(blueprint), promptButton) }, "Copy agent prompt");
-    return h(
-      "article",
-      { class: "blueprint" },
-      h("header", null, h("h2", null, blueprint.name), pill("privacy-first", "ok")),
-      h("p", null, prose(blueprint.summary)),
-      h("p", { class: "privacy" }, h("strong", null, "Privacy. "), prose(blueprint.privacy)),
-      h("dl", { class: "stack" }, Object.entries(blueprint.stack).map(([key, value]) => [h("dt", null, key), h("dd", null, value)])),
-      h("div", { class: "chip-row" }, h("span", { class: "label" }, "Skills"), blueprint.skills.map((id) => h("a", { class: "chip", href: `#/skills?skill=${id}` }, id))),
-      h("div", { class: "chip-row" }, h("span", { class: "label" }, "Pipeline"), blueprint.pipeline.map((phase) => h("a", { class: "chip", href: `#/pipeline?phase=${phase}` }, phase))),
-      commandLine(`./bin/${blueprint.command.replace("<dir>", "../my-app")}`),
-      h("footer", null, h("button", { class: "primary-button", type: "button", onclick: () => void scaffoldFlow(blueprint) }, "Create project"), promptButton)
-    );
-  }
-  function blueprintsView() {
-    const blueprints = store.catalog.blueprints;
-    return h(
-      "div",
-      { class: "view" },
-      h("header", { class: "view-head" }, h("div", null, h("span", { class: "kicker" }, "Blueprints"), h("h1", null, "Start a privacy-first app"), h("p", { class: "lede" }, "Reviewed starting points with the spec, the core, a loopback-only shell, tests that cite each rule, and the skills an agent needs. Scaffolding writes a new folder and nothing else."))),
-      blueprints.length ? h("div", { class: "blueprint-grid" }, blueprints.map(card)) : emptyState("No blueprints", "Add one to integrations/blueprints.yaml."),
-      h("div", { class: "quiet-note" }, h("strong", null, "From a terminal: "), h("code", null, "./bin/agentctl new list"), " shows every blueprint; without ", h("code", null, "--apply"), " it only lists the files it would write.")
-    );
-  }
-
-  // web/console/src/views/skills.ts
-  var HARNESS_ORDER = ["claude", "codex", "opencode", "gemini", "copilot", "hermes", "openclaw", "pi", "vscode", "antigravity", "aider-desk", "chatgpt"];
-  var harness = localStorage.getItem("ci-agent-sync.console.harness") || "claude";
-  var plan;
-  var HARDENING = ["bug-review", "make-it-secure", "make-it-faster", "make-it-better", "make-it-complete"];
-  function installFor(skill) {
-    return (skill.installs[harness] || "").replace("{commit}", "<reviewed-commit-sha>");
-  }
-  function skillCard(skill, focused) {
-    const step = installFor(skill);
-    return h(
-      "article",
-      { class: `skill${focused ? " highlight" : ""}`, id: `skill-${skill.id}` },
-      h("header", null, h("h3", null, skill.name), HARDENING.includes(skill.id) ? pill(`hardening ${HARDENING.indexOf(skill.id) + 1}/5`, "accent") : null),
-      h("p", null, prose(skill.purpose)),
-      skill.load_when ? h("p", { class: "muted small clamp", title: skill.load_when }, h("span", { class: "label" }, "Load when "), prose(skill.load_when)) : null,
-      h("p", { class: "muted small mono" }, `${skill.path} \xB7 ${skill.lines} lines`),
-      step ? commandLine(step) : h("p", { class: "muted small" }, `No reviewed install step for ${harness}.`)
-    );
-  }
-  async function linkPanel() {
-    const repo = currentRepo();
-    const agents = /* @__PURE__ */ new Set(["claude", "codex"]);
-    let guardrails = false;
-    const out = h("div", { class: "link-plan" });
-    const render2 = (result) => {
-      out.replaceChildren(
-        h("ul", { class: "op-list" }, result.ops.map((op) => h("li", null, pill(op.status, op.status === "present" ? "ok" : op.status === "create" || op.status === "upgrade" ? "info" : op.status === "kept" ? "warn" : "muted"), h("code", null, op.path), h("small", null, op.detail))))
-      );
-    };
-    const refresh = async () => {
-      try {
-        render2(await api.linkPlan(store.repo, [...agents], guardrails));
-      } catch (error) {
-        out.textContent = error instanceof Error ? error.message : String(error);
-      }
-    };
-    const box = (agent) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: agents.has(agent), onchange: (event) => {
-      event.target.checked ? agents.add(agent) : agents.delete(agent);
-      void refresh();
-    } }), agent);
-    const apply = h("button", {
-      class: "primary-button",
-      type: "button",
-      onclick: async () => {
-        const ok = await confirmDialog("Link skills into this repository?", h("p", null, "Creates symlinks from ", h("strong", null, repo?.name ?? "the repository"), " to this store's skills, a CLAUDE.md that imports AGENTS.md, and a managed .gitignore block, recorded in .agent-configs/managed.json. Existing files and folders, and files you edited, are never replaced."), "Link skills");
-        if (!ok) return;
-        try {
-          const result = await track("Link skills", () => api.link(store.repo, [...agents], guardrails), (value) => `${value.ops.filter((op) => op.status === "create" || op.status === "upgrade").length} change(s) for ${value.agents.join(", ")}`);
-          render2(result);
-          toast("Skills linked", "ok");
-        } catch (error) {
-          toast(error instanceof Error ? error.message : String(error), "error");
-        }
-      }
-    }, "Link skills");
-    await refresh();
-    return h(
-      "section",
-      { class: "panel" },
-      h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Project links"), h("h2", null, `One reviewed copy for every agent in ${repo?.name ?? "this repository"}`)),
-      h("p", { class: "muted" }, "Symlinks the first-party skills into each harness's project folder, so Claude Code, Codex and the rest read the same files from this store. The plan below changes nothing until you link."),
-      h("div", { class: "row wrap" }, ["claude", "codex", "gemini", "opencode", "cursor"].map(box), h("label", { class: "check" }, h("input", { type: "checkbox", onchange: (event) => {
-        guardrails = event.target.checked;
-        void refresh();
-      } }), "Claude guardrails"), apply),
-      out,
-      commandLine(`./bin/agentctl skills link --repo ${repo?.display ?? "."}`)
-    );
-  }
-  async function presenceMatrix() {
-    plan ?? (plan = (await api.skillsPlan()).rows);
-    const skills = [...new Set(plan.map((row) => row.skill))];
-    const harnesses = HARNESS_ORDER.filter((id) => plan.some((row) => row.harness === id));
-    return h(
-      "section",
-      { class: "panel" },
-      h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "On this machine"), h("h2", null, "Default skills and packs by harness")),
-      h("div", { class: "table-wrap" }, h("table", { class: "table matrix" }, h("thead", null, h("tr", null, h("th", null, "Skill"), harnesses.map((id) => h("th", null, id)))), h("tbody", null, skills.map((skill) => h("tr", null, h("td", null, skill), harnesses.map((id) => {
-        const row = plan.find((item) => item.skill === skill && item.harness === id);
-        return h("td", { title: row?.action || row?.status }, row ? pill(row.status.replace("_", " "), statusTone(row.status === "manual_check" ? "info" : row.status)) : "");
-      })))))),
-      h("p", { class: "muted small" }, "Read-only: the plan never installs. Hover a cell for the reviewed install step.")
-    );
-  }
-  async function skillsView(params) {
-    const catalog = store.catalog;
-    const focus = params.get("skill");
-    const select = h("select", { "aria-label": "Harness", onchange: (event) => {
-      harness = event.target.value;
-      localStorage.setItem("ci-agent-sync.console.harness", harness);
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
-    } }, HARNESS_ORDER.map((id) => h("option", { value: id, selected: id === harness }, id)));
-    if (focus) queueMicrotask(() => document.getElementById(`skill-${focus}`)?.scrollIntoView({ block: "center" }));
-    const [links, matrix] = await Promise.all([linkPanel(), presenceMatrix()]);
-    return h(
-      "div",
-      { class: "view" },
-      h("header", { class: "view-head" }, h("div", null, h("span", { class: "kicker" }, "Skills"), h("h1", null, `${catalog.skills.first_party.length} first-party skills`), h("p", { class: "lede" }, "Open Agent Skills that every harness reads. Installs stay audit-first: read the SKILL.md, pin the commit you reviewed, then install or link.")), h("div", { class: "head-actions" }, h("label", { class: "inline-select" }, "Install for ", select))),
-      h("div", { class: "skill-grid" }, catalog.skills.first_party.map((skill) => skillCard(skill, focus === skill.id))),
-      links,
-      matrix,
-      h(
-        "section",
-        { class: "panel" },
-        h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Upstream"), h("h2", null, "Default skills and reviewed packs")),
-        h("ul", { class: "plain" }, catalog.skills.defaults.map((skill) => h("li", null, h("strong", null, skill.id), ` \xB7 ${skill.repository} @ ${skill.pinned_commit.slice(0, 10)} \xB7 ${skill.license}`, h("small", null, skill.purpose))), catalog.skills.packs.map((pack) => h("li", null, h("strong", null, pack.id), ` \xB7 ${pack.included} included, ${pack.excluded} excluded \xB7 ${pack.repository} @ ${pack.pinned_commit.slice(0, 10)}`, h("small", null, pack.purpose))))
-      )
-    );
-  }
-
-  // web/console/src/views/toolchains.ts
-  var probe;
-  var probing = false;
-  var RING_NOTES = {
-    adopt: "Use by default",
-    trial: "Use on real work, with the pins",
-    assess: "Read about it, try it aside",
-    hold: "Do not start new work with it"
-  };
-  function toolchainsView() {
-    const catalog = store.catalog;
-    const byId = new Map((probe ?? []).map((check) => [check.id.replace(/^toolchain\./u, ""), check]));
-    const probeButton = h("button", {
-      class: "primary-button",
-      type: "button",
-      disabled: probing,
-      onclick: async () => {
-        probing = true;
-        emit();
-        try {
-          const result = await track("Probe toolchains", () => api.toolchains(), (value) => `${value.checks.filter((check) => check.status === "ok").length} of ${value.checks.length} installed`);
-          probe = result.checks;
-        } finally {
-          probing = false;
-          emit();
-        }
-      }
-    }, probing ? "Probing\u2026" : probe ? "Probe again" : "Probe this machine");
-    const rings = ["adopt", "trial", "assess", "hold"];
-    return h(
-      "div",
-      { class: "view" },
-      h("header", { class: "view-head" }, h("div", null, h("span", { class: "kicker" }, "Toolchains"), h("h1", null, "Formal tools, pinned exactly"), h("p", { class: "lede" }, "Every check runs a pinned version with telemetry off. The probe runs each tool's version command with a timeout; it installs nothing.")), h("div", { class: "head-actions" }, probeButton)),
-      h("div", { class: "ring-legend" }, rings.map((ring) => h("span", null, pill(ring, statusTone(ring)), " ", RING_NOTES[ring]))),
-      h(
-        "div",
-        { class: "table-wrap" },
-        h(
-          "table",
-          { class: "table" },
-          h("thead", null, h("tr", null, ["Tool", "Ring", "Pin", "On this machine", "Purpose"].map((label) => h("th", null, label)))),
-          h(
-            "tbody",
-            null,
-            catalog.toolchains.map((tool) => {
-              const check = byId.get(tool.id);
-              return h(
-                "tr",
-                null,
-                h("td", null, h("strong", null, tool.name), h("small", null, tool.kind)),
-                h("td", null, pill(tool.ring, statusTone(tool.ring))),
-                h("td", { class: "mono" }, tool.version || "\u2014"),
-                h("td", null, check ? [pill(check.status === "ok" ? check.version ?? "ok" : check.status, statusTone(check.status === "not-installed" ? "missing" : check.status)), h("small", null, check.detail)] : h("span", { class: "muted small" }, "not probed")),
-                h("td", null, h("p", { class: "small" }, prose(tool.purpose)), tool.traps ? h("small", { class: "muted" }, `${tool.traps} known trap${tool.traps === 1 ? "" : "s"} in toolchains.yaml`) : null)
-              );
-            })
-          )
-        )
-      ),
-      commandLine("./bin/agentctl spec toolchains")
-    );
-  }
-
-  // web/console/src/views/agents.ts
-  function agentsView() {
-    const catalog = store.catalog;
-    const serverRisk = /* @__PURE__ */ new Map();
-    for (const bundle of catalog.bundles) for (const server of bundle.servers) if (bundle.high_risk) serverRisk.set(server, true);
-    return h(
-      "div",
-      { class: "view" },
-      h("header", { class: "view-head" }, h("div", null, h("span", { class: "kicker" }, "Harnesses & MCP"), h("h1", null, "One policy, every agent"), h("p", { class: "lede" }, "Provider routes, MCP bundles and skills travel between harnesses. Sessions, OAuth state and device identity stay in each app; credential values stay in 1Password."))),
-      h(
-        "section",
-        { class: "panel" },
-        h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Harnesses"), h("h2", null, `${catalog.harnesses.length} agent harnesses`)),
-        h("div", { class: "card-grid" }, catalog.harnesses.map((harness2) => h("article", { class: "mini-card" }, h("h3", null, harness2.name), harness2.command ? h("code", null, harness2.command) : null, h("div", { class: "chip-row" }, harness2.capabilities.slice(0, 6).map((capability) => h("span", { class: "chip static" }, capability))))))
-      ),
-      h(
-        "section",
-        { class: "panel" },
-        h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Capability bundles"), h("h2", null, "What a profile can enable")),
-        h("div", { class: "card-grid" }, catalog.bundles.map((bundle) => h("article", { class: `mini-card${bundle.high_risk ? " risk" : ""}` }, h("header", null, h("h3", null, bundle.name), bundle.high_risk ? pill("high risk", "error") : pill("reviewed", "ok")), h("p", { class: "small" }, prose(bundle.description ?? "")), h("div", { class: "chip-row" }, bundle.servers.map((server) => h("span", { class: "chip static" }, server))))))
-      ),
-      h(
-        "section",
-        { class: "panel" },
-        h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "MCP registry"), h("h2", null, `${catalog.mcp_servers.length} reviewed servers, off until enabled`)),
-        h("div", { class: "table-wrap" }, h("table", { class: "table" }, h("thead", null, h("tr", null, ["Server", "Transport", "State", "Capability", "Clients"].map((label) => h("th", null, label)))), h("tbody", null, catalog.mcp_servers.map((server) => h("tr", null, h("td", null, h("strong", null, server.name), serverRisk.get(server.id) ? pill("high risk", "error") : null, h("small", null, server.owner)), h("td", { class: "mono" }, server.transport), h("td", null, pill(server.state.replaceAll("_", " "), server.state === "opt_in" ? "info" : "muted")), h("td", null, server.capability || "\u2014"), h("td", { class: "small" }, server.clients.join(", ")))))))
-      ),
-      h(
-        "section",
-        { class: "panel" },
-        h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "Providers"), h("h2", null, "Model and companion routes")),
-        h("div", { class: "table-wrap" }, h("table", { class: "table" }, h("thead", null, h("tr", null, ["Provider", "Class", "Credential reference", "Primary clients"].map((label) => h("th", null, label)))), h("tbody", null, catalog.providers.map((provider) => h("tr", null, h("td", null, h("strong", null, provider.name)), h("td", null, pill(provider.class, provider.class === "companion" ? "accent" : "muted")), h("td", { class: "mono small" }, provider.env || provider.endpoint_env || "\u2014"), h("td", { class: "small" }, provider.clients.join(", "))))))),
-        h("p", { class: "muted small" }, "Only environment variable names are shown; values never reach the browser.")
-      )
-    );
-  }
-
-  // web/console/src/views/workflows.ts
-  var WRITES = {
-    false: ["read-only", "ok"],
-    false_until_confirmed: ["writes after confirmation", "warn"],
-    true: ["writes, ledger required", "error"]
-  };
-  function workflowsView() {
-    const catalog = store.catalog;
-    return h(
-      "div",
-      { class: "view" },
-      h("header", { class: "view-head" }, h("div", null, h("span", { class: "kicker" }, "Workflows"), h("h1", null, `${catalog.workflows.length} workflow packs`), h("p", { class: "lede" }, "A portable task vocabulary. A harness may render a pack as a skill, prompt or command, but it keeps the approval policy."))),
-      h(
-        "div",
-        { class: "workflow-list" },
-        catalog.workflows.map((pack) => {
-          const [label, tone] = WRITES[pack.writes] ?? [pack.writes, "muted"];
-          return h(
-            "article",
-            { class: "workflow" },
-            h("header", null, h("h3", null, pack.name), pill(label, tone)),
-            h("ol", { class: "sequence" }, pack.sequence.map((step) => h("li", null, step.replaceAll("-", " ")))),
-            h("div", { class: "meta" }, pack.profiles.length ? h("span", null, h("span", { class: "label" }, "Profiles "), pack.profiles.join(", ")) : null, pack.bundles.length ? h("span", null, h("span", { class: "label" }, "Bundles "), pack.bundles.join(", ")) : null, pack.output ? h("span", null, h("span", { class: "label" }, "Output "), pack.output) : null),
-            pack.requires.length ? h("div", { class: "chip-row" }, h("span", { class: "label" }, "Requires"), pack.requires.map((item) => h("span", { class: "chip static" }, item.replaceAll("_", " ")))) : null,
-            pack.command ? commandLine(pack.command) : null
-          );
-        })
-      )
-    );
-  }
-
-  // web/console/src/views/operate.ts
-  var results = /* @__PURE__ */ new Map();
-  var busy = /* @__PURE__ */ new Set();
-  function summarize(data) {
-    if (!data || typeof data !== "object") return "";
-    const record = data;
-    const summary2 = record.summary;
-    if (summary2) return Object.entries(summary2).map(([key, value]) => `${value} ${key}`).join(" \xB7 ");
-    const checks = record.checks;
-    if (Array.isArray(checks)) return `${checks.length} checks`;
-    const records = record.records;
-    if (Array.isArray(records)) return `${records.length} files in the plan`;
-    return "";
-  }
-  function checkCard(kind, title, body, command) {
-    const result = results.get(kind);
-    return h(
-      "article",
-      { class: "op-card" },
-      h("header", null, h("h3", null, title), result ? pill(result.status, statusTone(result.status)) : pill("read-only", "muted")),
-      h("p", { class: "small" }, body),
-      result ? h("p", { class: "small mono" }, result.message || summarize(result.data) || `exit ${result.exit_code ?? 0}`) : null,
-      h("footer", null, h("button", {
-        class: "secondary-button",
-        type: "button",
-        disabled: busy.has(kind),
-        onclick: async () => {
-          busy.add(kind);
-          emit();
-          try {
-            results.set(kind, await track(title, () => api.check(kind), (value) => value.message || summarize(value.data) || value.status));
-          } catch (error) {
-            results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
-          } finally {
-            busy.delete(kind);
-            emit();
-          }
-        }
-      }, busy.has(kind) ? "Running\u2026" : "Run"), commandLine(command))
-    );
-  }
-  function actionCard(kind, title, body, confirmText) {
-    const result = results.get(kind);
-    return h(
-      "article",
-      { class: "op-card" },
-      h("header", null, h("h3", null, title), result ? pill(result.status, statusTone(result.status)) : pill("local write", "warn")),
-      h("p", { class: "small" }, body),
-      result?.message ? h("p", { class: "small mono" }, result.message) : null,
-      h("footer", null, h("button", {
-        class: "primary-button",
-        type: "button",
-        onclick: async () => {
-          if (!await confirmDialog(title, h("p", null, confirmText), title)) return;
-          try {
-            const value = await track(title, () => kind === "render" ? api.render() : api.backup());
-            results.set(kind, value);
-            toast(value.message ?? "Done", "ok");
-          } catch (error) {
-            results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
-          }
-          emit();
-        }
-      }, title))
-    );
-  }
-  function operateView() {
-    return h(
-      "div",
-      { class: "view" },
-      h("header", { class: "view-head" }, h("div", null, h("span", { class: "kicker" }, "Operate"), h("h1", null, "Keep the machine and the fleet honest"), h("p", { class: "lede" }, "Read-only checks report evidence. The two local actions write only under the ignored local/ folder, and only after you confirm."))),
-      h(
-        "div",
-        { class: "op-grid" },
-        actionCard("render", "Generate portable config", "Renders every harness's portable artifacts under local/rendered/. Native app state is not touched.", "Writes portable artifacts under local/rendered/ in this store. No harness configuration or credential is changed."),
-        actionCard("backup", "Create redacted backup", "Snapshots the agent configs found on this machine under local/backups/, with credential values redacted.", "Copies the agent configs on this machine into local/backups/, redacting credential values. Sessions, OAuth stores and databases are skipped."),
-        checkCard("backup-plan", "Preview backup", "Lists the files a backup would include, and skips missing ones.", "./bin/agentctl backup --dry-run"),
-        checkCard("doctor", "Doctor", "Commands, configs, endpoints and the credential backend on this machine.", "./bin/agentctl doctor --json"),
-        checkCard("fleet", "Fleet smoke", "Tailscale and Hub liveness for the named targets.", "./bin/agentctl fleet smoke --json"),
-        checkCard("marketplace", "Marketplace audit", "Release tags, Hub and Memory wiring, and image pins.", "./bin/agentctl marketplace audit --strict")
-      ),
-      h("div", { class: "quiet-note" }, h("strong", null, "Not here on purpose. "), "Sync, credential import, fleet changes and deploys stay in the terminal, where each one shows its plan and asks before it writes.", commandLine("./bin/agentctl sync"))
-    );
-  }
-
-  // web/console/src/views/worktrees.ts
-  var STATES = {
-    main: { label: "main checkout", tone: "muted", hint: "The repository itself; it needs no record." },
-    registered: { label: "registered", tone: "ok", hint: "" },
-    unregistered: { label: "unregistered", tone: "warn", hint: "Nobody recorded who made it or why." },
-    missing: { label: "missing", tone: "error", hint: "Its folder is gone." },
-    orphaned: { label: "not a worktree", tone: "warn", hint: "Git no longer lists this folder as a worktree." }
-  };
-  function shellWord(text2) {
-    if (/^[A-Za-z0-9._/~@+-]*$/u.test(text2)) return text2;
-    return `'${text2.replaceAll("'", "'\\''")}'`;
-  }
-  function shellPath(display) {
-    if (display.startsWith("~/") && !/^[A-Za-z0-9._/~@+-]*$/u.test(display)) return `~/${shellWord(display.slice(2))}`;
-    return shellWord(display);
-  }
-  function age(iso) {
-    const ms = Date.now() - Date.parse(iso);
-    if (!iso || !Number.isFinite(ms)) return "\u2014";
-    const minutes = Math.floor(Math.max(0, ms) / 6e4);
-    if (minutes < 1) return "<1 min";
-    if (minutes < 60) return `${minutes} min`;
-    const hours = Math.round(minutes / 60);
-    return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} d`;
-  }
-  function fix(row, repo, repoFlag) {
-    if (row.state === "unregistered") {
-      const path = row.where ?? `<path to ${row.name}>`;
-      return `./bin/agentctl worktrees record ${shellWord(path)}${repoFlag} --agent <who> --why "<what it is for>"`;
-    }
-    if (row.state === "missing") {
-      const git = repo && !repo.self ? `git -C ${shellPath(repo.display)} worktree prune` : "git worktree prune";
-      return `${git} && ./bin/agentctl worktrees prune${repoFlag}`;
-    }
-    if (row.state === "orphaned") return `./bin/agentctl worktrees forget ${shellWord(row.where ?? `<path to ${row.name}>`)}${repoFlag}`;
-    return void 0;
-  }
-  var COLUMNS = ["Worktree", "State", "Branch", "Agent", "Why", "Age"];
-  function rowView(row, repo, repoFlag) {
-    const state = STATES[row.state];
-    const command = fix(row, repo, repoFlag);
-    const classes = [row.current ? "current" : "", command ? "has-fix" : ""].filter(Boolean).join(" ");
-    const base = row.base ? `from ${row.base}${row.base_commit && !row.base_commit.startsWith(row.base) ? ` \xB7 ${row.base_commit}` : ""}` : "";
-    const main = h(
-      "tr",
-      { class: classes },
-      h("td", { class: "worktree-name" }, h("strong", null, row.name), row.current ? pill("picked", "info") : null, h("small", { class: "mono" }, row.where ?? "outside the repository's folder")),
-      h("td", { class: "worktree-state" }, pill(state.label, state.tone), state.hint ? h("small", null, state.hint) : null),
-      h("td", null, h("code", null, row.branch || "\u2014"), row.head ? h("small", { class: "mono" }, row.head) : null, base ? h("small", { class: "mono", title: "The ref the branch was made from, and its commit then" }, base) : null),
-      h("td", null, row.agent || h("span", { class: "muted" }, "\u2014")),
-      h("td", { class: "worktree-why" }, row.why ? h("p", null, row.why) : h("span", { class: "muted" }, "\u2014")),
-      h("td", { class: "mono small", title: row.created_at ? new Date(row.created_at).toLocaleString() : void 0 }, row.created_at ? age(row.created_at) : "\u2014")
-    );
-    if (!command) return [main];
-    return [main, h("tr", { class: ["worktree-fix", row.current ? "current" : ""].filter(Boolean).join(" ") }, h("td", { colspan: String(COLUMNS.length) }, commandLine(command)))];
-  }
-  async function worktreesView() {
-    const repo = currentRepo();
-    const name = repo?.name ?? "this repository";
-    const head = h(
-      "header",
-      { class: "view-head" },
-      h("div", null, h("span", { class: "kicker" }, "Operate"), h("h1", null, "Worktrees"), h("p", { class: "lede" }, "Every worktree of ", h("strong", null, name), ", with the agent that made it and why. Agents record their worktrees with ", h("code", null, "agentctl worktrees add"), "; this view only reads."))
-    );
-    let payload;
-    try {
-      payload = await api.worktrees(store.repo);
-    } catch (error) {
-      return h("div", { class: "view" }, head, emptyState("The worktrees could not be listed", error instanceof Error ? error.message : String(error)));
-    }
-    const repoFlag = repo && !repo.self ? ` --repo ${shellPath(repo.display)}` : "";
-    const folder = repo?.self ? "CI-Agent-Sync" : repo?.name ?? "repo";
-    const add = `./bin/agentctl worktrees add ../${folder}-<task>${repoFlag} --branch <owner>/<task> --agent claude-code --why "<what it is for, in one line>"`;
-    const summary2 = payload.summary;
-    return h(
-      "div",
-      { class: "view" },
-      head,
-      h(
-        "div",
-        { class: "signal-row" },
-        pill(`${summary2.registered} registered`, summary2.registered ? "ok" : "muted"),
-        pill(`${summary2.unregistered} unregistered`, summary2.unregistered ? "warn" : "muted"),
-        pill(`${summary2.missing} missing`, summary2.missing ? "error" : "muted"),
-        summary2.orphaned ? pill(`${summary2.orphaned} not worktrees any more`, "warn") : null,
-        payload.registry.present ? null : pill("No registry yet", "muted", "Nothing has been recorded for this repository"),
-        payload.registry.problem ? pill("Registry unreadable", "error", payload.registry.problem) : null,
-        payload.registry.ignored ? pill(`${payload.registry.ignored} unreadable ${payload.registry.ignored === 1 ? "entry" : "entries"} kept`, "warn", "Entries without an absolute path stay in the registry file as written; fix them there to list them") : null
-      ),
-      payload.worktrees.length ? h(
-        "div",
-        { class: "table-wrap" },
-        h(
-          "table",
-          { class: "table worktrees" },
-          h("thead", null, h("tr", null, COLUMNS.map((label) => h("th", null, label)))),
-          h("tbody", null, payload.worktrees.flatMap((row) => rowView(row, repo, repoFlag)))
-        )
-      ) : emptyState("No worktrees", "Git lists no worktree for this repository."),
-      h(
-        "section",
-        { class: "panel" },
-        h("header", { class: "panel-head" }, h("span", { class: "kicker" }, "New worktree"), h("h2", null, "One task, one worktree, one branch")),
-        h("p", { class: "muted small" }, "Makes the worktree on a new branch with git worktree add, then records who made it and why. A relative path is taken from the repository's folder. Pass --base to branch from something other than HEAD."),
-        commandBlock(add, "Make and record a worktree")
-      ),
-      h(
-        "div",
-        { class: "quiet-note" },
-        h("strong", null, "Where the record lives. "),
-        "In the repository's git folder (",
-        h("code", null, ".git/ci-agent-sync/worktrees.json"),
-        "), shared by all of its worktrees and never committed. ",
-        h("code", null, "forget"),
-        " and ",
-        h("code", null, "prune"),
-        " change only that file; no worktree or branch is ever deleted.",
-        commandLine(`./bin/agentctl worktrees list${repoFlag}`)
-      )
-    );
-  }
-
-  // web/console/src/live-link.ts
-  var STREAM_EVENTS = ["check.started", "check.finished", "ready"];
-  var STATES2 = ["connecting", "live", "offline"];
-  var MAX_RUNNING = 80;
-  function asMessage(value) {
-    if (!value || typeof value !== "object") return void 0;
-    const item = value;
-    if (item.kind === "hello" || item.kind === "retry") return { kind: item.kind };
-    if (item.kind === "state" && STATES2.includes(item.state)) return { kind: "state", state: item.state };
-    if (item.kind === "event" && STREAM_EVENTS.includes(item.type)) return { kind: "event", type: item.type, data: item.data };
-    return void 0;
-  }
-  function runOf(data) {
-    const run = data && typeof data === "object" ? data.run : void 0;
-    return typeof run === "string" ? run : void 0;
-  }
-  var LiveLink = class {
-    constructor(options) {
-      __publicField(this, "role", "follower");
-      __publicField(this, "state", "connecting");
-      __publicField(this, "options");
-      __publicField(this, "minDelay");
-      __publicField(this, "maxDelay");
-      __publicField(this, "delay");
-      __publicField(this, "stream");
-      // Bumped whenever a stream is dropped, so a late report from it is ignored.
-      __publicField(this, "generation", 0);
-      __publicField(this, "retry");
-      __publicField(this, "release");
-      // As the leader: the started event of each run still going, for tabs that open later.
-      __publicField(this, "running", /* @__PURE__ */ new Map());
-      // As the leader: the stream has sent `ready`, so `running` matches the server.
-      __publicField(this, "synced", false);
-      __publicField(this, "hidden", false);
-      __publicField(this, "stopped", false);
-      this.options = options;
-      this.minDelay = options.minDelayMs ?? 1e3;
-      this.maxDelay = options.maxDelayMs ?? 3e4;
-      this.delay = this.minDelay;
-    }
-    start() {
-      const { channel, lock } = this.options;
-      if (!channel || !lock) {
-        this.alone();
-        return;
-      }
-      channel.listen((value) => this.receive(value));
-      const hold = () => new Promise((letGo) => {
-        if (this.stopped || this.role === "alone") {
-          letGo();
-          return;
-        }
-        this.release = letGo;
-        this.role = "leader";
-        this.connect();
-      });
-      let asked;
-      try {
-        asked = lock(hold);
-      } catch (error) {
-        asked = Promise.reject(error);
-      }
-      asked.catch(() => {
-        if (!this.stopped && this.role === "follower") this.alone();
-      });
-      channel.post({ kind: "hello" });
-    }
-    /** The network or the tab is back: try again now. A follower asks the tab that streams. */
-    retryNow() {
-      if (this.stopped) return;
-      if (this.role === "follower") {
-        this.options.channel?.post({ kind: "retry" });
-        return;
-      }
-      if (this.state !== "offline" || this.hidden) return;
-      this.delay = this.minDelay;
-      this.connect();
-    }
-    /**
-     * A tab that streams alone lets go of its connection while hidden and opens it again when
-     * shown. The leader keeps its stream: the other tabs depend on it.
-     */
-    setHidden(hidden) {
-      if (this.stopped || this.role !== "alone" || hidden === this.hidden) return;
-      this.hidden = hidden;
-      if (hidden) {
-        this.drop();
-        this.setState("offline");
-        return;
-      }
-      this.delay = this.minDelay;
-      this.connect();
-    }
-    /** Close the stream, let go of the lock and leave the channel, for good. */
-    stop() {
-      if (this.stopped) return;
-      this.stopped = true;
-      this.drop();
-      this.release?.();
-      this.release = void 0;
-      this.options.channel?.close();
-    }
-    alone() {
-      this.role = "alone";
-      this.connect();
-    }
-    connect() {
-      this.drop();
-      this.setState("connecting");
-      const generation = this.generation;
-      const current = () => generation === this.generation && !this.stopped;
-      this.stream = this.options.connect({
-        open: () => {
-          if (!current()) return;
-          this.delay = this.minDelay;
-          this.setState("live");
-        },
-        error: () => {
-          if (!current()) return;
-          this.drop();
-          this.setState("offline");
-          const wait = this.delay + Math.floor((this.options.random ?? Math.random)() * 500);
-          this.delay = Math.min(this.delay * 2, this.maxDelay);
-          this.retry = setTimeout(() => {
-            this.retry = void 0;
-            if (!this.stopped) this.connect();
-          }, wait);
-        },
-        event: (type, data) => {
-          if (current()) this.deliver(type, data);
-        }
-      });
-    }
-    drop() {
-      this.generation += 1;
-      if (this.retry !== void 0) clearTimeout(this.retry);
-      this.retry = void 0;
-      this.stream?.close();
-      this.stream = void 0;
-      this.synced = false;
-    }
-    deliver(type, data) {
-      if (this.role === "leader") {
-        this.track(type, data);
-        this.options.channel?.post({ kind: "event", type, data });
-      }
-      this.options.onEvent(type, data);
-    }
-    track(type, data) {
-      const run = runOf(data);
-      if (type === "check.started" && run) {
-        this.running.set(run, data);
-        if (this.running.size > MAX_RUNNING) this.running.delete(this.running.keys().next().value);
-      } else if (type === "check.finished" && run) {
-        this.running.delete(run);
-      } else if (type === "ready") {
-        const listed = data && typeof data === "object" ? data.open : void 0;
-        const open2 = new Set(Array.isArray(listed) ? listed.map(String) : []);
-        for (const id of [...this.running.keys()]) if (!open2.has(id)) this.running.delete(id);
-        this.synced = true;
-      }
-    }
-    receive(value) {
-      const message3 = asMessage(value);
-      if (!message3 || this.stopped) return;
-      if (this.role === "leader") {
-        if (message3.kind === "hello") this.greet();
-        else if (message3.kind === "retry") this.retryNow();
-        return;
-      }
-      if (this.role !== "follower") return;
-      if (message3.kind === "state") this.setState(message3.state);
-      else if (message3.kind === "event") this.options.onEvent(message3.type, message3.data);
-    }
-    /**
-     * A tab opened: tell it whether the stream is live and which runs are going. Until the
-     * stream's own `ready` arrives the leader does not know the runs yet, and says nothing about
-     * them: that `ready` reaches every tab anyway.
-     */
-    greet() {
-      const channel = this.options.channel;
-      if (!channel) return;
-      channel.post({ kind: "state", state: this.state });
-      if (!this.synced) return;
-      for (const data of this.running.values()) channel.post({ kind: "event", type: "check.started", data });
-      channel.post({ kind: "event", type: "ready", data: { open: [...this.running.keys()] } });
-    }
-    setState(state) {
-      if (this.state === state) return;
-      this.state = state;
-      this.options.onState(state);
-      if (this.role === "leader") this.options.channel?.post({ kind: "state", state });
-    }
-  };
-
-  // web/console/src/live.ts
-  var live = { state: "connecting" };
-  var EVENTS_URL = "/api/console/events";
-  var SHARE_NAME = "ci-agent-sync.console.live";
-  var remote = /* @__PURE__ */ new Map();
-  var repaintChip;
-  function setState(state) {
-    if (live.state === state) return;
-    live.state = state;
-    repaintChip?.();
-  }
-  function repoName(id) {
-    return store.repos.find((repo) => repo.id === id)?.name ?? id;
-  }
-  function where(event) {
-    return event.source === "console" ? "another console tab" : "a terminal";
-  }
-  function headline2(event) {
-    const stages = event.stages ?? [];
-    if (event.status === "stopped") return "stopped before it finished";
-    if (stages.length === 0) {
-      if (event.source === "console") return "it could not run";
-      return event.status === "ok" ? "registry checks passed" : "a registry check failed";
-    }
-    const count = (status) => stages.filter((stage) => stage.status === status).length;
-    const skipped = stages.filter((stage) => !["ok", "warn", "error"].includes(stage.status)).length;
-    return count("error") ? `${count("error")} failing` : count("warn") ? `${count("warn")} to review` : skipped ? `No failures \xB7 ${skipped} skipped` : "All green";
-  }
-  function scope(repos) {
-    const route = window.location.hash.replace(/^#\/?/u, "").split("?")[0] || "overview";
-    return repos.includes(store.repo) && (route === "overview" || route === "pipeline") ? "view" : "chrome";
-  }
-  function started(event) {
-    if (event.tab === TAB_ID || remote.has(event.run)) return;
-    const job = addJob(`10-stage check in ${where(event)}`, event.repo, event.at);
-    remote.set(event.run, { repo: event.repo, job });
-    store.running.add(event.repo);
-    emit(scope([event.repo]));
-  }
-  function finished(event) {
-    if (event.tab === TAB_ID) return;
-    const known = remote.get(event.run);
-    remote.delete(event.run);
-    if (known) store.running.delete(event.repo);
-    else if (event.status === "stopped") return;
-    const job = known?.job ?? addJob(`10-stage check in ${where(event)}`, event.repo, event.at);
-    const verdict = headline2(event);
-    job.status = event.status === "ok" ? "ok" : event.status === "stopped" ? "warn" : "error";
-    job.message = event.status === "stopped" ? "Stopped before it finished" : event.next?.action ?? verdict;
-    job.finished = event.at;
-    if (event.stages?.length) {
-      saveRun(event.repo, { kind: "spec-check", status: event.status ?? "error", repo: event.repo, duration_ms: event.duration_ms ?? 0, stages: event.stages, next: event.next, at: event.at });
-    }
-    toast(
-      event.status === "stopped" ? `Check stopped in ${where(event)} before it finished: ${repoName(event.repo)}` : `Check finished in ${where(event)}: ${repoName(event.repo)} - ${verdict}`,
-      event.status === "ok" ? "ok" : event.status === "stopped" ? "warn" : "error"
-    );
-    emit(scope([event.repo]));
-  }
-  function ready(open2) {
-    const still = new Set(open2);
-    const ended = [];
-    for (const [run, item] of remote) {
-      if (still.has(run)) continue;
-      remote.delete(run);
-      store.running.delete(item.repo);
-      item.job.status = "warn";
-      item.job.message = "Ended while this tab was offline; run the check again to see the outcome.";
-      item.job.finished = (/* @__PURE__ */ new Date()).toISOString();
-      ended.push(item.repo);
-    }
-    if (ended.length) emit(scope(ended));
-  }
-  function parse(message3) {
-    try {
-      return JSON.parse(String(message3.data));
-    } catch {
-      return void 0;
-    }
-  }
-  function isCheckEvent(value) {
-    return Boolean(value) && typeof value.run === "string" && typeof value.repo === "string" && typeof value.at === "string";
-  }
-  function dispatch(type, data) {
-    if (type === "ready") {
-      const open2 = data?.open;
-      ready(Array.isArray(open2) ? open2.map(String) : []);
-    } else if (isCheckEvent(data)) {
-      if (type === "check.started") started(data);
-      else finished(data);
-    }
-  }
-  function openStream(handlers) {
-    const source = new EventSource(EVENTS_URL);
-    source.onopen = () => handlers.open();
-    source.onerror = () => handlers.error();
-    for (const type of STREAM_EVENTS) source.addEventListener(type, (message3) => handlers.event(type, parse(message3)));
-    return { close: () => source.close() };
-  }
-  function sharing() {
-    if (typeof BroadcastChannel === "undefined" || typeof navigator === "undefined" || !navigator.locks) return void 0;
-    const tabs = new BroadcastChannel(SHARE_NAME);
-    return {
-      channel: {
-        post: (message3) => tabs.postMessage(message3),
-        listen: (receive) => {
-          tabs.onmessage = (message3) => receive(message3.data);
-        },
-        close: () => tabs.close()
-      },
-      lock: (hold) => navigator.locks.request(SHARE_NAME, hold)
-    };
-  }
-  var link;
-  function begin() {
-    link?.stop();
-    link = new LiveLink({ connect: openStream, ...sharing(), onState: setState, onEvent: dispatch });
-    link.start();
-    link.setHidden(document.hidden);
-  }
-  function startLive() {
-    if (typeof EventSource === "undefined") {
-      setState("offline");
-      return;
-    }
-    begin();
-    window.addEventListener("online", () => link?.retryNow());
-    document.addEventListener("visibilitychange", () => {
-      link?.setHidden(document.hidden);
-      if (!document.hidden) link?.retryNow();
-    });
-    window.addEventListener("pageshow", (event) => {
-      if (event.persisted) begin();
-    });
-  }
-  function liveChip(place) {
-    const label = h("span");
-    const chip = h("span", null, h("span", { class: "status-dot", "aria-hidden": "true" }), label);
-    const paint = () => {
-      const word = live.state === "live" ? "Live" : live.state === "connecting" ? "Connecting" : "Offline";
-      const detail = live.state === "live" ? "Checks started in a terminal or another tab show up here as they run." : live.state === "connecting" ? "Connecting to the live check events." : "Live updates stopped; retrying with a growing delay.";
-      chip.className = `local-chip live-${live.state}`;
-      chip.title = `This console answers on 127.0.0.1 only. ${detail}`;
-      label.textContent = `${place} \xB7 ${word}`;
-    };
-    paint();
-    repaintChip = paint;
-    return chip;
-  }
-
   // web/console/src/main.ts
-  var ROUTES = [
-    { id: "overview", title: "Overview", group: "Build", hint: "The map: repo state, pipeline and counts", render: overviewView },
-    { id: "pipeline", title: "Pipeline", group: "Build", hint: "Idea to ship, and the 10-stage check", render: pipelineView },
-    { id: "specs", title: "Specs", group: "Build", hint: "Stories, rules, state graphs and sign-off", render: specsView },
-    { id: "blueprints", title: "Blueprints", group: "Build", hint: "Privacy-first full-stack app templates", render: blueprintsView },
-    { id: "toolchains", title: "Toolchains", group: "Verify", hint: "Pinned formal tools and what is installed", render: toolchainsView },
-    { id: "skills", title: "Skills", group: "Agents", hint: "Skills for every harness, audit-first", render: skillsView },
-    { id: "agents", title: "Harnesses & MCP", group: "Agents", hint: "Agents, providers, MCP servers and bundles", render: agentsView },
-    { id: "workflows", title: "Workflows", group: "Agents", hint: "Workflow packs and their approval gates", render: workflowsView },
-    { id: "operate", title: "Operate", group: "Operate", hint: "Render, back up and read-only checks", render: operateView },
-    { id: "worktrees", title: "Worktrees", group: "Operate", hint: "Which agent made each worktree, and why", render: worktreesView }
-  ];
-  var THEME_KEY = "ci-agent-sync.console.theme";
-  function parseHash() {
-    const [path, query = ""] = window.location.hash.replace(/^#\/?/u, "").split("?");
-    const route = ROUTES.find((item) => item.id === path) ?? ROUTES[0];
-    return { route, params: new URLSearchParams(query) };
+  var LEGACY_LENS = /* @__PURE__ */ new Map([["rules", "stories"], ["coverage", "prototypes"], ["problems", "stories"]]);
+  function specAdapter(params) {
+    const legacy = new URLSearchParams(params);
+    const lens = params.get("view") ?? (params.get("try") === "1" ? "states" : LEGACY_LENS.get(params.get("tab") ?? ""));
+    for (const name of ["view", "tab", "try", "do"]) legacy.delete(name);
+    if (lens) legacy.set("lens", lens);
+    return specsView(legacy);
   }
-  function navigate(id, params = {}) {
-    const query = new URLSearchParams(params).toString();
-    window.location.hash = `/${id}${query ? `?${query}` : ""}`;
+  var SCREENS = {
+    home: { title: "Home", render: homeView, pending: homePending },
+    spec: { title: "Spec", render: specAdapter },
+    setup: { title: "Setup", render: setupView, pending: setupPending },
+    new: { title: "New app", render: () => newAppView() }
+  };
+  var THEME_KEY = "ci-agent-sync.console.theme";
+  var OTHERS_KEY = "ci-agent-sync.console.others";
+  function parseHash() {
+    const resolved = resolveHash(window.location.hash);
+    if (resolved.redirect) window.history.replaceState(window.history.state, "", resolved.redirect);
+    return resolved;
   }
   function applyTheme(mode) {
     const dark = mode === "dark" || mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches;
     document.documentElement.classList.toggle("dark", dark);
     document.documentElement.dataset.theme = mode;
   }
-  function themeButton() {
-    const order = ["system", "light", "dark"];
-    const label = (mode) => mode === "system" ? "System" : mode === "light" ? "Light" : "Dark";
-    const button = h("button", { class: "ghost-button theme", type: "button", title: "Change theme" }, label(localStorage.getItem(THEME_KEY) || "system"));
-    button.addEventListener("click", () => {
-      const current = localStorage.getItem(THEME_KEY) || "system";
-      const next = order[(order.indexOf(current) + 1) % order.length];
-      localStorage.setItem(THEME_KEY, next);
-      applyTheme(next);
-      button.textContent = label(next);
-    });
-    return button;
+  var THEMES = ["system", "light", "dark"];
+  function themeName(mode) {
+    return mode === "light" ? "Light" : mode === "dark" ? "Dark" : "System";
   }
-  function repoPicker() {
-    const select = h("select", { id: "repo-picker", "aria-label": "Workspace repository" });
-    const withSpecs = store.repos.filter((repo2) => repo2.self || repo2.specs || repo2.registry);
-    const others = store.repos.filter((repo2) => !(repo2.self || repo2.specs || repo2.registry));
-    const group = (label, repos) => {
-      if (!repos.length) return null;
-      const optgroup = h("optgroup", { label });
-      for (const repo2 of repos) optgroup.appendChild(h("option", { value: repo2.id, selected: repo2.id === store.repo }, repo2.name));
-      return optgroup;
-    };
-    const first = group("With specs", withSpecs);
-    const second = group("Other checkouts", others);
-    if (first) select.appendChild(first);
-    if (second) select.appendChild(second);
-    select.addEventListener("change", () => chooseRepo(select.value));
-    const repo = currentRepo();
+  function cycleTheme() {
+    const next = THEMES[(THEMES.indexOf(localStorage.getItem(THEME_KEY) || "system") + 1) % THEMES.length];
+    localStorage.setItem(THEME_KEY, next);
+    applyTheme(next);
+    for (const button of shell.sidebar.querySelectorAll(".theme")) button.textContent = themeName(next);
+  }
+  var DOT_LOOKS = {
+    none: { glyph: "\u25CB", tone: "muted" },
+    running: { glyph: "\u25CF", tone: "info" },
+    failing: { glyph: "\u2717", tone: "error" },
+    attention: { glyph: "!", tone: "warn" },
+    green: { glyph: "\u2713", tone: "ok" }
+  };
+  function repoLook(id) {
+    const picked = id === store.repo ? peekStatus(id) : void 0;
+    const dot = store.running.has(id) ? "running" : picked ? dotOf(picked.state) : store.dots.get(id)?.dot ?? "none";
+    const word = !store.running.has(id) && !picked ? store.dots.get(id)?.dot_label ?? DOT_LABELS[dot] : DOT_LABELS[dot];
+    return { ...DOT_LOOKS[dot], word };
+  }
+  function pickedSpecs() {
+    const status = peekStatus(store.repo);
+    if (status) return status.specs;
+    return (store.specs.get(store.repo)?.specs ?? []).map((spec) => ({ file: spec.file, title: spec.title || spec.moduleName, state: "unchecked" }));
+  }
+  function specOnScreen(params) {
+    const specs = pickedSpecs();
+    return specs.find((spec) => spec.file === params.get("spec")) ?? specs[0];
+  }
+  function dotElements(look, label, attributes = {}) {
+    return [
+      h("span", { class: dotClass(look), "aria-hidden": "true", ...attributes }, look.glyph),
+      h("span", { class: "entry-name" }, label),
+      h("span", { class: "sr-only dot-label" }, `, ${look.word}`)
+    ];
+  }
+  function dotClass(look) {
+    return `dot glyph tone-${look.tone}${look.word === DOT_LABELS.running ? " pulsing" : ""}`;
+  }
+  function paintEntry(link2, look) {
+    const dot = link2.querySelector(".dot");
+    const label = link2.querySelector(".dot-label");
+    if (dot && dot.className !== dotClass(look)) {
+      dot.className = dotClass(look);
+      dot.textContent = look.glyph;
+    }
+    if (label && label.textContent !== `, ${look.word}`) label.textContent = `, ${look.word}`;
+  }
+  function specEntries() {
     return h(
-      "div",
-      { class: "repo-picker" },
-      h("label", { for: "repo-picker", class: "kicker" }, "Workspace"),
-      select,
-      h("small", { title: repo?.display }, repo ? repo.display : store.workspaceRoot)
+      "ul",
+      { class: "spec-list" },
+      pickedSpecs().map((spec) => h("li", null, h("a", { class: "spec-entry", href: href("spec", { spec: spec.file }), "data-spec": spec.file, "data-focus": `spec:${spec.file}`, title: spec.file }, dotElements(SPEC_MARKS[spec.state], spec.title)))),
+      h("li", null, h("a", { class: "side-link", href: href("home", { do: "new-spec" }), "data-focus": "new-spec" }, "New spec"))
     );
   }
-  function sidebarContent(active) {
-    const groups = [...new Set(ROUTES.map((route) => route.group))];
+  function repoEntry(repo) {
+    const picked = repo.id === store.repo;
+    return h(
+      "li",
+      null,
+      h("a", { class: "repo-entry", href: href("home", { repo: repo.id }), "data-repo": repo.id, "data-focus": `repo:${repo.id}`, "aria-current": picked ? "true" : void 0, title: repo.display }, dotElements(repoLook(repo.id), repo.name, { "data-dot-for": repo.id })),
+      picked ? specEntries() : null
+    );
+  }
+  function otherCheckouts(repos) {
+    const details = h(
+      "details",
+      { class: "others", open: localStorage.getItem(OTHERS_KEY) === "1" },
+      h("summary", { "data-focus": "others" }, `Other checkouts (${repos.length})`),
+      h("ul", { class: "repo-list" }, repos.map(repoEntry))
+    );
+    details.addEventListener("toggle", () => localStorage.setItem(OTHERS_KEY, details.hasAttribute("open") ? "1" : "0"));
+    return details;
+  }
+  function setupCount() {
+    return peekSetup(store.repo)?.label ?? "";
+  }
+  function sidebarContent(id) {
+    const listed = store.repos.filter((repo) => repo.self || repo.specs || repo.registry || repo.id === store.repo);
+    const others = store.repos.filter((repo) => !listed.includes(repo));
     const runtime = store.runtime;
+    const current = (screen) => id === screen ? "page" : void 0;
     return [
-      h("a", { class: "brand", href: "#/overview" }, h("img", { src: "/assets/ci-common/logo-mark.svg", alt: "" }), h("span", null, "CI Agent Sync")),
-      repoPicker(),
-      h(
-        "nav",
-        { "aria-label": "Console" },
-        groups.map(
-          (group) => h(
-            "div",
-            { class: "nav-group" },
-            h("span", { class: "kicker" }, group),
-            ROUTES.filter((route) => route.group === group).map(
-              (route) => h("a", { href: `#/${route.id}`, class: route.id === active.id ? "active" : "", "aria-current": route.id === active.id ? "page" : void 0 }, route.title)
-            )
-          )
-        )
-      ),
+      h("a", { class: "brand", href: href("home"), "data-focus": "brand" }, h("img", { src: "/assets/ci-common/logo-mark.svg", alt: "" }), h("span", null, "CI Agent Sync")),
+      h("nav", { class: "repos", "aria-label": "Repositories" }, h("h2", { class: "side-heading" }, "Repositories"), h("ul", { class: "repo-list" }, listed.map(repoEntry)), others.length ? otherCheckouts(others) : null),
       h(
         "div",
-        { class: "sidebar-foot" },
-        h("button", { class: "palette-trigger", type: "button", onclick: () => openPalette() }, h("span", null, "Jump or copy a command"), h("kbd", null, navigator.platform.includes("Mac") ? "\u2318K" : "Ctrl K")),
+        { class: "side-bottom" },
+        h("a", { class: "side-link", href: href("new"), "data-focus": "nav:new", "aria-current": current("new") }, "New app"),
+        h("a", { class: "side-link", href: href("setup"), "data-focus": "nav:setup", "aria-current": current("setup") }, h("span", null, "Setup"), " ", h("span", { class: "side-count" }, setupCount())),
+        h("button", { class: "palette-trigger", type: "button", "data-focus": "nav:search", onclick: () => openPalette() }, h("span", null, "Search"), h("kbd", null, navigator.platform.includes("Mac") ? "\u2318K" : "Ctrl K")),
         h(
           "div",
-          { class: "foot-row" },
+          { class: "side-meta" },
           liveChip(runtime?.desktop ? "Desktop" : "Loopback"),
-          themeButton()
-        ),
-        h("div", { class: "foot-row" }, h("a", { class: "foot-link", href: "/setup" }, "Setup wizard"), runtime ? h("small", { class: "muted", title: `Node ${runtime.node} on ${runtime.platform}` }, `v${runtime.version}`) : null)
+          h("button", { class: "ghost-button theme", type: "button", title: "Change theme", "data-focus": "nav:theme", onclick: () => cycleTheme() }, themeName(localStorage.getItem(THEME_KEY) || "system")),
+          runtime ? h("small", { title: `Node ${runtime.node} on ${runtime.platform}` }, `v${runtime.version}`) : null
+        )
       )
     ];
   }
-  function pipelinePill(run) {
-    const catalog = store.catalog;
-    const running = store.running.has(store.repo);
-    const outcomes = catalog.stages.map((stage) => ({ stage, outcome: run?.stages.find((item) => item.stage === stage.id) }));
-    const count = (status) => outcomes.filter(({ outcome }) => outcome?.status === status).length;
-    const errors = count("error");
-    const warns = count("warn");
-    const skipped = outcomes.filter(({ outcome }) => outcome && !["ok", "warn", "error"].includes(outcome.status)).length;
-    const headline3 = running ? "Running\u2026" : !run ? "Not run" : errors ? `${errors} failing` : warns ? `${warns} to review` : skipped ? `No failures \xB7 ${skipped} skipped` : "All green";
-    const tone = running ? "info" : !run ? "muted" : errors ? "error" : warns ? "warn" : skipped ? "muted" : "ok";
-    return h(
-      "a",
-      { class: `pipeline-pill tone-${tone}${running ? " running" : ""}`, href: "#/pipeline", "data-focus": "pipeline", "aria-label": `10-stage check: ${headline3}`, title: run ? `Last run ${new Date(run.at).toLocaleString()}` : "The 10-stage check has not run in this console" },
-      h("span", { class: "dots", "aria-hidden": "true" }, outcomes.map(({ stage, outcome }) => h("span", { class: `dot tone-${outcome ? statusTone(outcome.status) : "muted"}`, title: `${stage.title}: ${outcome?.status ?? "not run"}` }))),
-      h("span", { class: "headline" }, headline3)
-    );
+  var sidebarShows = [];
+  function renderSidebar(id, params) {
+    const files = pickedSpecs().map((spec) => `${spec.file}
+${spec.title}`).join("\n\n");
+    const shows = [id, store.repo, store.repos, files, setupCount(), store.workspaceRoot, store.runtime];
+    if (shows.some((value, index) => value !== sidebarShows[index])) {
+      sidebarShows = shows;
+      keepFocus(shell.sidebar, () => mount(shell.sidebar, ...sidebarContent(id)));
+    }
+    for (const link2 of shell.sidebar.querySelectorAll("[data-repo]")) paintEntry(link2, repoLook(link2.getAttribute("data-repo")));
+    const specs = new Map(pickedSpecs().map((spec) => [spec.file, spec]));
+    const shown = id === "spec" ? specOnScreen(params)?.file : void 0;
+    for (const link2 of shell.sidebar.querySelectorAll("[data-spec]")) {
+      const file = link2.getAttribute("data-spec");
+      const spec = specs.get(file);
+      if (spec) paintEntry(link2, SPEC_MARKS[spec.state]);
+      if (file === shown) link2.setAttribute("aria-current", "page");
+      else link2.removeAttribute("aria-current");
+    }
   }
-  function topbarContent(route) {
+  function topbarContent(title) {
     const repo = currentRepo();
-    const specs = store.specs.get(store.repo);
-    const review = specs?.review.findings.length ?? 0;
     const running = store.jobs.filter((job) => job.status === "running").length;
     return [
-      h("div", { class: "crumbs" }, h("span", { class: "crumb-repo" }, repo?.name ?? "CI Agent Sync"), h("span", { class: "crumb-sep", "aria-hidden": "true" }, "/"), h("span", null, route.title)),
+      h("div", { class: "crumbs" }, h("span", { class: "crumb-repo" }, repo?.name ?? "CI Agent Sync"), h("span", { class: "crumb-sep", "aria-hidden": "true" }, "/"), h("span", { class: "crumb-screen" }, title)),
       h(
         "div",
         { class: "topbar-actions" },
-        store.catalog ? pipelinePill(store.runs[store.repo]) : null,
-        specs?.specs.length ? h("a", { class: `chip-button${review ? " attention" : ""}`, href: "#/specs?lens=review", "data-focus": "review", "aria-label": review ? `Review: ${review} change(s) await sign-off` : "Review: everything is signed off" }, "Review", h("span", { class: "count", "aria-hidden": "true" }, String(review))) : null,
         h(
           "button",
           { class: `chip-button${store.drawer ? " active" : ""}`, type: "button", "data-focus": "activity", "aria-expanded": store.drawer ? "true" : "false", "aria-controls": "activity-drawer", onclick: () => toggleDrawer() },
           "Activity",
           running ? h("span", { class: "count live" }, String(running)) : store.jobs.length ? h("span", { class: "count" }, String(store.jobs.length)) : null
-        ),
-        store.catalog ? runButton() : null
+        )
       )
     ];
   }
   var CLAUDE_ALLOWED = "Read,Edit,Write,Glob,Grep,Bash(agentctl spec check:*),Bash(./bin/agentctl spec check:*),Bash(npm test:*)";
   var CLAUDE_DENIED = "Bash(agentctl spec accept:*),Bash(./bin/agentctl spec accept:*),Edit(gen/**),Edit(spec/lock.json),Edit(.spec-cache/**)";
-  function shellQuote(text2) {
+  function shellQuote2(text2) {
     return `'${text2.replaceAll("'", "'\\''")}'`;
   }
-  function shellPath2(display) {
-    if (/^~?[A-Za-z0-9._/-]*$/u.test(display)) return display;
-    if (display.startsWith("~/")) return `"$HOME"/${shellQuote(display.slice(2))}`;
-    return shellQuote(display);
-  }
-  function syncPrompt(run) {
-    const failing = run?.stages.filter((stage) => stage.status === "error" || stage.status === "warn") ?? [];
-    const report = !run ? "2. Fix the first failing stage, then run the check again." : failing.length ? `2. The last check reported:
+  function syncPrompt(status) {
+    const last = status?.check.last;
+    const signedOff = status?.counts.signoff.waiting === 0;
+    const failing = last?.stages.filter((stage) => (stage.status === "error" || stage.status === "warn") && !(signedOff && stage.stage === "review")) ?? [];
+    const report = !last ? "2. Fix the first failing stage, then run the check again." : failing.length ? `2. The last check reported:
 ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`).join("\n")}` : "2. The last check had no failing stage. Install whatever a skipped stage needs, then run it again.";
     return [
       "Bring the code and the literate specs of this repository back in line, using CI Agent Sync.",
       "1. Run `agentctl spec check --repo .` and read the `next:` line it prints.",
       report,
-      run?.next ? `3. Start with: ${run.next.action}` : "3. Work through the stages in order: model, always, sometimes, replay, types, proof, tests, traces, explore, review.",
+      last?.agent_next ? `3. Start with: ${last.agent_next}` : "3. Work through the stages in order: model, always, sometimes, replay, types, proof, tests, traces, explore, review.",
       "4. When behaviour changes, change spec/**/*.md first. Never edit gen/**, spec/lock.json or .spec-cache/**.",
       "5. Repeat until the check passes, then stop and ask me to review. Never run `agentctl spec accept` yourself."
     ].join("\n");
   }
   function claudeCommand(repo, prompt) {
-    return `cd ${shellPath2(repo?.display ?? ".")} && claude -p ${shellQuote(prompt)} --permission-mode acceptEdits --allowedTools "${CLAUDE_ALLOWED}" --disallowedTools "${CLAUDE_DENIED}"`;
+    return `cd ${shellPath(repo?.display ?? ".")} && claude -p ${shellQuote2(prompt)} --permission-mode acceptEdits --allowedTools "${CLAUDE_ALLOWED}" --disallowedTools "${CLAUDE_DENIED}"`;
   }
   function codexCommand(repo, prompt) {
-    return `codex exec -C ${shellPath2(repo?.display ?? ".")} -s workspace-write ${shellQuote(prompt)}`;
+    return `codex exec -C ${shellPath(repo?.display ?? ".")} -s workspace-write ${shellQuote2(prompt)}`;
+  }
+  function syncCopies() {
+    const repo = currentRepo();
+    const prompt = syncPrompt(peekStatus(store.repo));
+    return { prompt, claude: claudeCommand(repo, prompt), codex: codexCommand(repo, prompt) };
   }
   function clock(iso) {
     return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -3551,8 +4304,8 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
   }
   function drawerContent() {
     const repo = currentRepo();
-    const run = store.runs[store.repo];
-    const prompt = syncPrompt(run);
+    const next = peekStatus(store.repo)?.check.last?.agent_next;
+    const { prompt, claude, codex } = syncCopies();
     const promptButton = h("button", { class: "secondary-button", type: "button", "data-focus": "copy-prompt", onclick: () => copy(prompt, promptButton) }, "Copy sync prompt");
     return [
       h(
@@ -3565,11 +4318,11 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
         "section",
         { class: "drawer-section" },
         h("h3", null, "Next step"),
-        run?.next ? h("p", { class: "next-action" }, prose(run.next.action)) : h("p", { class: "muted small" }, "Run the 10-stage check to get the next step for this repository."),
+        next ? h("p", { class: "next-action" }, prose(next)) : h("p", { class: "muted small" }, "Run the check to get the next step for this repository."),
         h("div", { class: "row wrap" }, promptButton),
         h("p", { class: "muted small" }, "Hand the prompt to an agent with least privilege: edits and the check only, no sign-off. The console never starts an agent; run one in a terminal you can watch."),
-        commandBlock(claudeCommand(repo, prompt), "Claude Code"),
-        commandBlock(codexCommand(repo, prompt), "Codex")
+        commandBlock(claude, "Claude Code"),
+        commandBlock(codex, "Codex")
       ),
       h(
         "section",
@@ -3585,16 +4338,21 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
     content: h("main", { class: "content", id: "content", tabindex: "-1" }),
     drawer: h("aside", { class: "drawer", id: "activity-drawer", "aria-label": "Activity", tabindex: "-1" })
   };
-  var sidebarShows = [];
+  function askChromeData() {
+    const repo = store.repo;
+    const drawn = setupCount();
+    loadStatus(repo).catch(() => void 0);
+    loadSetup(repo).then(() => {
+      if (repo === store.repo && setupCount() !== drawn) emit("chrome");
+    }, () => void 0);
+  }
   function renderChrome() {
-    const { route } = parseHash();
-    document.title = `${route.title} \xB7 CI Agent Sync`;
-    const shows = [route.id, store.repo, store.repos, store.workspaceRoot, store.runtime];
-    if (shows.some((value, index) => value !== sidebarShows[index])) {
-      sidebarShows = shows;
-      keepFocus(shell.sidebar, () => mount(shell.sidebar, ...sidebarContent(route)));
-    }
-    keepFocus(shell.topbar, () => mount(shell.topbar, ...topbarContent(route)));
+    const { id, params } = parseHash();
+    const title = id === "spec" ? specOnScreen(params)?.title ?? "Spec" : SCREENS[id].title;
+    document.title = `${title} \xB7 CI Agent Sync`;
+    if (store.catalog) askChromeData();
+    renderSidebar(id, params);
+    keepFocus(shell.topbar, () => mount(shell.topbar, ...topbarContent(title)));
     const drawerHadFocus = shell.drawer.contains(document.activeElement);
     shell.drawer.hidden = !store.drawer;
     document.body.classList.toggle("drawer-open", store.drawer);
@@ -3604,49 +4362,112 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
       if (drawerHadFocus) shell.topbar.querySelector('[data-focus="activity"]')?.focus({ preventScroll: true });
     }
   }
+  function pickRepoFromAddress() {
+    const { id, params } = parseHash();
+    const repo = params.get("repo");
+    if (repo === null) return false;
+    params.delete("repo");
+    window.history.replaceState(window.history.state, "", href(id, params));
+    if (repo === store.repo || !store.repos.some((item) => item.id === repo)) return false;
+    chooseRepo(repo);
+    return true;
+  }
+  var asked;
+  function takeAction(id, params) {
+    const action = params.get("do");
+    if (action === null) return params;
+    params.delete("do");
+    window.history.replaceState(window.history.state, "", href(id, params));
+    if (id === "spec") {
+      const once = new URLSearchParams(params);
+      once.set("do", action);
+      return once;
+    }
+    asked = { screen: id, repo: store.repo, action };
+    return params;
+  }
+  function focusCancel() {
+    const dialogs = document.querySelectorAll(".dialog-backdrop");
+    dialogs[dialogs.length - 1]?.querySelector("footer")?.querySelector(".secondary-button")?.focus();
+  }
+  function doAsked(id, params) {
+    const wanted = asked;
+    asked = void 0;
+    if (!wanted || wanted.screen !== id || wanted.repo !== store.repo) return;
+    const { repo, action } = wanted;
+    if (id === "home" && action === "run-check") {
+      const status = peekStatus(repo);
+      if (status && !store.running.has(repo) && status.next.id !== "running" && status.check.state !== "running") askRunCheck(repo, focusCancel);
+    } else if (id === "home" && action === "new-spec") {
+      void askNewSpec(repo, { focusName: true });
+    } else if (id === "setup" && action === "link" && params.get("section") === "agents") {
+      void askLinkSkills(repo, { onlyIfNeeded: true, onOpen: focusCancel });
+    }
+  }
   var renderToken = 0;
-  var shownRoute = "";
+  var shownKey = "";
+  var shownRepo = "";
   var shownHash;
+  function pageKey(id, params) {
+    const spec = id === "spec" ? specOnScreen(params)?.file ?? params.get("spec") ?? "" : "";
+    return [id, spec, params.get("view") ?? ""].join("\n");
+  }
+  function show(key, view) {
+    const content = shell.content;
+    if (key === shownKey) {
+      keepFocus(content, () => mount(content, view));
+      return;
+    }
+    const first = shownKey === "";
+    mount(content, view);
+    shownKey = key;
+    window.scrollTo({ top: 0 });
+    if (!first && !document.querySelector(".dialog-backdrop, .palette-backdrop")) content.focus({ preventScroll: true });
+  }
   async function renderView() {
-    const { route, params } = parseHash();
-    const hash = window.location.hash;
     const content = shell.content;
     if (store.error) {
-      mount(content, h("div", { class: "empty error" }, h("strong", null, "The control plane did not answer"), h("p", null, store.error), h("p", null, "Start it with ", h("code", null, "./bin/agent-atlas --open"), " and reload.")));
+      mount(content, h("div", { class: "empty error" }, h("strong", null, "The console server did not answer"), h("p", null, store.error), h("p", null, "Start it with ", h("code", null, "./bin/agent-atlas --open"), " and reload.")));
       return;
     }
     if (!store.catalog) {
-      mount(content, h("div", { class: "loading" }, "Loading the agent map\u2026"));
+      mount(content, h("div", { class: "loading" }, "Loading\u2026"));
       return;
     }
+    const { id, params } = parseHash();
+    const drawn = takeAction(id, params);
+    const screen = SCREENS[id];
     const token = ++renderToken;
+    if (screen.pending && (shownRepo !== store.repo || shownKey.split("\n")[0] !== id)) {
+      show(pageKey(id, params), screen.pending());
+      shownRepo = store.repo;
+    }
     let view;
     try {
-      view = await route.render(params);
+      view = await screen.render(drawn);
     } catch (error) {
-      view = h("div", { class: "empty error" }, h("strong", null, `${route.title} could not load`), h("p", null, error instanceof Error ? error.message : String(error)));
+      view = h("div", { class: "empty error" }, h("strong", null, `${screen.title} could not load`), h("p", null, error instanceof Error ? error.message : String(error)));
     }
     if (token !== renderToken) return;
-    if (shownRoute !== route.id) {
-      mount(content, view);
-      const first = shownRoute === "";
-      shownRoute = route.id;
-      window.scrollTo({ top: 0 });
-      if (!first) content.focus({ preventScroll: true });
-    } else {
-      keepFocus(content, () => mount(content, view));
+    const hash = window.location.hash;
+    show(pageKey(id, params), view);
+    shownRepo = store.repo;
+    if (hash !== shownHash) {
+      const target = content.querySelector("[data-scroll-target]");
+      target?.scrollIntoView({ block: target.classList.contains("setup-section") ? "start" : "center" });
     }
-    if (hash !== shownHash) content.querySelector("[data-scroll-target]")?.scrollIntoView({ block: "center" });
     shownHash = hash;
+    doAsked(id, params);
   }
   var pending2 = null;
-  function schedule(scope2) {
+  function schedule(scope) {
     const waiting = pending2 !== null;
-    pending2 = pending2 === "view" || scope2 === "view" ? "view" : "chrome";
+    pending2 = pending2 === "view" || scope === "view" ? "view" : "chrome";
     if (waiting) return;
     queueMicrotask(() => {
       const due = pending2;
       pending2 = null;
+      if (store.catalog && pickRepoFromAddress()) return;
       renderChrome();
       if (due === "view") void renderView();
     });
@@ -3658,10 +4479,14 @@ ${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(localStorage.getItem(THEME_KEY) || "system"));
     window.addEventListener("hashchange", () => schedule("view"));
     window.addEventListener("keydown", (event) => {
-      paletteKeys(event);
+      if (paletteKeys(event)) return;
       if (event.key === "Escape" && store.drawer && !document.querySelector(".dialog-backdrop, .palette-backdrop")) toggleDrawer(false);
     });
+    configurePalette({ cycleTheme, syncCopies });
     subscribe(schedule);
+    onStatus((repo) => {
+      if (repo === store.repo) emit("chrome");
+    });
     schedule("view");
     startLive();
     boot().catch((error) => {

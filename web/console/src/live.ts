@@ -1,14 +1,17 @@
 // Live updates from /api/console/events. A check that starts anywhere on this machine (in a
 // terminal with `agentctl spec check`, or in another console tab) marks its repository
-// running; when it ends, the stored run, the top bar and the Activity drawer update, and a
-// toast says where it ran. This tab's own checks come back on the stream too, tagged with its
-// TAB_ID, and are left to runChecks(). One tab per browser holds the stream and passes its
-// events to the others (live-link.ts).
+// running, and when it ends a toast says where it ran. Either way the repository's status is
+// asked again, the dots repaint, and the open view redraws only when it draws that status.
+// This tab's own checks come back on the stream too, tagged with its TAB_ID, and are left to
+// runChecks(). One tab per browser holds the stream and passes its events to the others
+// (live-link.ts).
 
 import { h, toast } from "./dom.ts";
 import { TAB_ID, type CheckEvent } from "./api.ts";
 import { LiveLink, STREAM_EVENTS, type Channel, type LiveState, type StreamEvent } from "./live-link.ts";
-import { addJob, emit, saveRun, store, type Job } from "./store.ts";
+import { resolveHash } from "./routes.ts";
+import { forgetStatus, loadStatus } from "./status.ts";
+import { addJob, emit, refreshDots, store, type Job } from "./store.ts";
 
 export type { LiveState } from "./live-link.ts";
 
@@ -39,8 +42,8 @@ function where(event: CheckEvent): string {
   return event.source === "console" ? "another console tab" : "a terminal";
 }
 
-/** The verdict the pipeline pill gives a finished run: only ten passing stages are all green. */
-export function headline(event: Pick<CheckEvent, "status" | "stages" | "source">): string {
+/** A finished run's verdict, as its toast says it: only ten passing stages are all green. */
+function headline(event: Pick<CheckEvent, "status" | "stages" | "source">): string {
   const stages = event.stages ?? [];
   if (event.status === "stopped") return "stopped before it finished";
   if (stages.length === 0) {
@@ -52,18 +55,43 @@ export function headline(event: Pick<CheckEvent, "status" | "stages" | "source">
   return count("error") ? `${count("error")} failing` : count("warn") ? `${count("warn")} to review` : skipped ? `No failures · ${skipped} skipped` : "All green";
 }
 
-/** Redraw the open view only when it draws this repository's run; other views keep their state. */
-function scope(repos: string[]): "view" | "chrome" {
-  const route = window.location.hash.replace(/^#\/?/u, "").split("?")[0] || "overview";
-  return repos.includes(store.repo) && (route === "overview" || route === "pipeline") ? "view" : "chrome";
+/**
+ * Whether the open view draws the check: Home, Setup's phase timeline and the Problems tab.
+ * Every other view keeps its editors, drafts, simulator and prototype frame; the Spec screen
+ * repaints in place from the new status (onStatus).
+ */
+function drawsStatus(): boolean {
+  const { id, params } = resolveHash(window.location.hash);
+  if (id === "home") return true;
+  if (id === "setup") return params.get("section") === "workflows";
+  return id === "spec" && !params.get("view") && params.get("tab") === "problems";
+}
+
+/** The picked repository's status again; once it answers, redraw what draws it. */
+function refreshPicked(): void {
+  const picked = store.repo;
+  const redraw = () => {
+    if (store.repo === picked) emit(drawsStatus() ? "view" : "chrome");
+  };
+  loadStatus(picked).then(redraw, redraw);
+}
+
+/** A repository's check began or ended: what was known about it is older than that. */
+function changed(repo: string, ended: boolean): void {
+  forgetStatus(repo);
+  // A finished check changed what waits for sign-off, which the specs payload lists.
+  if (ended) store.specs.delete(repo);
+  refreshDots();
+  emit("chrome");
+  if (repo === store.repo) refreshPicked();
 }
 
 function started(event: CheckEvent): void {
   if (event.tab === TAB_ID || remote.has(event.run)) return;
-  const job = addJob(`10-stage check in ${where(event)}`, event.repo, event.at);
+  const job = addJob(`Check in ${where(event)}`, event.repo, event.at);
   remote.set(event.run, { repo: event.repo, job });
   store.running.add(event.repo);
-  emit(scope([event.repo]));
+  changed(event.repo, false);
 }
 
 function finished(event: CheckEvent): void {
@@ -73,19 +101,16 @@ function finished(event: CheckEvent): void {
   if (known) store.running.delete(event.repo);
   // A stopped run this tab never saw start is old news.
   else if (event.status === "stopped") return;
-  const job = known?.job ?? addJob(`10-stage check in ${where(event)}`, event.repo, event.at);
+  const job = known?.job ?? addJob(`Check in ${where(event)}`, event.repo, event.at);
   const verdict = headline(event);
   job.status = event.status === "ok" ? "ok" : event.status === "stopped" ? "warn" : "error";
   job.message = event.status === "stopped" ? "Stopped before it finished" : event.next?.action ?? verdict;
   job.finished = event.at;
-  if (event.stages?.length) {
-    saveRun(event.repo, { kind: "spec-check", status: event.status ?? "error", repo: event.repo, duration_ms: event.duration_ms ?? 0, stages: event.stages, next: event.next, at: event.at });
-  }
   toast(
     event.status === "stopped" ? `Check stopped in ${where(event)} before it finished: ${repoName(event.repo)}` : `Check finished in ${where(event)}: ${repoName(event.repo)} - ${verdict}`,
     event.status === "ok" ? "ok" : event.status === "stopped" ? "warn" : "error",
   );
-  emit(scope([event.repo]));
+  changed(event.repo, true);
 }
 
 /** After (re)connecting: any run this tab still shows running that the server no longer has ended meanwhile. */
@@ -101,7 +126,7 @@ function ready(open: string[]): void {
     item.job.finished = new Date().toISOString();
     ended.push(item.repo);
   }
-  if (ended.length) emit(scope(ended));
+  for (const repo of new Set(ended)) changed(repo, true);
 }
 
 function parse(message: Event): unknown {
@@ -160,18 +185,29 @@ function begin(): void {
   link.setHidden(document.hidden);
 }
 
+/** Back in view: anything may have happened meanwhile, so ask again. Drafts live elsewhere. */
+function cameBack(): void {
+  forgetStatus();
+  store.specs.clear();
+  refreshDots();
+  emit("chrome");
+  refreshPicked();
+}
+
 /** Subscribe to the live check events, and come back when the network or the tab does. */
 export function startLive(): void {
+  document.addEventListener("visibilitychange", () => {
+    link?.setHidden(document.hidden);
+    if (document.hidden) return;
+    link?.retryNow();
+    cameBack();
+  });
   if (typeof EventSource === "undefined") {
     setState("offline");
     return;
   }
   begin();
   window.addEventListener("online", () => link?.retryNow());
-  document.addEventListener("visibilitychange", () => {
-    link?.setHidden(document.hidden);
-    if (!document.hidden) link?.retryNow();
-  });
   // A page brought back from the back-forward cache lost its stream and its place in line.
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) begin();

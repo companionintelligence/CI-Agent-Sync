@@ -1,55 +1,61 @@
-// CI Agent Sync console: one shell, hash routes, and a view per area of the control plane.
-// The same bundle runs in a browser tab and inside the desktop shell's window.
+// CI Agent Sync console: one shell and four screens (Home, Spec, Setup, New app), addressed
+// by the hash (routes.ts). The same bundle runs in a browser tab and inside the desktop
+// shell's window.
 //
-// The shell has two layers. The chrome (sidebar, top bar, Activity drawer) redraws on every
-// change; the open view redraws only when its route or its data changes, so a redraw of the
-// chrome never resets a form, an editor or a scroll position inside the view. A redraw keeps
-// keyboard focus on the control that had it (keepFocus), and the sidebar redraws only when
-// what it shows changes, so a check that starts or ends elsewhere never replaces the
-// repository picker or the link under the keyboard.
+// The shell has two layers. The chrome (left column, top bar, Activity drawer) redraws on
+// every change; the open screen redraws only when its address or its data changes, so a
+// redraw of the chrome never resets a form, an editor or a scroll position inside the screen.
+// A redraw keeps keyboard focus on the control that had it (keepFocus). The left column is
+// rebuilt only when what it lists changes; its dots and states repaint in place, so a check
+// that starts or ends elsewhere never replaces the link under the keyboard.
 
-import { commandBlock, copy, h, keepFocus, mount, pill, prose, statusTone, type Child } from "./dom.ts";
-import { boot, chooseRepo, clearJobs, currentRepo, store, subscribe, toggleDrawer, type Job, type SavedRun, type Scope } from "./store.ts";
+import { commandBlock, copy, h, keepFocus, mount, pill, prose, type Child, type Tone } from "./dom.ts";
 import type { Repo } from "./api.ts";
-import { openPalette, paletteKeys } from "./palette.ts";
-import { overviewView } from "./views/overview.ts";
-import { pipelineView, runButton } from "./views/pipeline.ts";
-import { specsView } from "./views/specs.ts";
-import { blueprintsView } from "./views/blueprints.ts";
-import { skillsView } from "./views/skills.ts";
-import { toolchainsView } from "./views/toolchains.ts";
-import { agentsView } from "./views/agents.ts";
-import { workflowsView } from "./views/workflows.ts";
-import { operateView } from "./views/operate.ts";
-import { worktreesView } from "./views/worktrees.ts";
+import { href, resolveHash, type Resolved, type ScreenId } from "./routes.ts";
+import { loadSetup, loadStatus, onStatus, peekSetup, peekStatus, shellPath, type RepoStatus } from "./status.ts";
+import { boot, chooseRepo, clearJobs, currentRepo, emit, store, subscribe, toggleDrawer, type Job, type Scope } from "./store.ts";
+import { configurePalette, openPalette, paletteKeys } from "./palette.ts";
 import { liveChip, startLive } from "./live.ts";
+import { askRunCheck, homePending, homeView, SPEC_MARKS } from "./views/home.ts";
+import { askNewSpec } from "./views/new-spec.ts";
+import { setupPending, setupView } from "./views/setup.ts";
+import { askLinkSkills } from "./views/skills.ts";
+import { newAppView } from "./views/blueprints.ts";
+import { DOT_LABELS, dotOf, type RepoDot, type SpecState } from "../../../src/status-contract.ts";
 
-export type Route = { id: string; title: string; group: string; hint: string; render: (params: URLSearchParams) => Child | Promise<Child> };
-
-export const ROUTES: Route[] = [
-  { id: "overview", title: "Overview", group: "Build", hint: "The map: repo state, pipeline and counts", render: overviewView },
-  { id: "pipeline", title: "Pipeline", group: "Build", hint: "Idea to ship, and the 10-stage check", render: pipelineView },
-  { id: "specs", title: "Specs", group: "Build", hint: "Stories, rules, state graphs and sign-off", render: specsView },
-  { id: "blueprints", title: "Blueprints", group: "Build", hint: "Privacy-first full-stack app templates", render: blueprintsView },
-  { id: "toolchains", title: "Toolchains", group: "Verify", hint: "Pinned formal tools and what is installed", render: toolchainsView },
-  { id: "skills", title: "Skills", group: "Agents", hint: "Skills for every harness, audit-first", render: skillsView },
-  { id: "agents", title: "Harnesses & MCP", group: "Agents", hint: "Agents, providers, MCP servers and bundles", render: agentsView },
-  { id: "workflows", title: "Workflows", group: "Agents", hint: "Workflow packs and their approval gates", render: workflowsView },
-  { id: "operate", title: "Operate", group: "Operate", hint: "Render, back up and read-only checks", render: operateView },
-  { id: "worktrees", title: "Worktrees", group: "Operate", hint: "Which agent made each worktree, and why", render: worktreesView },
-];
-
-const THEME_KEY = "ci-agent-sync.console.theme";
-
-function parseHash(): { route: Route; params: URLSearchParams } {
-  const [path, query = ""] = window.location.hash.replace(/^#\/?/u, "").split("?");
-  const route = ROUTES.find((item) => item.id === path) ?? ROUTES[0];
-  return { route, params: new URLSearchParams(query) };
+// MERGE: replace this adapter with `import { specView } from "./views/spec-screen.ts"`.
+import { specsView } from "./views/specs.ts";
+const LEGACY_LENS = new Map([["rules", "stories"], ["coverage", "prototypes"], ["problems", "stories"]]);
+function specAdapter(params: URLSearchParams): Promise<Child> {
+  const legacy = new URLSearchParams(params);
+  const lens = params.get("view") ?? (params.get("try") === "1" ? "states" : LEGACY_LENS.get(params.get("tab") ?? ""));
+  for (const name of ["view", "tab", "try", "do"]) legacy.delete(name);
+  if (lens) legacy.set("lens", lens);
+  return specsView(legacy);
 }
 
-export function navigate(id: string, params: Record<string, string> = {}): void {
-  const query = new URLSearchParams(params).toString();
-  window.location.hash = `/${id}${query ? `?${query}` : ""}`;
+type Screen = {
+  readonly title: string;
+  readonly render: (params: URLSearchParams) => Child | Promise<Child>;
+  /** What the screen shows before the first data of a repository arrives. */
+  readonly pending?: () => Child;
+};
+
+const SCREENS: Readonly<Record<ScreenId, Screen>> = {
+  home: { title: "Home", render: homeView, pending: homePending },
+  spec: { title: "Spec", render: specAdapter },
+  setup: { title: "Setup", render: setupView, pending: setupPending },
+  new: { title: "New app", render: () => newAppView() },
+};
+
+const THEME_KEY = "ci-agent-sync.console.theme";
+const OTHERS_KEY = "ci-agent-sync.console.others";
+
+/** The address read; an old one becomes the new one in place, with no history entry. */
+function parseHash(): Resolved {
+  const resolved = resolveHash(window.location.hash);
+  if (resolved.redirect) window.history.replaceState(window.history.state, "", resolved.redirect);
+  return resolved;
 }
 
 function applyTheme(mode: string): void {
@@ -58,119 +64,171 @@ function applyTheme(mode: string): void {
   document.documentElement.dataset.theme = mode;
 }
 
-function themeButton(): HTMLElement {
-  const order = ["system", "light", "dark"];
-  const label = (mode: string) => (mode === "system" ? "System" : mode === "light" ? "Light" : "Dark");
-  const button = h("button", { class: "ghost-button theme", type: "button", title: "Change theme" }, label(localStorage.getItem(THEME_KEY) || "system"));
-  button.addEventListener("click", () => {
-    const current = localStorage.getItem(THEME_KEY) || "system";
-    const next = order[(order.indexOf(current) + 1) % order.length];
-    localStorage.setItem(THEME_KEY, next);
-    applyTheme(next);
-    button.textContent = label(next);
-  });
-  return button;
+const THEMES = ["system", "light", "dark"];
+
+function themeName(mode: string): string {
+  return mode === "light" ? "Light" : mode === "dark" ? "Dark" : "System";
 }
 
-function repoPicker(): HTMLElement {
-  const select = h("select", { id: "repo-picker", "aria-label": "Workspace repository" }) as HTMLSelectElement;
-  const withSpecs = store.repos.filter((repo) => repo.self || repo.specs || repo.registry);
-  const others = store.repos.filter((repo) => !(repo.self || repo.specs || repo.registry));
-  const group = (label: string, repos: Repo[]) => {
-    if (!repos.length) return null;
-    const optgroup = h("optgroup", { label });
-    for (const repo of repos) optgroup.appendChild(h("option", { value: repo.id, selected: repo.id === store.repo }, repo.name));
-    return optgroup;
-  };
-  const first = group("With specs", withSpecs);
-  const second = group("Other checkouts", others);
-  if (first) select.appendChild(first);
-  if (second) select.appendChild(second);
-  select.addEventListener("change", () => chooseRepo(select.value));
-  const repo = currentRepo();
+function cycleTheme(): void {
+  const next = THEMES[(THEMES.indexOf(localStorage.getItem(THEME_KEY) || "system") + 1) % THEMES.length];
+  localStorage.setItem(THEME_KEY, next);
+  applyTheme(next);
+  for (const button of shell.sidebar.querySelectorAll<HTMLElement>(".theme")) button.textContent = themeName(next);
+}
+
+// ---- the left column: repositories and their dots, the picked one's specs ----
+
+type Look = { readonly glyph: string; readonly tone: Tone; readonly word: string };
+
+const DOT_LOOKS: Readonly<Record<RepoDot, { glyph: string; tone: Tone }>> = {
+  none: { glyph: "○", tone: "muted" },
+  running: { glyph: "●", tone: "info" },
+  failing: { glyph: "✗", tone: "error" },
+  attention: { glyph: "!", tone: "warn" },
+  green: { glyph: "✓", tone: "ok" },
+};
+
+/** A repository's dot: running here at once, the picked one from its status, else the list's. */
+function repoLook(id: string): Look {
+  const picked = id === store.repo ? peekStatus(id) : undefined;
+  const dot: RepoDot = store.running.has(id) ? "running" : picked ? dotOf(picked.state) : store.dots.get(id)?.dot ?? "none";
+  const word = !store.running.has(id) && !picked ? store.dots.get(id)?.dot_label ?? DOT_LABELS[dot] : DOT_LABELS[dot];
+  return { ...DOT_LOOKS[dot], word };
+}
+
+type SidebarSpec = { readonly file: string; readonly title: string; readonly state: SpecState };
+
+/** The picked repository's specs, from its status, or from its specs payload before that. */
+function pickedSpecs(): readonly SidebarSpec[] {
+  const status = peekStatus(store.repo);
+  if (status) return status.specs;
+  return (store.specs.get(store.repo)?.specs ?? []).map((spec) => ({ file: spec.file, title: spec.title || spec.moduleName, state: "unchecked" }));
+}
+
+/** The spec the Spec screen shows: the address's, else the first. */
+function specOnScreen(params: URLSearchParams): SidebarSpec | undefined {
+  const specs = pickedSpecs();
+  return specs.find((spec) => spec.file === params.get("spec")) ?? specs[0];
+}
+
+function dotElements(look: Look, label: string, attributes: Record<string, string> = {}): Child[] {
+  return [
+    h("span", { class: dotClass(look), "aria-hidden": "true", ...attributes }, look.glyph),
+    h("span", { class: "entry-name" }, label),
+    h("span", { class: "sr-only dot-label" }, `, ${look.word}`),
+  ];
+}
+
+function dotClass(look: Look): string {
+  return `dot glyph tone-${look.tone}${look.word === DOT_LABELS.running ? " pulsing" : ""}`;
+}
+
+function paintEntry(link: HTMLElement, look: Look): void {
+  const dot = link.querySelector<HTMLElement>(".dot");
+  const label = link.querySelector<HTMLElement>(".dot-label");
+  if (dot && dot.className !== dotClass(look)) {
+    dot.className = dotClass(look);
+    dot.textContent = look.glyph;
+  }
+  if (label && label.textContent !== `, ${look.word}`) label.textContent = `, ${look.word}`;
+}
+
+function specEntries(): HTMLElement {
   return h(
-    "div",
-    { class: "repo-picker" },
-    h("label", { for: "repo-picker", class: "kicker" }, "Workspace"),
-    select,
-    h("small", { title: repo?.display }, repo ? repo.display : store.workspaceRoot),
+    "ul",
+    { class: "spec-list" },
+    pickedSpecs().map((spec) => h("li", null, h("a", { class: "spec-entry", href: href("spec", { spec: spec.file }), "data-spec": spec.file, "data-focus": `spec:${spec.file}`, title: spec.file }, dotElements(SPEC_MARKS[spec.state], spec.title)))),
+    h("li", null, h("a", { class: "side-link", href: href("home", { do: "new-spec" }), "data-focus": "new-spec" }, "New spec")),
   );
 }
 
-function sidebarContent(active: Route): Child[] {
-  const groups = [...new Set(ROUTES.map((route) => route.group))];
+function repoEntry(repo: Repo): HTMLElement {
+  const picked = repo.id === store.repo;
+  return h(
+    "li",
+    null,
+    h("a", { class: "repo-entry", href: href("home", { repo: repo.id }), "data-repo": repo.id, "data-focus": `repo:${repo.id}`, "aria-current": picked ? "true" : undefined, title: repo.display }, dotElements(repoLook(repo.id), repo.name, { "data-dot-for": repo.id })),
+    picked ? specEntries() : null,
+  );
+}
+
+function otherCheckouts(repos: Repo[]): HTMLElement {
+  const details = h(
+    "details",
+    { class: "others", open: localStorage.getItem(OTHERS_KEY) === "1" },
+    h("summary", { "data-focus": "others" }, `Other checkouts (${repos.length})`),
+    h("ul", { class: "repo-list" }, repos.map(repoEntry)),
+  );
+  details.addEventListener("toggle", () => localStorage.setItem(OTHERS_KEY, details.hasAttribute("open") ? "1" : "0"));
+  return details;
+}
+
+function setupCount(): string {
+  return peekSetup(store.repo)?.label ?? "";
+}
+
+function sidebarContent(id: ScreenId): Child[] {
+  const listed = store.repos.filter((repo) => repo.self || repo.specs || repo.registry || repo.id === store.repo);
+  const others = store.repos.filter((repo) => !listed.includes(repo));
   const runtime = store.runtime;
+  const current = (screen: ScreenId) => (id === screen ? "page" : undefined);
   return [
-    h("a", { class: "brand", href: "#/overview" }, h("img", { src: "/assets/ci-common/logo-mark.svg", alt: "" }), h("span", null, "CI Agent Sync")),
-    repoPicker(),
-    h(
-      "nav",
-      { "aria-label": "Console" },
-      groups.map((group) =>
-        h(
-          "div",
-          { class: "nav-group" },
-          h("span", { class: "kicker" }, group),
-          ROUTES.filter((route) => route.group === group).map((route) =>
-            h("a", { href: `#/${route.id}`, class: route.id === active.id ? "active" : "", "aria-current": route.id === active.id ? "page" : undefined }, route.title),
-          ),
-        ),
-      ),
-    ),
+    h("a", { class: "brand", href: href("home"), "data-focus": "brand" }, h("img", { src: "/assets/ci-common/logo-mark.svg", alt: "" }), h("span", null, "CI Agent Sync")),
+    h("nav", { class: "repos", "aria-label": "Repositories" }, h("h2", { class: "side-heading" }, "Repositories"), h("ul", { class: "repo-list" }, listed.map(repoEntry)), others.length ? otherCheckouts(others) : null),
     h(
       "div",
-      { class: "sidebar-foot" },
-      h("button", { class: "palette-trigger", type: "button", onclick: () => openPalette() }, h("span", null, "Jump or copy a command"), h("kbd", null, navigator.platform.includes("Mac") ? "⌘K" : "Ctrl K")),
+      { class: "side-bottom" },
+      h("a", { class: "side-link", href: href("new"), "data-focus": "nav:new", "aria-current": current("new") }, "New app"),
+      h("a", { class: "side-link", href: href("setup"), "data-focus": "nav:setup", "aria-current": current("setup") }, h("span", null, "Setup"), " ", h("span", { class: "side-count" }, setupCount())),
+      h("button", { class: "palette-trigger", type: "button", "data-focus": "nav:search", onclick: () => openPalette() }, h("span", null, "Search"), h("kbd", null, navigator.platform.includes("Mac") ? "⌘K" : "Ctrl K")),
       h(
         "div",
-        { class: "foot-row" },
+        { class: "side-meta" },
         liveChip(runtime?.desktop ? "Desktop" : "Loopback"),
-        themeButton(),
+        h("button", { class: "ghost-button theme", type: "button", title: "Change theme", "data-focus": "nav:theme", onclick: () => cycleTheme() }, themeName(localStorage.getItem(THEME_KEY) || "system")),
+        runtime ? h("small", { title: `Node ${runtime.node} on ${runtime.platform}` }, `v${runtime.version}`) : null,
       ),
-      h("div", { class: "foot-row" }, h("a", { class: "foot-link", href: "/setup" }, "Setup wizard"), runtime ? h("small", { class: "muted", title: `Node ${runtime.node} on ${runtime.platform}` }, `v${runtime.version}`) : null),
     ),
   ];
 }
 
-/** The ten stages of the last run as dots, with a one-line verdict. */
-function pipelinePill(run: SavedRun | undefined): HTMLElement {
-  const catalog = store.catalog!;
-  const running = store.running.has(store.repo);
-  const outcomes = catalog.stages.map((stage) => ({ stage, outcome: run?.stages.find((item) => item.stage === stage.id) }));
-  const count = (status: string) => outcomes.filter(({ outcome }) => outcome?.status === status).length;
-  const errors = count("error");
-  const warns = count("warn");
-  const skipped = outcomes.filter(({ outcome }) => outcome && !["ok", "warn", "error"].includes(outcome.status)).length;
-  // A skipped stage never counts as passed, so only a run where all ten pass is green.
-  const headline = running ? "Running…" : !run ? "Not run" : errors ? `${errors} failing` : warns ? `${warns} to review` : skipped ? `No failures · ${skipped} skipped` : "All green";
-  const tone = running ? "info" : !run ? "muted" : errors ? "error" : warns ? "warn" : skipped ? "muted" : "ok";
-  return h(
-    "a",
-    { class: `pipeline-pill tone-${tone}${running ? " running" : ""}`, href: "#/pipeline", "data-focus": "pipeline", "aria-label": `10-stage check: ${headline}`, title: run ? `Last run ${new Date(run.at).toLocaleString()}` : "The 10-stage check has not run in this console" },
-    h("span", { class: "dots", "aria-hidden": "true" }, outcomes.map(({ stage, outcome }) => h("span", { class: `dot tone-${outcome ? statusTone(outcome.status) : "muted"}`, title: `${stage.title}: ${outcome?.status ?? "not run"}` }))),
-    h("span", { class: "headline" }, headline),
-  );
+/** What the left column was last built from. Dots, states and the current spec repaint. */
+let sidebarShows: readonly unknown[] = [];
+
+function renderSidebar(id: ScreenId, params: URLSearchParams): void {
+  const files = pickedSpecs().map((spec) => `${spec.file}\n${spec.title}`).join("\n\n");
+  const shows = [id, store.repo, store.repos, files, setupCount(), store.workspaceRoot, store.runtime];
+  if (shows.some((value, index) => value !== sidebarShows[index])) {
+    sidebarShows = shows;
+    keepFocus(shell.sidebar, () => mount(shell.sidebar, ...sidebarContent(id)));
+  }
+  for (const link of shell.sidebar.querySelectorAll<HTMLElement>("[data-repo]")) paintEntry(link, repoLook(link.getAttribute("data-repo")!));
+  const specs = new Map(pickedSpecs().map((spec) => [spec.file, spec]));
+  const shown = id === "spec" ? specOnScreen(params)?.file : undefined;
+  for (const link of shell.sidebar.querySelectorAll<HTMLElement>("[data-spec]")) {
+    const file = link.getAttribute("data-spec")!;
+    const spec = specs.get(file);
+    if (spec) paintEntry(link, SPEC_MARKS[spec.state]);
+    if (file === shown) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
 }
 
-function topbarContent(route: Route): Child[] {
+function topbarContent(title: string): Child[] {
   const repo = currentRepo();
-  const specs = store.specs.get(store.repo);
-  const review = specs?.review.findings.length ?? 0;
   const running = store.jobs.filter((job) => job.status === "running").length;
   return [
-    h("div", { class: "crumbs" }, h("span", { class: "crumb-repo" }, repo?.name ?? "CI Agent Sync"), h("span", { class: "crumb-sep", "aria-hidden": "true" }, "/"), h("span", null, route.title)),
+    h("div", { class: "crumbs" }, h("span", { class: "crumb-repo" }, repo?.name ?? "CI Agent Sync"), h("span", { class: "crumb-sep", "aria-hidden": "true" }, "/"), h("span", { class: "crumb-screen" }, title)),
     h(
       "div",
       { class: "topbar-actions" },
-      store.catalog ? pipelinePill(store.runs[store.repo]) : null,
-      specs?.specs.length ? h("a", { class: `chip-button${review ? " attention" : ""}`, href: "#/specs?lens=review", "data-focus": "review", "aria-label": review ? `Review: ${review} change(s) await sign-off` : "Review: everything is signed off" }, "Review", h("span", { class: "count", "aria-hidden": "true" }, String(review))) : null,
       h(
         "button",
         { class: `chip-button${store.drawer ? " active" : ""}`, type: "button", "data-focus": "activity", "aria-expanded": store.drawer ? "true" : "false", "aria-controls": "activity-drawer", onclick: () => toggleDrawer() },
         "Activity",
         running ? h("span", { class: "count live" }, String(running)) : store.jobs.length ? h("span", { class: "count" }, String(store.jobs.length)) : null,
       ),
-      store.catalog ? runButton() : null,
     ),
   ];
 }
@@ -185,16 +243,13 @@ function shellQuote(text: string): string {
   return `'${text.replaceAll("'", "'\\''")}'`;
 }
 
-function shellPath(display: string): string {
-  if (/^~?[A-Za-z0-9._/-]*$/u.test(display)) return display;
-  if (display.startsWith("~/")) return `"$HOME"/${shellQuote(display.slice(2))}`;
-  return shellQuote(display);
-}
-
-/** A prompt that asks an agent to bring code and specs back in line, from the last run. */
-function syncPrompt(run: SavedRun | undefined): string {
-  const failing = run?.stages.filter((stage) => stage.status === "error" || stage.status === "warn") ?? [];
-  const report = !run
+/** A prompt that asks an agent to bring code and specs back in line, from the last check. */
+function syncPrompt(status: RepoStatus | undefined): string {
+  const last = status?.check.last;
+  // A sign-off writes no run record, so once nothing waits the review stage is old news.
+  const signedOff = status?.counts.signoff.waiting === 0;
+  const failing = last?.stages.filter((stage) => (stage.status === "error" || stage.status === "warn") && !(signedOff && stage.stage === "review")) ?? [];
+  const report = !last
     ? "2. Fix the first failing stage, then run the check again."
     : failing.length
       ? `2. The last check reported:\n${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`).join("\n")}`
@@ -203,7 +258,7 @@ function syncPrompt(run: SavedRun | undefined): string {
     "Bring the code and the literate specs of this repository back in line, using CI Agent Sync.",
     "1. Run `agentctl spec check --repo .` and read the `next:` line it prints.",
     report,
-    run?.next ? `3. Start with: ${run.next.action}` : "3. Work through the stages in order: model, always, sometimes, replay, types, proof, tests, traces, explore, review.",
+    last?.agent_next ? `3. Start with: ${last.agent_next}` : "3. Work through the stages in order: model, always, sometimes, replay, types, proof, tests, traces, explore, review.",
     "4. When behaviour changes, change spec/**/*.md first. Never edit gen/**, spec/lock.json or .spec-cache/**.",
     "5. Repeat until the check passes, then stop and ask me to review. Never run `agentctl spec accept` yourself.",
   ].join("\n");
@@ -215,6 +270,13 @@ function claudeCommand(repo: Repo | undefined, prompt: string): string {
 
 function codexCommand(repo: Repo | undefined, prompt: string): string {
   return `codex exec -C ${shellPath(repo?.display ?? ".")} -s workspace-write ${shellQuote(prompt)}`;
+}
+
+/** The drawer's three copies, which the palette offers too. */
+function syncCopies(): { prompt: string; claude: string; codex: string } {
+  const repo = currentRepo();
+  const prompt = syncPrompt(peekStatus(store.repo));
+  return { prompt, claude: claudeCommand(repo, prompt), codex: codexCommand(repo, prompt) };
 }
 
 function clock(iso: string): string {
@@ -234,8 +296,8 @@ function jobItem(job: Job): HTMLElement {
 
 function drawerContent(): Child[] {
   const repo = currentRepo();
-  const run = store.runs[store.repo];
-  const prompt = syncPrompt(run);
+  const next = peekStatus(store.repo)?.check.last?.agent_next;
+  const { prompt, claude, codex } = syncCopies();
   const promptButton = h("button", { class: "secondary-button", type: "button", "data-focus": "copy-prompt", onclick: () => copy(prompt, promptButton) }, "Copy sync prompt");
   return [
     h(
@@ -248,11 +310,11 @@ function drawerContent(): Child[] {
       "section",
       { class: "drawer-section" },
       h("h3", null, "Next step"),
-      run?.next ? h("p", { class: "next-action" }, prose(run.next.action)) : h("p", { class: "muted small" }, "Run the 10-stage check to get the next step for this repository."),
+      next ? h("p", { class: "next-action" }, prose(next)) : h("p", { class: "muted small" }, "Run the check to get the next step for this repository."),
       h("div", { class: "row wrap" }, promptButton),
       h("p", { class: "muted small" }, "Hand the prompt to an agent with least privilege: edits and the check only, no sign-off. The console never starts an agent; run one in a terminal you can watch."),
-      commandBlock(claudeCommand(repo, prompt), "Claude Code"),
-      commandBlock(codexCommand(repo, prompt), "Codex"),
+      commandBlock(claude, "Claude Code"),
+      commandBlock(codex, "Codex"),
     ),
     h(
       "section",
@@ -273,18 +335,24 @@ const shell = {
   drawer: h("aside", { class: "drawer", id: "activity-drawer", "aria-label": "Activity", tabindex: "-1" }),
 };
 
-/** What the sidebar was last drawn from. The live chip repaints itself (live.ts). */
-let sidebarShows: readonly unknown[] = [];
+/** Ask for the picked repository's status and checklist; the chrome draws what arrives. */
+function askChromeData(): void {
+  const repo = store.repo;
+  const drawn = setupCount();
+  // A new status is announced (onStatus), which redraws the chrome.
+  loadStatus(repo).catch(() => undefined);
+  loadSetup(repo).then(() => {
+    if (repo === store.repo && setupCount() !== drawn) emit("chrome");
+  }, () => undefined);
+}
 
 function renderChrome(): void {
-  const { route } = parseHash();
-  document.title = `${route.title} · CI Agent Sync`;
-  const shows = [route.id, store.repo, store.repos, store.workspaceRoot, store.runtime];
-  if (shows.some((value, index) => value !== sidebarShows[index])) {
-    sidebarShows = shows;
-    keepFocus(shell.sidebar, () => mount(shell.sidebar, ...sidebarContent(route)));
-  }
-  keepFocus(shell.topbar, () => mount(shell.topbar, ...topbarContent(route)));
+  const { id, params } = parseHash();
+  const title = id === "spec" ? specOnScreen(params)?.title ?? "Spec" : SCREENS[id].title;
+  document.title = `${title} · CI Agent Sync`;
+  if (store.catalog) askChromeData();
+  renderSidebar(id, params);
+  keepFocus(shell.topbar, () => mount(shell.topbar, ...topbarContent(title)));
   const drawerHadFocus = shell.drawer.contains(document.activeElement);
   shell.drawer.hidden = !store.drawer;
   document.body.classList.toggle("drawer-open", store.drawer);
@@ -296,47 +364,130 @@ function renderChrome(): void {
   }
 }
 
+/** `repo=` picks a repository once, then leaves the address. True when another was picked. */
+function pickRepoFromAddress(): boolean {
+  const { id, params } = parseHash();
+  const repo = params.get("repo");
+  if (repo === null) return false;
+  params.delete("repo");
+  window.history.replaceState(window.history.state, "", href(id, params));
+  if (repo === store.repo || !store.repos.some((item) => item.id === repo)) return false;
+  chooseRepo(repo);
+  return true;
+}
+
+// ---- do= : an address that asks for a confirmed action, once ----
+
+type Asked = { readonly screen: ScreenId; readonly repo: string; readonly action: string };
+let asked: Asked | undefined;
+
+/** `do=` leaves the address at once, so neither a reload nor a redraw repeats it. */
+function takeAction(id: ScreenId, params: URLSearchParams): URLSearchParams {
+  const action = params.get("do");
+  if (action === null) return params;
+  params.delete("do");
+  window.history.replaceState(window.history.state, "", href(id, params));
+  // The Spec screen opens its own (do=edit, do=signoff), from this one draw.
+  if (id === "spec") {
+    const once = new URLSearchParams(params);
+    once.set("do", action);
+    return once;
+  }
+  asked = { screen: id, repo: store.repo, action };
+  return params;
+}
+
+/**
+ * A link can come from anywhere, so a confirmation it opens starts on Cancel: a stray Enter
+ * writes nothing.
+ */
+function focusCancel(): void {
+  const dialogs = document.querySelectorAll<HTMLElement>(".dialog-backdrop");
+  dialogs[dialogs.length - 1]?.querySelector("footer")?.querySelector<HTMLElement>(".secondary-button")?.focus();
+}
+
+/** Open what the address asked for, once its screen is drawn; a hidden button opens nothing. */
+function doAsked(id: ScreenId, params: URLSearchParams): void {
+  const wanted = asked;
+  asked = undefined;
+  if (!wanted || wanted.screen !== id || wanted.repo !== store.repo) return;
+  const { repo, action } = wanted;
+  if (id === "home" && action === "run-check") {
+    const status = peekStatus(repo);
+    if (status && !store.running.has(repo) && status.next.id !== "running" && status.check.state !== "running") askRunCheck(repo, focusCancel);
+  } else if (id === "home" && action === "new-spec") {
+    void askNewSpec(repo, { focusName: true });
+  } else if (id === "setup" && action === "link" && params.get("section") === "agents") {
+    void askLinkSkills(repo, { onlyIfNeeded: true, onOpen: focusCancel });
+  }
+}
+
 let renderToken = 0;
-let shownRoute = "";
-/** The address the open view was last drawn for. */
+/** The screen, spec and view on screen, and the repository they were drawn for. */
+let shownKey = "";
+let shownRepo = "";
+/** The address the open screen was last drawn for. */
 let shownHash: string | undefined;
 
+/** What counts as another page: the screen, the spec on it and its view. */
+function pageKey(id: ScreenId, params: URLSearchParams): string {
+  const spec = id === "spec" ? specOnScreen(params)?.file ?? params.get("spec") ?? "" : "";
+  return [id, spec, params.get("view") ?? ""].join("\n");
+}
+
+function show(key: string, view: Child): void {
+  const content = shell.content;
+  if (key === shownKey) {
+    // The same page with new data, such as a check that ended in a terminal: the control that
+    // had focus keeps it, and the page stays where the reader left it.
+    keepFocus(content, () => mount(content, view));
+    return;
+  }
+  // Another page starts at the top, and keyboard focus moves into it.
+  const first = shownKey === "";
+  mount(content, view);
+  shownKey = key;
+  window.scrollTo({ top: 0 });
+  if (!first && !document.querySelector(".dialog-backdrop, .palette-backdrop")) content.focus({ preventScroll: true });
+}
+
 async function renderView(): Promise<void> {
-  const { route, params } = parseHash();
-  const hash = window.location.hash;
   const content = shell.content;
   if (store.error) {
-    mount(content, h("div", { class: "empty error" }, h("strong", null, "The control plane did not answer"), h("p", null, store.error), h("p", null, "Start it with ", h("code", null, "./bin/agent-atlas --open"), " and reload.")));
+    mount(content, h("div", { class: "empty error" }, h("strong", null, "The console server did not answer"), h("p", null, store.error), h("p", null, "Start it with ", h("code", null, "./bin/agent-atlas --open"), " and reload.")));
     return;
   }
   if (!store.catalog) {
-    mount(content, h("div", { class: "loading" }, "Loading the agent map…"));
+    mount(content, h("div", { class: "loading" }, "Loading…"));
     return;
   }
+  const { id, params } = parseHash();
+  const drawn = takeAction(id, params);
+  const screen = SCREENS[id];
   const token = ++renderToken;
+  // A screen or a repository not on screen yet says so while its data is on the way.
+  if (screen.pending && (shownRepo !== store.repo || shownKey.split("\n")[0] !== id)) {
+    show(pageKey(id, params), screen.pending());
+    shownRepo = store.repo;
+  }
   let view: Child;
   try {
-    view = await route.render(params);
+    view = await screen.render(drawn);
   } catch (error) {
-    view = h("div", { class: "empty error" }, h("strong", null, `${route.title} could not load`), h("p", null, error instanceof Error ? error.message : String(error)));
+    view = h("div", { class: "empty error" }, h("strong", null, `${screen.title} could not load`), h("p", null, error instanceof Error ? error.message : String(error)));
   }
   if (token !== renderToken) return;
-  if (shownRoute !== route.id) {
-    // A new view starts at the top, and keyboard focus moves into it.
-    mount(content, view);
-    const first = shownRoute === "";
-    shownRoute = route.id;
-    window.scrollTo({ top: 0 });
-    if (!first) content.focus({ preventScroll: true });
-  } else {
-    // The same view with new data, such as a run that ended in a terminal: the control that
-    // had focus keeps it, and the page stays where the reader left it.
-    keepFocus(content, () => mount(content, view));
+  const hash = window.location.hash;
+  show(pageKey(id, params), view);
+  shownRepo = store.repo;
+  // A link to a place on a screen lands there once, when it is followed, never again on a
+  // redraw. The screen marks the place with data-scroll-target.
+  if (hash !== shownHash) {
+    const target = content.querySelector<HTMLElement>("[data-scroll-target]");
+    target?.scrollIntoView({ block: target.classList.contains("setup-section") ? "start" : "center" });
   }
-  // A link to a place in a view (the Pipeline's ?phase=) lands there once, when it is followed,
-  // never again on a redraw. The view marks the place with data-scroll-target.
-  if (hash !== shownHash) content.querySelector<HTMLElement>("[data-scroll-target]")?.scrollIntoView({ block: "center" });
   shownHash = hash;
+  doAsked(id, params);
 }
 
 let pending: Scope | null = null;
@@ -348,6 +499,8 @@ function schedule(scope: Scope): void {
   queueMicrotask(() => {
     const due = pending;
     pending = null;
+    // Picking another repository asks for a redraw of its own.
+    if (store.catalog && pickRepoFromAddress()) return;
     renderChrome();
     if (due === "view") void renderView();
   });
@@ -360,10 +513,14 @@ if (app) {
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(localStorage.getItem(THEME_KEY) || "system"));
   window.addEventListener("hashchange", () => schedule("view"));
   window.addEventListener("keydown", (event) => {
-    paletteKeys(event);
+    if (paletteKeys(event)) return;
     if (event.key === "Escape" && store.drawer && !document.querySelector(".dialog-backdrop, .palette-backdrop")) toggleDrawer(false);
   });
+  configurePalette({ cycleTheme, syncCopies });
   subscribe(schedule);
+  onStatus((repo) => {
+    if (repo === store.repo) emit("chrome");
+  });
   schedule("view");
   startLive();
   boot().catch((error) => {
