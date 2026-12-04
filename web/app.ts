@@ -185,6 +185,34 @@ async function runAction(url, statusSelector, successText) {
   }
 }
 
+/**
+ * Render and Back up write under the store, so each asks before it posts `confirm: true`. The
+ * question is part of the page: the desktop app's web view shows no window.confirm and answers no.
+ */
+function askBefore(name, run) {
+  const button = $(`#${name}-button`);
+  const question = $(`#${name}-confirm`);
+  const yes = $(`#${name}-confirm-yes`);
+  const cancel = () => {
+    question.hidden = true;
+    text(`#${name}-status`, "Nothing was written.");
+    button.focus();
+  };
+  button.addEventListener("click", () => {
+    text(`#${name}-status`, "");
+    question.hidden = false;
+    yes.focus();
+  });
+  yes.addEventListener("click", () => {
+    question.hidden = true;
+    run().then(() => button.focus());
+  });
+  $(`#${name}-confirm-no`).addEventListener("click", cancel);
+  question.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") cancel();
+  });
+}
+
 async function previewBackup() {
   const panel = $("#backup-plan");
   panel.hidden = false;
@@ -220,14 +248,9 @@ function wireEvents() {
     updateAgentCount();
   });
   $$('[data-copy]').forEach((button) => button.addEventListener("click", () => copyText(button.dataset.copy.replaceAll("\\n", "\n"))));
-  // Both write under the store, so each asks before it posts `confirm: true`.
-  $("#render-button").addEventListener("click", () => {
-    if (window.confirm("Write the portable agent config under local/rendered in this store? The files an earlier render wrote there are replaced.")) runAction("/api/action/render", "#render-status", "Portable artifacts generated under local/rendered.");
-  });
+  askBefore("render", () => runAction("/api/action/render", "#render-status", "Portable artifacts generated under local/rendered."));
   $("#backup-plan-button").addEventListener("click", previewBackup);
-  $("#backup-button").addEventListener("click", () => {
-    if (window.confirm("Copy the agent config files here, with secrets redacted, into a new folder under local/backups in this store?")) runAction("/api/action/backup", "#backup-status", "Redacted backup created.");
-  });
+  askBefore("backup", () => runAction("/api/action/backup", "#backup-status", "Redacted backup created."));
   $("#start-over").addEventListener("click", () => {
     state.step = 1;
     state.rendered = false;

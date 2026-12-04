@@ -135,6 +135,11 @@ pre { overflow-x: auto; margin: 0; border-radius: 0 0 var(--radius-card) var(--r
 .next-button { min-width: 8.6rem; margin-left: auto; }
 .full-width { width: 100%; min-height: var(--wizard-control-height); }
 .secondary-button:disabled, .primary-button:disabled { cursor: wait; opacity: .5; }
+.action-confirm { display: grid; gap: .7rem; margin-top: .6rem; padding: .8rem; border: 1px solid var(--border); border-radius: var(--radius-control); }
+.action-confirm[hidden] { display: none; }
+.action-confirm p { margin: 0; font-size: .76rem; line-height: 1.45; }
+.action-confirm div { display: flex; flex-wrap: wrap; gap: .6rem; }
+.action-confirm button { min-height: var(--wizard-control-height); }
 
 @media (min-width: 700px) {
   .wizard-app { padding-bottom: 2rem; }

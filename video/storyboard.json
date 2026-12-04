@@ -348,6 +348,9 @@
                 "click": "#render-button"
               },
               {
+                "click": "#render-confirm-yes"
+              },
+              {
                 "waitFor": "#render-status:has-text(\"generated under local/rendered\")"
               },
               {

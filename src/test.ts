@@ -24,6 +24,7 @@ import { redactConfigChecks } from "./redact-config.test.ts";
 import { specLiterateChecks } from "./spec-literate.test.ts";
 import { storeCommandChecks } from "./store-commands.test.ts";
 import { phoneToolChecks } from "./phone-tools.test.ts";
+import { setupWizardChecks } from "./setup-wizard.test.ts";
 import { toolchainSetupChecks } from "./toolchain-setup.test.ts";
 import { skillsApplyChecks } from "./skills-apply.test.ts";
 import { contrastGateChecks } from "./contrast.test.ts";
@@ -1727,6 +1728,7 @@ async function main(): Promise<void> {
   phoneToolChecks();
   contrastGateChecks();
   docsCheckChecks();
+  await setupWizardChecks();
   skipped.push(...(await liveChecks()));
   skipped.push(...(await worktreeChecks()));
   skipped.push(...(await toolchainSetupChecks()));
