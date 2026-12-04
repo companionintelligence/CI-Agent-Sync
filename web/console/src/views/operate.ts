@@ -2,13 +2,14 @@
 // read-only checks of this machine and the fleet. The palette runs the same operations.
 
 import { commandLine, confirmDialog, h, pill, statusTone, toast } from "../dom.ts";
-import { api } from "../api.ts";
+import { api, type CheckResult } from "../api.ts";
 import { forgetSetup, forgetStatus } from "../status.ts";
 import { emit, store, track } from "../store.ts";
 import type { SectionParts } from "./setup.ts";
 
-type CheckResult = { kind?: string; status: string; message?: string; exit_code?: number; data?: unknown };
-const results = new Map<string, CheckResult>();
+/** What a card shows: a check's outcome, or the answer of a local write. */
+type Outcome = Partial<CheckResult> & { status: string };
+const results = new Map<string, Outcome>();
 const busy = new Set<string>();
 
 const WRITES = {

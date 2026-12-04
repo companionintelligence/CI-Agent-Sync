@@ -129,6 +129,23 @@ export async function act<T>(name: string, body: Record<string, unknown> = {}): 
   return readJson<T>(response);
 }
 
+/** A read-only check's outcome, as /api/check/<kind> answers it. */
+export type CheckResult = { kind: string; status: string; data?: unknown; message?: string; exit_code?: number };
+
+/** The server answers 503 when a check found a problem; the body is still the outcome. */
+async function runCheck(kind: string): Promise<CheckResult> {
+  const response = await fetch(`/api/check/${kind}`, { headers: { accept: "application/json" }, cache: "no-store" });
+  const text = await response.text();
+  let body: CheckResult | undefined;
+  try {
+    body = JSON.parse(text) as CheckResult;
+  } catch {
+    body = undefined;
+  }
+  if (body?.kind === kind && (response.ok || response.status === 503)) return body;
+  throw new ApiError(body?.message || text.slice(0, 200) || response.statusText, response.status);
+}
+
 export const api = {
   catalog: () => get<Catalog>("/api/console/catalog"),
   repos: () => get<{ status: string; root: string; repos: Repo[] }>("/api/console/repos"),
@@ -136,7 +153,7 @@ export const api = {
   toolchains: () => get<{ status: string; checks: ToolchainCheck[] }>("/api/console/toolchains"),
   skillsPlan: () => get<{ status: string; rows: PlanRow[] }>("/api/console/skills-plan"),
   runtime: () => get<Runtime & { status: string }>("/api/console/runtime"),
-  check: (kind: string) => get<{ kind: string; status: string; data?: unknown; message?: string; exit_code?: number }>(`/api/check/${kind}`),
+  check: runCheck,
   specCheck: (repo: string) => act<StageRun>("spec-check", { repo, tab: TAB_ID }),
   worktrees: (repo: string) => get<WorktreesPayload>(`/api/console/worktrees?repo=${encodeURIComponent(repo)}`),
   specSource: (repo: string, file: string) => get<{ status: string; file: string; content: string; base: string }>(`/api/console/spec-source?repo=${encodeURIComponent(repo)}&file=${encodeURIComponent(file)}`),

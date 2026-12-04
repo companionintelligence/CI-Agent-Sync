@@ -257,6 +257,18 @@
     });
     return readJson(response);
   }
+  async function runCheck(kind) {
+    const response = await fetch(`/api/check/${kind}`, { headers: { accept: "application/json" }, cache: "no-store" });
+    const text2 = await response.text();
+    let body;
+    try {
+      body = JSON.parse(text2);
+    } catch {
+      body = void 0;
+    }
+    if (body?.kind === kind && (response.ok || response.status === 503)) return body;
+    throw new ApiError(body?.message || text2.slice(0, 200) || response.statusText, response.status);
+  }
   var api = {
     catalog: () => get("/api/console/catalog"),
     repos: () => get("/api/console/repos"),
@@ -264,7 +276,7 @@
     toolchains: () => get("/api/console/toolchains"),
     skillsPlan: () => get("/api/console/skills-plan"),
     runtime: () => get("/api/console/runtime"),
-    check: (kind) => get(`/api/check/${kind}`),
+    check: runCheck,
     specCheck: (repo) => act("spec-check", { repo, tab: TAB_ID }),
     worktrees: (repo) => get(`/api/console/worktrees?repo=${encodeURIComponent(repo)}`),
     specSource: (repo, file) => get(`/api/console/spec-source?repo=${encodeURIComponent(repo)}&file=${encodeURIComponent(file)}`),

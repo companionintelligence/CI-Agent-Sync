@@ -459,6 +459,16 @@ type Stream = { url: string; closed: boolean; open(): void; fail(): void; send(t
 /** A fixed payload, or a function of the query and the posted body (it may return a promise). */
 type Answer = unknown | ((query: URLSearchParams, body: any) => unknown);
 type Answers = Record<string, Answer>;
+
+/** An answer with an HTTP status of its own. */
+class Refused {
+  readonly status: number;
+  readonly body: unknown;
+  constructor(status: number, body: unknown) {
+    this.status = status;
+    this.body = body;
+  }
+}
 type Request = { readonly line: string; readonly body: any };
 
 class ConsoleUnderTest {
@@ -580,10 +590,11 @@ class ConsoleUnderTest {
         const [route, query = ""] = String(path).split("?");
         const params = new URLSearchParams(query);
         const given = answers[route];
-        const body = given === undefined ? builtin(route, params.get("repo") ?? "") : typeof given === "function" ? await given(params, sent) : given;
-        const status = body === undefined ? 404 : 200;
+        const answer = given === undefined ? builtin(route, params.get("repo") ?? "") : typeof given === "function" ? await given(params, sent) : given;
+        const body = answer instanceof Refused ? answer.body : answer;
+        const status = answer instanceof Refused ? answer.status : body === undefined ? 404 : 200;
         const text = JSON.stringify(body ?? { status: "error", message: `no answer for ${path}` });
-        return { ok: status === 200, status, statusText: status === 200 ? "OK" : "Not Found", text: async () => text };
+        return { ok: status === 200, status, statusText: status === 200 ? "OK" : status === 503 ? "Service Unavailable" : "Not Found", text: async () => text };
       },
     };
     globals.window = globals;
@@ -1270,6 +1281,15 @@ async function liveScopeChecks(): Promise<void> {
   assert(page.asked("GET /api/console/status?repo=demo-notes") === asked + 1 && !view?.isConnected, "coming back into view did not ask again and redraw Home");
 }
 
+/** A check that finds a problem answers 503 with its findings, which its card shows. */
+async function operateCheckChecks(): Promise<void> {
+  const findings = { kind: "fleet", status: "error", exit_code: 1, data: { summary: { ok: 1, warn: 0, error: 2 } } };
+  const page = await openConsole({ hash: "#/setup?section=operate", answers: { "/api/check/fleet": new Refused(503, findings) } });
+  await page.click(page.focusKey("run:fleet"));
+  const card = page.document.querySelectorAll(".op-card").find((item) => item.querySelector('[data-focus="run:fleet"]'));
+  assert(card?.textContent.includes("1 ok · 0 warn · 2 error"), `the fleet card does not show the findings: ${card?.textContent}`);
+}
+
 /**
  * proto= lands at the top of the prototype notes. Saving the notes asks the status and the dots
  * again and repaints the counts, but does not draw the Spec screen again: the prototype in its
@@ -1373,6 +1393,7 @@ export async function consoleShellChecks(): Promise<void> {
   await setupChecks();
   await paletteChecks();
   await paletteReplayChecks();
+  await operateCheckChecks();
   await liveScopeChecks();
   await notesSaveChecks();
   await reviewSpecChecks();
