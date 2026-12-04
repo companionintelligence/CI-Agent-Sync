@@ -31,7 +31,7 @@ use crate::launch::{self, Console, StartOptions};
 use crate::live::{self, CheckEvent, Live, LiveEvent};
 use crate::sidebar::{self, Side, SideEntry};
 use crate::status::{RepoStatus, SetupStatus};
-use crate::store::{Job, JobStatus, Remote, Store, MAX_JOBS};
+use crate::store::{Job, JobStatus, Remote, Store, CHECK_JOB, MAX_JOBS, SIGN_OFF_JOB};
 use crate::theme::{ColorMode, Scheme, Theme, Tone};
 use crate::views::{self, Action, AppEvent, Handled, View};
 use crate::widgets::confirm::{ConfirmDialog, Confirmed, DialogOutcome, Prompt};
@@ -610,6 +610,16 @@ pub(crate) enum Hit {
     ConfirmYes,
 }
 
+/// What quitting would stop, as the questions about it name it.
+pub(crate) fn stopping_name(jobs: &[&Job]) -> Option<&'static str> {
+    match jobs {
+        [] => None,
+        [job] if job.kind == SIGN_OFF_JOB => Some("the sign-off"),
+        [_] => Some("the check"),
+        _ => Some("what is running"),
+    }
+}
+
 /// A random-enough id for this console on the live stream, without a dependency.
 pub fn new_tab_id() -> String {
     use std::collections::hash_map::RandomState;
@@ -666,6 +676,8 @@ pub struct App {
     /// The terminal is below the smallest size: only the size notice shows.
     pub(crate) too_small: bool,
     pub(crate) quit_ask: QuitAsk,
+    /// Leaving: only that the console is stopping shows.
+    pub(crate) stopping: bool,
     quit: bool,
     last_health: Instant,
 }
@@ -707,6 +719,7 @@ impl App {
             repaint: false,
             too_small: false,
             quit_ask: QuitAsk::No,
+            stopping: false,
             quit: false,
             last_health: Instant::now(),
         }
@@ -768,6 +781,13 @@ impl App {
             // If the app is gone, the connection drops here and its console stops.
             let _ = tx.send(Msg::Shell(Box::new(ShellMsg::Connected(result))));
         });
+    }
+
+    /// Before [`App::shutdown`] waits for a console this app started: the next frame says it
+    /// is stopping. False when there is none to wait for.
+    pub fn announce_stop(&mut self) -> bool {
+        self.stopping = self.console.is_some();
+        self.stopping
     }
 
     /// Stop following events and stop a console this app started.
@@ -1094,7 +1114,7 @@ impl App {
         let Some(client) = self.tasks.client.clone() else {
             return;
         };
-        let job = self.add_job("Check".into(), &repo);
+        let job = self.add_job(CHECK_JOB.into(), &repo);
         self.store.running.add(&repo);
         self.broadcast(AppEvent::RunStarted(repo.clone()));
         let tx = self.tasks.tx.clone();
@@ -1374,18 +1394,48 @@ impl App {
         }
     }
 
+    /// The checks and sign-offs quitting would stop: those this app started, on a console it
+    /// started too. An attached console carries on without it.
+    pub(crate) fn stopped_by_quitting(&self) -> Vec<&Job> {
+        if !self.store.own_console {
+            return Vec::new();
+        }
+        self.store.jobs.iter().filter(|job| job.status == JobStatus::Running && matches!(job.kind.as_str(), CHECK_JOB | SIGN_OFF_JOB)).collect()
+    }
+
+    /// Quit, after asking when edits would be lost or a running check or sign-off stopped.
     fn request_quit(&mut self) {
         let unsaved = self.unsaved();
-        if unsaved.is_empty() {
+        let running = self.stopped_by_quitting();
+        let name = stopping_name(&running);
+        let stops: Vec<String> = running
+            .iter()
+            .map(|job| {
+                let repo = self.store.repo_name(&job.repo);
+                if job.kind == SIGN_OFF_JOB {
+                    format!("The sign-off in {repo} is still running. Quitting stops it, and nothing is signed off.")
+                } else {
+                    format!("The check in {repo} is still running. Quitting stops it, and the run log shows it as stopped.")
+                }
+            })
+            .collect();
+        if unsaved.is_empty() && stops.is_empty() {
             self.quit = true;
             return;
         }
-        let dialog = ConfirmDialog::ask("Quit with unsaved edits?", |ctx| ctx.quit_now())
-            .text("Edits that are not saved yet will be lost:")
-            .lines(unsaved.iter().map(|what| Line::from(format!("  - {what}"))).collect())
-            .confirm_label("Quit and discard")
-            .tone(Tone::Error);
-        self.overlays.push(Overlay::Confirm(Box::new(dialog)));
+        let title = match name {
+            Some(name) if unsaved.is_empty() => format!("Quit and stop {name}?"),
+            _ => "Quit with unsaved edits?".to_string(),
+        };
+        let mut dialog = ConfirmDialog::ask(title, |ctx| ctx.quit_now());
+        if !unsaved.is_empty() {
+            dialog = dialog.text("Edits that are not saved yet will be lost:").lines(unsaved.iter().map(|what| Line::from(format!("  - {what}"))).collect());
+        }
+        for sentence in stops {
+            dialog = dialog.text(sentence);
+        }
+        let (label, tone) = if unsaved.is_empty() { ("Quit and stop", Tone::Warn) } else { ("Quit and discard", Tone::Error) };
+        self.overlays.push(Overlay::Confirm(Box::new(dialog.confirm_label(label).tone(tone))));
     }
 
     fn command(&mut self, command: Command) {
@@ -1517,8 +1567,8 @@ impl App {
     }
 
     /// Below the smallest size only the size notice is on screen, so only quitting is heard.
-    /// Unsaved edits are asked about in that notice, never in a dialog nobody can see, and
-    /// only a `y` after the question has been drawn discards them.
+    /// What quitting would lose or stop is asked about in that notice, never in a dialog
+    /// nobody can see, and only a `y` after the question has been drawn quits.
     fn on_small_key(&mut self, key: KeyEvent) {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
@@ -1531,7 +1581,7 @@ impl App {
     }
 
     fn small_quit(&mut self) {
-        if self.unsaved().is_empty() {
+        if self.unsaved().is_empty() && self.stopped_by_quitting().is_empty() {
             self.quit = true;
         } else if self.quit_ask == QuitAsk::No {
             self.quit_ask = QuitAsk::Asked;

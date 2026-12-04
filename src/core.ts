@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, cpSync, statSync } from "node:fs";
-import { homedir, platform } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, cpSync, statSync } from "node:fs";
+import { homedir, platform, tmpdir } from "node:os";
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
@@ -164,6 +164,50 @@ export function runCommand(command: string, args: string[] = [], options: Comman
   }
 }
 
+// What runCommandAsync has running, and the folders such work happens in, so a process that
+// has to leave at once can stop the one and remove the other.
+const runningCommands = new Set<(signal: NodeJS.Signals) => void>();
+const workFolders = new Set<string>();
+let leaving = false;
+
+/**
+ * For a process that has to leave: kill every command runCommandAsync has running, with its
+ * process group, and end the process rather than start another, so work already under way
+ * cannot go on after it. How many commands were running.
+ */
+export function killCommandsForExit(): number {
+  leaving = true;
+  const count = runningCommands.size;
+  for (const terminate of runningCommands) terminate("SIGKILL");
+  runningCommands.clear();
+  return count;
+}
+
+/**
+ * A new folder under the system's temporary folder. `removeWorkFolder` removes it; if the
+ * process exits first, it is removed then.
+ */
+export function makeWorkFolder(prefix: string): string {
+  const folder = mkdtempSync(join(tmpdir(), prefix));
+  workFolders.add(folder);
+  return folder;
+}
+
+export function removeWorkFolder(folder: string): void {
+  rmSync(folder, { recursive: true, force: true });
+  workFolders.delete(folder);
+}
+
+process.on("exit", () => {
+  for (const folder of workFolders) {
+    try {
+      rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // A tool killed a moment ago can still be letting go; the system cleans its folder later.
+    }
+  }
+});
+
 // How long to wait for the rest of a child's output after it exits. A descendant can keep
 // stdout or stderr open after the child exits (a background job in its process group, or a
 // daemon in a group of its own), and then "close" never comes.
@@ -187,6 +231,8 @@ export function runCommandAsync(command: string, args: string[] = [], options: C
   const startedAt = Date.now();
 
   return new Promise((resolveResult) => {
+    // Asked for after killCommandsForExit: end here, with nothing recorded as a result.
+    if (leaving) process.exit(0);
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -218,6 +264,7 @@ export function runCommandAsync(command: string, args: string[] = [], options: C
       }
       try { child.kill(signal); } catch { /* already exited */ }
     };
+    runningCommands.add(terminate);
 
     // One decoder per stream: a UTF-8 character split across two chunks is joined, not
     // turned into replacement characters.
@@ -246,6 +293,7 @@ export function runCommandAsync(command: string, args: string[] = [], options: C
     const finish = (exitCode: number | null, signal: NodeJS.Signals | null): void => {
       if (settled) return;
       settled = true;
+      runningCommands.delete(terminate);
       clearTimeout(timeoutTimer);
       for (const timer of [forceTimer, graceTimer, deadlineTimer]) if (timer) clearTimeout(timer);
       // The bytes of a character the output stopped in the middle of.

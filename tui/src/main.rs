@@ -109,6 +109,10 @@ fn run(options: Options) -> Result<(), String> {
             }
         }
     })();
+    // Stopping a console this app started can take a moment: say so rather than freeze.
+    if app.announce_stop() {
+        let _ = app.paint(&mut guard.terminal);
+    }
     app.shutdown();
     drop(guard);
     result

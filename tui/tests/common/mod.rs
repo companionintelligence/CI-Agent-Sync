@@ -5,7 +5,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -239,6 +239,8 @@ struct State {
     answers: HashMap<String, (u16, String)>,
     /// The status fixture a repository answers with, when not `status-<repo>.json`.
     status: HashMap<String, String>,
+    /// Paths that are asked and never answered.
+    held: HashSet<String>,
 }
 
 /// A console on an ephemeral loopback port. Its threads end with the test process.
@@ -274,6 +276,11 @@ impl FakeConsole {
     /// Answer `path` with `status` and `body` from now on.
     pub fn answer(&self, path: &str, status: u16, body: impl Into<String>) {
         self.lock().answers.insert(path.to_string(), (status, body.into()));
+    }
+
+    /// Take requests to `path` from now on and never answer them, as for work still running.
+    pub fn hold(&self, path: &str) {
+        self.lock().held.insert(path.to_string());
     }
 
     /// Answer `path` as usual again.
@@ -340,12 +347,19 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
         }
         return;
     }
-    let (status, kind, text) = {
+    let (held, (status, kind, text)) = {
         let mut state = state.lock().expect("the fake console");
+        let held = state.held.contains(request.path());
         let answer = answer(&request, &state);
         state.requests.push(request);
-        answer
+        (held, answer)
     };
+    if held {
+        // Open until the app gives up on it.
+        let mut rest = [0; 64];
+        while matches!(reader.read(&mut rest), Ok(count) if count > 0) {}
+        return;
+    }
     let head = format!("HTTP/1.1 {status} Fake\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", text.len());
     let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(text.as_bytes()));
 }

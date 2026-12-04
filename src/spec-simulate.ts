@@ -19,10 +19,10 @@
 // download), in a fresh temporary folder that is always removed, with a time limit and bounded
 // output. Nothing is written to the repository, and no response names a path on this machine.
 
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
-import { ROOT, readYaml, runCommandAsync, safeDetail } from "./core.ts";
+import { ROOT, makeWorkFolder, readYaml, removeWorkFolder, runCommandAsync, safeDetail } from "./core.ts";
 import { parseItfTrace, type ItfValue } from "./itf.ts";
 import { QUINT_PINNED, quintEnv } from "./quint-ir.ts";
 import { loadLiterateSpecs, type LiterateSpec, type LoadedLiterateSpecs, type QuintDecl } from "./spec-literate.ts";
@@ -992,7 +992,7 @@ export async function runSimulation(
   const timeoutMs = options.timeoutMs ?? SIMULATION_LIMITS.timeoutMs;
   // The process id in the name lets a test tell its own folders from those of another
   // process that is simulating at the same time.
-  const work = mkdtempSync(join(tmpdir(), `agent-sync-simulate-${process.pid}-`));
+  const work = makeWorkFolder(`agent-sync-simulate-${process.pid}-`);
   const started = Date.now();
   try {
     // Relative imports resolve against the other specs' Quint, laid out as the pipeline lays it out.
@@ -1038,7 +1038,7 @@ export async function runSimulation(
       return { ok: false, status: 422, error: `Quint's trace could not be read: ${safeDetail(withoutPaths(error instanceof Error ? error.message : String(error), [{ path: work, as: "" }]), 300)}` };
     }
   } finally {
-    rmSync(work, { recursive: true, force: true });
+    removeWorkFolder(work);
   }
 }
 

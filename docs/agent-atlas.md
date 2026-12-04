@@ -286,7 +286,9 @@ machine, and navigates to it:
 - The console binds to 127.0.0.1 on a free port. The page it serves gets no
   Tauri IPC; only the start page can ask the app to retry.
 - Quitting the app stops the console. The console also stops when the app's
-  pipe to it closes, so a crash or a force quit leaves no server behind.
+  pipe to it closes, so a crash or a force quit leaves no server behind. A
+  check still running then stops with it, tools and all, and the run log shows
+  it as stopped.
 
 ```sh
 cargo install tauri-cli --version "^2" --locked   # once
@@ -323,7 +325,9 @@ machine, and Enter on a broken rule replays it. `s` edits the whole file, `v` re
 waiting for sign-off and `S` signs them off. Prototype notes on Coverage can be reworded, marked
 done or deleted, then saved to `prototype/notes.json`; new notes are added in the web console.
 On Setup, `l` links the store's skills into the repository; on New app, Enter creates a folder
-from a blueprint. Unsaved text is kept while you move around, and quitting asks first.
+from a blueprint. Unsaved text is kept while you move around. Quitting asks first when there is
+some, or when a check or sign-off you started is still running on a console it started, which
+quitting stops: that check shows as stopped, and nothing is signed off.
 
 ## Wizard flow
 

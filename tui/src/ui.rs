@@ -15,7 +15,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use ratatui::Frame;
 
 use crate::api::Repo;
-use crate::app::{App, Failure, Focus, Hit, Overlay, Phase, QuitAsk, ViewId};
+use crate::app::{stopping_name, App, Failure, Focus, Hit, Overlay, Phase, QuitAsk, ViewId};
 use crate::handoff::{claude_command, codex_command, sync_prompt};
 use crate::live::LiveState;
 use crate::sidebar;
@@ -41,6 +41,10 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let area = frame.area();
     app.hits.clear();
     frame.render_widget(Block::new().style(app.theme.base()), area);
+    if app.stopping {
+        stopping_screen(app, frame, area);
+        return;
+    }
     app.sized(area.width, area.height);
     if app.too_small {
         size_notice(app, frame, area);
@@ -60,22 +64,40 @@ pub(crate) fn too_small(width: u16, height: u16) -> bool {
 }
 
 /// Below the smallest size: the size it needs and how to leave, or, once `q` asked it, the
-/// question about unsaved edits.
+/// question about unsaved edits or a running check.
 fn size_notice(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     let theme = app.theme;
     let size = format!("Make the terminal at least {MIN_WIDTH} columns by {MIN_HEIGHT} rows; it is {} by {}.", area.width, area.height);
     let unsaved = !app.unsaved().is_empty();
-    let asking = unsaved && app.quit_ask != QuitAsk::No;
-    let lines = if asking {
-        vec![Line::styled("Unsaved edits would be lost.", theme.tone(Tone::Error)), Line::styled("y quits and discards them; n stays.", theme.text()), Line::default(), Line::styled(size, theme.muted())]
+    let running = stopping_name(&app.stopped_by_quitting());
+    if !unsaved && running.is_none() {
+        // Nothing left to ask about: the check ended, say.
+        app.quit_ask = QuitAsk::No;
+    }
+    let lines = if app.quit_ask != QuitAsk::No {
+        let mut lines = Vec::new();
+        if let Some(name) = running {
+            lines.push(Line::styled(format!("Quitting stops {name}."), theme.tone(Tone::Warn)));
+        }
+        if unsaved {
+            lines.push(Line::styled("Unsaved edits would be lost.", theme.tone(Tone::Error)));
+        }
+        lines.push(Line::styled(if unsaved { "y quits and discards them; n stays." } else { "y quits; n stays." }, theme.text()));
+        // A yes counts only once the whole question is on screen.
+        if wrap_all(&lines, area.width as usize).len() <= usize::from(area.height) {
+            app.quit_ask = QuitAsk::Shown;
+        }
+        lines.extend([Line::default(), Line::styled(size, theme.muted())]);
+        lines
     } else {
-        let keys = if unsaved { "q quits; it asks about unsaved edits." } else { "q quits." };
+        let keys = match (unsaved, running) {
+            (true, Some(_)) => "q quits; it asks first.".to_string(),
+            (true, None) => "q quits; it asks about unsaved edits.".to_string(),
+            (false, Some(name)) => format!("q quits; it asks about {name}."),
+            (false, None) => "q quits.".to_string(),
+        };
         vec![Line::styled(size, theme.text()), Line::styled(keys, theme.muted())]
     };
-    // A yes counts only once the whole question is on screen.
-    if asking && wrap_all(&lines[..2], area.width as usize).len() <= usize::from(area.height) {
-        app.quit_ask = QuitAsk::Shown;
-    }
     frame.render_widget(Paragraph::new(wrap_all(&lines, area.width as usize)), area);
 }
 
@@ -112,14 +134,20 @@ pub fn repo_order(store: &Store) -> Vec<&Repo> {
 
 fn starting_screen(app: &App, frame: &mut Frame<'_>, area: Rect, message: &str) {
     let theme = &app.theme;
-    let lines = vec![
-        Line::styled("CI Agent Sync", theme.heading()),
-        Line::styled("The agent-atlas console, in a terminal", theme.muted()),
-        Line::default(),
-        Line::from(vec![Span::styled(format!("{} ", spinner(app.ticks)), theme.tone(Tone::Info)), Span::styled(text::owned(message), theme.text())]),
-        Line::default(),
-        widgets::hint_line(theme, &[("q", "quit")]),
-    ];
+    let status = Line::from(vec![Span::styled(format!("{} ", spinner(app.ticks)), theme.tone(Tone::Info)), Span::styled(text::owned(message), theme.text())]);
+    title_box(app, frame, area, vec![status, Line::default(), widgets::hint_line(theme, &[("q", "quit")])]);
+}
+
+/// Leaving: drawn once, before the console this app started is waited for. No key is heard.
+fn stopping_screen(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    title_box(app, frame, area, vec![Line::styled("Stopping the console…", app.theme.text())]);
+}
+
+/// The app's name above `body`, boxed in the middle of the screen.
+fn title_box(app: &App, frame: &mut Frame<'_>, area: Rect, body: Vec<Line<'static>>) {
+    let theme = &app.theme;
+    let mut lines = vec![Line::styled("CI Agent Sync", theme.heading()), Line::styled("The agent-atlas console, in a terminal", theme.muted()), Line::default()];
+    lines.extend(body);
     let width = area.width.saturating_sub(4).min(64);
     let lines = wrap_all(&lines, width.saturating_sub(4) as usize);
     let rect = widgets::centered(area, width, lines.len() as u16 + 2);
@@ -385,7 +413,7 @@ pub fn help_lines(theme: &Theme, store: &Store, screen: &str, keys: &[Hint], wid
         ("PgUp PgDn", "a page"),
         ("Home End  g G", "first and last"),
         ("Esc", "close, or go back"),
-        ("q", "quit (asks when there is unsaved text); a console this started stops too"),
+        ("q", "quit (asks about unsaved text or a running check); a console this started stops too"),
         ("Ctrl-C", "quit"),
         ("y  n  Esc  Tab", "in a dialog: confirm, cancel, cancel, switch button"),
         ("Mouse", "click the left column or a row; the wheel scrolls"),

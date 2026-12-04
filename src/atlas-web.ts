@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import {
   ROOT,
   contentType,
+  killCommandsForExit,
   labelFor,
   legacyScriptAsync,
   readYaml,
@@ -440,10 +441,17 @@ export async function startAtlas(args: string[]): Promise<number> {
     process.once("SIGTERM", stop);
     // The desktop app and the terminal console hold this pipe open for as long as they run.
     // When the shell exits, even by a crash or a force quit, the pipe closes and the console
-    // stops with it.
+    // stops with it. A tool still running for the shell would be left behind, and letting its
+    // check record what stopping it did would record a failure that never happened: kill it
+    // and leave at once, so the run log shows the check as stopped. Work that has not reached
+    // its tool yet ends the process when it asks for one.
     if (consoleShell() !== "none") {
-      process.stdin.once("end", stop);
-      process.stdin.once("close", stop);
+      const shellGone = (): void => {
+        if (killCommandsForExit() > 0) process.exit(0);
+        stop();
+      };
+      process.stdin.once("end", shellGone);
+      process.stdin.once("close", shellGone);
       process.stdin.resume();
     }
   });

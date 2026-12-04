@@ -1,10 +1,10 @@
 //! No write is agreed to unseen: keys that arrive before a dialog is drawn, and a terminal
-//! too small to draw one. The app is fed its keys one by one, with a frame only where a test
-//! draws one.
+//! too small to draw one. And quitting asks before it loses edits or stops a running check.
+//! The app is fed its keys one by one, with a frame only where a test draws one.
 
 mod common;
 
-use agent_atlas_tui::app::{App, Msg};
+use agent_atlas_tui::app::{App, Msg, Route};
 use common::*;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
@@ -95,5 +95,64 @@ fn quitting_a_too_small_terminal_asks_in_its_notice_before_discarding() {
     unseen(&mut app, KeyCode::Char('q'));
     text(&mut app, 39, 20);
     unseen(&mut app, KeyCode::Char('y'));
+    assert!(app.should_quit());
+}
+
+#[test]
+fn quitting_while_this_apps_console_checks_asks_first() {
+    let console = FakeConsole::start();
+    console.hold("/api/action/spec-check");
+    let (mut app, rx) = connected(&console);
+    // As when this app started the console itself.
+    app.store.own_console = true;
+    press(&mut app, 'c');
+    press(&mut app, 'y');
+    press(&mut app, 'q');
+    for (width, height) in SIZES {
+        shows(&mut app, width, height, &["Quit and stop the check?", "The check in demo-notes is still running.", "Quit and stop"]);
+    }
+    unseen(&mut app, KeyCode::Char('n'));
+    assert!(!app.should_quit() && app.overlay_name().is_none());
+    // Below the smallest size the notice asks.
+    shows(&mut app, 39, 20, &["q quits; it asks about the check."]);
+    unseen(&mut app, KeyCode::Char('q'));
+    unseen(&mut app, KeyCode::Char('y'));
+    assert!(!app.should_quit());
+    shows(&mut app, 39, 20, &["Quitting stops the check.", "y quits; n stays."]);
+    unseen(&mut app, KeyCode::Char('n'));
+
+    // With edits too, one question covers both.
+    app.update(Msg::Input(Event::Resize(120, 36)));
+    press(&mut app, '2');
+    wait_for(&mut app, &rx, "Keep notes on this machine");
+    press(&mut app, 'e');
+    wait_for(&mut app, &rx, "line endings kept");
+    typed(&mut app, "zz");
+    ctrl(&mut app, 'c');
+    shows(&mut app, 120, 36, &["Quit with unsaved edits?", "rule edits: demo-notes", "The check in demo-notes is still running.", "Quit and discard"]);
+    unseen(&mut app, KeyCode::Char('n'));
+    shows(&mut app, 39, 20, &["q quits; it asks first."]);
+    unseen(&mut app, KeyCode::Char('q'));
+    shows(&mut app, 39, 20, &["Quitting stops the check.", "Unsaved edits would be lost.", "y quits and discards them; n stays."]);
+    unseen(&mut app, KeyCode::Char('y'));
+    assert!(app.should_quit());
+
+    // A sign-off reruns the check, and quitting would stop it before anything is signed off.
+    console.hold("/api/action/spec-accept");
+    let (mut app, rx) = connected(&console);
+    app.store.own_console = true;
+    app.navigate(Route::parse("#/spec?do=signoff"));
+    wait_for(&mut app, &rx, "Sign off every pending change?");
+    press(&mut app, 'y');
+    press(&mut app, 'q');
+    shows(&mut app, 120, 36, &["Quit and stop the sign-off?", "nothing is signed off"]);
+    press(&mut app, 'y');
+    assert!(app.should_quit());
+
+    // An attached console goes on without this app, and so does its check.
+    let (mut app, _rx) = connected(&console);
+    press(&mut app, 'c');
+    press(&mut app, 'y');
+    press(&mut app, 'q');
     assert!(app.should_quit());
 }

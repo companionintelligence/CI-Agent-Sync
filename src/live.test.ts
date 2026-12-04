@@ -3,7 +3,7 @@
 // to console tabs (src/run-events.ts).
 
 import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -972,8 +972,69 @@ async function shellChecks(): Promise<void> {
   });
 }
 
+/** Whether a process with this pid is still there. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A shell that goes away while its console checks: the console kills the tools and leaves at
+ * once, so none is left behind, the run log shows the check as stopped rather than failed,
+ * and the check's work folder goes. A tool asked for after that ends the process.
+ */
+async function shellGoneChecks(): Promise<void> {
+  if (process.platform === "win32") return;
+  await withTemp("shell-gone", async (dir) => {
+    const workspace = join(dir, "ws");
+    const state = join(dir, "state");
+    const temporary = join(dir, "tmp");
+    const pids = join(dir, "pids");
+    const demo = join(workspace, "demo");
+    mkdirSync(workspace);
+    mkdirSync(temporary);
+    specRepo(demo);
+    // A tool that keeps going, with a child of its own, as a slow model check would.
+    mkdirSync(join(demo, "node_modules", ".bin"), { recursive: true });
+    writeFileSync(join(demo, "node_modules", ".bin", "quint"), `#!/bin/sh\n[ "$1" = "--version" ] && echo 0.34.0 && exit 0\nsleep 30 &\necho "$$ $!" >> '${pids}'\nwait\n`, { mode: 0o755 });
+    const atlas = startAtlas({ CI_ROOT: workspace, CI_AGENT_SYNC_STATE: state, TMPDIR: temporary, CI_AGENT_SYNC_TUI: "1" }, "pipe");
+    const tools: number[] = [];
+    try {
+      const port = await atlas.port;
+      const origin = `http://127.0.0.1:${port}`;
+      const token = /<meta name="agent-atlas-token" content="([A-Za-z0-9_-]{43})" \/>/u.exec(await (await fetch(`${origin}/`)).text())?.[1] ?? "";
+      // The console leaves without answering.
+      const checking = fetch(`${origin}/api/action/spec-check`, { method: "POST", headers: { "content-type": "application/json", origin, [TOKEN_HEADER]: token }, body: JSON.stringify({ repo: "demo", tab: "tab_fromTest01", confirm: true }) }).then((response) => response.status, () => "no answer");
+      await until(() => existsSync(pids) && readFileSync(pids, "utf8").endsWith("\n"), 30_000, "the check's tool starting");
+      tools.push(...readFileSync(pids, "utf8").trim().split(/\s+/u).map(Number));
+      atlas.child.stdin?.end();
+      const code = await within(atlas.exited, 3_000, "the console leaving while its check ran");
+      assert(code === 0, `the console left with ${code}`);
+      assert((await checking) === "no answer", "the console answered a check it stopped");
+      await until(() => !tools.some(alive), 3_000, "the check's tools stopping");
+      const runs = readRuns(join(state, RUN_LOG_FILE));
+      assert(runs.filter((run) => run.type === "check.started").length === 1 && !runs.some((run) => run.type === "check.finished"), `the run log holds ${JSON.stringify(runs)}`);
+      const left = readdirSync(temporary).filter((name) => name.startsWith("agent-sync-pipeline-"));
+      assert(left.length === 0, `the check's work folder was left behind: ${left.join()}`);
+    } finally {
+      for (const pid of tools.filter(alive)) process.kill(pid, "SIGKILL");
+      if (atlas.child.exitCode === null && atlas.child.signalCode === null) atlas.child.kill("SIGKILL");
+    }
+    const core = pathToFileURL(join(ROOT, "src", "core.ts")).href;
+    const marker = join(dir, "ran");
+    const script = `import { killCommandsForExit, runCommandAsync } from ${JSON.stringify(core)}; killCommandsForExit(); await runCommandAsync("touch", [${JSON.stringify(marker)}]); console.log("went on");`;
+    const after = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script], { cwd: ROOT, encoding: "utf8", timeout: 30_000 });
+    assert(after.status === 0 && after.stdout === "" && !existsSync(marker), `a command asked for after the shell left ran: ${after.status} ${after.stdout}${after.stderr}`);
+  });
+}
+
 export async function liveChecks(): Promise<string[]> {
   await shellChecks();
+  await shellGoneChecks();
   await runLogChecks();
   payloadChecks();
   const skipped = await toolPathChecks();

@@ -3,10 +3,10 @@
 // (src/spec-pipeline.ts), and the trace's actions and picks become a history the console's
 // simulator accepts. Reads only: Quint runs in a temporary folder.
 
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { runCommandAsync, safeDetail } from "./core.ts";
+import { makeWorkFolder, removeWorkFolder, runCommandAsync, safeDetail } from "./core.ts";
 import { itfAction, itfPicks, parseItfTrace, type ItfState, type ItfValue } from "./itf.ts";
 import { SEED, quintEnv } from "./quint-ir.ts";
 import { pickedRepo, refused } from "./repo-status.ts";
@@ -83,7 +83,7 @@ async function replayOrThrow(repo: string, specId: unknown, property: unknown, s
   const release = takeQuintSlot();
   if (!release) return refused(429, "Other simulations are running; try again in a moment.");
   const timeoutMs = options.timeoutMs ?? SIMULATION_LIMITS.timeoutMs;
-  const work = mkdtempSync(join(tmpdir(), `agent-sync-replay-${process.pid}-`));
+  const work = makeWorkFolder(`agent-sync-replay-${process.pid}-`);
   try {
     const module = layOutModules(loaded.config.specDir, loaded.specs.filter(hasQuint), work).find((item) => item.spec.file === spec.file)!;
     const tracePath = join(work, "replay.itf.json");
@@ -118,7 +118,7 @@ async function replayOrThrow(repo: string, specId: unknown, property: unknown, s
     const rule = spec.rules.find((item) => item.declarations.some((decl) => decl.name === invariant.name && decl.role === "always"));
     return { status: 200, body: { status: "ok", spec: spec.moduleName, rule: rule?.key ?? invariant.name, property: invariant.name, seed, history, reproduced, message: summary(history.length, reproduced) } };
   } finally {
-    rmSync(work, { recursive: true, force: true });
+    removeWorkFolder(work);
     release();
   }
 }
