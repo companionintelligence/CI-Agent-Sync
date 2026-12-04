@@ -408,13 +408,18 @@ async function serverChecks(dir: string): Promise<void> {
       const page = await get(path, navigation);
       assert(page.status === 303 && page.headers.location === "/signin" && page.text === "", `a navigation to ${path} answered ${page.status}`);
     }
-    assert((await get("/", { accept: "text/html" })).status === 303 && (await get("/", { "sec-fetch-dest": "document" })).status === 303 && (await get("/", { ...navigation, "sec-fetch-site": "same-origin" })).status === 303 && (await get("/", { ...navigation, "sec-fetch-site": "none" })).status === 303, "a navigation was not redirected");
+    assert((await get("/", { accept: "text/html" })).status === 303 && (await get("/", { "sec-fetch-dest": "document" })).status === 303 && (await get("/", { "sec-fetch-mode": "navigate" })).status === 303 && (await get("/", { ...navigation, "sec-fetch-site": "same-origin" })).status === 303 && (await get("/", { ...navigation, "sec-fetch-site": "none" })).status === 303, "a navigation was not redirected");
     for (const path of ["/console/console.js", "/assets/ci-common/tokens.css", "/api/overview", "/api/console/runtime", "/api/console/events", "/api/console/prototype?repo=demo&name=flow", "/api/check/doctor", "/docs/hub.md", "/"]) {
       const refused = await get(path);
       assert(refused.status === 401 && refused.text === '{"error":"Sign in required","signIn":"/signin"}' && String(refused.headers["content-type"]).startsWith("application/json"), `${path} without a session answered ${refused.status}: ${refused.text.slice(0, 200)}`);
     }
     const posted = await call(port, "POST", "/api/action/render", { host: TUNNEL, origin: PUBLIC_ORIGIN, "content-type": "application/json", [TOKEN_HEADER]: token }, '{"confirm":true}');
     assert(posted.status === 401, `an action without a session answered ${posted.status}`);
+    // Only a GET can be a page to redirect: a form posted without a session is told to sign in.
+    for (const path of ["/api/action/render", "/"]) {
+      const form = await call(port, "POST", path, { host: TUNNEL, origin: PUBLIC_ORIGIN, "content-type": "application/x-www-form-urlencoded", ...navigation }, "confirm=true");
+      assert(form.status === 401 && !form.headers.location, `a form posted to ${path} without a session answered ${form.status}`);
+    }
     // A link from another site arrives without the Strict cookie: the page loads again from here.
     for (const site of ["cross-site", "same-site"]) {
       const reload = await get('/?next=1&q="x"', { ...navigation, "sec-fetch-site": site });
@@ -561,6 +566,19 @@ async function serverChecks(dir: string): Promise<void> {
     await within(stream.ended, 5_000, "the stream of a signed-out session ending");
     assert((await withSession("/api/console/runtime")).status === 401, "a signed-out session still works");
     assert((await get("/api/console/runtime", { cookie: cookieOf(local) }, LOCAL)).status === 200, "sign-out ended another session");
+
+    // Of two live sessions, __Host-agent-sync's is the one used, whichever the header puts first:
+    // its stream outlives the other session's sign-out and ends with its own.
+    const [secure, plain] = [(await session(port, { key })).split("=")[1], (await session(port, { key })).split("=")[1]];
+    const both = await openStream(port, { host: TUNNEL, cookie: `${PLAIN_COOKIE}=${plain}; ${SECURE_COOKIE}=${secure}`, "sec-fetch-site": "same-origin" });
+    opened.push(both);
+    await both.waitFor("event: ready");
+    const signOutOf = (cookie: string) => call(port, "POST", "/signout", { host: TUNNEL, origin: PUBLIC_ORIGIN, cookie });
+    assert((await signOutOf(`${PLAIN_COOKIE}=${plain}`)).status === 303, "signing the other session out failed");
+    assert(appendRun({ ...record, run: "hubstream2" }, { dir: join(server.stateFile, "..") }), "the run log was not written");
+    await both.waitFor('"run":"hubstream2"');
+    await signOutOf(`${SECURE_COOKIE}=${secure}`);
+    await within(both.ended, 5_000, "the stream of the __Host- session ending");
 
     // Signing in again replaces the browser's earlier session.
     const earlier = await session(port, { key });
@@ -778,6 +796,19 @@ async function perPortChecks(dir: string): Promise<void> {
       assert((await call(port, "GET", "/signin", { host: good })).text.includes('name="key"'), `${good} has no sign-in form`);
       assert((await signIn(port, { key, host: good, origin: "https://agent-sync.tail1234.ts.net" })).status === 303, `${good} refused the key`);
     }
+  } finally {
+    await server.close();
+  }
+}
+
+/** APP_BASE_URL names an origin of the app too, as APP_URL does. */
+async function baseUrlChecks(dir: string): Promise<void> {
+  const origin = "https://agent-sync.base.example.test";
+  const server = await rig(dir, { ...HUB_ENV, APP_BASE_URL: `${origin}/` });
+  try {
+    const cookie = await session(server.port, { key: server.key, origin });
+    const answer = await call(server.port, "GET", "/api/console/runtime", { host: TUNNEL, cookie, origin });
+    assert(answer.status === 200, `a request from APP_BASE_URL's origin answered ${answer.status}: ${answer.text}`);
   } finally {
     await server.close();
   }
@@ -1480,6 +1511,7 @@ export async function hubModeChecks(): Promise<string[]> {
     await parallelSignInChecks(dir);
     await perPortChecks(dir);
     await gatewayChecks(dir);
+    await baseUrlChecks(dir);
     await clientChecks(dir);
     const skipped = [...await newProjectChecks(dir), ...await containerChecks(dir), ...publishChecks(dir)];
     return [...skipped, ...await cliChecks(dir)];
