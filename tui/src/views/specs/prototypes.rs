@@ -37,7 +37,7 @@ impl PrototypesLens {
     fn load(&mut self, repo: &str, ctx: &mut Ctx<'_>) {
         let repo = repo.to_string();
         self.repo = Some(repo.clone());
-        if ctx.spawn(ViewId::Specs, move |api| {
+        if ctx.spawn(ViewId::Spec, move |api| {
             let result = api.prototypes(&repo);
             let urls = result.as_ref().map(|data| data.prototypes.iter().map(|prototype| api.prototype_url(&repo, &prototype.name)).collect()).unwrap_or_default();
             PrototypesLoaded { repo, result, urls }

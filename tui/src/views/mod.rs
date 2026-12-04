@@ -1,11 +1,12 @@
-//! The views, one module each, behind the small [`View`] trait.
+//! The four screens, one module each, behind the small [`View`] trait: [`home`], [`specs`] (the
+//! Spec screen), [`setup`] and [`new_app`].
 //!
 //! A view draws itself into the main area, takes the keys when the main area has the focus,
 //! and loads its data in the background through [`Ctx`]:
 //!
 //! ```ignore
 //! // In enter() or refresh(): load, then get the result back in handle_message().
-//! ctx.spawn(ViewId::Toolchains, |api| Loaded(api.toolchains()));
+//! ctx.spawn(ViewId::Setup, |api| Probed(api.toolchains()));
 //!
 //! fn handle_message(&mut self, message: Box<dyn Any + Send>, ctx: &mut Ctx<'_>) {
 //!     if let Ok(loaded) = message.downcast::<Loaded>() { self.data = Remote::from_result(loaded.0); }
@@ -22,7 +23,7 @@
 //!         .writes("local/backups/ in this store")
 //!         .confirm_label("Create backup")
 //!         .on_confirm(|confirmed, ctx| {
-//!             ctx.track("Backup", ViewId::Operate, move |api| Saved(api.backup(confirmed)), |saved| outcome(&saved.0, |result| result.message.clone()));
+//!             ctx.track("Backup", ViewId::Setup, move |api| Saved(api.backup(confirmed)), |saved| outcome(&saved.0, |result| result.message.clone()));
 //!         }),
 //! );
 //! ```
@@ -30,16 +31,10 @@
 //! Text from the server goes through [`crate::text::clean`] (the widget helpers do it), and
 //! nothing a response holds is ever run.
 
-pub mod agents;
-pub mod blueprints;
-pub mod operate;
-pub mod overview;
-pub mod pipeline;
-pub mod skills;
+pub mod home;
+pub mod new_app;
+pub mod setup;
 pub mod specs;
-pub mod toolchains;
-pub mod workflows;
-pub mod worktrees;
 
 use std::any::Any;
 use std::time::Instant;
@@ -57,7 +52,7 @@ use crate::widgets;
 use crate::widgets::palette::PaletteItem;
 
 /// Whether a view used a key or a click. An unused key goes on to the console's own keys
-/// (numbers for views, `q`, `?`, `/`, `r`, `c`, Esc for back, Tab to the sidebar).
+/// (1 to 4 for the screens, `q`, `?`, `/`, `r`, `c`, Esc for back, Tab to the left column).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handled {
     Yes,
@@ -92,10 +87,28 @@ pub enum AppEvent {
     RepoChanged,
     /// A repository's specs arrived (in `store.specs`).
     SpecsLoaded(String),
-    /// A 10-stage check started in a repository (here, in a terminal, or in a browser tab).
+    /// A repository's status arrived (in `store.statuses`).
+    StatusLoaded(String),
+    /// A check started in a repository (here, in a terminal, or in a browser tab).
     RunStarted(String),
-    /// A check ended; its run is in `store.runs`, and the specs were reloaded.
+    /// A check ended; the repository's specs and status load again.
     RunFinished(String),
+}
+
+/// Something a route (`do=`) or the palette asks the open screen to do; the same handler as its
+/// key or button, which asks before it writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Edit the spec's source.
+    Edit,
+    /// Sign off the changes that wait (asks first).
+    Signoff,
+    /// Link the store's skills into the repository (asks first).
+    Link,
+    /// Probe the verification tools again.
+    CheckTools,
+    /// One of the Operate section's actions.
+    Operate(setup::operate::Card),
 }
 
 /// A key hint for the footer: the key, and what it does.
@@ -105,7 +118,7 @@ pub type Hint = (&'static str, &'static str);
 pub trait View {
     fn id(&self) -> ViewId;
 
-    /// The view opened, or its route changed (a lens, a spec, a rule). Load what it needs.
+    /// The view opened, or its route changed (a tab, a spec, a section). Load what it needs.
     fn enter(&mut self, route: &Route, ctx: &mut Ctx<'_>) {
         let _ = route;
         self.refresh(ctx);
@@ -142,11 +155,28 @@ pub trait View {
     }
 
     /// Footer hints for this view's own keys.
-    fn hints(&self) -> Vec<Hint> {
+    fn hints(&self, store: &Store) -> Vec<Hint> {
+        let _ = store;
         Vec::new()
     }
 
-    /// Palette entries this view adds (its lenses, its commands to copy).
+    /// Every key of this screen, for the help; the footer shows [`View::hints`].
+    fn keys(&self, store: &Store) -> Vec<Hint> {
+        self.hints(store)
+    }
+
+    /// The last part of the top bar's trail; None: the screen's title.
+    fn crumb(&self, store: &Store) -> Option<String> {
+        let _ = store;
+        None
+    }
+
+    /// Run an action a route or the palette asked for.
+    fn act(&mut self, action: Action, ctx: &mut Ctx<'_>) {
+        let _ = (action, ctx);
+    }
+
+    /// Palette entries this view adds.
     fn commands(&self, store: &Store) -> Vec<PaletteItem> {
         let _ = store;
         Vec::new()
@@ -164,20 +194,14 @@ pub trait View {
     }
 }
 
-/// Every view, in sidebar order.
+/// Every screen, in [`ViewId::ALL`]'s order.
 pub fn all() -> Vec<Box<dyn View>> {
-    vec![
-        Box::new(overview::OverviewView::default()),
-        Box::new(pipeline::PipelineView::default()),
-        Box::new(specs::SpecsView::default()),
-        Box::new(blueprints::BlueprintsView::default()),
-        Box::new(toolchains::ToolchainsView::default()),
-        Box::new(skills::SkillsView::default()),
-        Box::new(agents::AgentsView::default()),
-        Box::new(workflows::WorkflowsView::default()),
-        Box::new(operate::OperateView::default()),
-        Box::new(worktrees::WorktreesView::default()),
-    ]
+    vec![Box::new(home::HomeView::default()), Box::new(specs::SpecsView::default()), Box::new(setup::SetupView::default()), Box::new(new_app::NewAppView::default())]
+}
+
+/// `1 harness`, `2 harnesses`.
+pub fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// Lines for data that loads in the background: a loading line, the error with a way to try

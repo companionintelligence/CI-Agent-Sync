@@ -1,28 +1,29 @@
-//! Drawing: the chrome (top bar, sidebar, footer), the open view inside it, the overlays and
-//! toasts on top, and the starting and error screens.
+//! Drawing: the chrome (top bar, left column, footer), the open screen beside the column, the
+//! overlays and toasts on top, and the starting and error screens.
 //!
-//! Everything fits 80x24; a larger terminal gets a wider sidebar and larger panels, and a
-//! narrow one drops the sidebar (the number keys and the palette still reach every view).
-//! Long text wraps or scrolls; where something cannot fit, the screen says so (`…`, a
-//! scrollbar, "? more keys") instead of cutting it off without a sign.
+//! Everything fits 80x24; a larger terminal gets a wider left column and larger panels, and
+//! below 60 columns the column hides (the number keys, `w` and the palette still reach
+//! everything). Long text wraps or scrolls; where something cannot fit, the screen says so
+//! (`…`, a scrollbar, "? more keys") instead of cutting it off without a sign.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use ratatui::Frame;
 
-use crate::api::{Catalog, Repo, StageRun};
-use crate::handoff::{claude_command, codex_command, sync_prompt};
+use crate::api::Repo;
 use crate::app::{App, Failure, Focus, Hit, Overlay, Phase, ViewId};
+use crate::handoff::{claude_command, codex_command, sync_prompt};
 use crate::live::LiveState;
-use crate::store::{pipeline_headline, JobStatus, Store};
+use crate::sidebar;
+use crate::store::{JobStatus, Store};
 use crate::text;
-use crate::theme::{status_tone, tone_glyph, Theme, Tone};
+use crate::theme::{tone_glyph, Theme, Tone};
 use crate::views::{Hint, RenderCtx};
-use crate::widgets::{self, ScrollView};
+use crate::widgets::{self, page::hanging, ScrollView};
 
 /// Braille spinner frames, one per tick (a quarter second).
 pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -30,9 +31,6 @@ pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦"
 /// The smallest terminal the console draws in.
 pub const MIN_WIDTH: u16 = 40;
 pub const MIN_HEIGHT: u16 = 12;
-
-/// The console's own keys, for the footer.
-pub const GLOBAL_HINTS: [Hint; 7] = [("?", "help"), ("/", "jump"), ("r", "refresh"), ("c", "check"), ("a", "activity"), ("w", "repo"), ("q", "quit")];
 
 pub fn spinner(ticks: u64) -> &'static str {
     SPINNER[(ticks % SPINNER.len() as u64) as usize]
@@ -84,9 +82,27 @@ pub fn truncate_start(value: &str, max: usize) -> String {
 }
 
 /// `text` padded with spaces to `width` columns.
-fn pad(value: &str, width: usize) -> String {
+pub(crate) fn pad(value: &str, width: usize) -> String {
     let used = text::width(value);
     format!("{value}{}", " ".repeat(width.saturating_sub(used)))
+}
+
+/// A repository's name without the note that it is this store's own checkout.
+pub fn short_name(name: &str) -> &str {
+    name.strip_suffix(" (this store)").unwrap_or(name)
+}
+
+/// Whether a repository has specs or a check registry, or is this store: those come first.
+pub fn listed(repo: &Repo) -> bool {
+    repo.is_self || repo.specs || repo.registry
+}
+
+/// The workspace's repositories in picker order: those with specs, a registry or this store,
+/// then the other checkouts.
+pub fn repo_order(store: &Store) -> Vec<&Repo> {
+    let mut repos: Vec<&Repo> = store.repos.iter().filter(|repo| listed(repo)).collect();
+    repos.extend(store.repos.iter().filter(|repo| !listed(repo)));
+    repos
 }
 
 // ---- starting and failing ------------------------------------------------------------------
@@ -114,7 +130,7 @@ pub fn failure_lines(theme: &Theme, failure: &Failure, width: usize, rows: usize
     let output: Vec<&str> = failure.output.lines().collect();
     if !output.is_empty() && lines.len() + 3 < rows {
         lines.push(Line::default());
-        lines.push(Line::styled("THE CONSOLE'S LAST OUTPUT", theme.kicker()));
+        lines.push(Line::styled("The console's last output", theme.kicker()));
         let wrapped: Vec<Line<'static>> = output.iter().flat_map(|line| text::wrap_line(&Line::styled(text::owned(line), theme.code()), width)).collect();
         let room = rows - lines.len();
         if wrapped.len() > room {
@@ -141,7 +157,7 @@ fn failed_screen(app: &App, frame: &mut Frame<'_>, area: Rect, failure: &Failure
 
 // ---- the chrome ----------------------------------------------------------------------------
 
-/// The sidebar's width for a terminal width: none below 60 columns.
+/// The left column's width for a terminal width: none below 60 columns.
 pub fn sidebar_width(width: u16) -> u16 {
     match width {
         0..=59 => 0,
@@ -153,10 +169,16 @@ pub fn sidebar_width(width: u16) -> u16 {
 
 fn ready_screen(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     let [top, body, foot] = Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(area);
-    let [side, main] = Layout::horizontal([Constraint::Length(sidebar_width(area.width)), Constraint::Min(1)]).areas(body);
+    let column = sidebar_width(area.width);
+    let [side, rule, main] = Layout::horizontal([Constraint::Length(column), Constraint::Length(u16::from(column > 0)), Constraint::Min(1)]).areas(body);
     top_bar(app, frame, top);
-    if side.width > 0 {
-        sidebar(app, frame, side);
+    if column > 0 {
+        let focused = app.focus == Focus::Sidebar && app.overlays.is_empty();
+        let cx = RenderCtx { store: &app.store, theme: &app.theme, focused, now: Instant::now(), spinner: spinner(app.ticks) };
+        let hits = sidebar::draw(frame, side, &cx, &mut app.side, &app.route);
+        app.hits.extend(hits.into_iter().map(|(rect, entry)| (rect, Hit::Side(entry))));
+        let lines: Vec<Line<'static>> = (0..rule.height).map(|_| Line::styled("│", app.theme.border())).collect();
+        frame.render_widget(Paragraph::new(lines), rule);
     }
     main_view(app, frame, main);
     footer(app, frame, foot);
@@ -166,260 +188,129 @@ fn ready_screen(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     app.toasts.render(frame, toast_area, &theme);
 }
 
+/// The open screen, one column right of the left column's rule.
 fn main_view(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
+    app.main_area = area;
+    let inner = Rect { x: area.x + 1, width: area.width.saturating_sub(1), ..area };
     let focused = app.focus == Focus::Main && app.overlays.is_empty();
     let view = app.route.view;
-    let theme = app.theme;
-    let mut title = vec![Span::styled(format!(" {} ", view.title()), theme.heading())];
-    if text::width(view.title()) + text::width(view.hint()) + 8 <= area.width as usize {
-        title.push(Span::styled(format!("· {} ", view.hint()), theme.muted()));
-    }
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(if focused { theme.border_focused() } else { theme.border() }).title(Line::from(title));
-    let inner = block.inner(area).inner(Margin { horizontal: 1, vertical: 0 });
-    frame.render_widget(block, area);
-    app.main_area = area;
     let cx = RenderCtx { store: &app.store, theme: &app.theme, focused, now: Instant::now(), spinner: spinner(app.ticks) };
     app.views[view.index()].render(frame, inner, &cx);
 }
 
-/// One chip in the top bar: its spans and what a click on it does.
-struct Chip {
-    spans: Vec<Span<'static>>,
-    hit: Hit,
-}
-
-impl Chip {
-    fn width(&self) -> usize {
-        self.spans.iter().map(|span| text::width(&span.content)).sum()
-    }
-}
-
-/// The ten stages of the last run as glyphs (`✓`, `!`, `✗`, `·` not run), as the web
-/// console's pipeline dots.
-pub fn stage_dots(theme: &Theme, catalog: Option<&Catalog>, run: Option<&StageRun>) -> Vec<Span<'static>> {
-    let Some(catalog) = catalog else {
-        return Vec::new();
-    };
-    catalog
-        .stages
-        .iter()
-        .map(|stage| match run.and_then(|run| run.stages.iter().find(|outcome| outcome.stage == stage.id)) {
-            Some(outcome) => {
-                let tone = status_tone(&outcome.status);
-                Span::styled(tone_glyph(tone), theme.tone(tone))
-            }
-            None => Span::styled("·", theme.muted()),
-        })
-        .collect()
-}
-
+/// The top bar: CI Agent Sync › repository › screen, then the live stream and Activity.
 fn top_bar(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     let theme = app.theme;
     frame.render_widget(Block::new().style(theme.card()), area);
-    let store = &app.store;
-    let spin = spinner(app.ticks);
-    let running = store.running.has(&store.repo);
-    let run = store.current_run().map(|saved| &saved.run);
-    let (headline, tone) = pipeline_headline(store.catalog.as_ref(), run, running);
-    let headline = if running { format!("{spin} {headline}") } else { headline };
-    let dots = stage_dots(&theme, store.catalog.as_ref(), run);
-    let mut full_pill = dots.clone();
-    full_pill.push(Span::styled(format!(" {headline}"), theme.tone(tone)));
-    let compact_pill = vec![Span::styled("Check: ", theme.muted()), Span::styled(headline.clone(), theme.tone(tone))];
-    let review = store.review_count().map(|count| {
-        let tone = if count > 0 { Tone::Warn } else { Tone::Ok };
-        Chip { spans: vec![Span::styled(format!("{} Review {count}", tone_glyph(tone)), theme.pill(tone))], hit: Hit::Review }
-    });
-    let running_jobs = store.running_jobs();
-    let activity = if running_jobs > 0 {
-        format!("{spin} Activity {running_jobs}")
-    } else if store.jobs.is_empty() {
-        "Activity".to_string()
-    } else {
-        format!("Activity {}", store.jobs.len())
+    let width = usize::from(area.width);
+    let live = app.store.live;
+    let (glyph, tone) = match live {
+        LiveState::Live => ("●", Tone::Ok),
+        LiveState::Connecting => ("○", Tone::Info),
+        LiveState::Offline => ("!", Tone::Warn),
     };
-    let activity = Chip { spans: vec![Span::styled(activity, theme.text())], hit: Hit::Activity };
-    let run_chip = Chip { spans: vec![Span::styled(if running { format!("{spin} Running…") } else { "Run check (c)".to_string() }, theme.accent_fill())], hit: Hit::RunCheck };
+    let running = app.store.running_jobs();
+    let activity = if running > 0 { format!("{} Activity {running}", spinner(app.ticks)) } else { "Activity".to_string() };
+    let gap = if area.width >= 100 { 3 } else { 2 };
+    let live_width = 2 + text::width(live.word());
+    let right_width = live_width + gap + text::width(&activity);
+    let right = width.saturating_sub(right_width + 1);
+    let at = |x: usize, columns: usize| Rect { x: area.x + x as u16, y: area.y, width: columns.min(width.saturating_sub(x)) as u16, height: 1 };
+    frame.render_widget(Paragraph::new(Line::from(vec![Span::styled(format!("{glyph} "), theme.tone(tone)), Span::styled(live.word(), theme.text())])), at(right, live_width));
+    let activity_rect = at(right + live_width + gap, text::width(&activity));
+    frame.render_widget(Paragraph::new(Line::styled(activity, theme.text())), activity_rect);
+    app.hits.push((activity_rect, Hit::Activity));
 
-    let repo = store.current_repo().map(|repo| repo.name.clone()).unwrap_or_else(|| "CI Agent Sync".into());
-    let crumbs_full = text::width(&repo) + 3 + text::width(app.route.view.title());
-    let crumbs_min = crumbs_full.min(16);
-    let budget = (area.width as usize).saturating_sub(2);
-    let fits = |chips: &[&Chip]| chips.iter().map(|chip| chip.width()).sum::<usize>() + chips.len() + crumbs_min <= budget;
-    let pill_full = Chip { spans: full_pill, hit: Hit::Pill };
-    let pill_compact = Chip { spans: compact_pill, hit: Hit::Pill };
-    // Wide to narrow: the dots go first, then the Review chip, Activity and the run button.
-    let mut options: Vec<Vec<&Chip>> = Vec::new();
-    if !dots.is_empty() {
-        options.push([Some(&pill_full), review.as_ref(), Some(&activity), Some(&run_chip)].into_iter().flatten().collect());
+    // The trail; a narrow terminal leaves out the product's name, and the screen's on Home.
+    let budget = right.saturating_sub(3);
+    let brand = "CI Agent Sync";
+    let repo = app.store.current_repo().map(|repo| text::owned(short_name(&repo.name))).unwrap_or_else(|| text::owned(&app.store.repo));
+    let screen = (app.route.view != ViewId::Home || area.width >= 100).then(|| text::owned(&app.views[app.route.view.index()].crumb(&app.store).unwrap_or_else(|| app.route.view.title().to_string())));
+    let mut x = 1;
+    let mut left = budget;
+    if budget >= 30 {
+        let rect = at(x, brand.len());
+        frame.render_widget(Paragraph::new(Line::styled(brand, theme.heading())), rect);
+        app.hits.push((rect, Hit::Home));
+        frame.render_widget(Paragraph::new(Line::styled(" › ", theme.muted())), at(x + brand.len(), 3));
+        x += brand.len() + 3;
+        left -= brand.len() + 3;
     }
-    options.push([Some(&pill_compact), review.as_ref(), Some(&activity), Some(&run_chip)].into_iter().flatten().collect());
-    options.push(vec![&pill_compact, &activity, &run_chip]);
-    options.push(vec![&pill_compact, &run_chip]);
-    options.push(vec![&pill_compact]);
-    let chosen = options.iter().find(|chips| fits(chips)).cloned().unwrap_or_default();
-
-    let chips_width: usize = chosen.iter().map(|chip| chip.width()).sum::<usize>() + chosen.len();
-    let crumbs_width = budget.saturating_sub(chips_width);
-    let crumbs = Line::from(vec![Span::styled(text::truncate(&text::clean(&repo), crumbs_width.saturating_sub(3 + text::width(app.route.view.title())).max(4)), theme.heading()), Span::styled(" / ", theme.muted()), Span::styled(app.route.view.title(), theme.text())]);
-    frame.render_widget(Paragraph::new(crumbs), Rect { x: area.x + 1, y: area.y, width: crumbs_width as u16, height: 1 });
-
-    let mut x = area.right().saturating_sub(1 + chips_width as u16);
-    let mut hits = Vec::new();
-    for chip in chosen {
-        let width = chip.width() as u16;
-        let rect = Rect { x: x + 1, y: area.y, width, height: 1 };
-        frame.render_widget(Paragraph::new(Line::from(chip.spans.clone())), rect);
-        hits.push((rect, chip.hit));
-        x += width + 1;
+    let screen_room = screen.as_deref().map(|screen| text::width(screen).min(left / 2) + 3).unwrap_or(0);
+    let repo = text::truncate(&repo, left.saturating_sub(screen_room));
+    let rect = at(x, text::width(&repo));
+    x += text::width(&repo);
+    left = left.saturating_sub(text::width(&repo));
+    frame.render_widget(Paragraph::new(Line::styled(repo, theme.text())), rect);
+    app.hits.push((rect, Hit::RepoPicker));
+    if let Some(screen) = screen.filter(|_| left > 4) {
+        let screen = text::truncate(&screen, left - 3);
+        frame.render_widget(Paragraph::new(Line::from(vec![Span::styled(" › ", theme.muted()), Span::styled(screen.clone(), theme.text())])), at(x, 3 + text::width(&screen)));
     }
-    app.hits.extend(hits);
 }
 
-fn sidebar(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
-    let theme = app.theme;
-    let block = Block::new().borders(Borders::RIGHT).border_style(theme.border()).style(theme.card());
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let inner = Rect { x: inner.x + 1, width: inner.width.saturating_sub(1), ..inner };
-    let width = inner.width as usize;
-    let focused = app.focus == Focus::Sidebar && app.overlays.is_empty();
-    let store = &app.store;
-
-    // (line, click target, can be left out when the sidebar is short)
-    let mut rows: Vec<(Line<'static>, Option<Hit>, bool)> = Vec::new();
-    rows.push((Line::styled("CI Agent Sync", theme.heading()), None, true));
-    rows.push((Line::styled("WORKSPACE", theme.kicker()), None, true));
-    let repo_name = store.current_repo().map(|repo| repo.name.clone()).unwrap_or_else(|| store.repo.clone());
-    let style = if focused && app.nav_cursor == 0 { theme.focused() } else { theme.text() };
-    rows.push((Line::styled(pad(&format!("▾ {}", text::truncate(&text::clean(&repo_name), width.saturating_sub(2))), width), style), Some(Hit::RepoPicker), false));
-    let display = store.current_repo().map(|repo| repo.display.clone()).unwrap_or_else(|| store.workspace_root.clone());
-    rows.push((Line::styled(truncate_start(&text::clean(&display), width), theme.muted()), Some(Hit::RepoPicker), true));
-    let mut group = "";
-    for view in ViewId::ALL {
-        if view.group() != group {
-            group = view.group();
-            rows.push((Line::styled(group.to_uppercase(), theme.kicker()), None, false));
-        }
-        let active = view == app.route.view;
-        let cursor = focused && app.nav_cursor == view.index() + 1;
-        let style = if cursor { theme.focused() } else if active { theme.selected() } else { theme.text() };
-        let marker = if active { '›' } else { ' ' };
-        let label = format!("{marker}{} {}", view.key(), text::truncate(view.title(), width.saturating_sub(4)));
-        rows.push((Line::styled(pad(&label, width), style), Some(Hit::Nav(view)), false));
-    }
-
-    let live = store.live;
-    let live_tone = match live {
-        LiveState::Live => Tone::Ok,
-        LiveState::Connecting => Tone::Info,
-        LiveState::Offline => Tone::Warn,
-    };
-    let mut foot: Vec<(Line<'static>, Option<Hit>)> = vec![
-        (Line::from(vec![Span::styled(format!("{} ", tone_glyph(live_tone)), theme.tone(live_tone)), Span::styled(format!("Loopback · {}", live.word()), theme.text())]), None),
-        (Line::from(vec![Span::styled("/", theme.key()), Span::styled(" jump or copy", theme.muted())]), Some(Hit::Palette)),
-    ];
-    if let Some(runtime) = &store.runtime {
-        foot.push((Line::styled(text::truncate(&format!("v{} · Node {}", text::clean(&runtime.version), text::clean(&runtime.node)), width), theme.muted()), None));
-    }
-
-    let height = inner.height as usize;
-    let essential = rows.iter().filter(|(_, _, optional)| !optional).count();
-    let mut optional_room = height.saturating_sub(essential + foot.len() + 1);
-    let mut kept: Vec<(Line<'static>, Option<Hit>)> = Vec::new();
-    for (line, hit, optional) in rows {
-        if optional {
-            if optional_room == 0 {
-                continue;
-            }
-            optional_room -= 1;
-        }
-        kept.push((line, hit));
-    }
-    let show_foot = kept.len() + foot.len() < height;
-    let mut hits = Vec::new();
-    for (index, (line, hit)) in kept.into_iter().enumerate().take(height) {
-        let rect = Rect { x: inner.x, y: inner.y + index as u16, width: inner.width, height: 1 };
-        frame.render_widget(Paragraph::new(line), rect);
-        if let Some(hit) = hit {
-            hits.push((Rect { x: area.x, width: area.width, ..rect }, hit));
-        }
-    }
-    if show_foot {
-        let top = inner.bottom() - foot.len() as u16;
-        for (index, (line, hit)) in foot.into_iter().enumerate() {
-            let rect = Rect { x: inner.x, y: top + index as u16, width: inner.width, height: 1 };
-            frame.render_widget(Paragraph::new(line), rect);
-            if let Some(hit) = hit {
-                hits.push((rect, hit));
-            }
-        }
-    }
-    app.hits.extend(hits);
-}
-
-/// Hints in order while they fit `width`; when some do not, the last place goes to
-/// `? more keys`, so a cut is never silent.
+/// The footer's hints in `width` columns. When they do not fit, copy, repository and activity
+/// go first; then only as many as fit, followed by `? more keys` and the last hint, so a cut
+/// is never silent (the help lists every key).
 pub fn fit_hints(theme: &Theme, hints: &[Hint], width: usize) -> Line<'static> {
-    let cost = |hint: &Hint| text::width(hint.0) + 1 + text::width(hint.1);
-    let total: usize = hints.iter().map(cost).sum::<usize>() + 2 * hints.len().saturating_sub(1);
-    if total <= width {
+    let cost = |hints: &[Hint]| hints.iter().map(|hint| text::width(hint.0) + 1 + text::width(hint.1)).sum::<usize>() + 3 * hints.len().saturating_sub(1);
+    if cost(hints) <= width {
         return widgets::hint_line(theme, hints);
     }
-    let more: Hint = ("?", "more keys");
+    let shorter: Vec<Hint> = hints.iter().filter(|hint| !matches!(hint.0, "y" | "w" | "a")).copied().collect();
+    if cost(&shorter) <= width {
+        return widgets::hint_line(theme, &shorter);
+    }
+    let Some((last, rest)) = shorter.split_last() else {
+        return Line::default();
+    };
+    let more: Hint = if rest.iter().any(|hint| hint.0 == "?") { ("?", "more keys") } else { ("…", "more") };
     let mut chosen: Vec<Hint> = Vec::new();
-    let mut used = cost(&more);
-    for hint in hints.iter().filter(|hint| hint.0 != "?") {
-        let add = cost(hint) + 2;
-        if used + add > width {
+    for hint in rest.iter().filter(|hint| hint.0 != "?") {
+        let mut trial = chosen.clone();
+        trial.extend([*hint, more, *last]);
+        if cost(&trial) > width {
             break;
         }
-        used += add;
         chosen.push(*hint);
     }
-    chosen.push(more);
+    chosen.extend([more, *last]);
     widgets::hint_line(theme, &chosen)
 }
 
-/// The footer's hints: the top overlay's keys, or the focused part's and the console's.
+/// The footer's hints: the top overlay's keys, the left column's, or the screen's own, with
+/// help and quit.
 pub fn footer_hints(app: &App) -> Vec<Hint> {
     if let Some(top) = app.overlays.last() {
         return match top {
             Overlay::Confirm(_) => vec![("y", "confirm"), ("n/Esc", "cancel"), ("Tab", "switch button"), ("↑↓", "scroll")],
             Overlay::Prompt(_) => vec![("Enter", "continue"), ("Esc", "cancel")],
-            Overlay::Palette(_) => vec![("Enter", "go or copy"), ("↑↓", "choose"), ("Esc", "close")],
+            Overlay::Palette(_) => vec![("Enter", "go, do or copy"), ("↑↓", "choose"), ("Esc", "close")],
             Overlay::Help(_) => vec![("↑↓", "scroll"), ("Esc", "close")],
-            Overlay::Activity(_) => vec![("p", "copy prompt"), ("l", "copy Claude command"), ("x", "copy Codex command"), ("C", "clear finished"), ("Esc", "close")],
+            Overlay::Activity(_) => vec![("p", "copy prompt"), ("l", "Claude"), ("x", "Codex"), ("C", "clear"), ("Esc", "close")],
             Overlay::Repos(_) => vec![("↑↓", "choose"), ("Enter", "switch"), ("Esc", "close")],
         };
     }
+    let end: [Hint; 2] = [("?", "help"), ("q", "quit")];
     if app.focus == Focus::Sidebar {
-        let mut hints: Vec<Hint> = vec![("↑↓", "move"), ("Enter", "open"), ("Tab", "to the view")];
-        hints.extend(GLOBAL_HINTS);
-        return hints;
+        return [("↑↓", "move"), ("Enter", "open"), ("Tab", "to the screen")].into_iter().chain(end).collect();
     }
     let view = &app.views[app.route.view.index()];
-    let mut hints = view.hints();
+    let mut hints = view.hints(&app.store);
     if view.editing() {
         hints.push(("Ctrl-C", "quit"));
-        return hints;
+    } else {
+        hints.extend(end);
     }
-    hints.extend(GLOBAL_HINTS);
     hints
 }
 
 fn footer(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let theme = &app.theme;
     frame.render_widget(Block::new().style(theme.card()), area);
-    let console = if app.store.console_url.is_empty() { String::new() } else { app.store.console_url.trim_start_matches("http://").trim_end_matches('/').to_string() };
-    let right = Line::styled(console, theme.muted());
-    let right_width = right.width() as u16;
-    let left_width = area.width.saturating_sub(right_width + 3);
-    let left = fit_hints(theme, &footer_hints(app), left_width as usize);
-    frame.render_widget(Paragraph::new(left), Rect { x: area.x + 1, y: area.y, width: left_width, height: 1 });
-    if right_width > 0 && right_width + 4 < area.width {
-        frame.render_widget(Paragraph::new(right), Rect { x: area.right() - right_width - 1, y: area.y, width: right_width, height: 1 });
-    }
+    let width = area.width.saturating_sub(2);
+    let line = fit_hints(theme, &footer_hints(app), usize::from(width));
+    frame.render_widget(Paragraph::new(line), Rect { x: area.x + 1, y: area.y, width, height: 1 });
 }
 
 // ---- overlays ------------------------------------------------------------------------------
@@ -428,6 +319,7 @@ fn overlays(app: &mut App, frame: &mut Frame<'_>, area: Rect, body: Rect) {
     let count = app.overlays.len();
     let theme = app.theme;
     let spin = spinner(app.ticks);
+    let panel_width = area.width.saturating_sub(4).min(84);
     for index in 0..count {
         let top = index + 1 == count;
         match &mut app.overlays[index] {
@@ -442,17 +334,17 @@ fn overlays(app: &mut App, frame: &mut Frame<'_>, area: Rect, body: Rect) {
             Overlay::Palette(palette) => palette.render(frame, area, &theme),
             Overlay::Help(scroll) => {
                 let view = &app.views[app.route.view.index()];
-                let lines = help_lines(&theme, view.id(), &view.hints());
-                panel(frame, widgets::centered(area, area.width.saturating_sub(4).min(84), area.height.saturating_sub(2)), &theme, " Keys ", &lines, scroll, &[("↑↓", "scroll"), ("Esc", "close")]);
+                let lines = help_lines(&theme, &app.store, view.id().title(), &view.keys(&app.store), usize::from(panel_width.saturating_sub(5)));
+                panel(frame, widgets::centered(area, panel_width, area.height.saturating_sub(2)), &theme, " Keys ", &lines, scroll, &[("↑↓", "scroll"), ("Esc", "close")]);
             }
             Overlay::Activity(scroll) => {
                 let width = body.width.min((body.width / 2).clamp(64, 84));
                 let rect = Rect { x: body.right() - width, y: body.y, width, height: body.height };
-                let name = app.store.current_repo().map(|repo| repo.name.clone()).unwrap_or_else(|| "This repository".into());
+                let name = app.store.current_repo().map(|repo| text::owned(short_name(&repo.name))).unwrap_or_else(|| "This repository".into());
                 let lines = activity_lines(&theme, &app.store, &app.messages, spin);
-                panel(frame, rect, &theme, &format!(" Activity · {} ", text::clean(&name)), &lines, scroll, &[("p", "prompt"), ("l", "Claude"), ("x", "Codex"), ("C", "clear"), ("Esc", "close")]);
+                panel(frame, rect, &theme, &format!(" Activity · {name} "), &lines, scroll, &[("p", "prompt"), ("l", "Claude"), ("x", "Codex"), ("C", "clear"), ("Esc", "close")]);
             }
-            Overlay::Repos(selected) => repos_overlay(frame, area, &theme, &app.store, *selected),
+            Overlay::Repos(selected) => repos_overlay(frame, area, &theme, &app.store, *selected, spin),
         }
     }
 }
@@ -468,45 +360,48 @@ fn panel(frame: &mut Frame<'_>, rect: Rect, theme: &Theme, title: &str, lines: &
     frame.render_widget(Paragraph::new(fit_hints(theme, keys, keys_area.width as usize)), keys_area);
 }
 
-/// The help: every key, then the open view's own.
-pub fn help_lines(theme: &Theme, view: ViewId, view_hints: &[Hint]) -> Vec<Line<'static>> {
-    let key = |keys: &str, what: &str| Line::from(vec![Span::styled(format!("  {}", pad(keys, 14)), theme.key()), Span::styled(what.to_string(), theme.text())]);
-    let mut lines = vec![
-        Line::styled("EVERYWHERE", theme.kicker()),
-        key("1-9, 0", "open a view, in sidebar order"),
-        key("Tab, Shift-Tab", "move between the sidebar and the view"),
-        key("/  :  Ctrl-K", "jump to a view, switch repository, or copy a command"),
-        key("r", "load the view again"),
-        key("c", "run the 10-stage check in the chosen repository (asks first)"),
-        key("a", "Activity: this session's jobs, the next step and agent commands"),
-        key("w", "choose the workspace repository"),
-        key("Esc", "back to the previous view"),
-        key("?", "this help"),
-        key("q, Ctrl-C", "quit; a console this started stops too"),
-        Line::default(),
-        Line::styled("LISTS AND TEXT", theme.kicker()),
-        key("↑ ↓  j k", "move or scroll"),
-        key("PgUp PgDn", "a page"),
-        key("Home End  g G", "first and last"),
-        key("Enter", "open the selected row"),
-        Line::default(),
-        Line::styled("DIALOGS", theme.kicker()),
-        key("y", "confirm (each write asks first and says what it writes where)"),
-        key("n, Esc", "cancel"),
-        key("Tab", "switch between the buttons"),
-        Line::default(),
-        Line::styled("MOUSE", theme.kicker()),
-        Line::styled("  Click a view in the sidebar, a chip in the top bar or a row; the wheel scrolls.", theme.text()),
-        Line::default(),
-        Line::styled("SAFETY", theme.kicker()),
-        Line::styled("  The console answers on 127.0.0.1 only. Commands are copied, never run: copying uses the terminal's clipboard (OSC 52), and where a terminal does not allow it, the text is on screen to select.", theme.text()),
-    ];
-    if !view_hints.is_empty() {
+/// The help: the keys that work everywhere, then the screen's own, wrapped to `width`.
+pub fn help_lines(theme: &Theme, store: &Store, screen: &str, keys: &[Hint], width: usize) -> Vec<Line<'static>> {
+    let key = |keys: &str, what: &str| hanging(vec![Span::styled(format!("  {}", pad(keys, 15)), theme.key())], Line::styled(what.to_string(), theme.text()), width);
+    let mut lines = vec![Line::styled("Everywhere", theme.kicker())];
+    for (keys, what) in [
+        ("1  2  3  4", "Home, Spec, Setup, New app"),
+        ("/  :  Ctrl-K", "the command palette: go to, do or copy"),
+        ("?", "this help"),
+        ("c", "run the check (asks first)"),
+        ("a", "activity: this session's jobs, the next step and agent commands"),
+        ("w", "pick a repository"),
+        ("r", "refresh this screen"),
+        ("y", "copy the selected command"),
+        ("Tab, Shift-Tab", "move between the left column and the screen"),
+        ("↑ ↓  j k", "move or scroll"),
+        ("Enter", "open or run what is chosen"),
+        ("PgUp PgDn", "a page"),
+        ("Home End  g G", "first and last"),
+        ("Esc", "close, or go back"),
+        ("q", "quit (asks when there is unsaved text); a console this started stops too"),
+        ("Ctrl-C", "quit"),
+        ("y  n  Esc  Tab", "in a dialog: confirm, cancel, cancel, switch button"),
+        ("Mouse", "click the left column or a row; the wheel scrolls"),
+    ] {
+        lines.extend(key(keys, what));
+    }
+    if !keys.is_empty() {
         lines.push(Line::default());
-        lines.push(Line::styled(view.title().to_uppercase(), theme.kicker()));
-        for (keys, what) in view_hints {
-            lines.push(key(keys, what));
+        lines.push(Line::styled(screen.to_string(), theme.kicker()));
+        for (keys, what) in keys {
+            lines.extend(key(keys, what));
         }
+    }
+    lines.push(Line::default());
+    lines.push(Line::styled("Safety", theme.kicker()));
+    lines.extend(hanging(vec![Span::raw("  ")], Line::styled("The console answers on 127.0.0.1 only. Commands are copied, never run: copying uses the terminal's clipboard (OSC 52), and where a terminal does not allow it, the text is on screen to select.", theme.text()), width));
+    if !store.console_url.is_empty() {
+        let mut about = format!("Console {}", store.console_url);
+        if let Some(runtime) = &store.runtime {
+            about.push_str(&format!(" · v{} · Node {}", runtime.version, runtime.node));
+        }
+        lines.extend(hanging(vec![Span::raw("  ")], Line::styled(text::owned(&about), theme.muted()), width));
     }
     lines
 }
@@ -529,12 +424,12 @@ fn took(duration: Duration) -> String {
 /// The Activity panel: the next step with the sync prompt and the agent commands (copied,
 /// never run), this session's jobs, and every message shown as a toast.
 pub fn activity_lines(theme: &Theme, store: &Store, messages: &VecDeque<(Tone, String)>, spin: &str) -> Vec<Line<'static>> {
-    let run = store.current_run().map(|saved| &saved.run);
-    let prompt = sync_prompt(run);
-    let mut lines = vec![Line::styled("NEXT STEP", theme.kicker())];
-    match run.and_then(|run| run.next.as_ref()) {
-        Some(next) => lines.extend(widgets::paragraph(&next.action, theme.text())),
-        None => lines.push(Line::styled("Run the 10-stage check to get the next step for this repository.", theme.muted())),
+    let status = store.status();
+    let prompt = sync_prompt(status);
+    let mut lines = vec![Line::styled("Next step", theme.kicker())];
+    match status.and_then(|status| status.check.last.as_ref()).and_then(|last| last.agent_next.as_deref()) {
+        Some(next) => lines.extend(widgets::paragraph(next, theme.text())),
+        None => lines.push(Line::styled("Run the check to get the next step for this repository.", theme.muted())),
     }
     lines.push(Line::default());
     lines.push(Line::styled("Hand the prompt to an agent with least privilege: edits and the check only, no sign-off. The console never starts an agent; run one in a terminal you can watch.", theme.muted()));
@@ -548,16 +443,17 @@ pub fn activity_lines(theme: &Theme, store: &Store, messages: &VecDeque<(Tone, S
     lines.push(Line::from(vec![Span::styled("Codex ", theme.heading()), Span::styled("(x copies it)", theme.muted())]));
     lines.push(widgets::command(theme, &codex_command(store.current_repo(), &prompt)));
     lines.push(Line::default());
-    lines.push(Line::from(vec![Span::styled("THIS SESSION", theme.kicker()), Span::styled(if store.jobs.iter().any(|job| job.status != JobStatus::Running) { "  (C clears the finished)" } else { "" }, theme.muted())]));
+    let clear = if store.jobs.iter().any(|job| job.status != JobStatus::Running) { "  (C clears the finished)" } else { "" };
+    lines.push(Line::from(vec![Span::styled("This session", theme.kicker()), Span::styled(clear, theme.muted())]));
     if store.jobs.is_empty() {
-        lines.push(Line::styled("Checks, saves, links and new projects you start here are listed with their outcome.", theme.muted()));
+        lines.push(Line::styled("Checks and writes you start here, and checks started elsewhere, are listed with their outcome.", theme.muted()));
     }
     let now = Instant::now();
     for job in &store.jobs {
         let tone = job.status.tone();
         let glyph = if job.status == JobStatus::Running { spin } else { tone_glyph(tone) };
         lines.push(Line::from(vec![Span::styled(format!("{glyph} {:<8}", job.status.word()), theme.pill(tone)), Span::styled(text::owned(&job.kind), theme.heading())]));
-        let mut detail = format!("{} · {}", store.repo_name(&job.repo), ago(job.started, now));
+        let mut detail = format!("{} · {}", short_name(store.repo_name(&job.repo)), ago(job.started, now));
         if let Some(finished) = job.finished {
             detail.push_str(&format!(" · {}", took(finished.saturating_duration_since(job.started))));
         }
@@ -570,7 +466,7 @@ pub fn activity_lines(theme: &Theme, store: &Store, messages: &VecDeque<(Tone, S
     }
     if !messages.is_empty() {
         lines.push(Line::default());
-        lines.push(Line::styled("MESSAGES", theme.kicker()));
+        lines.push(Line::styled("Messages", theme.kicker()));
         for (tone, message) in messages {
             let mut first = true;
             for line in text::clean(message).split('\n') {
@@ -583,23 +479,14 @@ pub fn activity_lines(theme: &Theme, store: &Store, messages: &VecDeque<(Tone, S
     lines
 }
 
-/// The workspace's repositories in picker order: those with specs (or this store), then the
-/// other checkouts, as the web console's repository picker.
-pub fn repo_order(store: &Store) -> Vec<&Repo> {
-    let with_specs = |repo: &Repo| repo.is_self || repo.specs || repo.registry;
-    let mut repos: Vec<&Repo> = store.repos.iter().filter(|repo| with_specs(repo)).collect();
-    repos.extend(store.repos.iter().filter(|repo| !with_specs(repo)));
-    repos
-}
-
-fn repos_overlay(frame: &mut Frame<'_>, area: Rect, theme: &Theme, store: &Store, selected: usize) {
+fn repos_overlay(frame: &mut Frame<'_>, area: Rect, theme: &Theme, store: &Store, selected: usize, spin: &'static str) {
     let repos = repo_order(store);
-    let with_specs = repos.iter().filter(|repo| repo.is_self || repo.specs || repo.registry).count();
+    let above = repos.iter().filter(|repo| listed(repo)).count();
     let width = area.width.saturating_sub(4).min(76);
     let height = area.height.saturating_sub(2).min(repos.len() as u16 + 7);
     let rect = widgets::centered(area, width, height);
     frame.render_widget(Clear, rect);
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(theme.border_focused()).style(theme.popover()).title(Span::styled(" Workspace repository ", theme.heading()));
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(theme.border_focused()).style(theme.popover()).title(Span::styled(" Choose a repository ", theme.heading()));
     let inner = block.inner(rect).inner(Margin { horizontal: 1, vertical: 0 });
     frame.render_widget(block, rect);
     let [list, keys] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
@@ -607,22 +494,26 @@ fn repos_overlay(frame: &mut Frame<'_>, area: Rect, theme: &Theme, store: &Store
     let mut selected_row = 0;
     let name_width = (list.width as usize / 2).clamp(12, 28);
     for (index, repo) in repos.iter().enumerate() {
-        if index == 0 && with_specs > 0 {
-            lines.push(Line::styled("WITH SPECS", theme.kicker()));
+        if index == 0 && above > 0 {
+            lines.push(Line::styled("Repositories", theme.kicker()));
         }
-        if index == with_specs {
-            lines.push(Line::styled("OTHER CHECKOUTS", theme.kicker()));
+        if index == above {
+            lines.push(Line::styled("Other checkouts", theme.kicker()));
         }
         let chosen = index == selected;
         if chosen {
             selected_row = lines.len();
         }
-        let current = repo.id == store.repo;
         let style = if chosen { theme.focused() } else { theme.text() };
-        let marker = if chosen { "› " } else { "  " };
-        let name = format!("{}{}", text::truncate(&text::clean(&repo.name), name_width.saturating_sub(2)), if current { " ✓" } else { "" });
-        let display = truncate_start(&text::clean(&repo.display), (list.width as usize).saturating_sub(name_width + 4));
-        lines.push(Line::styled(pad(&format!("{marker}{}  {display}", pad(&name, name_width)), list.width as usize), style));
+        let marker = if repo.id == store.repo { "▌" } else { " " };
+        let dot = store.dot(repo);
+        let (glyph, tone) = dot.mark();
+        let glyph = if dot == crate::status::RepoDot::Running { spin } else { glyph };
+        let name = text::truncate(&text::clean(short_name(&repo.name)), name_width);
+        let display = truncate_start(&text::clean(&repo.display), (list.width as usize).saturating_sub(name_width + 5));
+        let glyph_style = if chosen { style } else { theme.tone(tone) };
+        let rest = pad(&format!("{}  {display}", pad(&name, name_width)), (list.width as usize).saturating_sub(3));
+        lines.push(Line::from(vec![Span::styled(marker, theme.tone(Tone::Accent)), Span::styled(format!("{glyph} "), glyph_style), Span::styled(rest, style)]));
     }
     if repos.is_empty() {
         lines.push(Line::styled("No repositories were found in the workspace.", theme.muted()));
@@ -648,12 +539,14 @@ mod tests {
     fn cuts_paths_at_the_start_and_marks_dropped_hints() {
         assert_eq!(truncate_start("~/devel/ci/CI-Agent-Sync", 12), "…-Agent-Sync");
         assert_eq!(truncate_start("short", 12), "short");
+        assert_eq!(short_name("CI-Agent-Sync (this store)"), "CI-Agent-Sync");
         let theme = Theme::plain();
-        let line = fit_hints(&theme, &GLOBAL_HINTS, 30);
-        let shown: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
-        assert!(shown.ends_with("? more keys"), "{shown}");
-        assert!(text::width(&shown) <= 30);
-        let all: String = fit_hints(&theme, &GLOBAL_HINTS, 200).spans.iter().map(|span| span.content.as_ref()).collect();
-        assert!(all.contains("q quit") && !all.contains("more keys"));
+        let hints: [Hint; 9] = [("Enter", "review"), ("c", "check"), ("d", "details"), ("y", "copy"), ("/", "search"), ("w", "repo"), ("a", "activity"), ("?", "help"), ("q", "quit")];
+        let shown = |width| fit_hints(&theme, &hints, width).spans.iter().map(|span| span.content.as_ref()).collect::<String>();
+        assert_eq!(shown(118), "Enter review · c check · d details · y copy · / search · w repo · a activity · ? help · q quit");
+        assert_eq!(shown(78), "Enter review · c check · d details · / search · ? help · q quit");
+        assert_eq!(shown(45), "Enter review · c check · ? more keys · q quit");
+        let overlay: [Hint; 3] = [("Enter", "switch"), ("↑↓", "choose"), ("Esc", "close")];
+        assert_eq!(fit_hints(&theme, &overlay, 28).spans.iter().map(|span| span.content.as_ref()).collect::<String>(), "… more · Esc close");
     }
 }

@@ -1,13 +1,14 @@
 //! Console state shared by every view: the catalog, the workspace repositories, the chosen
-//! repository, each repository's specs, the last 10-stage run of each, the checks in flight
+//! repository, each repository's specs and status, the setup checklist, the checks in flight
 //! and the session's jobs. As in the web console's `store.ts`, nothing from a repository is
-//! written to disk; unlike it, runs are kept in memory only, for this session.
+//! written to disk.
 
 use std::collections::HashMap;
 use std::time::Instant;
 
-use crate::api::{ApiError, Catalog, Repo, Runtime, SpecsPayload, StageRun};
+use crate::api::{ApiError, Catalog, Repo, Runtime, SpecsPayload};
 use crate::live::LiveState;
+use crate::status::{RepoDot, RepoState, RepoStatus, SetupStatus, StageLine, StageStatus};
 use crate::theme::Tone;
 
 /// Data that loads in the background.
@@ -52,15 +53,6 @@ impl<T> Remote<T> {
             Err(error) => Remote::Failed(error),
         }
     }
-}
-
-/// A repository's last 10-stage run, and when it finished (as the server dated it, or now).
-#[derive(Clone, Debug, PartialEq)]
-pub struct SavedRun {
-    pub run: StageRun,
-    /// An ISO time from the server for runs seen on the live stream; empty for this console's own.
-    pub at: String,
-    pub finished: Instant,
 }
 
 /// The repositories with a check in flight, counted: this console's own run and one started in
@@ -148,7 +140,12 @@ pub struct Store {
     /// The chosen repository's scan id (`self` is this store's own checkout).
     pub repo: String,
     pub specs: HashMap<String, Remote<SpecsPayload>>,
-    pub runs: HashMap<String, SavedRun>,
+    /// Each repository's status, as loaded so far.
+    pub statuses: HashMap<String, Remote<RepoStatus>>,
+    /// The chosen repository's setup checklist.
+    pub setup: Remote<SetupStatus>,
+    /// The verification tools are being probed again.
+    pub probing: bool,
     pub running: RunningRepos,
     pub jobs: Vec<Job>,
     pub live: LiveState,
@@ -169,7 +166,9 @@ impl Store {
             workspace_root: String::new(),
             repo: "self".into(),
             specs: HashMap::new(),
-            runs: HashMap::new(),
+            statuses: HashMap::new(),
+            setup: Remote::NotAsked,
+            probing: false,
             running: RunningRepos::default(),
             jobs: Vec::new(),
             live: LiveState::Connecting,
@@ -194,45 +193,36 @@ impl Store {
         self.specs.get(&self.repo).unwrap_or(&NOT_ASKED)
     }
 
-    pub fn current_run(&self) -> Option<&SavedRun> {
-        self.runs.get(&self.repo)
+    /// The chosen repository's status, as loaded so far.
+    pub fn current_status(&self) -> &Remote<RepoStatus> {
+        static NOT_ASKED: Remote<RepoStatus> = Remote::NotAsked;
+        self.statuses.get(&self.repo).unwrap_or(&NOT_ASKED)
+    }
+
+    /// The chosen repository's status, once it arrived.
+    pub fn status(&self) -> Option<&RepoStatus> {
+        self.current_status().ready()
+    }
+
+    /// Whether a check runs in a repository: one this console saw start, or its status says so.
+    pub fn is_running(&self, id: &str) -> bool {
+        self.running.has(id) || self.statuses.get(id).and_then(Remote::ready).is_some_and(|status| status.state == RepoState::Running)
+    }
+
+    /// A repository's dot in the left column and the picker: running first, then the chosen
+    /// repository's status, else what the repository list said.
+    pub fn dot(&self, repo: &Repo) -> RepoDot {
+        if self.running.has(&repo.id) {
+            return RepoDot::Running;
+        }
+        match self.status() {
+            Some(status) if repo.id == self.repo => RepoDot::of(status.state),
+            _ => RepoDot::from_id(&repo.dot),
+        }
     }
 
     pub fn running_jobs(&self) -> usize {
         self.jobs.iter().filter(|job| job.status == JobStatus::Running).count()
-    }
-
-    /// Review findings awaiting sign-off in the chosen repository, once its specs loaded.
-    pub fn review_count(&self) -> Option<usize> {
-        self.current_specs().ready().filter(|specs| !specs.specs.is_empty()).map(|specs| specs.review.findings.len())
-    }
-}
-
-/// The 10-stage pill's verdict and tone, as the web console's top bar: only ten passing
-/// stages are all green, and a skipped stage never counts as passed.
-pub fn pipeline_headline(catalog: Option<&Catalog>, run: Option<&StageRun>, running: bool) -> (String, Tone) {
-    if running {
-        return ("Running…".into(), Tone::Info);
-    }
-    let Some(run) = run else {
-        return ("Not run".into(), Tone::Muted);
-    };
-    let ids: Vec<&str> = match catalog {
-        Some(catalog) if !catalog.stages.is_empty() => catalog.stages.iter().map(|stage| stage.id.as_str()).collect(),
-        _ => run.stages.iter().map(|stage| stage.stage.as_str()).collect(),
-    };
-    let outcome = |id: &str| run.stages.iter().find(|stage| stage.stage == id).map(|stage| stage.status.as_str());
-    let errors = ids.iter().filter(|id| outcome(id) == Some("error")).count();
-    let warns = ids.iter().filter(|id| outcome(id) == Some("warn")).count();
-    let skipped = ids.iter().filter(|id| outcome(id).is_some_and(|status| !matches!(status, "ok" | "warn" | "error"))).count();
-    if errors > 0 {
-        (format!("{errors} failing"), Tone::Error)
-    } else if warns > 0 {
-        (format!("{warns} to review"), Tone::Warn)
-    } else if skipped > 0 {
-        (format!("No failures · {skipped} skipped"), Tone::Muted)
-    } else {
-        ("All green".into(), Tone::Ok)
     }
 }
 
@@ -266,19 +256,19 @@ impl PhaseState {
 }
 
 /// The state of each phase (`idea`, `spec`, `verify`, `generate`, `build`, `review`, `accept`,
-/// `ship`) from the repository, its specs and its last run.
-pub fn phase_states(repo: Option<&Repo>, specs: Option<&SpecsPayload>, run: Option<&StageRun>) -> HashMap<&'static str, PhaseState> {
-    let stage = |id: &str| run.and_then(|run| run.stages.iter().find(|stage| stage.stage == id)).map(|stage| stage.status.as_str());
+/// `ship`) from the repository, its specs and the stages of its last check.
+pub fn phase_states(repo: Option<&Repo>, specs: Option<&SpecsPayload>, stages: Option<&[StageLine]>) -> HashMap<&'static str, PhaseState> {
+    let stage = |id: &str| stages.and_then(|stages| stages.iter().find(|stage| stage.stage == id)).map(|stage| stage.status);
     let of_stages = |ids: &[&str]| -> PhaseState {
-        if run.is_none() {
+        if stages.is_none() {
             return PhaseState::Todo;
         }
-        let statuses: Vec<Option<&str>> = ids.iter().map(|id| stage(id)).collect();
-        if statuses.contains(&Some("error")) {
+        let statuses: Vec<Option<StageStatus>> = ids.iter().map(|id| stage(id)).collect();
+        if statuses.contains(&Some(StageStatus::Error)) {
             PhaseState::Error
-        } else if statuses.contains(&Some("warn")) {
+        } else if statuses.contains(&Some(StageStatus::Warn)) {
             PhaseState::Warn
-        } else if statuses.iter().all(|status| *status == Some("ok")) {
+        } else if statuses.iter().all(|status| *status == Some(StageStatus::Ok)) {
             PhaseState::Done
         } else {
             PhaseState::Todo
@@ -304,10 +294,9 @@ pub fn phase_states(repo: Option<&Repo>, specs: Option<&SpecsPayload>, run: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::StageOutcome;
 
-    fn run(statuses: &[(&str, &str)]) -> StageRun {
-        StageRun { stages: statuses.iter().map(|(stage, status)| StageOutcome { stage: stage.to_string(), status: status.to_string(), reason: String::new() }).collect(), ..StageRun::default() }
+    fn stages(statuses: &[(&str, StageStatus)]) -> Vec<StageLine> {
+        statuses.iter().map(|(stage, status)| StageLine { stage: stage.to_string(), title: String::new(), status: *status, reason: String::new() }).collect()
     }
 
     #[test]
@@ -324,20 +313,11 @@ mod tests {
     }
 
     #[test]
-    fn heads_the_pill_like_the_web_console() {
-        assert_eq!(pipeline_headline(None, None, true).0, "Running…");
-        assert_eq!(pipeline_headline(None, None, false), ("Not run".into(), Tone::Muted));
-        assert_eq!(pipeline_headline(None, Some(&run(&[("model", "ok"), ("always", "error")])), false), ("1 failing".into(), Tone::Error));
-        assert_eq!(pipeline_headline(None, Some(&run(&[("model", "ok"), ("review", "warn")])), false).0, "1 to review");
-        assert_eq!(pipeline_headline(None, Some(&run(&[("model", "ok"), ("proof", "skipped")])), false).0, "No failures · 1 skipped");
-        assert_eq!(pipeline_headline(None, Some(&run(&[("model", "ok")])), false), ("All green".into(), Tone::Ok));
-    }
-
-    #[test]
     fn derives_phase_states() {
         let states = phase_states(None, None, None);
         assert!(states.values().all(|state| *state == PhaseState::Todo));
-        let states = phase_states(None, None, Some(&run(&[("model", "ok"), ("always", "ok"), ("sometimes", "ok"), ("replay", "ok"), ("types", "warn")])));
+        let run = stages(&[("model", StageStatus::Ok), ("always", StageStatus::Ok), ("sometimes", StageStatus::Ok), ("replay", StageStatus::Ok), ("types", StageStatus::Warn)]);
+        let states = phase_states(None, None, Some(&run));
         assert_eq!(states["verify"], PhaseState::Done);
         assert_eq!(states["build"], PhaseState::Warn);
     }

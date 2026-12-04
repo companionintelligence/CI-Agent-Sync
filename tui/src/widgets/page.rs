@@ -109,6 +109,20 @@ pub fn indented(indent: usize, line: &Line<'_>, width: usize) -> Vec<Line<'stati
         .collect()
 }
 
+/// `head`, then `body` wrapped beside it, later rows lined up under the body.
+pub fn hanging(head: Vec<Span<'static>>, body: Line<'_>, width: usize) -> Vec<Line<'static>> {
+    let indent: usize = head.iter().map(|span| text::width(&span.content)).sum();
+    text::wrap_line(&body, width.saturating_sub(indent).max(1))
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let mut spans = if index == 0 { head.clone() } else { vec![Span::raw(" ".repeat(indent))] };
+            spans.extend(styled_spans(row));
+            Line::from(spans)
+        })
+        .collect()
+}
+
 /// A line's spans with the line's own style folded into each, so they keep it when they are
 /// put on another line.
 pub fn styled_spans(line: Line<'_>) -> Vec<Span<'static>> {
@@ -344,6 +358,7 @@ mod tests {
         assert_eq!(text(indented(2, &Line::from("one two three"), 9)), ["  one two", "  three"]);
         assert_eq!(text(with_right(1, Line::from("left"), Line::from("R"), 10)), [" left    R"]);
         assert_eq!(text(with_right(1, Line::from("left side"), Line::from("R"), 10)), [" left side", "         R"]);
+        assert_eq!(text(hanging(vec![Span::raw("a: ")], Line::from("one two"), 7)), ["a: one", "   two"]);
         assert_eq!(text(columns(1, &[(6, vec![Line::from("ab"), Line::from("cdefg hi")]), (4, vec![Line::from("x")])])), [" ab    x   ", " cdefg     ", " hi        "]);
     }
 

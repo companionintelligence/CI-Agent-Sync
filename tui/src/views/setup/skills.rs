@@ -1,40 +1,40 @@
 //! Skills: the first-party skills every harness reads (audit-first: read the SKILL.md, pin the
-//! commit you reviewed, then install or link), the default skills and reviewed packs upstream,
-//! and the read-only plan of where each default skill is installed on this machine. Linking
-//! the skills into a repository (`api::Client::link_plan`, then `skills_link` after a confirm
-//! that lists every link) belongs here. The route's `skill` brings a skill into view.
+//! commit you reviewed, then install or link), each with its install step for the harness `h`
+//! picks, the read-only plan of where each default skill is installed on this machine, and the
+//! upstream skills and packs. The route's `skill` brings a skill into view.
 
 use std::any::Any;
 
-use ratatui::crossterm::event::{KeyEvent, MouseEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::Frame;
 
 use crate::api::{ApiResult, SkillsPlan};
-use crate::store::Remote;
+use crate::store::{Remote, Store};
 use crate::text;
 use crate::theme::Tone;
-use crate::views::{remote_lines, Ctx, Handled, Hint, RenderCtx, Route, View, ViewId};
+use crate::views::setup::Section;
+use crate::views::{remote_lines, Ctx, Handled, Hint, RenderCtx, Route, ViewId};
 use crate::widgets::{self, ScrollView};
 
 struct PlanLoaded(ApiResult<SkillsPlan>);
 
 const HARDENING: [&str; 5] = ["bug-review", "make-it-secure", "make-it-faster", "make-it-better", "make-it-complete"];
 
+/// The harnesses a skill can be installed for, as the web console's "Install for".
+const HARNESSES: [&str; 12] = ["claude", "codex", "opencode", "gemini", "copilot", "hermes", "openclaw", "pi", "vscode", "antigravity", "aider-desk", "chatgpt"];
+
 #[derive(Default)]
-pub struct SkillsView {
+pub struct SkillsSection {
     plan: Remote<SkillsPlan>,
+    harness: usize,
     scroll: ScrollView,
     focus: Option<String>,
 }
 
-impl View for SkillsView {
-    fn id(&self) -> ViewId {
-        ViewId::Skills
-    }
-
-    fn enter(&mut self, route: &Route, ctx: &mut Ctx<'_>) {
+impl Section for SkillsSection {
+    fn open(&mut self, route: &Route, ctx: &mut Ctx<'_>) {
         self.focus = route.param("skill").map(str::to_string);
         if matches!(self.plan, Remote::NotAsked | Remote::Failed(_)) {
             self.refresh(ctx);
@@ -48,8 +48,12 @@ impl View for SkillsView {
             return;
         };
         let skills = &catalog.skills;
-        let mut lines = widgets::heading(theme, "Skills", &format!("{} first-party skills", skills.first_party.len()));
-        lines.push(Line::styled("Open Agent Skills that every harness reads. Installs stay audit-first: read the SKILL.md, pin the commit you reviewed, then install or link.", theme.muted()));
+        let harness = HARNESSES[self.harness % HARNESSES.len()];
+        let mut lines = vec![
+            Line::styled(format!("Skills · {}", skills.first_party.len()), theme.heading()),
+            Line::styled("Open Agent Skills that every harness reads. Installs stay audit-first: read the SKILL.md, pin the commit you reviewed, then install or link.", theme.muted()),
+            Line::from(vec![Span::styled("Install for ", theme.muted()), Span::styled(harness, theme.heading()), Span::styled("  (h changes)", theme.muted())]),
+        ];
         let mut focus_line = None;
         for skill in &skills.first_party {
             lines.push(Line::default());
@@ -67,9 +71,14 @@ impl View for SkillsView {
                 lines.push(widgets::kv(theme, "Load when", &skill.load_when));
             }
             lines.push(Line::styled(format!("{} · {} lines", text::clean(&skill.path), skill.lines), theme.muted()));
+            match skill.installs.get(harness).filter(|step| !step.is_empty()) {
+                Some(step) => lines.push(widgets::command(theme, &step.replace("{commit}", "<reviewed-commit-sha>"))),
+                None => lines.push(Line::styled(format!("No reviewed install step for {harness}."), theme.muted())),
+            }
         }
         lines.push(Line::default());
-        lines.extend(widgets::heading(theme, "On this machine", "Default skills and packs by harness"));
+        lines.push(Line::styled("On this machine", theme.heading()));
+        lines.push(Line::styled("Default skills and packs by harness", theme.muted()));
         lines.extend(remote_lines(theme, &self.plan, "skills plan", |plan| {
             let mut lines = Vec::new();
             for row in &plan.rows {
@@ -82,7 +91,8 @@ impl View for SkillsView {
             lines
         }));
         lines.push(Line::default());
-        lines.extend(widgets::heading(theme, "Upstream", "Default skills and reviewed packs"));
+        lines.push(Line::styled("Upstream", theme.heading()));
+        lines.push(Line::styled("Default skills and reviewed packs", theme.muted()));
         for skill in &skills.defaults {
             lines.push(Line::from(vec![Span::styled(text::owned(&skill.id), theme.heading()), Span::styled(format!(" · {} @ {} · {}", text::clean(&skill.repository), skill.pinned_commit.chars().take(10).collect::<String>(), text::clean(&skill.license)), theme.muted())]));
             lines.push(Line::styled(format!("  {}", text::clean(&skill.purpose)), theme.text()));
@@ -93,13 +103,18 @@ impl View for SkillsView {
         }
         lines.push(Line::default());
         lines.push(widgets::command(theme, "./bin/agentctl skills plan"));
-        if let (Some(line), Some(_)) = (focus_line, self.focus.take()) {
-            self.scroll.offset = text::wrapped_height(&lines[..line], area.width.saturating_sub(1) as usize);
+        if let Some(line) = focus_line {
+            self.scroll.offset = text::wrapped_height(&lines[..line], usize::from(area.width.saturating_sub(1)));
+            self.focus = None;
         }
         self.scroll.render(frame, area, &lines, theme);
     }
 
     fn handle_key(&mut self, key: KeyEvent, _ctx: &mut Ctx<'_>) -> Handled {
+        if key.code == KeyCode::Char('h') && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            self.harness = (self.harness + 1) % HARNESSES.len();
+            return Handled::Yes;
+        }
         Handled::from_bool(self.scroll.handle_key(key))
     }
 
@@ -107,19 +122,27 @@ impl View for SkillsView {
         Handled::from_bool(self.scroll.handle_mouse(mouse))
     }
 
-    fn handle_message(&mut self, message: Box<dyn Any + Send>, _ctx: &mut Ctx<'_>) {
-        if let Ok(loaded) = message.downcast::<PlanLoaded>() {
-            self.plan = Remote::from_result(loaded.0);
+    fn handle_message(&mut self, message: Box<dyn Any + Send>, _ctx: &mut Ctx<'_>) -> Option<Box<dyn Any + Send>> {
+        match message.downcast::<PlanLoaded>() {
+            Ok(loaded) => {
+                self.plan = Remote::from_result(loaded.0);
+                None
+            }
+            Err(other) => Some(other),
         }
     }
 
     fn refresh(&mut self, ctx: &mut Ctx<'_>) {
-        if ctx.spawn(ViewId::Skills, |api| PlanLoaded(api.skills_plan())) {
+        if ctx.spawn(ViewId::Setup, |api| PlanLoaded(api.skills_plan())) {
             self.plan = Remote::Loading;
         }
     }
 
+    fn copy_command(&self, _store: &Store) -> Option<String> {
+        Some("./bin/agentctl skills plan".into())
+    }
+
     fn hints(&self) -> Vec<Hint> {
-        vec![("↑↓", "scroll")]
+        vec![("↑↓", "scroll"), ("h", "install for"), ("y", "copy")]
     }
 }

@@ -3,9 +3,9 @@
 //! [`Msg`] on one channel, which the main loop (or a test) feeds to [`App::update`].
 //!
 //! Views talk to the app through [`Ctx`]: `spawn` and `track` load or write in the
-//! background, `confirm` and `prompt` open dialogs, `toast`, `navigate`, `copy`,
-//! `load_specs` and `run_check` ask the app for the rest. A view never touches the terminal,
-//! the network or another view.
+//! background, `confirm` and `prompt` open dialogs, and `toast`, `navigate`, `copy`,
+//! `load_status`, `load_setup`, `changed`, `new_spec` and `run_check` ask the app for the
+//! rest. A view never touches the terminal, the network or another view.
 
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
@@ -19,40 +19,38 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
+use ratatui::text::Line;
 use ratatui::Frame;
 
-use crate::api::{ApiResult, Catalog, Client, Repos, Runtime, SpecsPayload, StageRun};
+use crate::api::{ActionResult, ApiResult, Catalog, Client, Repos, Runtime, SpecsPayload, StageRun};
 use crate::codec::percent_encode;
+use crate::handoff;
 use crate::http::Origin;
 use crate::launch::{self, Console, StartOptions};
 use crate::live::{self, CheckEvent, Live, LiveEvent};
-use crate::store::{Job, JobStatus, Remote, SavedRun, Store, MAX_JOBS};
-use crate::theme::{Theme, Tone};
-use crate::views::{self, AppEvent, Handled, View};
+use crate::sidebar::{self, Side, SideEntry};
+use crate::status::{RepoStatus, SetupStatus};
+use crate::store::{Job, JobStatus, Remote, Store, MAX_JOBS};
+use crate::theme::{ColorMode, Scheme, Theme, Tone};
+use crate::views::{self, Action, AppEvent, Handled, View};
 use crate::widgets::confirm::{ConfirmDialog, Confirmed, DialogOutcome, Prompt};
-use crate::widgets::palette::{Palette, PaletteAction, PaletteItem, PaletteOutcome};
+use crate::widgets::palette::{Palette, PaletteAction, PaletteOutcome};
 use crate::widgets::toast::Toasts;
 use crate::widgets::ScrollView;
 
-// ---- views and routes --------------------------------------------------------------------
+// ---- screens and routes ------------------------------------------------------------------
 
-/// The console's views, in sidebar order.
+/// The console's screens, on the keys 1 to 4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ViewId {
-    Overview,
-    Pipeline,
-    Specs,
-    Blueprints,
-    Toolchains,
-    Skills,
-    Agents,
-    Workflows,
-    Operate,
-    Worktrees,
+    Home,
+    Spec,
+    Setup,
+    NewApp,
 }
 
 impl ViewId {
-    pub const ALL: [ViewId; 10] = [ViewId::Overview, ViewId::Pipeline, ViewId::Specs, ViewId::Blueprints, ViewId::Toolchains, ViewId::Skills, ViewId::Agents, ViewId::Workflows, ViewId::Operate, ViewId::Worktrees];
+    pub const ALL: [ViewId; 4] = [ViewId::Home, ViewId::Spec, ViewId::Setup, ViewId::NewApp];
 
     pub fn index(self) -> usize {
         self as usize
@@ -61,68 +59,25 @@ impl ViewId {
     /// The id the web console's hash routes use.
     pub fn id(self) -> &'static str {
         match self {
-            ViewId::Overview => "overview",
-            ViewId::Pipeline => "pipeline",
-            ViewId::Specs => "specs",
-            ViewId::Blueprints => "blueprints",
-            ViewId::Toolchains => "toolchains",
-            ViewId::Skills => "skills",
-            ViewId::Agents => "agents",
-            ViewId::Workflows => "workflows",
-            ViewId::Operate => "operate",
-            ViewId::Worktrees => "worktrees",
+            ViewId::Home => "home",
+            ViewId::Spec => "spec",
+            ViewId::Setup => "setup",
+            ViewId::NewApp => "new",
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            ViewId::Overview => "Overview",
-            ViewId::Pipeline => "Pipeline",
-            ViewId::Specs => "Specs",
-            ViewId::Blueprints => "Blueprints",
-            ViewId::Toolchains => "Toolchains",
-            ViewId::Skills => "Skills",
-            ViewId::Agents => "Harnesses & MCP",
-            ViewId::Workflows => "Workflows",
-            ViewId::Operate => "Operate",
-            ViewId::Worktrees => "Worktrees",
+            ViewId::Home => "Home",
+            ViewId::Spec => "Spec",
+            ViewId::Setup => "Setup",
+            ViewId::NewApp => "New app",
         }
     }
 
-    /// The sidebar group.
-    pub fn group(self) -> &'static str {
-        match self {
-            ViewId::Overview | ViewId::Pipeline | ViewId::Specs | ViewId::Blueprints => "Build",
-            ViewId::Toolchains => "Verify",
-            ViewId::Skills | ViewId::Agents | ViewId::Workflows => "Agents",
-            ViewId::Operate | ViewId::Worktrees => "Operate",
-        }
-    }
-
-    /// What the view is for, as the web console's route hints.
-    pub fn hint(self) -> &'static str {
-        match self {
-            ViewId::Overview => "The map: repo state, pipeline and counts",
-            ViewId::Pipeline => "Idea to ship, and the 10-stage check",
-            ViewId::Specs => "Stories, rules, state graphs and sign-off",
-            ViewId::Blueprints => "Privacy-first full-stack app templates",
-            ViewId::Toolchains => "Pinned formal tools and what is installed",
-            ViewId::Skills => "Skills for every harness, audit-first",
-            ViewId::Agents => "Agents, providers, MCP servers and bundles",
-            ViewId::Workflows => "Workflow packs and their approval gates",
-            ViewId::Operate => "Render, back up and read-only checks",
-            ViewId::Worktrees => "Which agent made each worktree, and why",
-        }
-    }
-
-    /// The number key that opens it: 1 to 9, then 0.
+    /// The number key that opens it.
     pub fn key(self) -> char {
-        let index = self.index();
-        if index == 9 {
-            '0'
-        } else {
-            char::from(b'1' + index as u8)
-        }
+        char::from(b'1' + self.index() as u8)
     }
 
     pub fn from_key(key: char) -> Option<ViewId> {
@@ -134,8 +89,8 @@ impl ViewId {
     }
 }
 
-/// A view and its parameters, written as the web console's hash routes:
-/// `specs?lens=review&spec=spec%2Fnotes%2Findex.md`.
+/// A screen and its parameters, written as the web console's hash routes:
+/// `spec?spec=spec%2Fnotes%2Findex.md&view=review`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
     pub view: ViewId,
@@ -157,22 +112,75 @@ impl Route {
         self
     }
 
+    /// The route without these parameters.
+    pub fn without(mut self, keys: &[&str]) -> Route {
+        self.params.retain(|(name, _)| !keys.contains(&name.as_str()));
+        self
+    }
+
+    /// Take a one-shot parameter (`repo`, `do`) out of the route.
+    pub fn take(&mut self, key: &str) -> Option<String> {
+        let at = self.params.iter().position(|(name, _)| name == key)?;
+        Some(self.params.remove(at).1)
+    }
+
     pub fn param(&self, key: &str) -> Option<&str> {
         self.params.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str())
     }
 
-    /// Parse `specs?lens=review`, with or without a leading `#/`.
-    pub fn parse(text: &str) -> Option<Route> {
+    /// Read `spec?view=review`, with or without a leading `#/`. The old console's routes lead
+    /// to the new screens, as the web console redirects them; anything unknown is Home.
+    pub fn parse(text: &str) -> Route {
         let text = text.trim_start_matches('#').trim_start_matches('/');
         let (id, query) = text.split_once('?').unwrap_or((text, ""));
-        let view = ViewId::from_id(id)?;
-        let mut route = Route::new(view);
+        let mut route = Route::new(ViewId::Home);
         for pair in query.split('&').filter(|pair| !pair.is_empty()) {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
             route = route.with(&percent_decode(key), percent_decode(value));
         }
-        Some(route)
+        match ViewId::from_id(id) {
+            Some(view) => Route { view, ..route },
+            None => redirected(id, &route),
+        }
     }
+}
+
+/// Where an old route leads now, with the parameters that still mean something.
+fn redirected(id: &str, old: &Route) -> Route {
+    let keep = |mut route: Route, keys: &[&str]| {
+        for key in keys {
+            if let Some(value) = old.param(key) {
+                route = route.with(key, value);
+            }
+        }
+        route
+    };
+    let section = |name: &str| Route::new(ViewId::Setup).with("section", name);
+    let route = match id {
+        "" | "overview" => Route::new(ViewId::Home),
+        "pipeline" => match old.param("phase") {
+            Some(phase) => section("workflows").with("phase", phase),
+            None => Route::new(ViewId::Home).with("details", "check"),
+        },
+        "specs" => {
+            let route = keep(Route::new(ViewId::Spec), &["spec"]);
+            let route = match old.param("lens") {
+                Some("stories") => route.with("tab", "rules"),
+                Some("states") => route.with("tab", "rules").with("try", "1"),
+                Some(view @ ("split" | "source" | "review")) => route.with("view", view),
+                Some("prototypes") => route.with("tab", "coverage"),
+                _ => route,
+            };
+            keep(route, &["rule", "proto"])
+        }
+        "blueprints" => Route::new(ViewId::NewApp),
+        "toolchains" => section("tools"),
+        "skills" => keep(section("skills"), &["skill"]),
+        "agents" => section("harnesses"),
+        "workflows" | "operate" | "worktrees" => section(id),
+        _ => return Route::new(ViewId::Home),
+    };
+    keep(route, &["repo", "do"])
 }
 
 impl fmt::Display for Route {
@@ -220,11 +228,14 @@ fn percent_decode(text: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     RunCheck,
+    NewSpec,
     Refresh,
     Activity,
     Help,
     PickRepo,
     ClearJobs,
+    /// Light or dark.
+    Theme,
     /// Asks first when a view has unsaved edits.
     Quit,
 }
@@ -256,13 +267,19 @@ impl fmt::Debug for Msg {
 }
 
 /// Results of the app's own background work (always boxed in [`Msg::Shell`], so the sizes of
-/// its variants do not matter).
+/// its variants do not matter). A `serial` numbers the request an answer belongs to: an older
+/// answer that arrives late is dropped, and 0 is always taken.
 #[allow(clippy::large_enum_variant)]
 pub enum ShellMsg {
     Connected(Result<Connection, Failure>),
     Booted(ApiResult<Boot>),
-    Specs { repo: String, result: ApiResult<SpecsPayload> },
+    Specs { repo: String, serial: u64, result: ApiResult<SpecsPayload> },
+    Status { repo: String, serial: u64, result: ApiResult<RepoStatus> },
+    Setup { repo: String, serial: u64, result: ApiResult<SetupStatus> },
+    /// The repository list again, for its dots.
+    Repos { serial: u64, result: ApiResult<Repos> },
     Checked { repo: String, job: u64, result: ApiResult<StageRun> },
+    SpecCreated { repo: String, job: u64, result: ApiResult<ActionResult> },
 }
 
 impl ShellMsg {
@@ -271,8 +288,29 @@ impl ShellMsg {
             ShellMsg::Connected(_) => "Connected",
             ShellMsg::Booted(_) => "Booted",
             ShellMsg::Specs { .. } => "Specs",
+            ShellMsg::Status { .. } => "Status",
+            ShellMsg::Setup { .. } => "Setup",
+            ShellMsg::Repos { .. } => "Repos",
             ShellMsg::Checked { .. } => "Checked",
+            ShellMsg::SpecCreated { .. } => "SpecCreated",
         }
+    }
+}
+
+/// Whether an answer to request `serial` is still wanted.
+fn wanted(serial: u64, latest: Option<&u64>) -> bool {
+    serial == 0 || latest == Some(&serial)
+}
+
+/// Whether data is here or on its way.
+fn held<T>(remote: Option<&Remote<T>>) -> bool {
+    matches!(remote, Some(Remote::Ready(_) | Remote::Loading))
+}
+
+/// A request went out: show loading, unless the old answer still stands.
+fn pending<T>(remote: &mut Remote<T>) {
+    if !matches!(remote, Remote::Ready(_)) {
+        *remote = Remote::Loading;
     }
 }
 
@@ -308,16 +346,24 @@ pub fn outcome<T>(result: &ApiResult<T>, describe: impl FnOnce(&T) -> String) ->
 pub(crate) enum Effect {
     Toast(Tone, String),
     Navigate(Route),
+    /// Change the address without opening it again or adding to the history.
+    Replace(Route),
     Back,
+    BackOr(Route),
     Confirm(Box<ConfirmDialog>),
     Prompt(Box<Prompt>),
     LoadSpecs { repo: String, force: bool },
+    LoadStatus { repo: String, force: bool },
+    LoadSetup { fresh: bool },
+    Changed { repo: String, setup: bool },
     RunCheck,
     StartCheck(Confirmed, String),
+    NewSpec,
+    CreateSpec(Confirmed, String, String),
     Copy(String),
     ChooseRepo(String),
     /// Switch without asking (the user already chose to drop unsaved edits).
-    SwitchRepo(String),
+    SwitchRepo(String, Option<Route>),
     Job(Job),
     Command(Command),
     Quit,
@@ -393,9 +439,19 @@ impl<'a> Ctx<'a> {
         self.effects.push(Effect::Navigate(route));
     }
 
+    /// Keep the screen as it is under a new address (a panel opened, a tab remembered).
+    pub fn replace(&mut self, route: Route) {
+        self.effects.push(Effect::Replace(route));
+    }
+
     /// The previous route, as Esc.
     pub fn back(&mut self) {
         self.effects.push(Effect::Back);
+    }
+
+    /// The previous route, or `route` when there is none.
+    pub fn back_or(&mut self, route: Route) {
+        self.effects.push(Effect::BackOr(route));
     }
 
     /// Ask before a write; see [`ConfirmDialog`].
@@ -413,9 +469,31 @@ impl<'a> Ctx<'a> {
         self.effects.push(Effect::LoadSpecs { repo: self.store.repo.clone(), force });
     }
 
-    /// Ask to run the 10-stage check in the chosen repository (the app confirms first).
+    /// Load the chosen repository's status (once, unless `force`).
+    pub fn load_status(&mut self, force: bool) {
+        self.effects.push(Effect::LoadStatus { repo: self.store.repo.clone(), force });
+    }
+
+    /// Load the chosen repository's setup checklist (once); `fresh` probes this machine's tools
+    /// again.
+    pub fn load_setup(&mut self, fresh: bool) {
+        self.effects.push(Effect::LoadSetup { fresh });
+    }
+
+    /// Something was written into `repo`: load what shows it again, the setup checklist too
+    /// when `setup`.
+    pub fn changed(&mut self, repo: impl Into<String>, setup: bool) {
+        self.effects.push(Effect::Changed { repo: repo.into(), setup });
+    }
+
+    /// Ask to run the check in the chosen repository (the app confirms first).
     pub fn run_check(&mut self) {
         self.effects.push(Effect::RunCheck);
+    }
+
+    /// Ask for a new spec's name, then confirm and write it.
+    pub fn new_spec(&mut self) {
+        self.effects.push(Effect::NewSpec);
     }
 
     /// Put text on the clipboard (OSC 52) and show it in a toast. Never run.
@@ -435,12 +513,16 @@ impl<'a> Ctx<'a> {
         self.effects.push(Effect::StartCheck(confirmed, repo));
     }
 
+    pub(crate) fn create_spec(&mut self, confirmed: Confirmed, repo: String, area: String) {
+        self.effects.push(Effect::CreateSpec(confirmed, repo, area));
+    }
+
     pub(crate) fn quit_now(&mut self) {
         self.effects.push(Effect::Quit);
     }
 
-    pub(crate) fn switch_repo_now(&mut self, id: String) {
-        self.effects.push(Effect::SwitchRepo(id));
+    pub(crate) fn switch_repo_now(&mut self, id: String, then: Option<Route>) {
+        self.effects.push(Effect::SwitchRepo(id, then));
     }
 
     fn into_effects(self) -> Vec<Effect> {
@@ -492,15 +574,12 @@ pub(crate) enum Overlay {
 }
 
 /// Things on screen a click can hit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Hit {
-    Nav(ViewId),
+    Side(SideEntry),
+    Home,
     RepoPicker,
-    Pill,
-    Review,
     Activity,
-    RunCheck,
-    Palette,
     ConfirmCancel,
     ConfirmYes,
 }
@@ -528,8 +607,8 @@ pub struct App {
     pub(crate) route: Route,
     pub(crate) history: Vec<Route>,
     pub(crate) focus: Focus,
-    /// The sidebar row: 0 is the repository, then the views.
-    pub(crate) nav_cursor: usize,
+    /// The left column: its cursor and whether the other checkouts are open.
+    pub(crate) side: Side,
     pub(crate) overlays: Vec<Overlay>,
     pub(crate) toasts: Toasts,
     /// Every toast's text, newest first, for the Activity panel.
@@ -544,6 +623,17 @@ pub struct App {
     live: Option<Live>,
     /// Runs started elsewhere that have not ended yet: run id to (repository, job).
     remote_runs: HashMap<String, (String, u64)>,
+    /// Numbers the console's own requests, and the latest of each kind.
+    serial: u64,
+    specs_serials: HashMap<String, u64>,
+    status_serials: HashMap<String, u64>,
+    setup_serial: u64,
+    repos_serial: u64,
+    /// The repository list's dots are out of date, and whether a new list is on its way.
+    dots_due: bool,
+    dots_in_flight: bool,
+    /// The live stream has been ready once: when it is again, events may have been missed.
+    live_seen: bool,
     clipboard: Vec<String>,
     quit: bool,
     last_health: Instant,
@@ -558,10 +648,10 @@ impl App {
             store: Store::new(new_tab_id()),
             theme,
             views: views::all(),
-            route: Route::new(ViewId::Overview),
+            route: Route::new(ViewId::Home),
             history: Vec::new(),
             focus: Focus::Main,
-            nav_cursor: 1,
+            side: Side::default(),
             overlays: Vec::new(),
             toasts: Toasts::default(),
             messages: VecDeque::new(),
@@ -574,6 +664,14 @@ impl App {
             console: None,
             live: None,
             remote_runs: HashMap::new(),
+            serial: 0,
+            specs_serials: HashMap::new(),
+            status_serials: HashMap::new(),
+            setup_serial: 0,
+            repos_serial: 0,
+            dots_due: false,
+            dots_in_flight: false,
+            live_seen: false,
             clipboard: Vec::new(),
             quit: false,
             last_health: Instant::now(),
@@ -687,6 +785,9 @@ impl App {
     fn on_tick(&mut self) {
         self.ticks = self.ticks.wrapping_add(1);
         self.toasts.expire(Instant::now());
+        if self.dots_due && !self.dots_in_flight {
+            self.load_repos();
+        }
         if self.last_health.elapsed() >= Duration::from_secs(1) {
             self.last_health = Instant::now();
             let stopped = self.console.as_mut().is_some_and(|console| !console.running());
@@ -706,6 +807,7 @@ impl App {
                 self.store.own_console = connection.console.is_some();
                 self.console = connection.console;
                 self.tasks.client = Some(connection.client.clone());
+                self.live_seen = false;
                 let tx = self.tasks.tx.clone();
                 self.live = Some(Live::start(origin, move |event| tx.send(Msg::Live(Box::new(event))).is_ok()));
                 self.phase = Phase::Starting("Loading the catalog…".into());
@@ -730,9 +832,17 @@ impl App {
                 if !self.store.repos.iter().any(|repo| repo.id == self.store.repo) {
                     self.store.repo = "self".into();
                 }
+                // Whatever was loaded belongs to the console before.
+                self.store.specs.clear();
+                self.store.statuses.clear();
+                self.store.setup = Remote::NotAsked;
+                self.store.probing = false;
+                self.dots_in_flight = false;
                 self.phase = Phase::Ready;
                 let repo = self.store.repo.clone();
                 self.load_specs(&repo, false);
+                self.load_status(&repo, false);
+                self.load_setup(false, false);
                 let route = self.route.clone();
                 self.ctx_effects(route.view, |view, ctx| view.enter(&route, ctx));
             }
@@ -740,32 +850,141 @@ impl App {
                 let output = self.console.as_ref().map(|console| console.tail.text()).unwrap_or_default();
                 self.phase = Phase::Failed(Failure { message: format!("The console answered, but its catalog could not be read: {error}"), output });
             }
-            ShellMsg::Specs { repo, result } => {
-                self.store.specs.insert(repo.clone(), Remote::from_result(result));
-                self.broadcast(AppEvent::SpecsLoaded(repo));
+            ShellMsg::Specs { repo, serial, result } => {
+                if wanted(serial, self.specs_serials.get(&repo)) {
+                    self.store.specs.insert(repo.clone(), Remote::from_result(result));
+                    self.broadcast(AppEvent::SpecsLoaded(repo));
+                }
+            }
+            ShellMsg::Status { repo, serial, result } => {
+                if wanted(serial, self.status_serials.get(&repo)) {
+                    self.store.statuses.insert(repo.clone(), Remote::from_result(result));
+                    self.broadcast(AppEvent::StatusLoaded(repo));
+                }
+            }
+            ShellMsg::Setup { repo, serial, result } => {
+                if repo == self.store.repo && wanted(serial, Some(&self.setup_serial)) {
+                    self.store.setup = Remote::from_result(result);
+                    self.store.probing = false;
+                }
+            }
+            ShellMsg::Repos { serial, result } => {
+                if wanted(serial, Some(&self.repos_serial)) {
+                    self.repos_loaded(result);
+                }
             }
             ShellMsg::Checked { repo, job, result } => self.check_done(repo, job, result),
+            ShellMsg::SpecCreated { repo, job, result } => self.spec_created(repo, job, result),
         }
     }
 
+    // -- loading --
+
+    /// Ask the console for something on a thread; the answer comes back as a [`ShellMsg`]
+    /// carrying the number returned here. None while the console is not connected.
+    fn request(&mut self, work: impl FnOnce(&Client, u64) -> ShellMsg + Send + 'static) -> Option<u64> {
+        let client = self.tasks.client.clone()?;
+        self.serial += 1;
+        let serial = self.serial;
+        let tx = self.tasks.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Msg::Shell(Box::new(work(&client, serial))));
+        });
+        Some(serial)
+    }
+
     fn load_specs(&mut self, repo: &str, force: bool) {
+        if self.phase != Phase::Ready || (!force && held(self.store.specs.get(repo))) {
+            return;
+        }
+        let id = repo.to_string();
+        if let Some(serial) = self.request(move |client, serial| {
+            let result = client.specs(&id);
+            ShellMsg::Specs { repo: id, serial, result }
+        }) {
+            self.specs_serials.insert(repo.to_string(), serial);
+            pending(self.store.specs.entry(repo.to_string()).or_insert(Remote::NotAsked));
+        }
+    }
+
+    fn load_status(&mut self, repo: &str, force: bool) {
+        if self.phase != Phase::Ready || (!force && held(self.store.statuses.get(repo))) {
+            return;
+        }
+        let id = repo.to_string();
+        if let Some(serial) = self.request(move |client, serial| {
+            let result = client.status(&id);
+            ShellMsg::Status { repo: id, serial, result }
+        }) {
+            self.status_serials.insert(repo.to_string(), serial);
+            pending(self.store.statuses.entry(repo.to_string()).or_insert(Remote::NotAsked));
+        }
+    }
+
+    /// The chosen repository's setup checklist; `fresh` probes the tools again.
+    fn load_setup(&mut self, force: bool, fresh: bool) {
+        if self.phase != Phase::Ready || (!force && !fresh && held(Some(&self.store.setup))) {
+            return;
+        }
+        let repo = self.store.repo.clone();
+        if let Some(serial) = self.request(move |client, serial| {
+            let result = client.setup(&repo, fresh);
+            ShellMsg::Setup { repo, serial, result }
+        }) {
+            self.setup_serial = serial;
+            self.store.probing |= fresh;
+            pending(&mut self.store.setup);
+        }
+    }
+
+    fn load_repos(&mut self) {
         if self.phase != Phase::Ready {
             return;
         }
-        let current = self.store.specs.get(repo);
-        if !force && matches!(current, Some(Remote::Ready(_)) | Some(Remote::Loading)) {
-            return;
+        if let Some(serial) = self.request(|client, serial| ShellMsg::Repos { serial, result: client.repos() }) {
+            self.repos_serial = serial;
+            self.dots_due = false;
+            self.dots_in_flight = true;
         }
-        let Some(client) = self.tasks.client.clone() else {
-            return;
-        };
-        self.store.specs.insert(repo.to_string(), Remote::Loading);
-        let tx = self.tasks.tx.clone();
-        let repo = repo.to_string();
-        thread::spawn(move || {
-            let result = client.specs(&repo);
-            let _ = tx.send(Msg::Shell(Box::new(ShellMsg::Specs { repo, result })));
-        });
+    }
+
+    /// A new repository list; the chosen repository stays even if its checkout is gone.
+    fn repos_loaded(&mut self, result: ApiResult<Repos>) {
+        self.dots_in_flight = false;
+        if let Ok(list) = result {
+            let picked = self.store.current_repo().cloned();
+            self.store.workspace_root = list.root;
+            self.store.repos = list.repos;
+            if let Some(picked) = picked.filter(|picked| !self.store.repos.iter().any(|repo| repo.id == picked.id)) {
+                self.store.repos.push(picked);
+            }
+        }
+    }
+
+    /// Something changed in `repo`: load what shows it again, and its dot.
+    fn changed(&mut self, repo: &str, setup: bool) {
+        if repo == self.store.repo {
+            self.load_specs(repo, true);
+            self.load_status(repo, true);
+            if setup {
+                self.load_setup(true, false);
+            }
+        } else {
+            self.store.specs.remove(repo);
+            self.specs_serials.remove(repo);
+            self.forget_status(repo);
+        }
+        self.dots_due = true;
+    }
+
+    /// The repository's status is old news: load the chosen one's again, drop another's.
+    fn forget_status(&mut self, repo: &str) {
+        if repo == self.store.repo {
+            self.load_status(repo, true);
+        } else {
+            self.store.statuses.remove(repo);
+            self.status_serials.remove(repo);
+        }
     }
 
     // -- jobs, toasts, the clipboard --
@@ -801,24 +1020,24 @@ impl App {
         self.clipboard.push(text);
     }
 
-    // -- the 10-stage check, here and elsewhere --
+    // -- the check and new specs, here and elsewhere --
 
     fn ask_run_check(&mut self) {
-        if self.phase != Phase::Ready || self.store.catalog.is_none() {
+        if self.phase != Phase::Ready {
             return;
         }
         let repo = self.store.repo.clone();
         let name = self.store.repo_name(&repo).to_string();
-        if self.store.running.has(&repo) {
+        if self.store.is_running(&repo) {
             self.toast(Tone::Info, format!("A check is already running in {name}."));
             return;
         }
-        let dialog = ConfirmDialog::new("Run the 10-stage check?")
-            .text(format!("Runs the model, invariants, witnesses, replay, types, proof, test-citation, trace, explore and review stages in {name}."))
-            .text("It runs the repository's pinned tools (Quint, tsc, LemmaScript, Dafny, Bombadil) from its own checkout. Nothing is written except the tools' caches.")
+        let dialog = ConfirmDialog::new("Run the check?")
+            .text(format!("Checks every spec in {name}: its model, its rules on simulated runs and which tests cite them. No test is run."))
+            .text("It runs the verification tools, from the repository's own checkout when it has them. Nothing is written except the tools' caches.")
             .writes(format!("the verification tools' caches in {name}"))
             .writes("a started and a finished line in this machine's run log (runs.jsonl in the CI Agent Sync state folder)")
-            .confirm_label("Run checks")
+            .confirm_label("Run check")
             .on_confirm(move |confirmed, ctx| ctx.start_check(confirmed, repo));
         self.overlays.push(Overlay::Confirm(Box::new(dialog)));
     }
@@ -827,7 +1046,7 @@ impl App {
         let Some(client) = self.tasks.client.clone() else {
             return;
         };
-        let job = self.add_job("10-stage check".into(), &repo);
+        let job = self.add_job("Check".into(), &repo);
         self.store.running.add(&repo);
         self.broadcast(AppEvent::RunStarted(repo.clone()));
         let tx = self.tasks.tx.clone();
@@ -846,11 +1065,10 @@ impl App {
                 let message = run.next.as_ref().map(|next| next.action.clone()).unwrap_or_else(|| run.status.clone());
                 self.finish_job(job, status, message);
                 if run.status == "ok" {
-                    self.toast(Tone::Ok, "Checks finished: no stage failed");
+                    self.toast(Tone::Ok, "Check finished: nothing failed");
                 } else {
-                    self.toast(Tone::Error, "Checks finished: a stage failed");
+                    self.toast(Tone::Error, "Check finished with problems");
                 }
-                self.store.runs.insert(repo.clone(), SavedRun { run, at: String::new(), finished: Instant::now() });
             }
             Err(error) => {
                 self.finish_job(job, JobStatus::Error, error.message.clone());
@@ -860,14 +1078,53 @@ impl App {
         self.after_run(&repo);
     }
 
-    /// After a run: specs change (the review stage, the lock), so load them again.
+    /// After a run: the status and the specs (the review stage, the lock) change.
     fn after_run(&mut self, repo: &str) {
-        if repo == self.store.repo {
-            self.load_specs(repo, true);
-        } else {
-            self.store.specs.remove(repo);
-        }
+        self.changed(repo, false);
         self.broadcast(AppEvent::RunFinished(repo.to_string()));
+    }
+
+    fn new_spec(&mut self) {
+        if self.phase != Phase::Ready {
+            return;
+        }
+        let repo = self.store.repo.clone();
+        let name = self.store.repo_name(&repo).to_string();
+        let prompt = Prompt::new("New spec", "Spec area name")
+            .hint("Writes a starter spec/<area>/index.md with one story and rule. It never overwrites a file with content.")
+            .validate(|area| area.is_empty().then(|| "Name the spec's area, such as notes or billing/refunds".into()))
+            .on_submit(move |area, ctx| {
+                let file = format!("spec/{area}/index.md in {name}");
+                let dialog = ConfirmDialog::new("New spec")
+                    .text(format!("Writes a starter {file}, with one story and rule."))
+                    .writes(file)
+                    .confirm_label("Create spec")
+                    .on_confirm(move |confirmed, ctx| ctx.create_spec(confirmed, repo, area));
+                ctx.confirm(dialog);
+            });
+        self.overlays.push(Overlay::Prompt(Box::new(prompt)));
+    }
+
+    fn create_spec(&mut self, confirmed: Confirmed, repo: String, area: String) {
+        let Some(client) = self.tasks.client.clone() else {
+            return;
+        };
+        let job = self.add_job("New spec".into(), &repo);
+        let tx = self.tasks.tx.clone();
+        thread::spawn(move || {
+            let result = client.spec_new(confirmed, &repo, &area);
+            let _ = tx.send(Msg::Shell(Box::new(ShellMsg::SpecCreated { repo, job, result })));
+        });
+    }
+
+    fn spec_created(&mut self, repo: String, job: u64, result: ApiResult<ActionResult>) {
+        let (status, message) = match result {
+            Ok(result) => (JobStatus::from_status(&result.status), if result.message.is_empty() { "Created".to_string() } else { result.message }),
+            Err(error) => (JobStatus::Error, error.message),
+        };
+        self.finish_job(job, status, message.clone());
+        self.toast(status.tone(), message);
+        self.changed(&repo, false);
     }
 
     fn on_live(&mut self, event: LiveEvent) {
@@ -887,9 +1144,11 @@ impl App {
         if self.own(&event) || self.remote_runs.contains_key(&event.run) {
             return;
         }
-        let job = self.add_job(format!("10-stage check in {}", where_from(&event)), &event.repo);
+        let job = self.add_job(format!("Check in {}", where_from(&event)), &event.repo);
         self.remote_runs.insert(event.run.clone(), (event.repo.clone(), job));
         self.store.running.add(&event.repo);
+        self.forget_status(&event.repo);
+        self.dots_due = true;
         self.broadcast(AppEvent::RunStarted(event.repo));
     }
 
@@ -907,7 +1166,7 @@ impl App {
         }
         let job = match known {
             Some((_, job)) => job,
-            None => self.add_job(format!("10-stage check in {}", where_from(&event)), &event.repo),
+            None => self.add_job(format!("Check in {}", where_from(&event)), &event.repo),
         };
         let stages = event.stages.clone().unwrap_or_default();
         let verdict = live::headline(event.status.as_deref(), &stages, &event.source);
@@ -915,10 +1174,6 @@ impl App {
         let status = if ok { JobStatus::Ok } else if stopped { JobStatus::Warn } else { JobStatus::Error };
         let message = if stopped { "Stopped before it finished".to_string() } else { event.next.as_ref().map(|next| next.action.clone()).unwrap_or_else(|| verdict.clone()) };
         self.finish_job(job, status, message);
-        if !stages.is_empty() {
-            let run = StageRun { kind: "spec-check".into(), status: event.status.clone().unwrap_or_else(|| "error".into()), repo: event.repo.clone(), duration_ms: event.duration_ms.unwrap_or(0), stages, next: event.next.clone(), message: None };
-            self.store.runs.insert(event.repo.clone(), SavedRun { run, at: event.at.clone(), finished: Instant::now() });
-        }
         let name = self.store.repo_name(&event.repo).to_string();
         if stopped {
             self.toast(Tone::Warn, format!("Check stopped in {} before it finished: {name}", where_from(&event)));
@@ -929,36 +1184,81 @@ impl App {
     }
 
     /// After a (re)connect: runs this console still shows as running that the server no
-    /// longer has ended meanwhile.
+    /// longer has ended meanwhile, and what changed while the stream was down is loaded again.
     fn live_ready(&mut self, open: Vec<String>) {
         let ended: Vec<String> = self.remote_runs.keys().filter(|run| !open.contains(run)).cloned().collect();
         for run in ended {
             if let Some((repo, job)) = self.remote_runs.remove(&run) {
                 self.store.running.remove(&repo);
                 self.finish_job(job, JobStatus::Warn, "Ended while this console was offline; run the check again to see the outcome.".into());
-                self.broadcast(AppEvent::RunFinished(repo));
+                self.after_run(&repo);
             }
         }
+        if self.live_seen {
+            let repo = self.store.repo.clone();
+            self.load_status(&repo, true);
+            self.load_specs(&repo, true);
+            self.dots_due = true;
+        }
+        self.live_seen = true;
     }
 
     // -- routing --
 
-    /// Open a route (pushing the current one for Esc).
-    pub fn navigate(&mut self, route: Route) {
+    /// Open a route, pushing the one on screen for Esc. `repo=` chooses a repository first and
+    /// `do=` asks the screen for an action; both are taken out of the address.
+    pub fn navigate(&mut self, mut route: Route) {
+        if let Some(id) = route.take("repo") {
+            if id != self.store.repo && self.store.repos.iter().any(|repo| repo.id == id) {
+                self.choose_repo(id, Some(route));
+                return;
+            }
+        }
+        let action = route.take("do");
         if route == self.route {
             self.focus = Focus::Main;
+        } else {
+            let previous = std::mem::replace(&mut self.route, route.clone());
+            self.history.push(previous);
+            if self.history.len() > 100 {
+                self.history.remove(0);
+            }
+            self.open(route);
+        }
+        if let Some(action) = action {
+            self.run_do(&action);
+        }
+    }
+
+    /// A link's `do=`: the same handler as its key, which asks before it writes (with Cancel
+    /// focused, so a link alone writes nothing).
+    fn run_do(&mut self, action: &str) {
+        if self.phase != Phase::Ready {
             return;
         }
-        let previous = std::mem::replace(&mut self.route, route.clone());
-        self.history.push(previous);
-        if self.history.len() > 100 {
-            self.history.remove(0);
+        match action {
+            "run-check" => {
+                if !self.store.is_running(&self.store.repo) {
+                    self.ask_run_check();
+                }
+            }
+            "new-spec" => self.new_spec(),
+            "edit" => self.view_act(ViewId::Spec, Action::Edit),
+            "signoff" => self.view_act(ViewId::Spec, Action::Signoff),
+            "link" => self.view_act(ViewId::Setup, Action::Link),
+            _ => {}
         }
-        self.open(route);
+    }
+
+    /// Ask the screen on show, when it is `view`, to run an action.
+    fn view_act(&mut self, view: ViewId, action: Action) {
+        if self.route.view == view {
+            self.ctx_effects(view, |view, ctx| view.act(action, ctx));
+        }
     }
 
     fn open(&mut self, route: Route) {
-        self.nav_cursor = route.view.index() + 1;
+        self.side.cursor = None;
         self.focus = Focus::Main;
         if self.phase == Phase::Ready {
             self.ctx_effects(route.view, |view, ctx| view.enter(&route, ctx));
@@ -980,30 +1280,59 @@ impl App {
         self.views.iter().filter_map(|view| view.unsaved().map(|what| format!("{}: {what}", view.id().title()))).collect()
     }
 
-    fn choose_repo(&mut self, id: String) {
-        if id == self.store.repo || !self.store.repos.iter().any(|repo| repo.id == id) {
+    /// Choose a repository, then open `then` (or stay on the screen). Asks first when edits
+    /// would be lost.
+    fn choose_repo(&mut self, id: String, then: Option<Route>) {
+        if !self.store.repos.iter().any(|repo| repo.id == id) {
+            return;
+        }
+        if id == self.store.repo {
+            if let Some(route) = then {
+                self.navigate(route);
+            }
             return;
         }
         let unsaved = self.unsaved();
         if unsaved.is_empty() {
-            self.switch_repo(id);
+            self.switch_repo(id, then);
             return;
         }
         let name = self.store.repo_name(&id).to_string();
-        let dialog = ConfirmDialog::ask(format!("Switch to {name}?"), move |ctx| ctx.switch_repo_now(id))
+        let dialog = ConfirmDialog::ask(format!("Switch to {name}?"), move |ctx| ctx.switch_repo_now(id, then))
             .text("Edits that are not saved yet will be lost:")
-            .lines(unsaved.iter().map(|what| ratatui::text::Line::from(format!("  - {what}"))).collect())
+            .lines(unsaved.iter().map(|what| Line::from(format!("  - {what}"))).collect())
             .confirm_label("Switch and discard")
             .tone(Tone::Error);
         self.overlays.push(Overlay::Confirm(Box::new(dialog)));
     }
 
-    fn switch_repo(&mut self, id: String) {
+    fn switch_repo(&mut self, id: String, then: Option<Route>) {
         self.store.repo = id.clone();
+        self.store.setup = Remote::NotAsked;
+        self.store.probing = false;
+        self.side.cursor = None;
         self.load_specs(&id, false);
+        self.load_status(&id, false);
+        self.load_setup(false, false);
         self.broadcast(AppEvent::RepoChanged);
-        let route = self.route.clone();
-        self.ctx_effects(route.view, |view, ctx| view.enter(&route, ctx));
+        let (route, action) = match then {
+            Some(mut route) => {
+                let action = route.take("do");
+                (route, action)
+            }
+            // Stay on the screen, without what named the other repository's files.
+            None => (self.route.clone().without(&["spec", "rule", "try", "replay", "view", "proto", "tab"]), None),
+        };
+        if route == self.route {
+            self.open(route);
+        } else {
+            let previous = std::mem::replace(&mut self.route, route.clone());
+            self.history.push(previous);
+            self.open(route);
+        }
+        if let Some(action) = action {
+            self.run_do(&action);
+        }
     }
 
     fn request_quit(&mut self) {
@@ -1014,7 +1343,7 @@ impl App {
         }
         let dialog = ConfirmDialog::ask("Quit with unsaved edits?", |ctx| ctx.quit_now())
             .text("Edits that are not saved yet will be lost:")
-            .lines(unsaved.iter().map(|what| ratatui::text::Line::from(format!("  - {what}"))).collect())
+            .lines(unsaved.iter().map(|what| Line::from(format!("  - {what}"))).collect())
             .confirm_label("Quit and discard")
             .tone(Tone::Error);
         self.overlays.push(Overlay::Confirm(Box::new(dialog)));
@@ -1023,6 +1352,7 @@ impl App {
     fn command(&mut self, command: Command) {
         match command {
             Command::RunCheck => self.ask_run_check(),
+            Command::NewSpec => self.new_spec(),
             Command::Refresh => {
                 let view = self.route.view;
                 self.ctx_effects(view, |view, ctx| view.refresh(ctx));
@@ -1034,6 +1364,14 @@ impl App {
                 self.overlays.push(Overlay::Repos(index));
             }
             Command::ClearJobs => self.store.jobs.retain(|job| job.status == JobStatus::Running),
+            Command::Theme => {
+                if self.theme.mode == ColorMode::None {
+                    self.toast(Tone::Info, "This terminal draws without colour.");
+                } else {
+                    let scheme = if self.theme.scheme == Scheme::Dark { Scheme::Light } else { Scheme::Dark };
+                    self.theme = Theme::new(self.theme.mode, scheme);
+                }
+            }
             Command::Quit => self.request_quit(),
         }
     }
@@ -1049,34 +1387,21 @@ impl App {
     }
 
     fn open_palette(&mut self) {
-        let mut items: Vec<PaletteItem> = ViewId::ALL.iter().map(|view| PaletteItem::new("Go to", view.title(), view.hint(), PaletteAction::Navigate(Route::new(*view)))).collect();
-        let current = self.route.view;
-        items.extend(self.views[current.index()].commands(&self.store));
-        for repo in crate::ui::repo_order(&self.store) {
-            items.push(PaletteItem::new("Repository", repo.name.clone(), repo.display.clone(), PaletteAction::Repo(repo.id.clone())));
-        }
-        for (title, detail, command) in [
-            ("Run the 10-stage check", "Confirm, then run every stage in the chosen repository", Command::RunCheck),
-            ("Refresh this view", "Load its data again", Command::Refresh),
-            ("Activity", "This session's jobs and the next step", Command::Activity),
-            ("Help", "Every key", Command::Help),
-            ("Choose a repository", "The workspace's checkouts", Command::PickRepo),
-            ("Quit", "Stop the console this started and leave", Command::Quit),
-        ] {
-            items.push(PaletteItem::new("Console", title, detail, PaletteAction::Command(command)));
-        }
-        for (command, detail) in crate::handoff::copy_commands(self.store.catalog.as_ref()) {
-            items.push(PaletteItem::new("Copy", command.clone(), detail, PaletteAction::Copy(command)));
-        }
+        let items = crate::menu::items(self);
         self.overlays.push(Overlay::Palette(Box::new(Palette::new(items))));
     }
 
     fn palette_action(&mut self, action: PaletteAction) {
         match action {
             PaletteAction::Navigate(route) => self.navigate(route),
-            PaletteAction::Repo(id) => self.choose_repo(id),
+            PaletteAction::Repo(id) => self.choose_repo(id, Some(Route::new(ViewId::Home))),
             PaletteAction::Command(command) => self.command(command),
             PaletteAction::Copy(text) => self.copy(text),
+            PaletteAction::Act(route, action) => {
+                let view = route.view;
+                self.navigate(route);
+                self.view_act(view, action);
+            }
         }
     }
 
@@ -1087,17 +1412,29 @@ impl App {
             match effect {
                 Effect::Toast(tone, text) => self.toast(tone, text),
                 Effect::Navigate(route) => self.navigate(route),
+                Effect::Replace(route) => self.route = route,
                 Effect::Back => {
                     self.back();
+                }
+                Effect::BackOr(route) => {
+                    if !self.back() {
+                        self.route = route.clone();
+                        self.open(route);
+                    }
                 }
                 Effect::Confirm(dialog) => self.overlays.push(Overlay::Confirm(dialog)),
                 Effect::Prompt(prompt) => self.overlays.push(Overlay::Prompt(prompt)),
                 Effect::LoadSpecs { repo, force } => self.load_specs(&repo, force),
+                Effect::LoadStatus { repo, force } => self.load_status(&repo, force),
+                Effect::LoadSetup { fresh } => self.load_setup(false, fresh),
+                Effect::Changed { repo, setup } => self.changed(&repo, setup),
                 Effect::RunCheck => self.ask_run_check(),
                 Effect::StartCheck(confirmed, repo) => self.start_check(confirmed, repo),
+                Effect::NewSpec => self.new_spec(),
+                Effect::CreateSpec(confirmed, repo, area) => self.create_spec(confirmed, repo, area),
                 Effect::Copy(text) => self.copy(text),
-                Effect::ChooseRepo(id) => self.choose_repo(id),
-                Effect::SwitchRepo(id) => self.switch_repo(id),
+                Effect::ChooseRepo(id) => self.choose_repo(id, None),
+                Effect::SwitchRepo(id, then) => self.switch_repo(id, then),
                 Effect::Job(job) => self.push_job(job),
                 Effect::Command(command) => self.command(command),
                 Effect::Quit => self.quit = true,
@@ -1183,24 +1520,44 @@ impl App {
     }
 
     fn sidebar_key(&mut self, key: KeyEvent) -> bool {
-        let rows = ViewId::ALL.len() + 1;
+        if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            return false;
+        }
         match key.code {
-            KeyCode::Up | KeyCode::Char('k') => self.nav_cursor = self.nav_cursor.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => self.nav_cursor = (self.nav_cursor + 1).min(rows - 1),
-            KeyCode::Home => self.nav_cursor = 0,
-            KeyCode::End => self.nav_cursor = rows - 1,
+            KeyCode::Up | KeyCode::Char('k') => self.side.step(&self.store, &self.route, -1),
+            KeyCode::Down | KeyCode::Char('j') => self.side.step(&self.store, &self.route, 1),
+            KeyCode::Home => self.side.step(&self.store, &self.route, isize::MIN),
+            KeyCode::End => self.side.step(&self.store, &self.route, isize::MAX),
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
-                if self.nav_cursor == 0 {
-                    self.command(Command::PickRepo);
-                } else {
-                    let view = ViewId::ALL[self.nav_cursor - 1];
-                    self.navigate(Route::new(view));
-                    self.focus = Focus::Main;
-                }
+                let entry = self.side.at(&self.store, &self.route);
+                self.activate_side(entry);
+            }
+            KeyCode::Left | KeyCode::Char('h') if self.side.others_open => {
+                self.side.others_open = false;
+                self.side.cursor = Some(SideEntry::Others);
             }
             _ => return false,
         }
         true
+    }
+
+    /// Open what a left column entry names: a repository's Home, a spec or a screen.
+    fn activate_side(&mut self, entry: SideEntry) {
+        match entry {
+            SideEntry::Repo(id) => self.choose_repo(id, Some(Route::new(ViewId::Home))),
+            SideEntry::Spec(file) => self.navigate(Route::new(ViewId::Spec).with("spec", file)),
+            SideEntry::Others => {
+                self.side.others_open = !self.side.others_open;
+                self.side.cursor = Some(SideEntry::Others);
+            }
+            SideEntry::Screen(view) => self.navigate(Route::new(view)),
+        }
+    }
+
+    /// Put the keys on the left column, at the entry for the screen on show.
+    fn focus_sidebar(&mut self) {
+        self.focus = Focus::Sidebar;
+        self.side.cursor = Some(sidebar::current_entry(&self.store, &self.route));
     }
 
     fn global_key(&mut self, key: KeyEvent) {
@@ -1221,16 +1578,16 @@ impl App {
                 }
             }
             KeyCode::Tab | KeyCode::BackTab => {
-                self.focus = if self.focus == Focus::Main { Focus::Sidebar } else { Focus::Main };
-                if self.focus == Focus::Sidebar {
-                    self.nav_cursor = self.route.view.index() + 1;
+                if self.focus == Focus::Main {
+                    self.focus_sidebar();
+                } else {
+                    self.focus = Focus::Main;
                 }
             }
-            KeyCode::Left if self.focus == Focus::Main => self.focus = Focus::Sidebar,
+            KeyCode::Left if self.focus == Focus::Main => self.focus_sidebar(),
             KeyCode::Esc => {
                 if !self.back() && self.focus == Focus::Main {
-                    self.focus = Focus::Sidebar;
-                    self.nav_cursor = self.route.view.index() + 1;
+                    self.focus_sidebar();
                 }
             }
             _ => {}
@@ -1288,17 +1645,15 @@ impl App {
                         self.overlays.pop();
                     }
                     KeyCode::Char('p') => {
-                        let prompt = crate::handoff::sync_prompt(self.store.current_run().map(|saved| &saved.run));
+                        let prompt = handoff::sync_prompt(self.store.status());
                         self.copy(prompt);
                     }
                     KeyCode::Char('l') => {
-                        let prompt = crate::handoff::sync_prompt(self.store.current_run().map(|saved| &saved.run));
-                        let command = crate::handoff::claude_command(self.store.current_repo(), &prompt);
+                        let command = handoff::claude_command(self.store.current_repo(), &handoff::sync_prompt(self.store.status()));
                         self.copy(command);
                     }
                     KeyCode::Char('x') => {
-                        let prompt = crate::handoff::sync_prompt(self.store.current_run().map(|saved| &saved.run));
-                        let command = crate::handoff::codex_command(self.store.current_repo(), &prompt);
+                        let command = handoff::codex_command(self.store.current_repo(), &handoff::sync_prompt(self.store.status()));
                         self.copy(command);
                     }
                     KeyCode::Char('C') => self.command(Command::ClearJobs),
@@ -1319,7 +1674,7 @@ impl App {
                         let id = repos.get(*selected).map(|repo| repo.id.clone());
                         self.overlays.pop();
                         if let Some(id) = id {
-                            self.choose_repo(id);
+                            self.choose_repo(id, None);
                         }
                     }
                     _ => {}
@@ -1333,7 +1688,7 @@ impl App {
             return;
         }
         let (column, row) = (mouse.column, mouse.row);
-        let hit = self.hits.iter().rev().find(|(rect, _)| column >= rect.x && column < rect.right() && row >= rect.y && row < rect.bottom()).map(|(_, hit)| *hit);
+        let hit = self.hits.iter().rev().find(|(rect, _)| column >= rect.x && column < rect.right() && row >= rect.y && row < rect.bottom()).map(|(_, hit)| hit.clone());
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 if self.toasts.click(column, row) {
@@ -1348,13 +1703,10 @@ impl App {
                     return;
                 }
                 match hit {
-                    Some(Hit::Nav(view)) => self.navigate(Route::new(view)),
+                    Some(Hit::Side(entry)) => self.activate_side(entry),
+                    Some(Hit::Home) => self.navigate(Route::new(ViewId::Home)),
                     Some(Hit::RepoPicker) => self.command(Command::PickRepo),
-                    Some(Hit::Pill) => self.navigate(Route::new(ViewId::Pipeline)),
-                    Some(Hit::Review) => self.navigate(Route::new(ViewId::Specs).with("lens", "review")),
                     Some(Hit::Activity) => self.command(Command::Activity),
-                    Some(Hit::RunCheck) => self.ask_run_check(),
-                    Some(Hit::Palette) => self.open_palette(),
                     _ => {
                         if self.inside_main(column, row) {
                             self.focus = Focus::Main;
@@ -1419,22 +1771,27 @@ mod tests {
 
     #[test]
     fn writes_and_reads_routes_like_the_web_console() {
-        let route = Route::new(ViewId::Specs).with("lens", "review").with("spec", "spec/notes/index.md");
-        assert_eq!(route.to_string(), "specs?lens=review&spec=spec%2Fnotes%2Findex.md");
-        assert_eq!(Route::parse("#/specs?lens=review&spec=spec%2Fnotes%2Findex.md"), Some(route.clone()));
-        assert_eq!(Route::parse("pipeline?phase=verify").and_then(|route| route.param("phase").map(str::to_string)), Some("verify".into()));
-        assert_eq!(Route::parse("nowhere"), None);
-        assert_eq!(route.with("lens", "states").param("lens"), Some("states"));
+        let route = Route::new(ViewId::Spec).with("spec", "spec/notes/index.md").with("view", "review");
+        assert_eq!(route.to_string(), "spec?spec=spec%2Fnotes%2Findex.md&view=review");
+        assert_eq!(Route::parse("#/spec?spec=spec%2Fnotes%2Findex.md&view=review"), route);
+        assert_eq!(Route::parse("setup?section=workflows&phase=verify").param("phase"), Some("verify"));
+        // An unknown route is Home, and carries nothing that would act.
+        assert_eq!(Route::parse("nowhere?do=run-check"), Route::new(ViewId::Home));
+        let mut route = Route::parse("#/home?repo=demo&do=run-check&details=check");
+        assert_eq!(route.take("repo"), Some("demo".into()));
+        assert_eq!(route.take("do"), Some("run-check".into()));
+        assert_eq!(route.take("do"), None);
+        assert_eq!(route.to_string(), "home?details=check");
+        assert_eq!(route.with("spec", "x").without(&["details", "spec"]), Route::new(ViewId::Home));
         assert_eq!(percent_decode("a%2Fb+c%zz%"), "a/b c%zz%");
     }
 
     #[test]
-    fn numbers_the_views_one_to_zero() {
-        assert_eq!(ViewId::Overview.key(), '1');
-        assert_eq!(ViewId::Operate.key(), '9');
-        assert_eq!(ViewId::Worktrees.key(), '0');
-        assert_eq!(ViewId::from_key('3'), Some(ViewId::Specs));
-        assert_eq!(ViewId::from_id("agents").map(ViewId::title), Some("Harnesses & MCP"));
+    fn numbers_the_screens_one_to_four() {
+        assert_eq!(ViewId::ALL.map(ViewId::key), ['1', '2', '3', '4']);
+        assert_eq!(ViewId::from_key('4'), Some(ViewId::NewApp));
+        assert_eq!(ViewId::from_key('5'), None);
+        assert_eq!(ViewId::from_id("new").map(ViewId::title), Some("New app"));
     }
 
     #[test]

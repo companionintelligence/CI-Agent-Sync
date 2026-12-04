@@ -9,7 +9,8 @@
 //!   contract; [`store`] holds what every view reads.
 //! - [`handoff`] writes the commands and prompts to copy.
 //! - [`app`] is the state machine (keys, routes, overlays, jobs, live events); [`ui`] draws it
-//!   with [`theme`] colours; [`views`] are the screens and [`widgets`] what they draw with.
+//!   with [`theme`] colours; [`views`] are the four screens, [`sidebar`] the left column,
+//!   `menu` the command palette's entries and [`widgets`] what they draw with.
 //! - [`terminal`] enters and always restores the terminal.
 //!
 //! The page token stays in memory: it is never printed, logged, written or shown.
@@ -23,7 +24,9 @@ pub mod http;
 pub mod launch;
 pub mod line_diff;
 pub mod live;
+mod menu;
 pub mod review;
+pub mod sidebar;
 pub mod status;
 pub mod store;
 pub mod terminal;

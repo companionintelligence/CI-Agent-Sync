@@ -1,6 +1,6 @@
 //! The command palette (`/`, `:` or Ctrl-K): type to filter, Up and Down to choose, Enter to
-//! go. Entries jump to a view, switch repository, run a console command (refresh, the check,
-//! Activity, help, quit) or copy a terminal command. Commands are copied, never run: the
+//! go, do or copy. Entries open a screen, switch repository, run the same handler as a key (which
+//! asks before it writes) or copy a terminal command. Commands are copied, never run: the
 //! terminal console starts no program but the console server itself.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -12,6 +12,7 @@ use ratatui::Frame;
 use crate::app::{Command, Route};
 use crate::text;
 use crate::theme::Theme;
+use crate::views::Action;
 use crate::widgets::centered;
 use crate::widgets::editor::LineInput;
 
@@ -25,11 +26,13 @@ pub enum PaletteAction {
     Command(Command),
     /// Put a terminal command on the clipboard (and show it).
     Copy(String),
+    /// Open a screen, then run one of its actions there.
+    Act(Route, Action),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaletteItem {
-    /// "Go to", "Repository", "Console", "Copy".
+    /// "Go to", "Do", "Console", "Copy" or a screen's own.
     pub group: String,
     pub title: String,
     pub detail: String,
@@ -129,11 +132,23 @@ impl Palette {
         let rect = centered(area, width, height);
         let rect = Rect { y: area.y + (area.height.saturating_sub(height)) / 4, ..rect };
         frame.render_widget(Clear, rect);
-        let block = Block::bordered().border_type(BorderType::Rounded).border_style(theme.border_focused()).style(theme.popover()).title(Span::styled(" Jump or copy a command ", theme.heading()));
+        let count = format!(" {} of {} ", self.matches.len(), self.items.len());
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(theme.border_focused())
+            .style(theme.popover())
+            .title(Span::styled(" Command palette ", theme.heading()))
+            .title(Line::styled(count, theme.muted()).right_aligned());
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
-        let [input, list, keys] = Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+        let footer = Line::from(vec![Span::styled("Enter", theme.key()), Span::styled(" to go, do or copy · ", theme.muted()), Span::styled("Esc", theme.key()), Span::styled(" to close · actions ask before they write", theme.muted())]);
+        let footer = text::wrap_line(&footer, usize::from(inner.width));
+        let [input, list, keys] = Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(footer.len() as u16)]).areas(inner);
         self.input.render(frame, input, theme, true);
+        if self.input.text().is_empty() && input.width > 3 {
+            let hint = Rect { x: input.x + 2, width: input.width - 2, ..input };
+            frame.render_widget(Paragraph::new("Go to, do or copy…").style(theme.code().patch(theme.muted())), hint);
+        }
         let rows = list.height as usize;
         if self.selected < self.offset {
             self.offset = self.selected;
@@ -144,7 +159,7 @@ impl Palette {
         if self.matches.is_empty() {
             lines.push(Line::styled("Nothing matches.", theme.muted()));
         }
-        let group_width = 11;
+        let group_width = 9;
         for (position, index) in self.matches.iter().enumerate().skip(self.offset).take(rows) {
             let item = &self.items[*index];
             let selected = position == self.selected;
@@ -162,9 +177,7 @@ impl Palette {
             ]));
         }
         frame.render_widget(Paragraph::new(lines), list);
-        let count = format!("{} of {}", self.matches.len(), self.items.len());
-        let hints = Line::from(vec![Span::styled("Enter", theme.key()), Span::styled(" go or copy  ", theme.muted()), Span::styled("↑↓", theme.key()), Span::styled(" choose  ", theme.muted()), Span::styled("Esc", theme.key()), Span::styled(format!(" close   {count}"), theme.muted())]);
-        frame.render_widget(Paragraph::new(hints), keys);
+        frame.render_widget(Paragraph::new(footer), keys);
     }
 }
 
@@ -175,8 +188,8 @@ mod tests {
 
     fn items() -> Vec<PaletteItem> {
         vec![
-            PaletteItem::new("Go to", "Specs", "Stories, rules, state graphs and sign-off", PaletteAction::Navigate(Route::new(ViewId::Specs))),
-            PaletteItem::new("Go to", "Pipeline", "Idea to ship, and the 10-stage check", PaletteAction::Navigate(Route::new(ViewId::Pipeline))),
+            PaletteItem::new("Go to", "Spec", "Problems, rules and coverage", PaletteAction::Navigate(Route::new(ViewId::Spec))),
+            PaletteItem::new("Go to", "Setup", "Get this machine and the repository ready", PaletteAction::Navigate(Route::new(ViewId::Setup))),
             PaletteItem::new("Copy", "./bin/agentctl spec check --repo .", "", PaletteAction::Copy("./bin/agentctl spec check --repo .".into())),
         ]
     }
@@ -187,7 +200,7 @@ mod tests {
         assert_eq!(palette.matches().len(), 3);
         palette.paste("spec");
         let titles: Vec<&str> = palette.matches().iter().map(|item| item.title.as_str()).collect();
-        assert_eq!(titles, vec!["Specs", "./bin/agentctl spec check --repo ."]);
+        assert_eq!(titles, vec!["Spec", "./bin/agentctl spec check --repo ."]);
         palette.handle_key(KeyEvent::from(KeyCode::Down));
         assert!(matches!(palette.handle_key(KeyEvent::from(KeyCode::Enter)), PaletteOutcome::Chosen(item) if item.group == "Copy"));
         assert_eq!(palette.handle_key(KeyEvent::from(KeyCode::Esc)), PaletteOutcome::Cancelled);
@@ -196,8 +209,8 @@ mod tests {
     #[test]
     fn matches_every_word() {
         let item = &items()[1];
-        assert_eq!(score("10-stage pipe", item), Some(2));
-        assert_eq!(score("pipe", item), Some(0));
+        assert_eq!(score("ready set", item), Some(2));
+        assert_eq!(score("set", item), Some(0));
         assert_eq!(score("nothing", item), None);
     }
 }

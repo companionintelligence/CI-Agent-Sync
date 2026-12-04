@@ -34,7 +34,7 @@ impl ReviewLens {
     fn load(&mut self, repo: &str, ctx: &mut Ctx<'_>) {
         let repo = repo.to_string();
         self.repo = Some(repo.clone());
-        if ctx.spawn(ViewId::Specs, move |api| {
+        if ctx.spawn(ViewId::Spec, move |api| {
             let result = api.review_diff(&repo);
             ReviewLoaded { repo, result }
         }) {

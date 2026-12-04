@@ -7,9 +7,9 @@
 //! - [`diff`]: a line diff with `+`/`-` marks, a legend and folded unchanged runs.
 //! - [`table`]: a table whose cells wrap, with a selected row.
 //! - [`toast`]: short-lived messages in the corner.
-//! - [`palette`]: the command palette (jump to a view, copy a command).
+//! - [`palette`]: the command palette (go to a screen, do an action, copy a command).
 //! - [`page`]: a scrolling page whose items the arrows and clicks select.
-//! - helpers here: [`pill`], [`heading`], [`kv`], [`bullet`], [`hint_line`], [`centered`].
+//! - helpers here: [`pill`], [`kv`], [`command`], [`hint_line`], [`centered`].
 
 pub mod confirm;
 pub mod diff;
@@ -49,26 +49,9 @@ pub fn tone_pill(theme: &Theme, tone: Tone, label: &str) -> Span<'static> {
     Span::styled(format!("{} {}", tone_glyph(tone), text::clean(label)), theme.pill(tone))
 }
 
-/// A section heading: a kicker word and a title, as the web console's panel heads.
-pub fn heading(theme: &Theme, kicker: &str, title: &str) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    if !kicker.is_empty() {
-        lines.push(Line::styled(text::owned(&kicker.to_uppercase()), theme.kicker()));
-    }
-    if !title.is_empty() {
-        lines.push(Line::styled(text::owned(title), theme.heading()));
-    }
-    lines
-}
-
 /// `key: value` with the key muted.
 pub fn kv(theme: &Theme, key: &str, value: &str) -> Line<'static> {
     Line::from(vec![Span::styled(format!("{}: ", text::clean(key)), theme.muted()), Span::styled(text::owned(value), theme.text())])
-}
-
-/// A list item: `• text`.
-pub fn bullet(theme: &Theme, text_value: &str) -> Line<'static> {
-    Line::from(vec![Span::styled("• ", theme.muted()), Span::styled(text::owned(text_value), theme.text())])
 }
 
 /// A command to copy, in the code colours with a `$` mark.
@@ -81,7 +64,7 @@ pub fn hint_line(theme: &Theme, hints: &[(&str, &str)]) -> Line<'static> {
     let mut spans = Vec::new();
     for (index, (key, label)) in hints.iter().enumerate() {
         if index > 0 {
-            spans.push(Span::styled("  ", theme.muted()));
+            spans.push(Span::styled(" · ", theme.muted()));
         }
         spans.push(Span::styled(key.to_string(), theme.key()));
         spans.push(Span::styled(format!(" {label}"), theme.muted()));

@@ -35,7 +35,7 @@ impl SourceLens {
     fn load(&mut self, repo: &str, file: &str, ctx: &mut Ctx<'_>) {
         let (repo, file) = (repo.to_string(), file.to_string());
         self.key = Some((repo.clone(), file.clone()));
-        let started = ctx.spawn(ViewId::Specs, move |api| {
+        let started = ctx.spawn(ViewId::Spec, move |api| {
             let result = api.spec_source(&repo, &file);
             SourceLoaded { repo, file, result }
         });

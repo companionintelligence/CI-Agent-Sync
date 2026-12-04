@@ -1,8 +1,8 @@
-//! Specs: the chosen repository's literate specs through six lenses, as the web console's
-//! Specs view: stories (the prose and its rules), states (the state graph), split (both side
+//! Spec: the chosen repository's literate specs through six lenses (until the three tabs
+//! replace them): stories (the prose and its rules), states (the state graph), split (both side
 //! by side), source (the Markdown file), review (what changed since the last sign-off) and
-//! prototypes. The route carries the lens, the spec and the rule to highlight:
-//! `specs?lens=review&spec=spec%2Fnotes%2Findex.md&rule=...`.
+//! prototypes. The route carries the spec, the tab or full view (which picks the lens) and
+//! the rule to highlight: `spec?spec=spec%2Fnotes%2Findex.md&view=review&rule=...`.
 //!
 //! This module draws the frame (the spec picker and the lens tabs) and hands the rest to the
 //! open lens. Each lens is its own module behind the [`Lens`] trait, so each can grow (an
@@ -70,6 +70,31 @@ impl LensId {
 
     pub fn from_id(id: &str) -> Option<LensId> {
         LensId::ALL.into_iter().find(|lens| lens.id() == id)
+    }
+
+    /// The lens a Spec route opens: `view=` for the full screens, else the tab (`try=1` opens
+    /// the state graph under Rules).
+    pub fn of_route(route: &Route) -> LensId {
+        match (route.param("view"), route.param("tab")) {
+            (Some("review"), _) => LensId::Review,
+            (Some("source"), _) => LensId::Source,
+            (Some("split"), _) => LensId::Split,
+            (_, Some("coverage")) => LensId::Prototypes,
+            (_, Some("rules")) if route.param("try") == Some("1") => LensId::States,
+            _ => LensId::Stories,
+        }
+    }
+
+    /// `route` with the parameters that open this lens.
+    pub fn on(self, route: Route) -> Route {
+        match self {
+            LensId::Stories => route.with("tab", "rules"),
+            LensId::States => route.with("tab", "rules").with("try", "1"),
+            LensId::Split => route.with("view", "split"),
+            LensId::Source => route.with("view", "source"),
+            LensId::Review => route.with("view", "review"),
+            LensId::Prototypes => route.with("tab", "coverage"),
+        }
     }
 }
 
@@ -142,6 +167,15 @@ pub fn spec_state(spec: &LiterateSpec, payload: &SpecsPayload) -> (Tone, String)
     (Tone::Ok, "signed off".into())
 }
 
+/// A spec's title, or its module name.
+fn spec_title(spec: &LiterateSpec) -> String {
+    if spec.title.is_empty() {
+        spec.module_name.clone()
+    } else {
+        spec.title.clone()
+    }
+}
+
 /// The spec a route names, or the first.
 pub fn select_spec<'a>(payload: &'a SpecsPayload, file: Option<&str>) -> Option<&'a LiterateSpec> {
     payload.specs.iter().find(|spec| Some(spec.file.as_str()) == file).or_else(|| payload.specs.first())
@@ -202,11 +236,11 @@ impl SpecsView {
     }
 
     fn route(&self, lens: LensId, spec: Option<&str>) -> Route {
-        let mut route = Route::new(ViewId::Specs).with("lens", lens.id());
+        let mut route = Route::new(ViewId::Spec);
         if let Some(spec) = spec {
             route = route.with("spec", spec);
         }
-        route
+        lens.on(route)
     }
 
     /// Open the lens on the loaded specs.
@@ -234,7 +268,7 @@ impl SpecsView {
         if let Some(spec) = lens.spec {
             let index = payload.specs.iter().position(|item| item.file == spec.file).unwrap_or(0);
             let (tone, label) = spec_state(spec, payload);
-            let title = if spec.title.is_empty() { spec.module_name.clone() } else { spec.title.clone() };
+            let title = spec_title(spec);
             lines.push(Line::from(vec![
                 Span::styled(format!("Spec {}/{count} ", index + 1), theme.muted()),
                 Span::styled(text::owned(&title), theme.heading()),
@@ -265,14 +299,15 @@ impl SpecsView {
 
 impl View for SpecsView {
     fn id(&self) -> ViewId {
-        ViewId::Specs
+        ViewId::Spec
     }
 
     fn enter(&mut self, route: &Route, ctx: &mut Ctx<'_>) {
-        self.lens = route.param("lens").and_then(LensId::from_id).unwrap_or(LensId::Stories);
+        self.lens = LensId::of_route(route);
         self.spec = route.param("spec").map(str::to_string);
         self.rule = route.param("rule").map(str::to_string);
         ctx.load_specs(false);
+        ctx.load_status(false);
         self.enter_lens(ctx);
     }
 
@@ -398,23 +433,30 @@ impl View for SpecsView {
         }
     }
 
-    fn hints(&self) -> Vec<Hint> {
+    fn hints(&self, _store: &Store) -> Vec<Hint> {
         let mut hints = self.lens_ref().hints();
         if !self.lens_ref().editing() {
-            hints.extend([("[ ]", "lens"), (", .", "spec")]);
+            hints.extend([("[ ]", "lens"), (", .", "spec"), ("c", "check"), ("/", "search")]);
         }
         hints
     }
 
-    fn commands(&self, store: &Store) -> Vec<PaletteItem> {
-        let mut items: Vec<PaletteItem> = LensId::ALL.iter().map(|lens| PaletteItem::new("Specs", format!("{} lens", lens.title()), "Open the Specs view on this lens", PaletteAction::Navigate(Route::new(ViewId::Specs).with("lens", lens.id())))).collect();
-        if let Some(payload) = store.current_specs().ready() {
-            for spec in &payload.specs {
-                let title = if spec.title.is_empty() { spec.module_name.clone() } else { spec.title.clone() };
-                items.push(PaletteItem::new("Spec", title, spec.file.clone(), PaletteAction::Navigate(Route::new(ViewId::Specs).with("lens", self.lens.id()).with("spec", spec.file.clone()))));
-            }
-        }
-        items
+    fn crumb(&self, store: &Store) -> Option<String> {
+        let payload = store.current_specs().ready()?;
+        select_spec(payload, self.spec.as_deref()).map(spec_title)
+    }
+
+    fn commands(&self, _store: &Store) -> Vec<PaletteItem> {
+        LensId::ALL
+            .iter()
+            .map(|lens| {
+                let route = match &self.spec {
+                    Some(spec) => Route::new(ViewId::Spec).with("spec", spec.clone()),
+                    None => Route::new(ViewId::Spec),
+                };
+                PaletteItem::new("Spec", format!("{} lens", lens.title()), "Open the spec on this lens", PaletteAction::Navigate(lens.on(route)))
+            })
+            .collect()
     }
 
     fn editing(&self) -> bool {

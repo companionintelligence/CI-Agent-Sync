@@ -1,7 +1,8 @@
 //! What the console hands to a terminal or an agent, as text to copy: shell quoting, the sync
 //! prompt, the agent commands and the palette's list of commands. Nothing here is ever run.
 
-use crate::api::{Catalog, Repo, StageRun};
+use crate::api::{Catalog, Repo};
+use crate::status::{RepoStatus, StageStatus};
 
 const CLAUDE_ALLOWED: &str = "Read,Edit,Write,Glob,Grep,Bash(agentctl spec check:*),Bash(./bin/agentctl spec check:*),Bash(npm test:*)";
 const CLAUDE_DENIED: &str = "Bash(agentctl spec accept:*),Bash(./bin/agentctl spec accept:*),Edit(gen/**),Edit(spec/lock.json),Edit(.spec-cache/**)";
@@ -32,12 +33,21 @@ pub fn in_repo(repo: Option<&Repo>, command: &str) -> String {
     }
 }
 
-/// A prompt that asks an agent to bring code and specs back in line, from the last run.
-pub fn sync_prompt(run: Option<&StageRun>) -> String {
-    let report = match run {
+/// A prompt that asks an agent to bring code and specs back in line, from the repository's
+/// status, as the web console's.
+pub fn sync_prompt(status: Option<&RepoStatus>) -> String {
+    let last = status.and_then(|status| status.check.last.as_ref());
+    // A sign-off writes no run record, so once nothing waits the review stage is old news.
+    let signed_off = status.is_some_and(|status| status.counts.signoff.waiting == 0);
+    let report = match last {
         None => "2. Fix the first failing stage, then run the check again.".to_string(),
-        Some(run) => {
-            let failing: Vec<String> = run.stages.iter().filter(|stage| stage.status == "error" || stage.status == "warn").map(|stage| format!("   - {}: {}, {}", stage.stage, stage.status, stage.reason)).collect();
+        Some(last) => {
+            let failing: Vec<String> = last
+                .stages
+                .iter()
+                .filter(|stage| matches!(stage.status, StageStatus::Error | StageStatus::Warn) && !(signed_off && stage.stage == "review"))
+                .map(|stage| format!("   - {}: {}, {}", stage.stage, stage.status.word(), stage.reason))
+                .collect();
             if failing.is_empty() {
                 "2. The last check had no failing stage. Install whatever a skipped stage needs, then run it again.".to_string()
             } else {
@@ -45,8 +55,8 @@ pub fn sync_prompt(run: Option<&StageRun>) -> String {
             }
         }
     };
-    let start = match run.and_then(|run| run.next.as_ref()) {
-        Some(next) => format!("3. Start with: {}", next.action),
+    let start = match last.and_then(|last| last.agent_next.as_deref()).filter(|next| !next.is_empty()) {
+        Some(next) => format!("3. Start with: {next}"),
         None => "3. Work through the stages in order: model, always, sometimes, replay, types, proof, tests, traces, explore, review.".to_string(),
     };
     [
@@ -112,7 +122,6 @@ pub fn copy_commands(catalog: Option<&Catalog>) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{NextStep, StageOutcome};
 
     #[test]
     fn quotes_for_a_posix_shell() {
@@ -128,10 +137,18 @@ mod tests {
         let none = sync_prompt(None);
         assert!(none.contains("2. Fix the first failing stage"));
         assert!(none.contains("3. Work through the stages in order"));
-        let run = StageRun { stages: vec![StageOutcome { stage: "types".into(), status: "error".into(), reason: "tsc failed".into() }], next: Some(NextStep { stage: Some("types".into()), action: "Fix the type errors".into() }), ..StageRun::default() };
-        let prompt = sync_prompt(Some(&run));
-        assert!(prompt.contains("2. The last check reported:\n   - types: error, tsc failed"));
-        assert!(prompt.contains("3. Start with: Fix the type errors"));
+        let notes: RepoStatus = serde_json::from_str(include_str!("../../src/fixtures/status/status-demo-notes.json")).unwrap();
+        assert_eq!(notes.counts.signoff.waiting, 9);
+        let waiting = sync_prompt(Some(&notes));
+        assert!(waiting.contains("   - review: warn, "), "{waiting}");
+        let mut signed = notes.clone();
+        signed.counts.signoff.waiting = 0;
+        assert!(!sync_prompt(Some(&signed)).contains("- review:"));
+        let broken: RepoStatus = serde_json::from_str(include_str!("../../src/fixtures/status/status-demo-broken.json")).unwrap();
+        let prompt = sync_prompt(Some(&broken));
+        assert!(prompt.contains("2. The last check reported:\n   - "), "{prompt}");
+        let agent_next = broken.check.last.as_ref().and_then(|last| last.agent_next.clone()).unwrap();
+        assert!(prompt.contains(&format!("3. Start with: {agent_next}")), "{prompt}");
         let command = claude_command(None, "it's");
         assert!(command.starts_with("cd . && claude -p 'it'\\''s' --permission-mode acceptEdits"));
         assert_eq!(codex_command(None, "go"), "codex exec -C . -s workspace-write 'go'");

@@ -3,23 +3,24 @@
 //! (generate portable config, create a redacted backup), and four read-only checks (preview
 //! backup, doctor, fleet smoke, marketplace audit). Up and Down choose a card; Enter runs it.
 //!
-//! This view is the worked example of a confirmed write: the confirm dialog hands the action
+//! This section is the worked example of a confirmed write: the confirm dialog hands the action
 //! its `Confirmed`, `ctx.track` lists it in Activity, and the result comes back as a message.
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::Frame;
 use serde_json::Value;
 
 use crate::api::{ActionResult, ApiResult, CheckName, CheckResult};
-use crate::store::JobStatus;
+use crate::store::{JobStatus, Store};
 use crate::text;
 use crate::theme::Tone;
-use crate::views::{outcome, Ctx, Handled, Hint, RenderCtx, Route, View, ViewId};
+use crate::views::setup::Section;
+use crate::views::{outcome, Ctx, Handled, Hint, RenderCtx, ViewId};
 use crate::widgets::confirm::ConfirmDialog;
 use crate::widgets::{self, ScrollView};
 
@@ -82,18 +83,22 @@ struct CheckDone(CheckName, ApiResult<CheckResult>);
 struct ActionDone(Card, ApiResult<ActionResult>);
 
 #[derive(Default)]
-pub struct OperateView {
+pub struct OperateSection {
     selected: usize,
     results: HashMap<Card, Outcome>,
     busy: HashSet<Card>,
     scroll: ScrollView,
-    /// The content row each card starts on, at the last render (for clicks and to keep the
-    /// selected card in view).
+    /// The content row each card starts on, at the last render (to keep the selected card in
+    /// view).
     starts: Vec<usize>,
 }
 
-impl OperateView {
-    fn run(&mut self, card: Card, ctx: &mut Ctx<'_>) {
+impl OperateSection {
+    /// Run a card, from Enter or the palette: a check at once, a write after its confirm.
+    pub fn run(&mut self, card: Card, ctx: &mut Ctx<'_>) {
+        if let Some(index) = CARDS.iter().position(|each| *each == card) {
+            self.selected = index;
+        }
         if self.busy.contains(&card) {
             ctx.toast(Tone::Info, format!("{} is already running.", card.title()));
             return;
@@ -101,7 +106,7 @@ impl OperateView {
         match card {
             Card::Check(name) => {
                 // Read-only: no confirm needed.
-                if ctx.track(card.title(), ViewId::Operate, move |api| CheckDone(name, api.check(name)), |done| outcome(&done.1, |result| result.message.clone().filter(|message| !message.is_empty()).unwrap_or_else(|| summarize(result.data.as_ref())))) {
+                if ctx.track(card.title(), ViewId::Setup, move |api| CheckDone(name, api.check(name)), |done| outcome(&done.1, |result| result.message.clone().filter(|message| !message.is_empty()).unwrap_or_else(|| summarize(result.data.as_ref())))) {
                     self.busy.insert(card);
                 }
             }
@@ -114,7 +119,7 @@ impl OperateView {
                     ConfirmDialog::new(card.title()).text(text).writes(place).confirm_label(label).on_confirm(move |confirmed, ctx| {
                         let started = ctx.track(
                             card.title(),
-                            ViewId::Operate,
+                            ViewId::Setup,
                             move |api| ActionDone(card, if card == Card::Render { api.render(confirmed) } else { api.backup(confirmed) }),
                             |done| outcome(&done.1, |result| result.message.clone()),
                         );
@@ -129,15 +134,17 @@ impl OperateView {
 
     fn lines(&mut self, cx: &RenderCtx<'_>) -> Vec<Line<'static>> {
         let theme = cx.theme;
-        let mut lines = widgets::heading(theme, "Operate", "Keep the machine and the fleet honest");
-        lines.push(Line::styled("Read-only checks report evidence. The two local actions write only under the ignored local/ folder, and only after you confirm.", theme.muted()));
+        let mut lines = vec![
+            Line::styled("Operate", theme.heading()),
+            Line::styled("Read-only checks report evidence. The two local actions write only under the ignored local/ folder, and only after you confirm.", theme.muted()),
+        ];
         self.starts.clear();
         for (index, card) in CARDS.iter().enumerate() {
             lines.push(Line::default());
             self.starts.push(lines.len());
             let selected = index == self.selected;
             let style = if selected && cx.focused { theme.focused() } else if selected { theme.selected() } else { theme.heading() };
-            let mut spans = vec![Span::styled(if selected { "› " } else { "  " }, style), Span::styled(card.title(), style), Span::raw("  ")];
+            let mut spans = vec![Span::styled(if selected { "▶ " } else { "  " }, theme.tone(Tone::Accent)), Span::styled(card.title(), style), Span::raw("  ")];
             if self.busy.contains(card) {
                 spans.push(Span::styled(format!("{} running", cx.spinner), theme.tone(Tone::Info)));
             } else if let Some(result) = self.results.get(card) {
@@ -167,13 +174,7 @@ impl OperateView {
     }
 }
 
-impl View for OperateView {
-    fn id(&self) -> ViewId {
-        ViewId::Operate
-    }
-
-    fn enter(&mut self, _route: &Route, _ctx: &mut Ctx<'_>) {}
-
+impl Section for OperateSection {
     fn render(&mut self, frame: &mut Frame<'_>, area: Rect, cx: &RenderCtx<'_>) {
         let lines = self.lines(cx);
         // Keep the selected card's first rows in view.
@@ -187,6 +188,9 @@ impl View for OperateView {
     }
 
     fn handle_key(&mut self, key: KeyEvent, ctx: &mut Ctx<'_>) -> Handled {
+        if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            return Handled::from_bool(self.scroll.handle_key(key));
+        }
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.selected = (self.selected + 1).min(CARDS.len() - 1),
@@ -202,7 +206,7 @@ impl View for OperateView {
         Handled::from_bool(self.scroll.handle_mouse(mouse))
     }
 
-    fn handle_message(&mut self, message: Box<dyn Any + Send>, ctx: &mut Ctx<'_>) {
+    fn handle_message(&mut self, message: Box<dyn Any + Send>, ctx: &mut Ctx<'_>) -> Option<Box<dyn Any + Send>> {
         let message = match message.downcast::<CheckDone>() {
             Ok(done) => {
                 let CheckDone(name, result) = *done;
@@ -213,28 +217,39 @@ impl View for OperateView {
                     Err(error) => Outcome { status: "error".into(), message: error.message },
                 };
                 self.results.insert(card, outcome);
-                return;
+                return None;
             }
             Err(other) => other,
         };
-        if let Ok(done) = message.downcast::<ActionDone>() {
-            let ActionDone(card, result) = *done;
-            self.busy.remove(&card);
-            match result {
-                Ok(result) => {
-                    let tone = if JobStatus::from_status(&result.status) == JobStatus::Ok { Tone::Ok } else { Tone::Error };
-                    ctx.toast(tone, if result.message.is_empty() { "Done".to_string() } else { result.message.clone() });
-                    self.results.insert(card, Outcome { status: result.status, message: result.message });
+        match message.downcast::<ActionDone>() {
+            Ok(done) => {
+                let ActionDone(card, result) = *done;
+                self.busy.remove(&card);
+                match result {
+                    Ok(result) => {
+                        let tone = if JobStatus::from_status(&result.status) == JobStatus::Ok { Tone::Ok } else { Tone::Error };
+                        ctx.toast(tone, if result.message.is_empty() { "Done".to_string() } else { result.message.clone() });
+                        self.results.insert(card, Outcome { status: result.status, message: result.message });
+                        // The setup checklist and the status may read what was written.
+                        ctx.changed(ctx.store.repo.clone(), true);
+                    }
+                    Err(error) => {
+                        ctx.toast(Tone::Error, error.message.clone());
+                        self.results.insert(card, Outcome { status: "error".into(), message: error.message });
+                    }
                 }
-                Err(error) => {
-                    ctx.toast(Tone::Error, error.message.clone());
-                    self.results.insert(card, Outcome { status: "error".into(), message: error.message });
-                }
+                None
             }
+            Err(other) => Some(other),
         }
     }
 
-    fn refresh(&mut self, _ctx: &mut Ctx<'_>) {}
+    fn copy_command(&self, _store: &Store) -> Option<String> {
+        match CARDS[self.selected] {
+            Card::Check(name) => Some(name.command().to_string()),
+            _ => None,
+        }
+    }
 
     fn hints(&self) -> Vec<Hint> {
         vec![("↑↓", "choose"), ("Enter", "run")]

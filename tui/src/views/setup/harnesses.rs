@@ -1,8 +1,6 @@
 //! Harnesses & MCP: the agent harnesses, the capability bundles, the reviewed MCP servers
 //! (off until enabled) and the provider routes, from the catalog the console already holds.
 
-use std::any::Any;
-
 use ratatui::crossterm::event::{KeyEvent, MouseEvent};
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -11,18 +9,27 @@ use ratatui::Frame;
 use crate::api::Catalog;
 use crate::text;
 use crate::theme::{Theme, Tone};
-use crate::views::{Ctx, Handled, Hint, RenderCtx, Route, View, ViewId};
+use crate::views::setup::Section;
+use crate::views::{plural, Ctx, Handled, RenderCtx};
 use crate::widgets::{self, ScrollView};
 
 #[derive(Default)]
-pub struct AgentsView {
+pub struct HarnessesSection {
     scroll: ScrollView,
 }
 
+/// The section's heading with its counts.
+pub fn title(catalog: &Catalog) -> String {
+    format!("Harnesses & MCP · {} · {}", plural(catalog.harnesses.len(), "harness", "harnesses"), plural(catalog.mcp_servers.len(), "MCP server", "MCP servers"))
+}
+
 fn lines(theme: &Theme, catalog: &Catalog) -> Vec<Line<'static>> {
-    let mut lines = widgets::heading(theme, "Harnesses & MCP", "One policy, every agent");
-    lines.push(Line::default());
-    lines.extend(widgets::heading(theme, "Harnesses", &format!("{} agent harnesses", catalog.harnesses.len())));
+    let mut lines = vec![
+        Line::styled(title(catalog), theme.heading()),
+        Line::styled("Provider routes, MCP bundles and skills travel between harnesses. Sessions, OAuth state and device identity stay in each app; credential values stay in 1Password.", theme.muted()),
+        Line::default(),
+        Line::styled("Agent harnesses", theme.kicker()),
+    ];
     for harness in &catalog.harnesses {
         let mut spans = vec![Span::styled(text::owned(&harness.name), theme.heading())];
         if let Some(command) = &harness.command {
@@ -34,7 +41,7 @@ fn lines(theme: &Theme, catalog: &Catalog) -> Vec<Line<'static>> {
         }
     }
     lines.push(Line::default());
-    lines.extend(widgets::heading(theme, "Capability bundles", "What a profile can enable"));
+    lines.push(Line::styled("Capability bundles", theme.kicker()));
     for bundle in &catalog.bundles {
         let mut spans = vec![Span::styled(text::owned(&bundle.name), theme.heading())];
         if bundle.high_risk {
@@ -48,7 +55,7 @@ fn lines(theme: &Theme, catalog: &Catalog) -> Vec<Line<'static>> {
         }
     }
     lines.push(Line::default());
-    lines.extend(widgets::heading(theme, "MCP registry", &format!("{} reviewed servers, off until enabled", catalog.mcp_servers.len())));
+    lines.push(Line::styled("MCP servers, reviewed and off until enabled", theme.kicker()));
     for server in &catalog.mcp_servers {
         lines.push(Line::from(vec![widgets::pill(theme, &server.state), Span::raw(" "), Span::styled(text::owned(&server.name), theme.heading()), Span::styled(format!("  {} · {} · {}", text::clean(&server.owner), text::clean(&server.transport), text::clean(&server.capability)), theme.muted())]));
         if !server.notes.is_empty() {
@@ -56,7 +63,8 @@ fn lines(theme: &Theme, catalog: &Catalog) -> Vec<Line<'static>> {
         }
     }
     lines.push(Line::default());
-    lines.extend(widgets::heading(theme, "Providers", "Model and companion routes"));
+    lines.push(Line::styled("Providers", theme.kicker()));
+    lines.push(Line::styled("Only environment variable names are shown; values never reach this console.", theme.muted()));
     for provider in &catalog.providers {
         let mut detail = vec![provider.class.clone()];
         if let Some(env) = &provider.env {
@@ -70,13 +78,7 @@ fn lines(theme: &Theme, catalog: &Catalog) -> Vec<Line<'static>> {
     lines
 }
 
-impl View for AgentsView {
-    fn id(&self) -> ViewId {
-        ViewId::Agents
-    }
-
-    fn enter(&mut self, _route: &Route, _ctx: &mut Ctx<'_>) {}
-
+impl Section for HarnessesSection {
     fn render(&mut self, frame: &mut Frame<'_>, area: Rect, cx: &RenderCtx<'_>) {
         let lines = match &cx.store.catalog {
             Some(catalog) => lines(cx.theme, catalog),
@@ -91,13 +93,5 @@ impl View for AgentsView {
 
     fn handle_mouse(&mut self, mouse: MouseEvent, _ctx: &mut Ctx<'_>) -> Handled {
         Handled::from_bool(self.scroll.handle_mouse(mouse))
-    }
-
-    fn handle_message(&mut self, _message: Box<dyn Any + Send>, _ctx: &mut Ctx<'_>) {}
-
-    fn refresh(&mut self, _ctx: &mut Ctx<'_>) {}
-
-    fn hints(&self) -> Vec<Hint> {
-        vec![("↑↓", "scroll")]
     }
 }
