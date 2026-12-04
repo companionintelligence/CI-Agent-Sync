@@ -1644,6 +1644,7 @@ async function readOnlyConsoleChecks(): Promise<void> {
   const keptLink = { kind: "skills-link", status: "warn", applied: true, agents: ["claude", "codex"], skills: ["spec-first"], ops: [{ kind: "link", path: ".claude/skills/spec-first", status: "kept", detail: "your own folder stays" }] };
   const linking = await openConsole({ hash: "#/setup?section=agents", repo: "demo-notes", answers: { "/api/console/link-plan": linkPlan("create"), "/api/action/skills-link": keptLink } });
   await linking.click(linking.focusKey("link-skills"));
+  assert(linking.dialog()?.textContent.includes("The links are recorded in .agent-configs/managed.local.json, the rest in .agent-configs/managed.json."), `the question does not say where the links are recorded: ${linking.dialog()?.textContent}`);
   await linking.click(footerButton(linking, "Link skills"));
   const toasts = linking.document.querySelectorAll(".toast");
   assert(linking.asked("POST /api/action/skills-link") === 1 && toasts.some((toast) => toast.textContent === "Nothing new was linked: 1 path kept as it is" && toast.className.includes("tone-warn")) && !toasts.some((toast) => toast.textContent === "Skills linked"), `a link that kept every path announces ${toasts.map((toast) => `${toast.textContent} (${toast.className})`).join("; ")}`);

@@ -185,7 +185,7 @@ impl AgentsSection {
         let agents = format!("{}{}", choice.names().join(", "), if choice.guardrails { ", with Claude guardrails" } else { "" });
         ctx.confirm(
             ConfirmDialog::new("Link skills into this repository?")
-                .text(format!("Creates symlinks from {name} to this store's skills, a CLAUDE.md that imports AGENTS.md, and a managed .gitignore block, recorded in .agent-configs/managed.json. Existing files and folders, and files you edited, are never replaced."))
+                .text(format!("Creates symlinks from {name} to this store's skills, a CLAUDE.md that imports AGENTS.md, and a managed .gitignore block. The links are recorded in .agent-configs/managed.local.json, the rest in .agent-configs/managed.json. Existing files and folders, and files you edited, are never replaced."))
                 .writes(format!("{name}, for {agents}"))
                 .confirm_label("Link skills")
                 .on_confirm(move |confirmed, ctx| {

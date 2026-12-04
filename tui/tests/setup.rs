@@ -56,7 +56,7 @@ fn linking_shows_its_plan_and_writes_only_after_a_yes() {
     }
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.overlay_name(), Some("confirm"));
-    shows(&mut app, 120, 36, &[LINK_TITLE, "Creates symlinks from demo-notes to this store's skills", "demo-notes, for claude, codex, gemini, with Claude guardrails"]);
+    shows(&mut app, 120, 36, &[LINK_TITLE, "Creates symlinks from demo-notes to this store's skills", ".agent-configs/managed.local.json", "demo-notes, for claude, codex, gemini, with Claude guardrails"]);
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.overlay_name(), None);
     assert!(console.writes().is_empty(), "{:?}", console.writes());

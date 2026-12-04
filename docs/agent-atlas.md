@@ -386,7 +386,7 @@ arbitrary shell command.
 | `/api/action/spec-rule-save` | Save one rule's section of a spec | Yes, in the checkout |
 | `/api/action/prototype-notes` | Save `prototype/notes.json` | Yes, in the checkout |
 | `/api/action/spec-accept` | Rerun every stage, then record `spec/lock.json` | Yes, in the checkout |
-| `/api/action/skills-link` | Link skills, `CLAUDE.md` and a `.gitignore` block into a checkout, recorded in its `<checkout>/.agent-configs/managed.json` so an upgrade never replaces a local edit | Yes, in the checkout |
+| `/api/action/skills-link` | Link skills, `CLAUDE.md` and a `.gitignore` block into a checkout, recording the file and blocks in its `<checkout>/.agent-configs/managed.json` and each link in its `<checkout>/.agent-configs/managed.local.json`, so an upgrade never replaces a local edit | Yes, in the checkout |
 | `/api/action/scaffold` | Copy a blueprint into a new folder under the workspace root | Yes, a new folder |
 | `/docs/portable-setup.md` | Local setup guide | No |
 | `/healthz` | Server liveness | No |
