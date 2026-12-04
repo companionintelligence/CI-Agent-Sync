@@ -175,7 +175,8 @@ Public Web or Tailscale Services instead.
 The image holds the store at `/opt/ci-agent-sync` and Quint (with Apalache and
 its evaluator), Bombadil and, on amd64, Dafny under `/opt/toolchains`, each
 checked against the sha256 pins in `integrations/verification/toolchains.yaml`
-while it is built. Both are owned by root. The console runs as user 1000 and
+while it is built. Both are owned by root. [NOTICE.md](../NOTICE.md) lists what
+the image redistributes, and where each licence text is. The console runs as user 1000 and
 writes only under `/data`:
 
 | Folder | Holds |
@@ -241,6 +242,9 @@ there yourself, run `git config core.filemode false`, or for a new one
 `.github/workflows/publish-image.yml` builds `linux/amd64` and `linux/arm64` and
 pushes `ghcr.io/companionintelligence/ci-agent-sync` from a release tag. It runs
 only when dispatched.
+
+Before the first publish, add the licence texts [NOTICE.md](../NOTICE.md) marks
+as not yet in the image.
 
 1. Once: create the `ghcr` environment in the repository's settings, with
    required reviewers and `main` as its deployment branch. GitHub creates a

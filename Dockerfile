@@ -31,7 +31,8 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean -
 # Quint (with Apalache and its Rust evaluator), Dafny and Bombadil, installed as the console's
 # user and checked against the sha256 pins in integrations/verification/toolchains.yaml. Dafny has
 # no linux-arm64 release, so only the amd64 image has it. Only the install script and the pins go
-# in, so a change elsewhere reuses these layers.
+# in, so a change elsewhere reuses these layers. Quint's releases carry no licence text, so the
+# Apache-2.0 and TLC texts come from Apalache's jar; NOTICE.md lists what the image redistributes.
 FROM base AS toolchains
 COPY scripts/setup-toolchains.sh scripts/toolchain-pins.mjs scripts/
 COPY integrations/verification/toolchains.yaml integrations/verification/
@@ -44,6 +45,10 @@ RUN export HOME="$(mktemp -d)" \
   && ./scripts/setup-toolchains.sh install --apply \
   && ./scripts/setup-toolchains.sh verify \
   && ln -s "$CI_AGENT_SYNC_TOOLCHAINS/quint/$(node scripts/toolchain-pins.mjs pin quint)" /opt/toolchains/quint-home \
+  && mkdir /opt/toolchains/licenses \
+  && jar="$(echo /opt/toolchains/quint-home/apalache-dist-*/apalache/lib/apalache.jar)" \
+  && unzip -p "$jar" LICENSE-2.0.txt > /opt/toolchains/licenses/Apache-2.0.txt \
+  && unzip -p "$jar" License_tla2tools.txt > /opt/toolchains/licenses/TLC-MIT.txt \
   && rm -rf "$HOME"
 
 # The image: the toolchains and the store, both owned by root, so the console cannot change its
@@ -54,6 +59,7 @@ COPY --from=toolchains --chown=root:root /opt/toolchains /opt/toolchains
 COPY . .
 RUN find . \( -type d ! -perm -005 -o -type f ! -perm -004 \) -exec chmod a+rX {} + \
   && chmod 0755 docker/entrypoint.sh \
+  && cp docker/licenses/* /opt/toolchains/licenses/ \
   && ln -s /data/local local
 # Everything the console writes is under /data, the one volume. Making it here, owned by the
 # console's user, gives a new named volume the same owner.

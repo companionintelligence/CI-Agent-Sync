@@ -15,7 +15,7 @@ import type { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { buildSync } from "esbuild";
 import { HUB_CONSOLE, PAGE_POLICY, TOKEN_HEADER } from "./atlas-web.ts";
-import { ROOT, childEnv } from "./core.ts";
+import { ROOT, childEnv, readYaml } from "./core.ts";
 import {
   CLIENT_FAILURES, FAILURE_WINDOW_MS, GLOBAL_FAILURES, HUB_META, KEY_ADVICE, MAX_BLOCK_MS, MAX_SESSIONS, PLAIN_COOKIE, PROBE_HEADER, RELOAD_POLICY, SECURE_COOKIE,
   SESSION_IDLE_MS, SESSION_LIFETIME_MS, SIGN_IN_POLICY, SessionStore, SignInLimiter, baseOrigins, clientAddress, createHubServer, hostAllowed,
@@ -745,6 +745,17 @@ async function containerChecks(dir: string): Promise<string[]> {
   for (const [name, text] of [["Dockerfile", dockerfile], ["docs/hub.md", guide]]) {
     assert(text.includes('src=$(mktemp -d) && git archive HEAD | tar -x -C "$src"') && text.includes('docker build -t ci-agent-sync:dev "$src"') && !/docker build -t ci-agent-sync:dev \.(?!\S)/u.test(text), `${name} does not build the committed files alone`);
   }
+
+  // NOTICE.md names what the image redistributes, at the pinned versions, and every licence text
+  // it points at is one the build writes or docker/licenses/ holds.
+  const notice = /<!-- hand-authored: do not regenerate this section -->[^]*?<!-- end hand-authored -->/u.exec(readFileSync(join(ROOT, "NOTICE.md"), "utf8"))?.[0] ?? "";
+  const { toolchains } = readYaml<{ toolchains: Array<{ id: string; version?: string; components?: Array<{ name: string; version: string }> }> }>(join(ROOT, "integrations", "verification", "toolchains.yaml"));
+  const installed = toolchains.filter((tool) => ["quint", "dafny", "bombadil"].includes(tool.id)).flatMap((tool) => [`${tool.id[0].toUpperCase()}${tool.id.slice(1)} ${tool.version}`, ...(tool.components ?? []).map((part) => `${part.name.replace(/^Quint R/u, "r")} ${part.version}`)]);
+  const unnamed = installed.filter((program) => !notice.toLowerCase().includes(program.toLowerCase()));
+  assert(installed.length === 5 && unnamed.length === 0, `NOTICE.md does not name what the image redistributes: ${unnamed.join(", ")}`);
+  const texts = [...notice.matchAll(/`([\w-]+(?:\.[\w-]+)*\.txt)`/gu)].map((match) => match[1]);
+  assert(texts.length >= 3 && texts.every((file) => dockerfile.includes(`> /opt/toolchains/licenses/${file} `) || dockerfile.includes(`> /opt/toolchains/licenses/${file} \\`) || existsSync(join(ROOT, "docker", "licenses", file))), `the image would lack a licence text NOTICE.md names: ${texts.join(", ")}`);
+  assert(dockerfile.includes("cp docker/licenses/* /opt/toolchains/licenses/"), "the image does not copy docker/licenses/");
 
   // The health check passes against a Hub mode server's /healthz, and fails when nothing answers.
   const healthcheck = join(ROOT, "docker", "healthcheck.mjs");
