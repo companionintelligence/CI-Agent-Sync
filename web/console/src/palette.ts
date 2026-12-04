@@ -2,7 +2,7 @@
 // entry runs the same handler as its button, which asks before it writes; the palette itself
 // never writes and never runs a command.
 
-import { copy, h } from "./dom.ts";
+import { copy, h, rememberFocus } from "./dom.ts";
 import { href, resolveHash } from "./routes.ts";
 import { inRepo, peekStatus } from "./status.ts";
 import { clearJobs, currentRepo, shownSpec, store, toggleDrawer } from "./store.ts";
@@ -222,15 +222,15 @@ function copyItems(): Item[] {
   return list;
 }
 
-let open: { backdrop: HTMLElement; before: HTMLElement | null } | null = null;
+let open: { backdrop: HTMLElement; giveBack: () => void } | null = null;
 
-/** Close the palette; the keyboard goes back to where it was. */
+/** Close the palette; the keyboard goes back to where it was, or to what replaced that. */
 function close(): void {
   if (!open) return;
-  const { backdrop, before } = open;
+  const { backdrop, giveBack } = open;
   open = null;
   backdrop.remove();
-  if (before?.isConnected) before.focus({ preventScroll: true });
+  giveBack();
 }
 
 export function openPalette(): void {
@@ -284,7 +284,7 @@ export function openPalette(): void {
   });
 
   const backdrop = h("div", { class: "palette-backdrop", onclick: (event: Event) => { if (event.target === backdrop) close(); } }, h("div", { class: "palette", role: "dialog", "aria-modal": "true", "aria-label": "Command palette" }, input, list, h("footer", null, "Enter to go, do or copy · Esc to close · actions ask before they write")));
-  open = { backdrop, before: document.activeElement as HTMLElement | null };
+  open = { backdrop, giveBack: rememberFocus() };
   document.body.appendChild(backdrop);
   draw();
   input.focus();

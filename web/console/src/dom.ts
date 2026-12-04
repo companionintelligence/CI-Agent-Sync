@@ -68,10 +68,30 @@ function shown(element: Element): boolean {
 }
 
 /**
- * Redraw a container without dropping keyboard focus to the page: the control that had focus
- * gets it back once the redraw has replaced it. When that control is gone, hidden, or cannot
- * take focus because it is now disabled, the nearest part around it that is still shown and
- * has a tabindex takes it, and failing that the container (it needs tabindex="-1").
+ * Note where `active` is inside `root`; the returned function gives it the keyboard, or gives it
+ * to the control a redraw put in its place. When that is gone, hidden, or cannot take focus
+ * because it is now disabled, the nearest part around it that is still shown and has a tabindex
+ * takes it, and failing that `fallback`.
+ */
+function holdPlace(root: Element, active: Element, fallback: HTMLElement | null): () => void {
+  const key = focusKey(active);
+  const peers = () => Array.from(root.querySelectorAll<HTMLElement>(active.tagName)).filter((item) => focusKey(item) === key && shown(item));
+  const index = peers().indexOf(active as HTMLElement);
+  const around: HTMLElement[] = [];
+  for (let part = active.parentElement; part && part !== root; part = part.parentElement) around.push(part);
+  return () => {
+    const found = peers();
+    const target = shown(active) ? (active as HTMLElement) : found[Math.min(index, found.length - 1)];
+    target?.focus({ preventScroll: true });
+    if (target && document.activeElement === target) return;
+    (around.find((part) => part.hasAttribute("tabindex") && shown(part)) ?? fallback)?.focus({ preventScroll: true });
+  };
+}
+
+/**
+ * Redraw a container without dropping keyboard focus to the page's body: the control that had
+ * focus gets it back once the redraw has replaced it, or a part around it, or else the container
+ * (it needs tabindex="-1"), as holdPlace finds it.
  */
 export function keepFocus(container: HTMLElement, redraw: () => void): void {
   const active = document.activeElement;
@@ -79,18 +99,21 @@ export function keepFocus(container: HTMLElement, redraw: () => void): void {
     redraw();
     return;
   }
-  const key = focusKey(active);
-  const peers = () => Array.from(container.querySelectorAll<HTMLElement>(active.tagName)).filter((item) => focusKey(item) === key && shown(item));
-  const index = peers().indexOf(active as HTMLElement);
-  const around: HTMLElement[] = [];
-  for (let part = active.parentElement; part && part !== container; part = part.parentElement) around.push(part);
+  const giveBack = holdPlace(container, active, container);
   redraw();
-  if (shown(active)) return;
-  const found = peers();
-  const target = found[Math.min(index, found.length - 1)];
-  target?.focus({ preventScroll: true });
-  if (target && document.activeElement === target) return;
-  (around.find((part) => part.hasAttribute("tabindex") && shown(part)) ?? container).focus({ preventScroll: true });
+  if (!shown(active)) giveBack();
+}
+
+/**
+ * Note where the keyboard is as a layer opens over the page; the returned function gives it back
+ * as the layer closes: to that control, or what a redraw meanwhile put in its place, as
+ * keepFocus does, or else to the page's content.
+ */
+export function rememberFocus(): () => void {
+  const active = document.activeElement;
+  const content = document.getElementById("content");
+  if (!active || active === document.body) return () => content?.focus({ preventScroll: true });
+  return holdPlace(document.body, active, content);
 }
 
 /**

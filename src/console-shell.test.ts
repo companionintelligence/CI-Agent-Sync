@@ -1294,6 +1294,50 @@ async function paletteChecks(): Promise<void> {
 }
 
 /**
+ * Closing the palette gives the keyboard back to where it was, or to what a live redraw put in
+ * its place meanwhile, never to the page's body.
+ */
+async function paletteFocusChecks(): Promise<void> {
+  const page = await openConsole({ repo: "demo-notes" });
+  const palette = () => page.press("k", { metaKey: true });
+  const at = (what: string, expected: FakeElement | null) => assert(expected && page.document.activeElement === expected, `${what}: focus is on ${describe(page.document.activeElement)}`);
+
+  await palette();
+  await page.press("Escape");
+  at("opened with nothing focused", page.content());
+
+  // The top bar's Activity button, redrawn by a check that starts in a terminal.
+  const activity = page.focusKey("activity")!;
+  activity.focus();
+  await palette();
+  page.stream().send("check.started", started("demo-notes", "run-1"));
+  await settle();
+  assert(!activity.isConnected, "the top bar was not redrawn while the palette was open");
+  await page.press("Escape");
+  at("Esc after the top bar was redrawn", page.focusKey("activity"));
+
+  // Home's next step, redrawn as the tab came back into view; the palette's own key closes it.
+  page.stream().send("check.finished", finished("demo-notes", "run-1"));
+  await settle();
+  const next = page.focusKey("next")!;
+  next.focus();
+  await palette();
+  await page.visibility(true);
+  await page.visibility(false);
+  assert(!next.isConnected, "Home was not redrawn while the palette was open");
+  await palette();
+  at("⌘K after Home was redrawn", page.focusKey("next"));
+
+  // The next step is disabled by the redraw: the page around it takes the keyboard.
+  await palette();
+  page.stream().send("check.started", started("demo-notes", "run-2"));
+  await settle();
+  assert(page.focusKey("next")?.disabled, "the running check did not disable the next step");
+  await page.press("Escape");
+  at("Esc after the next step was disabled", page.content());
+}
+
+/**
  * The prototype notes share Coverage's address, so the palette lands on them itself: when it
  * goes there, and again on the page already open, which it does not draw anew.
  */
@@ -1636,6 +1680,7 @@ export async function consoleShellChecks(): Promise<void> {
   await setupFreshnessChecks();
   await paletteChecks();
   await paletteNotesChecks();
+  await paletteFocusChecks();
   await paletteReplayChecks();
   await operateCheckChecks();
   await liveScopeChecks();

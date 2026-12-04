@@ -54,24 +54,35 @@
   function shown(element) {
     return element.isConnected && !element.closest("[hidden]");
   }
+  function holdPlace(root, active, fallback) {
+    const key = focusKey(active);
+    const peers = () => Array.from(root.querySelectorAll(active.tagName)).filter((item) => focusKey(item) === key && shown(item));
+    const index = peers().indexOf(active);
+    const around = [];
+    for (let part = active.parentElement; part && part !== root; part = part.parentElement) around.push(part);
+    return () => {
+      const found = peers();
+      const target = shown(active) ? active : found[Math.min(index, found.length - 1)];
+      target?.focus({ preventScroll: true });
+      if (target && document.activeElement === target) return;
+      (around.find((part) => part.hasAttribute("tabindex") && shown(part)) ?? fallback)?.focus({ preventScroll: true });
+    };
+  }
   function keepFocus(container, redraw) {
     const active = document.activeElement;
     if (!active || active === container || !container.contains(active)) {
       redraw();
       return;
     }
-    const key = focusKey(active);
-    const peers = () => Array.from(container.querySelectorAll(active.tagName)).filter((item) => focusKey(item) === key && shown(item));
-    const index = peers().indexOf(active);
-    const around = [];
-    for (let part = active.parentElement; part && part !== container; part = part.parentElement) around.push(part);
+    const giveBack = holdPlace(container, active, container);
     redraw();
-    if (shown(active)) return;
-    const found = peers();
-    const target = found[Math.min(index, found.length - 1)];
-    target?.focus({ preventScroll: true });
-    if (target && document.activeElement === target) return;
-    (around.find((part) => part.hasAttribute("tabindex") && shown(part)) ?? container).focus({ preventScroll: true });
+    if (!shown(active)) giveBack();
+  }
+  function rememberFocus() {
+    const active = document.activeElement;
+    const content = document.getElementById("content");
+    if (!active || active === document.body) return () => content?.focus({ preventScroll: true });
+    return holdPlace(document.body, active, content);
   }
   function takeLanding(place) {
     const landing = place?.hasAttribute("data-landing") ? place : place?.querySelector("[data-landing]");
@@ -1300,10 +1311,10 @@ ${href2}`;
   var open = null;
   function close() {
     if (!open) return;
-    const { backdrop, before } = open;
+    const { backdrop, giveBack } = open;
     open = null;
     backdrop.remove();
-    if (before?.isConnected) before.focus({ preventScroll: true });
+    giveBack();
   }
   function openPalette() {
     if (open) return;
@@ -1369,7 +1380,7 @@ ${href2}`;
     const backdrop = h("div", { class: "palette-backdrop", onclick: (event) => {
       if (event.target === backdrop) close();
     } }, h("div", { class: "palette", role: "dialog", "aria-modal": "true", "aria-label": "Command palette" }, input, list, h("footer", null, "Enter to go, do or copy \xB7 Esc to close \xB7 actions ask before they write")));
-    open = { backdrop, before: document.activeElement };
+    open = { backdrop, giveBack: rememberFocus() };
     document.body.appendChild(backdrop);
     draw();
     input.focus();
