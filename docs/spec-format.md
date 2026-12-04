@@ -437,6 +437,9 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
 - `agentctl spec check` reports all 10 stages (`model`, `always`, `sometimes`, `replay`,
   `types`, `proof`, `tests`, `traces`, `explore`, `review`), validates test citations and
   type-only `gen/` imports in `test/drivers/*.ts`, and validates `test/traces/*.jsonl`.
+  It runs no trace replay, `tsc`, proof or exploration, so those four stages report
+  skipped, and it lists the `step*`, `leadsTo*`, `law*` and `refines*` rules it does not
+  run ([what each stage runs](verification.md#commands)).
 - `agentctl spec review` and `agentctl spec accept --apply` track per-document, per-story,
   per-rule (prose + Quint + transitive dependencies), and `//@` contract fingerprints in
   `spec/lock.json`.

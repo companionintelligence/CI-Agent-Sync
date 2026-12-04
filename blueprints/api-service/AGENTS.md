@@ -9,10 +9,11 @@ machine that runs it, behind a key only the account holds.
 2. Run `agentctl spec check --repo .` and do what its `next:` line says. A skipped stage never counts as passed.
 3. Change `src/` to match, and cite the rule in the test that checks it:
    `// spec/accounts/index.md, "<rule heading>"`.
-4. When every stage passes, ask a person to review and sign off: `agentctl spec review --repo .`, then
-   `agentctl spec accept --repo . --apply`. Never sign off for them.
-5. After a green check, run the hardening skills in order: bug-review, make-it-secure, make-it-faster,
-   make-it-better, make-it-complete.
+4. When no stage fails, tell a person which stages were skipped or warned and ask them to review and
+   sign off: `agentctl spec review --repo .`, then `agentctl spec accept --repo . --apply`. Never sign
+   off for them.
+5. Then run the hardening skills in order: bug-review, make-it-secure, make-it-faster, make-it-better,
+   make-it-complete.
 
 `agentctl` lives in your CI Agent Sync checkout (`<store>/bin/agentctl`); `agentctl skills link --repo .`
 links its skills into this project.
