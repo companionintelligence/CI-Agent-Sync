@@ -122,8 +122,9 @@ export function ciCommand(args: string[]): number {
   // write that was planned but did not happen are failures; a kept edit is not.
   const refused = plan.ops.find(isRefused);
   const failed = Boolean(problem) || refused !== undefined || ops.some((op, index) => op.status === "kept" && plan.ops[index].status !== "kept");
-  const nothing = refused !== undefined || (failed && ops.every((op) => op.status === "kept"));
-  const steps = nothing ? [] : nextSteps(plan.triggers);
+  // After a failure there is nothing to commit yet.
+  const steps = failed ? [] : nextSteps(plan.triggers);
+  const wrote = apply && ops.some((op) => op.status === "create" || op.status === "upgrade");
   const said = problem ?? (refused ? refusalOf(refused) : undefined);
   if (parsed.flags.has("--json")) {
     const view = ops.map((op) => ({ kind: "workflow", path: op.target.path, status: op.status, detail: op.detail, template: op.target.template, version: op.target.version }));
@@ -131,7 +132,7 @@ export function ciCommand(args: string[]): number {
   } else {
     if (problem) console.error(`${problem}; fix it, then run the command again`);
     for (const op of ops) console.log(`${STATUS_ICON[op.status] ?? "·"} workflow ${op.target.path}: ${op.detail}`);
-    if (nothing) console.log("Nothing was written. Fix what stands in the way, then run the command again.");
+    if (failed) console.log(`${wrote ? "The workflow is written but not recorded." : "Nothing was written."} Fix what stands in the way, then run the command again.`);
     else console.log(apply ? "Applied. Next:" : "Plan only (no changes); pass --apply to write. After that:");
     for (const step of steps) console.log(`  - ${step}`);
   }

@@ -1,7 +1,7 @@
 // The spec-check workflow template (integrations/ci/spec-check.yml) and `agentctl ci init`.
 // Returns notes for what it could not run on this machine.
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -255,6 +255,30 @@ function ciInitChecks(repo: string): void {
   assert(cli("--triggers", "sometimes").exitCode === 2, "an unknown --triggers value was accepted");
 }
 
+/** A run that fails gives nothing to commit, and says whether the workflow was written. */
+function ciFailureChecks(dir: string): void {
+  const run = (repo: string, ...args: string[]) => runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "ci", "init", "--repo", repo, ...args], { cwd: ROOT, timeoutMs: 60_000 });
+  const noSteps = (out: string) => !out.includes("Applied") && !out.includes("pass --apply") && !out.includes("Commit ");
+  const damaged = join(dir, "damaged");
+  mkdirSync(join(damaged, ".agent-configs"), { recursive: true });
+  writeFileSync(join(damaged, MANIFEST_FILE), "not json\n");
+  for (const args of [[], ["--apply"]]) {
+    const result = run(damaged, ...args);
+    assert(result.exitCode === 1 && result.stdout.includes("Nothing was written.") && noSteps(result.stdout), `ci init ${args.join(" ")} with a damaged record answered ${result.exitCode}: ${result.stdout}${result.stderr}`);
+  }
+  // Root writes into a read-only folder, and Windows has no such mode.
+  if (process.platform === "win32" || process.getuid?.() === 0) return;
+  const locked = join(dir, "locked");
+  mkdirSync(join(locked, ".agent-configs"), { recursive: true });
+  chmodSync(join(locked, ".agent-configs"), 0o555);
+  try {
+    const result = run(locked, "--apply");
+    assert(result.exitCode === 1 && result.stdout.includes("The workflow is written but not recorded.") && noSteps(result.stdout) && existsSync(join(locked, CI_WORKFLOW)), `ci init --apply that cannot save its record answered ${result.exitCode}: ${result.stdout}${result.stderr}`);
+  } finally {
+    chmodSync(join(locked, ".agent-configs"), 0o755);
+  }
+}
+
 /** A workflow folder that leads into .git: nothing is written or called applied, and the setup says why. */
 async function ciPlaceChecks(dir: string): Promise<string[]> {
   if (process.platform === "win32") return ["a workflow folder reached through a link (Windows needs a privilege to make one)"];
@@ -280,6 +304,7 @@ export async function ciTemplateChecks(): Promise<string[]> {
   try {
     const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir)];
     ciInitChecks(dir);
+    ciFailureChecks(dir);
     return [...notes, ...(await ciPlaceChecks(dir))];
   } finally {
     rmSync(dir, { recursive: true, force: true });
