@@ -219,17 +219,20 @@ Nothing runs. The status comes from the literate specs and their review ledger,
 the run log that checks write (from a terminal or the console), the test files
 that cite the rules, the prototype notes and the registry. A rule counted "by
 definition" holds because its model typechecks, not because a run found it true.
-A skipped stage is not a pass: with one skipped, the best a repository shows is
-"No failures", never "All green". For citations it reads at most 20,000 test
-files, those under `test/` and `tests/` first; when some are left unread it says
-how many it read and asks for no missing citation. A check vouches only for what
-it ran: once a spec's Quint changes, or a spec appears, its rules read unchecked
-until the next check, though a rule it found broken stays a problem from before
-the change. A terminal check of part of the registry (`--only`, `--tool` or
-`--changed-from`) updates the entries it ran: a failure shows until a later check
-of that entry passes, and the other entries keep their last result. A failed
-check that records nothing to fix says that it failed, and never reads as
-passed.
+A stage the last check failed or warned on is a problem unless a rule's problem
+already says it, so a warning alone reads as Failing in `status` and both
+consoles although the check exited 0; review's changes wait under Sign off and a
+tests warning shows as untested stories instead. A skipped stage is not a pass:
+with one skipped, the best a repository shows is "No failures", never "All
+green". For citations it reads at most 20,000 test files, those under `test/`
+and `tests/` first; when some are left unread it says how many it read and asks
+for no missing citation. A check vouches only for what it ran: once a spec's
+Quint changes, or a spec appears, its rules read unchecked until the next check,
+though a rule it found broken stays a problem from before the change. A terminal
+check of part of the registry (`--only`, `--tool` or `--changed-from`) updates
+the entries it ran: a failure shows until a later check of that entry passes,
+and the other entries keep their last result. A failed check that records
+nothing to fix says that it failed, and never reads as passed.
 
 | Command | What it does |
 | --- | --- |
