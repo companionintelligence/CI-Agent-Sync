@@ -1318,6 +1318,15 @@ async function unsteppedChecks(ws: string): Promise<string[]> {
   idle("mute", "'done'", "warn", "no result from quint for counter.alwaysSmall", "Not checked: Quint ended without saying what it checked.");
   idle("countless", "'[ok] No violation found (5ms).'", "warn", "no result from quint for counter.alwaysSmall", "Not checked: Quint ended without saying what it checked.");
 
+  // A quint without --witnesses runs each property alone, and passes what it would have.
+  const older = join(home, "older");
+  write(join(older, "spec", "counter", "index.md"), counterSpec([["The state is typed", "type State = { n: int }\npure val initial: State = { n: 0 }\npure def up(s: State): State = { n: s.n + 1 }\npure def alwaysSmall(s: State): bool = s.n < 30"]]));
+  const stub = join(older, "node_modules", ".bin", "quint");
+  write(stub, "#!/bin/sh\n[ \"$1\" = run ] || exit 0\ncase \"$*\" in *--witnesses*) echo 'Unknown arguments: hide, witnesses' >&2; exit 1 ;; esac\nprintf '%s\\n' '[ok] No violation found (5ms).' 'Trace length statistics: max=11, min=11, average=11.00'\n");
+  chmodSync(stub, 0o755);
+  const alone = await runSpecPipeline(older);
+  assert(alone.stages.find((line) => line.stage === "always")?.status === "ok" && !alone.checks.some((check) => check.id.startsWith("event.")), `a quint without --witnesses reads ${JSON.stringify(alone.stages)}`);
+
   // Laws, step and liveness rules never run here: alone they ask for no model, and none passes.
   const laws = checked("laws", [["Counts are ordered", "pure def lawOrdered(n: int): bool = n <= n + 1"]]);
   const unrun = laws.status.check.last?.stages.find((line) => line.stage === "always");

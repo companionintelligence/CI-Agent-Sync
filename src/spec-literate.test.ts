@@ -435,6 +435,12 @@ async function modelRunChecks(): Promise<void> {
   assert(stage(atStart, "sometimes").status === "warn" && stage(atStart, "sometimes").reason === "holds in the initial state: probe.sometimesZero", `a goal that holds at the start reads ${JSON.stringify(stage(atStart, "sometimes"))}`);
   assert(property(atStart, "sometimesZero") === "holds" && property(atStart, "sometimesTwo") === "holds", `the goals read ${JSON.stringify(atStart.properties)}`);
 
+  // An event no run takes is named: nothing was checked after it.
+  const unfired = await pipelineOf('pure val admins: Set[str] = Set("root")\npure def canPromote(s: State, by: str): bool = admins.contains(by)\npure def promote(s: State, by: str): State = { count: s.count + 2 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0');
+  assert(stage(unfired, "always").status === "warn" && stage(unfired, "always").reason.startsWith("no simulated run fired probe.promote; 1 always invariant(s) held"), `an event no run takes reads ${JSON.stringify(stage(unfired, "always"))}`);
+  assert(unfired.checks.some((check) => check.id === "event.probe.promote" && check.status === "warn") && !unfired.checks.some((check) => check.id === "event.probe.bump"), `the events read ${JSON.stringify(unfired.checks.map((check) => check.id))}`);
+  assert(nextStep(unfired.stages.map((item) => (item.stage === "review" ? { ...item, status: "ok" as const } : item))).action.startsWith("An event no run takes"), "an event no run takes did not get its own fix");
+
   // Nothing to run passes nothing, and the rules no run checks are named.
   const idle = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }");
   for (const name of ["always", "sometimes"]) assert(stage(idle, name).status === "skipped", `with nothing to run ${name} reads ${JSON.stringify(stage(idle, name))}`);

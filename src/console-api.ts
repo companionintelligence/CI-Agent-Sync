@@ -14,7 +14,7 @@ const MAX_WORKSPACE_REPOS = 250;
 /** The ten stages of `agentctl spec check`, in the order the pipeline runs them. */
 export const CHECK_STAGES = [
   { id: "model", title: "Model", tool: "Quint", detail: "Every literate spec parses and Quint typechecks its module. Without Quint, or Quint in a spec, the stage is skipped." },
-  { id: "always", title: "Always", tool: "Quint", detail: "Invariants (`always*`) hold on simulated runs that take steps; with none to run, the stage is skipped. `step*`, `leadsTo*`, `law*` and `refines*` rules are listed, not run." },
+  { id: "always", title: "Always", tool: "Quint", detail: "Invariants (`always*`) hold on simulated runs that take steps; with none to run, the stage is skipped. An event no run takes is a warning. `step*`, `leadsTo*`, `law*` and `refines*` rules are listed, not run." },
   { id: "sometimes", title: "Sometimes", tool: "Quint", detail: "Each `sometimes*` goal is reached by a simulated run past the initial state; with none to run, the stage is skipped." },
   { id: "replay", title: "Replay", tool: "ITF", detail: "Skipped: this check replays no trace against the code." },
   { id: "types", title: "Types", tool: "TypeScript", detail: "Skipped: this check does not run the TypeScript compiler." },
