@@ -555,8 +555,9 @@ export async function checkEntries(options: CheckOptions): Promise<{ checks: Che
 }
 
 /**
- * What the run log keeps of a check of the whole registry (src/run-log.ts): each entry's own
- * result, with its command, and every other registry, acceptance or toolchain line that failed.
+ * What the run log keeps of a check (src/run-log.ts): each entry's own result, with its command,
+ * and every other registry, acceptance or toolchain line that failed. A selection that names
+ * nothing is the command's mistake, not the repository's, so its line is not kept.
  */
 function recordedChecks(repo: string, checks: ReadonlyArray<Check>): Array<{ id: string; status: string; detail: string; command?: string }> {
   const loaded = loadRegistry(repo);
@@ -844,8 +845,10 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
       const tools = listValue(args, "--tool");
       const changedFrom = lastValue(args, "--changed-from");
       const { checks, selection } = await checkEntries({ repo, only, tools, changedFrom });
-      // Only a check of the whole registry says how every entry stands.
-      const registry = only.length === 0 && tools.length === 0 && changedFrom === undefined ? { checks: recordedChecks(repo, checks) } : {};
+      // Only a check of the whole registry says how every entry stands. A filtered one says how
+      // those it ran stand, until a whole one runs again.
+      const results = recordedChecks(repo, checks);
+      const registry = only.length === 0 && tools.length === 0 && changedFrom === undefined ? { checks: results } : { partial: results };
       const { loadLiterateSpecs } = await import("./spec-literate.ts");
       const lit = loadLiterateSpecs(repo);
       if (lit.specs.length > 0 || lit.issues.length > 0) {

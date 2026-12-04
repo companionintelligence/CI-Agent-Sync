@@ -1597,7 +1597,9 @@ ${href2}`;
     }
     const count = (status) => stages.filter((stage) => stage.status === status).length;
     const skipped = stages.filter((stage) => !["ok", "warn", "error"].includes(stage.status)).length;
-    return count("error") ? `${count("error")} failing` : count("warn") ? `${count("warn")} to review` : skipped ? `No failures \xB7 ${skipped} skipped` : "All green";
+    if (count("error")) return `${count("error")} failing`;
+    if (event.status === "error") return "a check failed";
+    return count("warn") ? `${count("warn")} to review` : skipped ? `No failures \xB7 ${skipped} skipped` : "All green";
   }
   function drawsStatus() {
     const { id, params } = resolveHash(window.location.hash);

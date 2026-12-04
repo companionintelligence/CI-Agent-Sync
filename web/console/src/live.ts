@@ -52,7 +52,10 @@ function headline(event: Pick<CheckEvent, "status" | "stages" | "source">): stri
   }
   const count = (status: string) => stages.filter((stage) => stage.status === status).length;
   const skipped = stages.filter((stage) => !["ok", "warn", "error"].includes(stage.status)).length;
-  return count("error") ? `${count("error")} failing` : count("warn") ? `${count("warn")} to review` : skipped ? `No failures · ${skipped} skipped` : "All green";
+  if (count("error")) return `${count("error")} failing`;
+  // The run failed outside its stages, as when a registry check of a terminal run failed.
+  if (event.status === "error") return "a check failed";
+  return count("warn") ? `${count("warn")} to review` : skipped ? `No failures · ${skipped} skipped` : "All green";
 }
 
 /**

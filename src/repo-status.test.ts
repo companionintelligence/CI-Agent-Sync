@@ -510,6 +510,13 @@ function manyRegistryResults(ws: string): void {
     assert(status.check.last?.summary === `${passed} passed · ${failed} failed`, `the registry summary reads ${status.check.last?.summary}`);
     assert(status.next.label === `Fix ${failed} problems` && status.problems.length === kept && status.steps[1].detail === `${failed} problems`, `${failed} failed entries read ${status.next.label}, ${status.problems.length} listed, ${status.steps[1].detail}`);
     assert(readFileSync(runLogPath(dir), "utf8").split("\n").every((line) => Buffer.byteLength(`${line}\n`) <= MAX_RECORD_BYTES), "a registry record is longer than a line may be");
+
+    // A filtered check's results are fitted and counted the same way.
+    const filtered = join(ws, "state", `registry-filtered-${failed}`);
+    beginRun(repo, { source: "cli", dir: filtered }).finish({ status: "error", partial: checks, fingerprint: specFingerprint(repo) });
+    const part = repoStatus(repo, ref("registry"), { stateDir: filtered, now: NOW });
+    assert(part.next.label === `Fix ${failed} problems` && part.problems.length === kept, `${failed} entries failed by a filtered check read ${part.next.label}, ${part.problems.length} listed`);
+    assert(readFileSync(runLogPath(filtered), "utf8").split("\n").every((line) => Buffer.byteLength(`${line}\n`) <= MAX_RECORD_BYTES), "a filtered record is longer than a line may be");
   }
 }
 
@@ -1105,6 +1112,127 @@ function unjudgedChecks(ws: string): string[] {
   return [];
 }
 
+// ── filtered checks ─────────────────────────────────────────────────────────────────
+
+/** Two required entries; `notes` fails while FAILME is set. */
+const FLAKY_REGISTRY = `version = 1
+repo = "flaky"
+
+[[spec]]
+id = "notes"
+title = "Notes pass their test"
+kind = "data-contract"
+tool = "other"
+notes = "A script stands in for a test."
+status = "checked"
+gate = "required"
+artefacts = ["src/notes.ts"]
+requires = ["node"]
+check = ["node", "-e", "process.exit(process.env.FAILME ? 1 : 0)"]
+
+[[spec]]
+id = "other"
+title = "The other check passes"
+kind = "data-contract"
+tool = "other"
+notes = "A script stands in for a test."
+status = "checked"
+gate = "required"
+artefacts = ["src/notes.ts"]
+requires = ["node"]
+check = ["node", "-e", "0"]
+`;
+
+/** A stand-in Quint that holds every invariant and reaches every witness. */
+const GREEN_QUINT = `#!/bin/sh
+case "$1" in
+  --version) echo 0.34.0 ;;
+  typecheck) ;;
+  run)
+    case "$*" in
+      *sometimes*) printf '%s\\n' '[violation] Found an issue (5ms).' 'Use --seed=0x2a --backend=rust to reproduce.'; exit 1 ;;
+      *) printf '%s\\n' '[ok] No violation found (5ms).' 'Use --seed=0x1f --backend=rust to reproduce.' ;;
+    esac ;;
+esac
+`;
+
+/** A check of part of the registry says how what it ran stands, until a whole one runs again. */
+function filteredChecks(ws: string): string[] {
+  const home = join(ws, "filtered");
+  const check = (repo: string, dir: string, args: ReadonlyArray<string>, fail = false): Ran => agentctl(["spec", "check", ...args], repo, { CI_ROOT: home, CI_AGENT_SYNC_STATE: dir, FAILME: fail ? "1" : "" });
+  const exits = (result: Ran, code: number): void => assert(result.code === code, `a check exited ${result.code}: ${result.out.slice(-800)}${result.err}`);
+  const failures = (status: RepoStatus): string[] => status.problems.filter((problem) => problem.kind === "test").map((problem) => problem.id);
+  const line = (status: RepoStatus, id: string): string | undefined => status.check.tests?.lines.find((item) => item.id === id)?.status;
+  const failed = JSON.stringify(["test:spec.notes"]);
+
+  // A repository without literate specs.
+  const repo = storeShaped(join(home, "flaky"));
+  write(join(repo, ".agent-configs", "specs.toml"), FLAKY_REGISTRY);
+  write(join(repo, "src", "notes.ts"), "export const notes = [];\n");
+  const log = join(ws, "state", "filtered");
+  const read = (): RepoStatus => repoStatus(repo, ref("flaky"), { stateDir: log });
+
+  exits(check(repo, log, ["--only", "notes"], true), 1);
+  const alone = read();
+  assert(alone.state === "failing" && alone.next.label === "Fix 1 problem" && alone.check.state === "done" && !alone.check.last && line(alone, "spec.notes") === "error", `a failing --only before any whole check reads ${alone.state}/${alone.check.state}: ${JSON.stringify(alone.next)}`);
+  exits(check(repo, log, ["--only", "other"]), 0);
+  assert(JSON.stringify(failures(read())) === failed, "a passing --only of another entry cleared the failure");
+  exits(check(repo, log, ["--only", "notes"]), 0);
+  assert(failures(read()).length === 0, "a passing --only did not clear the failure");
+
+  exits(check(repo, log, []), 0);
+  const whole = read();
+  exits(check(repo, log, ["--tool", "other"], true), 1);
+  const after = read();
+  assert(after.state === "failing" && JSON.stringify(failures(after)) === failed && after.check.last?.run === whole.check.last?.run && after.check.last?.summary === "2 passed" && line(after, "spec.notes") === "error" && line(after, "spec.other") === "ok", `a failing --tool after a whole check reads ${after.state}: ${JSON.stringify(after.check)}`);
+  exits(check(repo, log, ["--only", "nope"]), 1);
+  assert(JSON.stringify(failures(read())) === failed && read().check.state === "done", "a mistyped --only changed what stands");
+  exits(check(repo, log, ["--only", "notes"]), 0);
+  exits(check(repo, log, ["--only", "nope"]), 1);
+  const mistyped = read();
+  assert(mistyped.problems.length === 0 && mistyped.state !== "failing" && mistyped.check.state === "done" && line(mistyped, "spec.notes") === "ok", `a mistyped --only reads ${mistyped.state}/${mistyped.check.state}: ${JSON.stringify(mistyped.problems)}`);
+
+  // A failed terminal check from before results were kept finished: it says it failed.
+  const old = join(ws, "state", "filtered-old");
+  record(old, repo, { run: "Old0Fail0000", at: "2026-12-03T21:00:00.000Z", status: "error", stages: [], extra: { fingerprint: undefined } });
+  const before = repoStatus(repo, ref("flaky"), { stateDir: old, now: NOW });
+  assert(before.check.state === "done" && before.state === "never-checked" && before.next.detail === "The last check failed without saying why." && before.check.last?.summary === "A check failed", `a failed run with no results reads ${before.state}/${before.check.state}: ${before.check.last?.summary}`);
+
+  if (process.platform === "win32") return ["filtered checks of literate specs need a shell script, so they did not run on Windows"];
+  const literate = demoNotes(join(home, "literate", "demo-notes"));
+  write(join(literate, ".agent-configs", "specs.toml"), FLAKY_REGISTRY);
+  const fake = join(literate, "node_modules", ".bin", "quint");
+  write(fake, GREEN_QUINT);
+  chmodSync(fake, 0o755);
+  const specs = join(ws, "state", "filtered-literate");
+  const now = (): RepoStatus => repoStatus(literate, ref("demo-notes"), { stateDir: specs });
+
+  exits(check(literate, specs, []), 0);
+  assert(failures(now()).length === 0, "the literate repository's whole check reads as failing");
+  exits(check(literate, specs, ["--only", "notes"], true), 1);
+  const broken = now();
+  assert(broken.state === "failing" && broken.next.detail === "spec.notes failed" && JSON.stringify(failures(broken)) === failed && broken.check.last?.status === "error" && line(broken, "spec.notes") === "error" && line(broken, "spec.other") === "ok", `a failing --only of a literate repository reads ${broken.state}: ${JSON.stringify(broken.check)}`);
+  // The console runs no registry entry: its check keeps the terminal's failure.
+  beginRun(literate, { source: "console", dir: specs }).finish({ status: "ok", stages: [...STAGES_OK], typechecked: true, fingerprint: specFingerprint(literate), modules: judgedDigests(loadLiterateSpecs(literate).specs) });
+  const consoled = now();
+  assert(consoled.check.last?.source === "console" && consoled.state === "failing" && JSON.stringify(failures(consoled)) === failed, `a console check after a failing --only reads ${consoled.state}`);
+  exits(check(literate, specs, ["--only", "nope"]), 1);
+  const typo = now();
+  assert(JSON.stringify(failures(typo)) === failed && typo.check.last?.summary.endsWith(" · the command failed"), `a mistyped --only after a failure reads ${typo.check.last?.summary}`);
+  exits(check(literate, specs, ["--only", "notes"]), 0);
+  assert(failures(now()).length === 0, "a passing --only did not clear a literate repository's failure");
+  exits(check(literate, specs, ["--changed-from", "no-such-ref"]), 1);
+  const refused = now();
+  assert(failures(refused).length === 0 && refused.state !== "failing" && refused.check.state === "done" && refused.check.last?.summary.endsWith(" · the command failed"), `a check from a ref git does not know reads ${refused.state}: ${refused.check.last?.summary}`);
+
+  // A failed check from before results were kept never reads as passed.
+  const unkept = join(ws, "state", "filtered-unkept");
+  record(unkept, literate, { run: "Old0Fail0001", at: "2026-12-03T21:00:00.000Z", status: "error", extra: { modules: judgedDigests(loadLiterateSpecs(literate).specs) } });
+  const seen = repoStatus(literate, ref("demo-notes"), { stateDir: unkept, now: NOW });
+  assert(seen.state === "never-checked" && seen.check.last?.summary === "6 passed · 1 warning · 3 skipped · a check failed", `a failed literate run with no results reads ${seen.state}: ${seen.check.last?.summary}`);
+  return [];
+}
+
 // ── citations ───────────────────────────────────────────────────────────────────────
 
 /** test/ is read first, and a scan that leaves files unread asks for no missing citation. */
@@ -1217,6 +1345,7 @@ export async function repoStatusChecks(): Promise<string[]> {
     citationScanChecks(ws);
     skipped.push(...outsideChecks(ws));
     skipped.push(...unjudgedChecks(ws));
+    skipped.push(...filteredChecks(ws));
     speedChecks(ws);
     assert(repoRef(null, ROOT).id === "self" && repoRef("self", ROOT).name === "CI-Agent-Sync", "the store is not named as the console names it");
   } finally {

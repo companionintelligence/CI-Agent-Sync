@@ -38,7 +38,7 @@ export type RunStage = { stage: string; status: string; reason: string };
 export type RunNext = { stage?: string; action: string };
 /** A property that did not hold (src/spec-pipeline.ts), with the seed that runs a broken one again. */
 export type RunRule = { spec: string; decl: string; kind: string; status: string; seed?: string; detail: string };
-/** A registry result of a terminal check of the whole registry (src/verification.ts). */
+/** A registry result of a terminal check (src/verification.ts). */
 export type RunCheck = { id: string; status: string; detail: string; command?: string };
 
 export type RunRecord = {
@@ -64,7 +64,13 @@ export type RunRecord = {
   /** Some failed properties are missing from `rules`: it held no more. */
   rules_cut?: boolean;
   checks?: RunCheck[];
-  /** How many registry results the run had, by status, when `checks` holds only some. */
+  /**
+   * In place of `checks` for a check of part of the registry (--only, --tool or --changed-from):
+   * the results of the entries it ran, and every other registry, acceptance or toolchain line
+   * that failed.
+   */
+  partial?: RunCheck[];
+  /** How many registry results the run had, by status, when `checks` or `partial` holds only some. */
   check_totals?: Record<string, number>;
   /** The model stage ran Quint's typecheck and it passed. */
   typechecked?: boolean;
@@ -149,6 +155,12 @@ function logChecks(checks: ReadonlyArray<RunCheck>): { checks: RunCheck[]; check
   return { checks: kept, ...(kept.length < ordered.length ? { check_totals: totalsOf(ordered) } : {}) };
 }
 
+/** The results of a check of part of the registry, kept as logChecks keeps a whole one's. */
+function logPartial(results: ReadonlyArray<RunCheck>): { partial: RunCheck[]; check_totals?: Record<string, number> } {
+  const { checks: partial, ...totals } = logChecks(results);
+  return { partial, ...totals };
+}
+
 const logModules = (modules: Readonly<Record<string, string>>): Record<string, string> => Object.fromEntries(Object.entries(modules).slice(0, MAX_MODULES).map(([file, digest]) => [clip(file, 200), clip(digest, 40)]));
 
 const recordBytes = (record: RunRecord): number => Buffer.byteLength(`${JSON.stringify(record)}\n`, "utf8");
@@ -162,9 +174,11 @@ const recordBytes = (record: RunRecord): number => Buffer.byteLength(`${JSON.str
  * writes could still make it too long, and then its words are cut shorter.
  */
 export function fitRecord(record: RunRecord, limit: number = MAX_RECORD_BYTES): RunRecord {
-  const fitted: RunRecord = { ...record, ...(record.checks ? { checks: record.checks.map((check) => ({ ...check })) } : {}), ...(record.rules ? { rules: record.rules.map((rule) => ({ ...rule })) } : {}), ...(record.modules ? { modules: { ...record.modules } } : {}) };
+  const copied = (checks: RunCheck[]): RunCheck[] => checks.map((check) => ({ ...check }));
+  const fitted: RunRecord = { ...record, ...(record.checks ? { checks: copied(record.checks) } : {}), ...(record.partial ? { partial: copied(record.partial) } : {}), ...(record.rules ? { rules: record.rules.map((rule) => ({ ...rule })) } : {}), ...(record.modules ? { modules: { ...record.modules } } : {}) };
   const rules = fitted.rules ?? [];
-  const checks = fitted.checks ?? [];
+  // A record holds the results of a whole-registry check or of a filtered one, never both.
+  const checks = fitted.checks ?? fitted.partial ?? [];
   const shed = <T>(items: T[], trim: (item: T) => void): void => {
     for (let at = items.length - 1; at >= 0 && recordBytes(fitted) > limit; at -= 1) trim(items[at]);
   };
@@ -292,6 +306,7 @@ export type RunOutcome = {
   /** What the check found for each property; the log keeps those that did not hold. */
   rules?: ReadonlyArray<RunRule>;
   checks?: ReadonlyArray<RunCheck>;
+  partial?: ReadonlyArray<RunCheck>;
   typechecked?: boolean;
   fingerprint?: string;
   modules?: Readonly<Record<string, string>>;
@@ -336,6 +351,7 @@ export function beginRun(repo: string, options: { source: "cli" | "console"; tab
         duration_ms: Date.now() - started,
         ...(outcome.rules ? logRules(outcome.rules) : {}),
         ...(outcome.checks ? logChecks(outcome.checks) : {}),
+        ...(outcome.partial ? logPartial(outcome.partial) : {}),
         ...(outcome.typechecked !== undefined ? { typechecked: outcome.typechecked } : {}),
         ...(outcome.fingerprint ? { fingerprint: outcome.fingerprint } : {}),
         ...(outcome.modules ? { modules: logModules(outcome.modules) } : {}),

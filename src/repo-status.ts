@@ -86,26 +86,32 @@ type History = {
   readonly state: CheckInfo["state"];
   /** The newest finished run that says how the repository stood. */
   readonly last?: RunRecord;
-  /** The newest finished run with registry results. */
-  readonly tests?: RunRecord;
+  /** The newest terminal check of the whole registry, then each filtered one since, oldest first. */
+  readonly registry: ReadonlyArray<RunRecord>;
   readonly running?: RunRecord;
   /** A run stopped or threw after the last complete one. */
   readonly stopped: boolean;
 };
 
+const sourceOf = (record: RunRecord): "cli" | "console" => (record.source === "console" ? "console" : "cli");
+
 /**
- * What a finished record says: complete when it holds stages or registry results. One with
- * neither is a console run that threw, which counts as stopped, or a run with nothing to say.
+ * What a finished record says. complete: it holds stages or a whole-registry check, or it is a
+ * terminal check that failed without saying more. partial: a terminal check of part of the
+ * registry in a repository without literate specs, which never replaces a complete one.
+ * stopped: interrupted, or a console run that threw. silent: a pass with nothing to say.
  */
-function ending(record: RunRecord): "complete" | "stopped" | "silent" {
+function ending(record: RunRecord): "complete" | "partial" | "stopped" | "silent" {
   if (record.status === "stopped") return "stopped";
   if ((Array.isArray(record.stages) && record.stages.length > 0) || Array.isArray(record.checks)) return "complete";
-  return record.status === "ok" ? "silent" : "stopped";
+  if (Array.isArray(record.partial)) return "partial";
+  if (record.status === "ok") return "silent";
+  return sourceOf(record) === "console" ? "stopped" : "complete";
 }
 
 function runHistory(records: ReadonlyArray<RunRecord>, now: Date): History {
   const finished = new Set(records.filter((record) => record.type === "check.finished").map((record) => record.run));
-  const ends: Array<{ readonly at: number; readonly kind: "complete" | "stopped"; readonly record: RunRecord }> = [];
+  const ends: Array<{ readonly at: number; readonly kind: "complete" | "partial" | "stopped"; readonly record: RunRecord }> = [];
   const open: Array<{ readonly at: number; readonly record: RunRecord }> = [];
   for (const record of records) {
     const at = Date.parse(record.at) || 0;
@@ -121,22 +127,21 @@ function runHistory(records: ReadonlyArray<RunRecord>, now: Date): History {
   // A stable sort: records of one moment keep their order in the log.
   ends.sort((a, b) => a.at - b.at);
   open.sort((a, b) => a.at - b.at);
-  const newest = ends.at(-1);
-  const complete = ends.filter((end) => end.kind === "complete").map((end) => end.record);
+  // A filtered check never stands for a whole one: it does not make up for one that stopped.
+  const whole = ends.filter((end) => end.kind !== "partial").at(-1);
   const running = open.at(-1)?.record;
-  const last = complete.at(-1);
-  const tests = complete.filter((record) => Array.isArray(record.checks)).at(-1);
-  const stopped = newest?.kind === "stopped";
+  const last = ends.filter((end) => end.kind === "complete").at(-1)?.record;
+  const reports = ends.map((end) => end.record).filter((record) => Array.isArray(record.checks) || Array.isArray(record.partial));
+  const registry = reports.slice(Math.max(0, reports.map((record) => Array.isArray(record.checks)).lastIndexOf(true)));
+  const stopped = whole?.kind === "stopped";
   return {
-    state: running ? "running" : !newest ? "never" : stopped ? "stopped" : "done",
+    state: running ? "running" : stopped ? "stopped" : ends.length > 0 ? "done" : "never",
     ...(last ? { last } : {}),
-    ...(tests ? { tests } : {}),
+    registry,
     ...(running ? { running } : {}),
     stopped,
   };
 }
-
-const sourceOf = (record: RunRecord): "cli" | "console" => (record.source === "console" ? "console" : "cli");
 
 type Clean = (text: unknown, limit: number) => string;
 
@@ -164,9 +169,9 @@ function stageLines(record: RunRecord, clean: Clean): StageLine[] {
 /** An entry that did not run (planned, or its tool missing) reads as skipped. */
 const testStatus = (value: unknown): StageStatus => (value === "ok" || value === "warn" || value === "error" ? value : "skipped");
 
-/** A record's registry results. */
+/** A record's registry results, of a whole check or of a filtered one. */
 function testLines(record: RunRecord, clean: Clean): TestLine[] {
-  const checks = Array.isArray(record.checks) ? record.checks : [];
+  const checks = Array.isArray(record.checks) ? record.checks : Array.isArray(record.partial) ? record.partial : [];
   return checks.flatMap((check) => {
     if (!check || typeof check.id !== "string") return [];
     return [{ id: clean(check.id, 120), status: testStatus(check.status), detail: clean(check.detail, 200), ...(typeof check.command === "string" && check.command ? { command: clean(check.command, 200) } : {}) }];
@@ -180,9 +185,57 @@ function testCount(record: RunRecord, lines: ReadonlyArray<TestLine>, status: St
   return Object.entries(totals).reduce((sum, [raw, count]) => sum + (testStatus(raw) === status && typeof count === "number" ? count : 0), 0);
 }
 
-function summaryOf(count: (status: StageStatus) => number): string {
-  const parts = [[count("ok"), "passed"], [count("error"), "failed"], [count("warn"), count("warn") === 1 ? "warning" : "warnings"], [count("skipped"), "skipped"]] as const;
-  return parts.filter(([n]) => n > 0).map(([n, words]) => `${n} ${words}`).join(" · ") || "Nothing ran";
+/** What counted, then what failed when nothing counted says so: a failed run never sums up as passed. */
+function summaryOf(count: (status: StageStatus) => number, unsaid?: "command" | "check"): string {
+  const tallies = [[count("ok"), "passed"], [count("error"), "failed"], [count("warn"), count("warn") === 1 ? "warning" : "warnings"], [count("skipped"), "skipped"]] as const;
+  const parts = tallies.filter(([n]) => n > 0).map(([n, words]) => `${n} ${words}`);
+  if (unsaid) parts.push(unsaid === "command" ? "the command failed" : "a check failed");
+  const words = parts.join(" · ") || "Nothing ran";
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+}
+
+/**
+ * How a failed run's failure shows when none of its stages or registry results does: "command"
+ * for a filtered check, which failed on what it was asked, such as an --only that names nothing.
+ */
+function unsaidFailure(record: RunRecord, stages: ReadonlyArray<StageLine>, clean: Clean): "command" | "check" | undefined {
+  if (record.status !== "error" || stages.some((line) => line.status === "error") || testCount(record, testLines(record, clean), "error") > 0) return undefined;
+  return Array.isArray(record.partial) ? "command" : "check";
+}
+
+/** The lines about the registry and the toolchains file, which every terminal check reads again. */
+const REGISTRY_LINE = /^(?:registry|toolchains)(?:\.|$)/u;
+
+type Standing = {
+  readonly info?: NonNullable<CheckInfo["tests"]>;
+  /** The lines of checks that looked at the specs and the registry as they are now. */
+  readonly current: ReadonlyArray<TestLine>;
+  /** Failed results those checks counted but kept no line for. */
+  readonly unlisted: number;
+};
+
+/**
+ * The terminal's registry results as they stand: the newest check of the whole registry, overlaid
+ * with each filtered one since, which replaces what it read again and keeps the rest.
+ */
+function standingTests(reports: ReadonlyArray<RunRecord>, changed: (record: RunRecord) => boolean, clean: Clean): Standing {
+  let results: Array<{ readonly line: TestLine; readonly record: RunRecord }> = [];
+  let unlisted = 0;
+  for (const record of reports) {
+    const lines = testLines(record, clean);
+    // An entry that ran again replaces its result and its acceptance.
+    const replaced = new Set(lines.flatMap((line) => (line.id.startsWith("spec.") ? [line.id, `acceptance.${line.id.slice("spec.".length)}`] : [line.id])));
+    results = [...results.filter((result) => !replaced.has(result.line.id) && !REGISTRY_LINE.test(result.line.id)), ...lines.map((line) => ({ line, record }))];
+    if (!changed(record)) unlisted += Math.max(0, testCount(record, lines, "error") - lines.filter((line) => line.status === "error").length);
+  }
+  // Dated by the newest check that still shows, or by the whole one when nothing does.
+  const newest = reports.filter((record, index) => (index === 0 && Array.isArray(record.checks)) || results.some((result) => result.record === record)).at(-1);
+  const stale = results.length > 0 ? results.some((result) => changed(result.record)) : newest !== undefined && changed(newest);
+  return {
+    ...(newest ? { info: { at: clean(newest.at, 40), stale, lines: results.map((result) => result.line) } } : {}),
+    current: results.filter((result) => !changed(result.record)).map((result) => result.line),
+    unlisted,
+  };
 }
 
 function typecheckedBy(record: RunRecord): boolean {
@@ -462,8 +515,10 @@ type Facts = {
   /** Some spec has Quint for the check to typecheck. */
   readonly typecheckable: boolean;
   readonly problems: ReadonlyArray<Problem>;
-  /** Failed registry results the record counted but had no line for. */
+  /** Failed registry results the terminal's checks counted but had no line for. */
   readonly unlisted: number;
+  /** The last check failed and nothing it recorded says how. */
+  readonly unexplained: boolean;
   readonly counts: Counts;
   readonly stageLines: ReadonlyArray<StageLine>;
   readonly untestedSpec?: string;
@@ -510,12 +565,17 @@ function decide(facts: Facts): Row {
   }
   if (facts.issues > 0) return fix();
   if (!history.last) {
+    // A filtered check can fail before the repository was ever checked whole.
+    if (problems.length > 0) return fix();
     return { state: "never-checked", next: runCheck(history.stopped ? stoppedLast : "This repository has not been checked yet."), check: { state: "todo", detail: history.stopped ? "The last check stopped" : "Not checked yet" } };
   }
   if (facts.stale) {
     return { state: "stale", next: runCheck(history.stopped ? stoppedLast : "The specs changed since the last check."), check: { state: "todo", detail: history.stopped ? "The last check stopped" : "Specs changed since the last check" } };
   }
   if (problems.length > 0) return fix();
+  if (facts.unexplained) {
+    return { state: "never-checked", next: runCheck("The last check failed without saying why."), check: { state: "todo", detail: "The last check failed" } };
+  }
   // A machine without Quint parses the specs but runs nothing, which must never read as passing.
   if (facts.typecheckable && !typecheckedBy(history.last)) {
     return {
@@ -602,8 +662,8 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
   const judged = loaded.specs.map((spec) => judgeSpec(spec, { ...evidence, unjudged: unjudged(last, spec.file, digests[spec.file], changedSince(last)) }, cited));
   const rules = judged.flatMap((item) => item.rules.map((rule) => ({ file: item.spec.file, rule })));
   const lines = last ? stageLines(last, clean) : [];
-  const testsStale = changedSince(history.tests);
-  const tests = history.tests ? testLines(history.tests, clean) : [];
+  const tests = standingTests(history.registry, changedSince, clean);
+  const unsaid = last ? unsaidFailure(last, lines, clean) : undefined;
 
   const issues = issueProblems(loaded.issues, new Set(loaded.specs.map((spec) => spec.file)), clean);
   // A stage problem stays only when nothing above names what failed in it.
@@ -614,7 +674,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     ...rules.filter((item) => item.rule.status.outcome === "broken").map((item) => propertyProblem(item.file, item.rule, "rule", stale)),
     ...rules.filter((item) => item.rule.status.outcome === "unreached").map((item) => propertyProblem(item.file, item.rule, "goal", stale)),
     ...stageProblems(recordedStages(last).length ? lines : [], covered, stale),
-    ...(testsStale ? [] : testProblems(tests)),
+    ...testProblems(tests.current),
   ]);
 
   const notes = noteCounts(path, ref.id);
@@ -650,7 +710,6 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
   });
 
   const entries = !("missing" in registry) && (!registry.decoded.ok || (registry.decoded.registry.spec ?? []).length > 0);
-  const unlisted = testsStale || !history.tests ? 0 : Math.max(0, testCount(history.tests, tests, "error") - tests.filter((line) => line.status === "error").length);
   const facts: Facts = {
     history,
     stale,
@@ -659,7 +718,8 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     specs: loaded.specs.length,
     typecheckable: loaded.specs.some((spec) => spec.rules.some((rule) => rule.quintBlocks.length > 0)),
     problems,
-    unlisted,
+    unlisted: tests.unlisted,
+    unexplained: unsaid === "check",
     counts,
     stageLines: lines,
     untestedSpec: judged.find((item) => item.stories.some((story) => !story.tested))?.spec.file,
@@ -679,7 +739,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     steps: steps(facts, row),
     counts,
     next: row.next,
-    check: checkInfo(history, stale, lines, testsStale, tests, findings.length, clean),
+    check: checkInfo(history, stale, lines, unsaid, tests.info, findings.length, clean),
     problems: problems.slice(0, MAX_PROBLEMS),
     specs,
     config: { spec_dir: loaded.config.specDir, mode: loaded.config.mode },
@@ -698,7 +758,7 @@ function agentNext(record: RunRecord, waiting: number, clean: Clean): string | u
   return typeof record.next?.action === "string" ? clean(record.next.action, 2_000) : undefined;
 }
 
-function checkInfo(history: History, stale: boolean, lines: ReadonlyArray<StageLine>, testsStale: boolean, tests: ReadonlyArray<TestLine>, waiting: number, clean: Clean): CheckInfo {
+function checkInfo(history: History, stale: boolean, lines: ReadonlyArray<StageLine>, unsaid: "command" | "check" | undefined, tests: CheckInfo["tests"], waiting: number, clean: Clean): CheckInfo {
   const { last, running } = history;
   let finished: CheckInfo["last"];
   if (last) {
@@ -713,7 +773,7 @@ function checkInfo(history: History, stale: boolean, lines: ReadonlyArray<StageL
       status: last.status === "ok" ? "ok" : "error",
       duration_ms: typeof last.duration_ms === "number" && Number.isFinite(last.duration_ms) ? Math.max(0, Math.round(last.duration_ms)) : 0,
       stages: lines,
-      summary: summaryOf((status) => (staged ? lines.filter((line) => line.status === status).length : testCount(last, registry, status))),
+      summary: summaryOf((status) => (staged ? lines.filter((line) => line.status === status).length : testCount(last, registry, status)), unsaid),
       skipped: staged ? lines.filter((line) => line.status === "skipped").map((line) => line.title) : [],
       ...(next ? { agent_next: next } : {}),
     };
@@ -723,7 +783,7 @@ function checkInfo(history: History, stale: boolean, lines: ReadonlyArray<StageL
     stale,
     ...(finished ? { last: finished } : {}),
     ...(running ? { running: { run: clean(running.run, 64), at: clean(running.at, 40), source: sourceOf(running) } } : {}),
-    ...(history.tests ? { tests: { at: clean(history.tests.at, 40), stale: testsStale, lines: tests } } : {}),
+    ...(tests ? { tests } : {}),
   };
 }
 
