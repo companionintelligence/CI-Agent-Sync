@@ -612,8 +612,35 @@ async function modelRunChecks(): Promise<void> {
   const named = unread.checks.filter((check) => check.id.startsWith("model.spec/probe.md:")).map((check) => check.detail.split(" written")[0]).sort();
   assert(JSON.stringify(named) === JSON.stringify(["`alwaysBelowTwo` is an invariant", "`canBump` is a guard", "`jump` is an event"]), `the unread definitions are named ${JSON.stringify(named)}`);
   assert(stage(unread, "always").status === "skipped" && nextStep(unread.stages).action.startsWith("Declare each definition the model stage names"), `after unread definitions the stages read ${JSON.stringify([stage(unread, "always"), nextStep(unread.stages)])}`);
-  const helpers = await pipelineOf("type Op = Add(int) | Clear\ndef twice(x: int): int = x * 2\npure def bump(s: State): State = {\n  val after = s.count + 1\n  { count: after }\n}\npure def alwaysNotNegative(s: State): bool = s.count >= 0");
+  const helpers = await pipelineOf("type Op = Add(int) | Clear\ndef twice(x: int): int = x * 2\ndef same(s) = s\ndef digits(s) = { digit: s.count }\npure def bump(s: State): State = {\n  val after = s.count + 1\n  { count: after }\n}\npure def alwaysNotNegative(s: State): bool = s.count >= 0");
   assert(stage(helpers, "model").status === "ok" && !stage(helpers, "model").reason.includes("not compared"), `helpers and constructors read ${JSON.stringify(stage(helpers, "model"))}`);
+
+  // Quint's types tell an event or a guard however its head is written, and a name nested or
+  // quoted somewhere else does not stand in for it.
+  const typed = await pipelineOf([
+    "type Next = State",
+    "pure def bump(s: State): State = {",
+    "  pure val sink = 1",
+    "  { count: s.count + sink }",
+    "}",
+    'pure val note = "see def fall for the details"',
+    "def sink(s) = { count: -100 }",
+    "def fall(s: State): State = { count: -1 }",
+    "pure def halve(s) = { count: s.count / 2 }",
+    "pure def lower(s: State): Next = { count: -2 }",
+    "pure def leap: (State) => State = s => { count: -3 }",
+    'def pay(s) = { state: { count: s.count - 1 }, out: List("paid") }',
+    "def canBump(s) = s.count < 2",
+    "pure def canHalve(s: Next): bool = true",
+    "pure def canReset(s: State): State = { count: 0 }",
+  ].join("\n"));
+  const typedNames = typed.checks.filter((check) => check.id.startsWith("model.spec/probe.md:")).map((check) => check.detail.split(" written")[0].replaceAll("`", "")).sort().join("; ");
+  assert(typedNames === "canBump is a guard; canHalve is a guard; canReset is an event; fall is an event; halve is an event; leap is an event; lower is an event; pay is an event; sink is an event", `definitions read by their types are named ${typedNames || JSON.stringify(typed.stages[0])}`);
+  assert(typed.checks.some((check) => check.detail.endsWith("declare it `pure def sink(s: State, ...): State` at the start of its line")), `an unread event is not told how to be written: ${JSON.stringify(typed.checks)}`);
+
+  // A guard whose result is another name for bool is applied.
+  const flagged = await pipelineOf("type Flag = bool\ntype Open = Flag\npure def canBump(s: State): Open = s.count < 1\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysAtMostOne(s: State): bool = s.count <= 1");
+  assert(stage(flagged, "model").status === "ok" && property(flagged, "alwaysAtMostOne") === "holds", `a guard returning an alias of bool reads ${JSON.stringify([flagged.stages[0], flagged.properties])}`);
 
   // A constant that states a rule is run, or listed, and never held by definition.
   const claims = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\npure val alwaysBroken: bool = false\npure val sometimesNever: bool = false\npure val lawNever: bool = false");

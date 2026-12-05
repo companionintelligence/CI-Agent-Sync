@@ -14,6 +14,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
+import type { DefinitionTypes } from "./quint-ir.ts";
 import { misplaced } from "./repo-paths.ts";
 import { resolveInsideRepo } from "./verification.ts";
 
@@ -449,7 +450,7 @@ function checkReservedName(name: string, file: string, line: number, column: num
 }
 
 /** Quint source with each comment blanked and every line kept, so no bracket or `=` in one is read as code. */
-function blankComments(code: string): string {
+export function blankComments(code: string): string {
   return code.replace(/("(?:[^"\\\n]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/gu, (found: string, text: string | undefined) => text ?? found.replace(/[^\n]/gu, " "));
 }
 
@@ -519,8 +520,10 @@ function definitionHead(text: string): DefinitionHead | undefined {
 
 type NamedRole = { readonly role: QuintRole; readonly target?: string };
 
-/** The role a name's prefix gives a definition, when it gives one. */
-function prefixRole(name: string, returnType: string | undefined): NamedRole | undefined {
+const BOOL: ReadonlySet<string> = new Set(["bool"]);
+
+/** The role a name's prefix gives a definition, when it gives one. A guard returns one of `truths`. */
+function prefixRole(name: string, returnType: string | undefined, truths: ReadonlySet<string> = BOOL): NamedRole | undefined {
   if (/^always[A-Z0-9_]/u.test(name)) return { role: "always" };
   if (/^step[A-Z0-9_]/u.test(name)) return { role: "step" };
   if (/^sometimes[A-Z0-9_]/u.test(name)) return { role: "sometimes" };
@@ -528,11 +531,20 @@ function prefixRole(name: string, returnType: string | undefined): NamedRole | u
   if (/^law[A-Z0-9_]/u.test(name)) return { role: "law" };
   if (/^refines[A-Z0-9_]/u.test(name)) return { role: "refines", target: name.slice("refines".length) };
   if (/^declassify[A-Z0-9_]/u.test(name)) return { role: "declassify" };
-  if (/^can[A-Z]/u.test(name) && returnType === "bool") {
+  if (/^can[A-Z]/u.test(name) && returnType !== undefined && truths.has(returnType)) {
     const rest = name.slice(3);
     return { role: "guard", target: rest.charAt(0).toLowerCase() + rest.slice(1) };
   }
   return undefined;
+}
+
+/** The roles that state a rule: each is run, or listed as not run. */
+const RULE_ROLES: ReadonlySet<QuintRole> = new Set<QuintRole>(["always", "step", "sometimes", "leadsTo", "law", "refines"]);
+
+/** The rule a definition's name says it states, when it names one. */
+function ruleNamed(name: string): NamedRole | undefined {
+  const named = prefixRole(name, undefined);
+  return named && RULE_ROLES.has(named.role) ? named : undefined;
 }
 
 /** The role of a value, by its name. */
@@ -561,23 +573,36 @@ function claimRole(head: DefinitionHead, truthTypes: ReadonlySet<string>): Named
   return valueRole(head.name).role === "helper" && !NOT_A_CLAIM.test(head.body) ? named : undefined;
 }
 
-/** `bool`, and the names a spec's blocks give it. */
+/** `bool`, and the names the blocks' types give it, one through another. */
 function truthTypes(blocks: ReadonlyArray<string>): ReadonlySet<string> {
-  const aliases = blocks.flatMap((code) => [...blankComments(code).matchAll(/^[ \t]*type[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*bool[ \t\r]*$/gmu)].map((match) => match[1]));
-  return new Set(["bool", ...aliases]);
+  const aliases = blocks.flatMap((code) => [...blankComments(code).matchAll(/^[ \t]*type[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t\r]*$/gmu)].map((match) => ({ name: match[1], of: match[2] })));
+  const truths = new Set(BOOL);
+  for (let size = 0; size < truths.size; ) {
+    size = truths.size;
+    for (const alias of aliases) if (truths.has(alias.of)) truths.add(alias.name);
+  }
+  return truths;
 }
 
 /** The role of a definition: a `val` as the rule it states, if it states one, and else by its name as a value; any other by its prefix first. */
 function definitionRole(head: DefinitionHead, truths: ReadonlySet<string>): NamedRole {
   if (head.keyword === "val" && head.params === undefined) return claimRole(head, truths) ?? valueRole(head.name);
   if (head.params === undefined && head.name === "initial") return { role: "initial" };
-  return prefixRole(head.name, head.returnType) ?? (head.params === undefined ? valueRole(head.name) : { role: "helper" });
+  return prefixRole(head.name, head.returnType, truths) ?? (head.params === undefined ? valueRole(head.name) : { role: "helper" });
 }
 
 /** A helper that takes the state first and returns it, alone or with effects, is a transition. */
 function isTransition(params: ReadonlyArray<{ readonly type: string }>, returnType: string | undefined, stateType: string | undefined): boolean {
   const returned = returnType ?? "";
   return Boolean(stateType) && params.length >= 1 && params[0].type === stateType && (returned === stateType || (returned.includes(`state: ${stateType}`) && returned.includes("out:")));
+}
+
+/** A name whose prefix keeps a definition out of the step, whatever it takes and returns. */
+const NOT_AN_EVENT = /^(?:always|step|sometimes|leadsTo|law|refines|declassify|can)[A-Z0-9_]/u;
+
+/** Whether the step takes `decl` as an event. */
+export function isStepTransition(decl: QuintDecl, stateType: string | undefined): boolean {
+  return !NOT_AN_EVENT.test(decl.name) && (decl.role === "transition" || (decl.role === "helper" && isTransition(decl.params, decl.returnType, stateType)));
 }
 
 /** How many lines a definition's head may run over. */
@@ -977,30 +1002,66 @@ export function parseLiterateSpec(
   return { ok: issues.length === 0, spec, issues };
 }
 
-/** A definition Quint reads at the top of a spec's module that the spec's declarations do not hold. */
+/** A definition Quint reads at the top of a spec's module, as it types it. */
+export type QuintDefinition = {
+  readonly name: string;
+  /** The spec's line its name stands on. */
+  readonly line: number;
+  /** Its text from `val`, `def`, `temporal` or `run` on, with the lines after it. */
+  readonly text: string;
+  readonly types: DefinitionTypes;
+};
+
+/**
+ * The text of the definition whose name stands at `line` and `column` (1-based) of comment-free
+ * `lines`, from its keyword on; undefined when no keyword writes it, as for a variant's
+ * constructor.
+ */
+export function writtenDefinition(lines: ReadonlyArray<string>, line: number, column: number): string | undefined {
+  const at = lines[line - 1] ?? "";
+  const before = [...lines.slice(Math.max(0, line - 1 - HEAD_LINES), line - 1), at.slice(0, column - 1)].join("\n");
+  const keyword = /(?<![A-Za-z0-9_.])((?:pure\s+)?(?:val|def|temporal|run))\s+$/u.exec(before)?.[1];
+  if (keyword === undefined) return undefined;
+  return `${keyword.replace(/\s+/gu, " ")} ${[at.slice(column - 1), ...lines.slice(line, line + HEAD_LINES)].map((each) => each.trim()).join(" ")}`;
+}
+
+/** What a definition is, by its name and by Quint's types. */
+function typedRole(def: QuintDefinition, head: DefinitionHead | undefined, truths: ReadonlySet<string>, stateType: string | undefined): QuintRole {
+  const rule = ruleNamed(def.name);
+  const value = valueRole(def.name).role;
+  if (rule && head?.params !== undefined) return rule.role;
+  if (rule) return def.types.truth && (head?.returnType !== undefined || value === "helper") ? rule.role : value;
+  const named = prefixRole(def.name, undefined);
+  if (!named && /^can[A-Z]/u.test(def.name) && def.types.asksState) return "guard";
+  if (!named && value === "helper" && def.types.movesState) return "transition";
+  if (!head) return named?.role ?? value;
+  const { role } = definitionRole(head, truths);
+  return role === "helper" && isTransition(splitParams(head.params ?? ""), head.returnType, stateType) ? "transition" : role;
+}
+
+/** Whether the check reads `decl` as the `role` the definition has, `asks` for one Quint types as taking the state first. */
+function readsAs(decl: QuintDecl, role: QuintRole, asks: boolean, stateType: string | undefined): boolean {
+  if (role === "transition") return isStepTransition(decl, stateType);
+  if (role === "guard" && asks) return decl.role === "guard" && decl.params[0]?.type === stateType;
+  return decl.role === role;
+}
+
+/** A definition Quint reads at the top of a spec's module that the check does not read as what it is. */
 export type UnreadDefinition = { readonly name: string; readonly role: QuintRole; readonly line: number };
 
 /**
- * Those of `defined`, the definitions Quint reads in a spec's module, that its declarations do
- * not hold although a rule block writes them, each with the role it would have. Helpers are
- * left out: the check has nothing to run for them. So is a definition Quint makes itself, such
- * as a variant's constructor, since no block writes it.
+ * Those of `defined`, the definitions Quint reads in a spec's module, that the spec's
+ * declarations do not hold as the role each has by its name and types, so the check would leave
+ * them out. Helpers are not asked for: the check has nothing to run for them.
  */
-export function unreadDefinitions(spec: LiterateSpec, defined: ReadonlyArray<string>): UnreadDefinition[] {
-  const read = new Set(spec.declarations.map((decl) => decl.name));
-  const blocks = spec.rules.flatMap((rule) => rule.quintBlocks).map((block) => ({ startLine: block.startLine, code: blankComments(block.code) }));
-  const truths = truthTypes(blocks.map((block) => block.code));
-  return defined.filter((name) => !read.has(name) && /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)).flatMap((name) => {
-    const written = new RegExp(`(?<![A-Za-z0-9_.])(?:pure\\s+)?(?:val|def|temporal|run)\\s+${name}(?![A-Za-z0-9_])`, "u");
-    for (const block of blocks) {
-      const found = written.exec(block.code);
-      if (!found) continue;
-      const head = definitionHead(block.code.slice(found.index).split(/\r?\n/u).slice(0, HEAD_LINES).map((line) => line.trim()).join(" "));
-      let role = head ? definitionRole(head, truths).role : (prefixRole(name, undefined) ?? valueRole(name)).role;
-      if (head && role === "helper" && isTransition(splitParams(head.params ?? ""), head.returnType, spec.stateType)) role = "transition";
-      return role === "helper" ? [] : [{ name, role, line: block.startLine + block.code.slice(0, found.index).split("\n").length - 1 }];
-    }
-    return [];
+export function unreadDefinitions(spec: LiterateSpec, defined: ReadonlyArray<QuintDefinition>): UnreadDefinition[] {
+  const blocks = spec.rules.flatMap((rule) => rule.quintBlocks.map((block) => block.code));
+  const truths = truthTypes(blocks);
+  return defined.flatMap((def) => {
+    const role = typedRole(def, definitionHead(def.text), truths, spec.stateType);
+    if (role === "helper") return [];
+    const held = spec.declarations.some((decl) => decl.name === def.name && def.line >= decl.line && def.line < decl.line + decl.raw.split("\n").length && readsAs(decl, role, def.types.asksState, spec.stateType));
+    return held ? [] : [{ name: def.name, role, line: def.line }];
   });
 }
 

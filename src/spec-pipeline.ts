@@ -6,12 +6,12 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
 import { commandPath, makeWorkFolder, removeWorkFolder, runCommandAsync, safeDetail } from "./core.ts";
-import { SEED, parseQuintJson, quintEnv } from "./quint-ir.ts";
+import { definitionTypes, loadModelIr, moduleDeclarations, QUINT_PINNED, SEED, quintEnv } from "./quint-ir.ts";
 import { MISPLACED_WHY, misplaced } from "./repo-paths.ts";
 import { quintExecution, quintResultLine, stepsTaken } from "./spec-kit.ts";
-import { loadLiterateSpecs, loadXConfig, sha256Hex, unreadDefinitions, type LiterateRule, type LiterateSpec, type QuintDecl, type QuintRole, type UnreadDefinition, type XConfig } from "./spec-literate.ts";
+import { blankComments, isStepTransition, loadLiterateSpecs, loadXConfig, sha256Hex, unreadDefinitions, writtenDefinition, type LiterateRule, type LiterateSpec, type QuintDecl, type QuintDefinition, type QuintRole, type UnreadDefinition, type XConfig } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile } from "./spec-lock.ts";
 import { hideHome } from "./toolchains.ts";
 import { resolveInsideRepo, type Check } from "./verification.ts";
@@ -85,8 +85,6 @@ export function toolBin(repo: string, binName: string): string | undefined {
 function toolPlace(repo: string, bin: string): string {
   return bin.startsWith(join(repo, "node_modules", ".bin")) ? "in node_modules/.bin" : "on PATH";
 }
-
-const EXCLUDED_TRANSITION_RE = /^(?:always|step|sometimes|leadsTo|law|refines|declassify|can)[A-Z0-9_]/u;
 
 function parseTypeDefinitions(allCode: string): Map<string, string> {
   const types = new Map<string, string>();
@@ -346,6 +344,8 @@ export type SynthesizedModule = {
   /** `type` definitions by name, and the strings a `str` parameter is picked from. */
   readonly typeMap: ReadonlyMap<string, string>;
   readonly strDomain: ReadonlyArray<string>;
+  /** The spec's line behind each line of `code` that a rule block writes. */
+  readonly specLines: ReadonlyArray<number | undefined>;
 };
 
 /**
@@ -370,23 +370,19 @@ export const checksState = (decl: QuintDecl, stateType: string | undefined): boo
   (decl.role === "always" || decl.role === "sometimes") && (decl.params.length === 0 || (decl.params.length === 1 && (stateType === undefined || decl.params[0].type === stateType)));
 
 export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: SynthesisOptions = {}): SynthesizedModule {
-  const blockTexts = spec.rules.flatMap((r) => r.quintBlocks.map((b) => b.code.trim())).filter(Boolean);
-  const allCode = blockTexts.join("\n\n");
+  const blocks = spec.rules
+    .flatMap((rule) => rule.quintBlocks)
+    // Trimming drops the blank lines a block opens with.
+    .map((block) => ({ text: block.code.trim(), line: block.startLine + block.code.slice(0, block.code.length - block.code.trimStart().length).split("\n").length - 1 }))
+    .filter((block) => block.text);
+  const allCode = blocks.map((block) => block.text).join("\n\n");
+  // The module's first line opens it, and the blocks follow it one blank line apart.
+  const specLines = [undefined, ...blocks.flatMap((block, index) => [...(index ? [undefined] : []), ...block.text.split(/\r?\n/u).map((_, offset) => block.line + offset)])];
   const initialDecl = spec.declarations.find((d) => d.role === "initial");
   const parseStateDecl = spec.declarations.find((d) => d.name === "parseState");
   const stateType = spec.stateType ?? initialDecl?.returnType ?? parseStateDecl?.returnType;
 
-  const isTransitionDecl = (d: QuintDecl): boolean => {
-    if (EXCLUDED_TRANSITION_RE.test(d.name)) return false;
-    if (d.role === "transition") return true;
-    if (d.role === "helper" && stateType && d.params.length >= 1 && d.params[0].type === stateType) {
-      const ret = d.returnType ?? "";
-      return ret === stateType || (ret.includes(`state: ${stateType}`) && ret.includes("out:"));
-    }
-    return false;
-  };
-
-  const transitions = spec.declarations.filter(isTransitionDecl);
+  const transitions = spec.declarations.filter((decl) => isStepTransition(decl, stateType));
   const guardsByTarget = new Map<string, QuintDecl>();
   for (const d of spec.declarations) {
     if (d.role === "guard" && d.target) guardsByTarget.set(d.target, d);
@@ -522,7 +518,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
   }
 
   const code = `module ${spec.moduleName} {\n${bodyParts.join("\n\n")}\n}\n`;
-  return { code, hasMachine, alwaysInvs, sometimesInvs, ...(gap ? { gap } : {}), ...(stateType ? { stateType } : {}), events, ...(names && hasMachine ? { fired: names.fired } : {}), typeMap, strDomain };
+  return { code, hasMachine, alwaysInvs, sometimesInvs, ...(gap ? { gap } : {}), ...(stateType ? { stateType } : {}), events, ...(names && hasMachine ? { fired: names.fired } : {}), typeMap, strDomain, specLines };
 }
 
 /** Wrap a literate spec's Quint rule blocks into a runnable Quint module when it defines a state machine. */
@@ -1076,22 +1072,36 @@ function rulesNotRun(entries: ReadonlyArray<LaidOutModule>): { readonly always: 
   return found;
 }
 
-/** The definitions Quint reads in a module, as `quint parse` writes them, or undefined when it wrote none. */
-async function quintDefinitions(quintBin: string, entry: LaidOutModule): Promise<string[] | undefined> {
-  const written = `${entry.absQnt}.parse.json`;
-  const result = await runCommandAsync(quintBin, ["parse", entry.absQnt, "--out", written], { cwd: dirname(entry.absQnt), timeoutMs: 60_000, env: quintEnv() });
-  if (result.exitCode !== 0 || result.timedOut) return undefined;
-  try {
-    const found = parseQuintJson(readFileSync(written, "utf8"))?.modules?.find((module: { name?: unknown }) => module?.name === entry.spec.moduleName);
-    return Array.isArray(found?.declarations) ? found.declarations.filter((item: { kind?: unknown }) => item?.kind === "def").map((item: { name?: unknown }) => String(item.name)) : undefined;
-  } catch {
-    return undefined;
-  }
+/** The definitions the rule blocks write in a module, as Quint reads and types them, or undefined when it wrote no types. */
+async function quintDefinitions(quintBin: string, entry: LaidOutModule): Promise<QuintDefinition[] | undefined> {
+  const read = await loadModelIr(dirname(entry.absQnt), basename(entry.absQnt), { quint: quintBin, version: QUINT_PINNED, timeoutMs: 60_000 });
+  if (!read.ok) return undefined;
+  const module = read.ir.modules.find((item) => item.name === entry.spec.moduleName);
+  if (!module) return undefined;
+  const types = definitionTypes(read.ir, module);
+  const lines = blankComments(entry.synth.code).split("\n");
+  return moduleDeclarations(read.ir, module).flatMap((def) => {
+    const at = def.kind === "def" && def.loc?.file === read.ir.source ? def.loc : undefined;
+    const line = at ? entry.synth.specLines[at.line - 1] : undefined;
+    const text = at && line !== undefined ? writtenDefinition(lines, at.line, at.col) : undefined;
+    return line === undefined || text === undefined ? [] : [{ name: def.name, line, text, types: types(def) }];
+  });
 }
 
 /** What a definition the check does not read is, in a check line. */
 const UNREAD_AS: Partial<Record<QuintRole, string>> = { initial: "the initial state", transition: "an event", guard: "a guard", always: "an invariant", sometimes: "a goal", step: "a step property", leadsTo: "a liveness rule", law: "a law", refines: "a refinement" };
 const unreadAs = (role: QuintRole): string => UNREAD_AS[role] ?? `a ${role} definition`;
+
+/** How to write a definition so the check reads it as what it is. */
+function writeAs(name: string, role: QuintRole, state: string): string {
+  const start = "at the start of its line";
+  if (role === "transition" && /^can[A-Z0-9_]/u.test(name)) return `\`can\` names a guard, so give the event another name and declare it with \`pure def\` ${start}, taking and returning \`${state}\``;
+  if (role === "transition") return `declare it \`pure def ${name}(s: ${state}, ...): ${state}\` ${start}`;
+  if (role === "guard") return `declare it \`pure def ${name}(s: ${state}, ...): bool\` ${start}`;
+  if (role === "initial") return `declare it \`pure val initial: ${state}\` ${start}`;
+  if (role === "always" || role === "sometimes") return `declare it \`pure def ${name}(s: ${state}): bool\` or \`pure val ${name}: bool\` ${start}`;
+  return `declare it with \`pure val\` or \`pure def\` ${start}, with its types written`;
+}
 
 /** How many rules not run a sentence names; the check lines name them all. */
 export const NAMED_NOT_RUN = 4;
@@ -1154,7 +1164,7 @@ export async function runSpecPipeline(
 
       const typecheckFailures: Array<{ file: string; detail: string }> = [];
       /** Definitions Quint reads that this check does not, so it would run nothing for them. */
-      const unread: Array<UnreadDefinition & { file: string }> = [];
+      const unread: Array<UnreadDefinition & { file: string; state: string }> = [];
       let uncompared = false;
       for (const entry of synthesizedEntries) {
         const res = await runCommandAsync(quintBin, ["typecheck", entry.absQnt], {
@@ -1173,9 +1183,9 @@ export async function runSpecPipeline(
         }
         const defined = await quintDefinitions(quintBin, entry);
         if (defined === undefined) uncompared = true;
-        else unread.push(...unreadDefinitions(entry.spec, defined).map((item) => ({ ...item, file: entry.spec.file })));
+        else unread.push(...unreadDefinitions(entry.spec, defined).map((item) => ({ ...item, file: entry.spec.file, state: entry.synth.stateType ?? "State" })));
       }
-      for (const item of unread) checks.push({ id: `model.${item.file}:${item.line}`, status: "error", detail: `\`${item.name}\` is ${unreadAs(item.role)} written in a form the check does not read, so the check would leave it out; declare it with \`pure val\` or \`pure def\` at the start of its line` });
+      for (const item of unread) checks.push({ id: `model.${item.file}:${item.line}`, status: "error", detail: `\`${item.name}\` is ${unreadAs(item.role)} written in a form the check does not read, so the check would leave it out; ${writeAs(item.name, item.role, item.state)}` });
 
       if (typecheckFailures.length > 0) {
         modelValid = false;
@@ -1193,7 +1203,7 @@ export async function runSpecPipeline(
         stages.push({
           stage: "model",
           status: "ok",
-          reason: `${loaded.specs.length} spec module(s), ${loaded.specs.reduce((n, s) => n + s.rules.length, 0)} rule(s) parsed and typechecked${uncompared ? "; definitions not compared: quint parse wrote no module" : ""}`,
+          reason: `${loaded.specs.length} spec module(s), ${loaded.specs.reduce((n, s) => n + s.rules.length, 0)} rule(s) parsed and typechecked${uncompared ? "; definitions not compared: quint wrote no types" : ""}`,
         });
       }
     } else {
@@ -1536,7 +1546,7 @@ const NO_STEP_FIX = "No run took a step, so only the initial state was checked. 
 const NO_RESULT_FIX = "Quint ended without saying what it checked. Compare its version with the pin (`agentctl spec toolchains`), then run the check again.";
 const AT_START_FIX = "A goal that holds at the start is reached without a step, so it shows nothing about the events. Name a state that only the events reach.";
 const TRACES_UNREAD_FIX = "A trace is not read through a link that leads out of the repository, into .git or nowhere. Keep the trace file itself in test/traces/, or delete the link.";
-const UNREAD_FIX = "Declare each definition the model stage names with `pure val` or `pure def`, at the start of its line: the check runs only what it reads.";
+const UNREAD_FIX = "Declare each definition the model stage names as its check line says, with `pure val` or `pure def` at the start of its line and its types written: the check runs only what it reads.";
 const TYPECHECK_FIX = "Correct the first type error the model stage names: `agentctl spec check --repo .` repeats it.";
 
 /** The fix a stage's failure or warning calls for. */
