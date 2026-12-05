@@ -66,6 +66,11 @@ function templateChecks(): void {
   const archive = "quint_evaluator-x86_64-unknown-linux-gnu.tar.gz";
   assert(text.includes(`/${archive}"`) && text.includes(`echo "${evaluator.sha256?.[archive]}  $archive" | sha256sum --check -`), "the Quint evaluator is not checked against the sha256 toolchains.yaml pins");
   assert(text.includes("spec check --repo . --frozen"), "the workflow does not run the frozen spec check");
+  // The header says what fails the job and what is only reported.
+  const header = text.slice(0, text.indexOf("\nname:")).split("\n").map((line) => line.replace(/^# ?/u, "")).join(" ");
+  for (const claim of ["missing or does not decode", 'gate = "required" fails or cannot run', "skipped because Quint is missing", "replay, proof and explore", "has not been signed off", "only reported", '"advisory"']) {
+    assert(header.includes(claim), `the workflow's header does not say what fails the job and what is only reported (it lacks "${claim}")`);
+  }
 
   // The pr variant is the same file with the owner's triggers.
   const pr = parseYaml(ciTemplate(CI_WORKFLOW, "pr").content) as any;

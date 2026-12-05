@@ -1,8 +1,15 @@
 # agent-sync-template: ci-spec-check 3
 #
-# Spec check: runs `agentctl spec check --repo . --frozen`. The run fails when any of the ten
-# stages fails, and, because it is frozen, when a spec change has not been signed off in
-# spec/lock.json (a person runs `agentctl spec accept --repo . --apply` and commits the lock).
+# Spec check: runs `agentctl spec check --repo . --frozen`. The job fails when:
+# - the registry, .agent-configs/specs.toml, is missing or does not decode;
+# - a registry entry with gate = "required" fails or cannot run;
+# - a stage fails, or model, always or sometimes is skipped because Quint is missing
+#   (replay, proof and explore, which the check does not run, are skipped and do not fail it);
+# - a spec change has not been signed off: the check is frozen, so it fails until a person
+#   runs `agentctl spec accept --repo . --apply` and commits spec/lock.json.
+# Everything else is only reported and leaves the job green: warnings, and a registry entry
+# with the default gate, "advisory", that fails or does not run (the check names it as the
+# next step, and `agentctl status` lists it as a problem).
 #
 # `agentctl ci init --repo . --apply` installs this file and records its sha256 in
 # .agent-configs/managed.json. `agentctl skills upgrade` and `ci init --apply` replace it with a
