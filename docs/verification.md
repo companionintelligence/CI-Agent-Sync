@@ -659,7 +659,9 @@ replay. Read which stages ran ([what each stage runs](#commands)).
 
 A required `tool = "quint"` entry names `max_steps` and `seed`. `spec check`
 runs `quint typecheck`, a seeded `quint run`, and `quint verify` at that bound
-when the entry has a `.qnt` artefact. `--save-counterexample` writes a failing
+when the entry has a `.qnt` artefact. Any other entry gets the typecheck and the
+seeded run, reported as warnings when they fail; `quint verify`, which needs Java 21
+and can take minutes, runs for a required entry only. `--save-counterexample` writes a failing
 run to `test/traces/<id>/`; the next check fails if that file is removed. The
 files are written as spec files are, never through a symbolic link, and a
 record that resolves outside the repository is not read.
