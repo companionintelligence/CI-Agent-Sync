@@ -107,16 +107,28 @@ function splitTopLevel(raw: string, sep: string): string[] {
   return parts;
 }
 
+/** How many of the spec's own strings the step picks a `str` from, besides "a" and "b". */
+const SPEC_STRINGS = 10;
+
+/**
+ * The strings the step picks a `str` parameter from: "a" and "b", then the strings the spec
+ * compares with `==` or `!=`, then the others it writes, such as the members of a set a guard
+ * asks `contains` of. Strings in comments and the paths of imports are not values.
+ */
 function collectSpecStringLiterals(allCode: string): string[] {
+  const code = blankComments(allCode).replace(/^[ \t]*(?:import|export)\b.*$/gmu, "");
+  const strings = [...code.matchAll(/"([^"\n]*)"/gu)];
+  // No escape reads the same in Quint and in JSON, so a string with a backslash is left out.
+  const usable = (text: string): boolean => text.length >= 1 && text.length <= 40 && !/[\\\u0000-\u001f]/u.test(text);
+  const compared = strings.filter((m) => /(?:==|!=)\s*$/u.test(code.slice(Math.max(0, m.index - 8), m.index))).map((m) => m[1]);
   const extras: string[] = [];
   const seen = new Set(["a", "b"]);
-  for (const m of allCode.matchAll(/(?:==|!=)\s*"([A-Za-z0-9_-]{1,24})"/gu)) {
-    const val = m[1];
-    if (!seen.has(val)) {
-      seen.add(val);
-      extras.push(val);
-      if (extras.length >= 6) break;
-    }
+  for (const val of [...compared, ...strings.map((m) => m[1])]) {
+    if (!usable(val)) continue;
+    if (seen.has(val)) continue;
+    seen.add(val);
+    extras.push(val);
+    if (extras.length >= SPEC_STRINGS) break;
   }
   return ["a", "b", ...extras];
 }
@@ -321,6 +333,8 @@ export type SynthesizedModule = {
   readonly stateType?: string;
   /** The transitions in the step, in declaration order. */
   readonly events: ReadonlyArray<SynthesizedEvent>;
+  /** The transitions the step leaves out, so no run takes them, and why. */
+  readonly leftOut: ReadonlyArray<{ readonly name: string; readonly why: string }>;
   /** In a traceable module: the variable holding the events a run has taken. */
   readonly fired?: string;
   /** `type` definitions by name, and the strings a `str` parameter is picked from. */
@@ -390,6 +404,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
   const actions: string[] = [];
   const events: SynthesizedEvent[] = [];
   const dropped: string[] = [];
+  const leftOut: Array<{ name: string; why: string }> = [];
 
   if (initialDecl && stateType && transitions.length > 0) {
     for (const [position, t] of transitions.entries()) {
@@ -405,6 +420,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
         const binding = buildParamBinding(varName, extraParams[i].type, typeMap, strDomain);
         if (!binding) {
           dropped.push(`\`${extraParams[i].name}: ${extraParams[i].type}\` of \`${t.name}\``);
+          leftOut.push({ name: t.name, why: `the step cannot pick its parameter \`${extraParams[i].name}: ${extraParams[i].type}\`` });
           supported = false;
           break;
         }
@@ -515,6 +531,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
       alwaysInvs: always.map(({ name, invName }) => ({ name, invName })),
       sometimesInvs: sometimes.map(({ name, invName }) => ({ name, invName })),
       events: [],
+      leftOut: [],
       typeMap,
       strDomain,
       specLines: [],
@@ -522,7 +539,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
   }
 
   const code = moduleText(spec.moduleName, allCode, extraLines);
-  return { code, hasMachine, alwaysInvs, sometimesInvs, ...(gap ? { gap } : {}), ...(stateType ? { stateType } : {}), events, ...(names && hasMachine ? { fired: names.fired } : {}), typeMap, strDomain, specLines, ...(constants ? { constants } : {}) };
+  return { code, hasMachine, alwaysInvs, sometimesInvs, ...(gap ? { gap } : {}), ...(stateType ? { stateType } : {}), events, leftOut, ...(names && hasMachine ? { fired: names.fired } : {}), typeMap, strDomain, specLines, ...(constants ? { constants } : {}) };
 }
 
 /** Wrap a literate spec's Quint rule blocks into a runnable Quint module when it defines a state machine. */
@@ -1055,6 +1072,7 @@ const UNCOUNTED = "events not counted: quint printed no witness counts";
 
 /** Openings of stage reasons, which stageFix reads. */
 const NEVER_FIRED = "no simulated run fired";
+const LEFT_OUT = "left out of every run:";
 const NO_STEP = "no step was taken";
 const NO_RESULT = "no result from quint";
 const NO_VALUE = "no value for a `const` read by";
@@ -1063,6 +1081,9 @@ const AT_START = "holds in the initial state";
 
 /** How a stage names the specs whose invariants or goals no run checks on the whole model. */
 const CANNOT_STEP = "cannot step the model of";
+
+/** What an event the step leaves out needs. */
+const PICKABLE = "give each of its parameters a type the step can pick: int, bool, str, a record or tuple of those, or a sum type without payloads";
 
 /** How the traces stage names the traces it did not read. */
 const TRACES_UNREAD = "not read:";
@@ -1467,6 +1488,22 @@ export async function runSpecPipeline(
         stages[at] = stage.status === "ok" ? { ...stage, status: "warn", reason: `${warning}; ${stage.reason}` } : { ...stage, reason: `${stage.reason}; ${warning}` };
       }
 
+      // An event the step leaves out is in no run, whatever rules its spec has: each is named, with
+      // why. Where the model steps without it, the sometimes stage says its goals were sought
+      // without it, unless the always stage names the spec as one no run steps whole.
+      const leftOut = synthesizedEntries.flatMap((entry) => entry.synth.leftOut.map((event) => ({ entry, ...event })));
+      for (const { entry, name, why } of leftOut) checks.push({ id: `event.${entry.spec.moduleName}.${name}`, status: "warn", detail: `${LEFT_OUT} ${why}, so no run takes ${name} and nothing is checked after it; ${PICKABLE}` });
+      const goalsWithout = leftOut.filter(({ entry }) =>
+        entry.synth.hasMachine
+        && !(alwaysBlocked !== undefined && namedUnstepped(alwaysBlocked, entry.spec.file))
+        && entry.spec.declarations.some((decl) => decl.role === "sometimes" && !isConstantRule(decl) && checksState(decl, entry.synth.stateType)));
+      const goalsAt = stages.findIndex((item) => item.stage === "sometimes");
+      if (goalsWithout.length > 0 && goalsAt >= 0) {
+        const stage = stages[goalsAt];
+        const warning = `${LEFT_OUT} ${goalsWithout.map(({ entry, name }) => `${entry.spec.moduleName}.${name}`).join(", ")}`;
+        stages[goalsAt] = stage.status === "ok" ? { ...stage, status: "warn", reason: `${warning}; ${stage.reason}` } : { ...stage, reason: `${stage.reason}; ${warning}` };
+      }
+
       // 4: replay
       stages.push({ stage: "replay", status: "skipped", reason: "this check replays no trace against the code" });
     }
@@ -1638,7 +1675,8 @@ export const STAGE_FIXES: Readonly<Record<StageName, { readonly error: string; r
 
 const UNSTEPPED_FIX = "No run checks these invariants or goals on the whole model. Declare `pure val initial: State = ...` and transitions that take the state first, and give every other transition parameter a type the step can pick: int, bool, str, a record or tuple of those, or a sum type without payloads.";
 
-const NEVER_FIRED_FIX = "An event no run takes is checked against nothing. Loosen its guard, or add the events that reach the state it needs. The step picks each int from -1, 0, 1 and 5, and each str from \"a\", \"b\" and strings the spec compares with == or !=.";
+const NEVER_FIRED_FIX = `An event no run takes is checked against nothing. Loosen its guard, or add the events that reach the state it needs. The step picks each int from -1, 0, 1 and 5, and each str from "a", "b" and the first ${SPEC_STRINGS} other strings the spec writes, those it compares with == or != first.`;
+const LEFT_OUT_FIX = `An event the step leaves out is taken by no run, so nothing is checked after it. To bring it in, ${PICKABLE}.`;
 const NO_STEP_FIX = "No run took a step, so only the initial state was checked. Check the guards of the events: at least one has to be enabled in the initial state.";
 const NO_RESULT_FIX = "Quint ended without saying what it checked. Compare its version with the pin (`agentctl spec toolchains`), then run the check again.";
 const AT_START_FIX = "A goal that holds at the start is reached without a step, so it shows nothing about the events. Name a state that only the events reach.";
@@ -1662,6 +1700,7 @@ export function stageFix(stage: StageName, status: StageOutcome["status"], reaso
   if (status === "warn" && reason.startsWith(CANNOT_STEP)) return UNSTEPPED_FIX;
   if (status === "error" && reason.startsWith(NO_STEP)) return NO_STEP_FIX;
   if (status === "warn" && reason.startsWith(NEVER_FIRED)) return NEVER_FIRED_FIX;
+  if (status === "warn" && reason.startsWith(LEFT_OUT)) return LEFT_OUT_FIX;
   if (status === "warn" && reason.startsWith(NO_RESULT)) return NO_RESULT_FIX;
   if (status === "warn" && reason.startsWith(AT_START)) return AT_START_FIX;
   if (status === "warn" && reason.startsWith(NO_VALUE)) return NO_VALUE_FIX;

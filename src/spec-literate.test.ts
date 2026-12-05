@@ -14,7 +14,7 @@ import {
 import { signOff } from "./console-api.ts";
 import { acceptChecks, alwaysChecks, verifyChecks } from "./spec-kit.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
-import { STAGES, auditTestCitations, freezeStages, nextStep, notPassed, ruleCitations, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, unrunForTool, validateJsonlTrace } from "./spec-pipeline.ts";
+import { STAGES, analyzeAndSynthesizeQuintModule, auditTestCitations, freezeStages, nextStep, notPassed, ruleCitations, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, unrunForTool, validateJsonlTrace } from "./spec-pipeline.ts";
 import { openStudio, sendRaw } from "./console-spec.test.ts";
 import { buildStudioPayload } from "./spec-payload.ts";
 
@@ -428,6 +428,7 @@ pure val initial: BadState = { count: "wrong" }
   });
 
   definitionShapeChecks();
+  stepDomainChecks();
   await signedDependencyChecks();
   await withoutQuintChecks();
   if (commandPath("quint")) await modelRunChecks();
@@ -437,6 +438,33 @@ pure val initial: BadState = { count: "wrong" }
 }
 
 /** A definition is read however its head is laid out: over lines, with nested brackets or comments. */
+/**
+ * The strings the step picks a `str` from are "a", "b" and those the spec writes, compared ones
+ * first, but not those of a comment or an import; a transition it cannot take is named, with why.
+ */
+function stepDomainChecks(): void {
+  const synth = (quint: string) => {
+    const parsed = parseLiterateSpec(`# Probe\n\n## Story: Count\n\n### Counting\n\n\`\`\`quint\n${quint}\n\`\`\`\n`, "spec/probe/index.md");
+    assert(parsed.ok && parsed.spec, `the probe spec did not parse: ${JSON.stringify(parsed.issues)}`);
+    return analyzeAndSynthesizeQuintModule(parsed.spec);
+  };
+  const invited = synth([
+    'import other.* from "./other"',
+    "type State = { count: int, who: str }",
+    'pure val initial: State = { count: 0, who: "nobody" } // "commented"',
+    'pure val INVITED: Set[str] = Set("alice", "bob")',
+    "pure def canJoin(s: State, name: str): bool = INVITED.contains(name) and name != \"carol\"",
+    "pure def join(s: State, name: str): State = { count: s.count + 1, who: name }",
+    "pure val NOTE = \"a back\\\\slash\"",
+  ].join("\n"));
+  assert(JSON.stringify(invited.strDomain) === JSON.stringify(["a", "b", "carol", "nobody", "alice", "bob"]), `the step picks a str from ${JSON.stringify(invited.strDomain)}`);
+  assert(invited.code.includes('nondet __p1 = oneOf(Set("a", "b", "carol", "nobody", "alice", "bob"))') && invited.leftOut.length === 0, `the step of join reads ${invited.code}`);
+  const many = synth(["type State = { n: int }", "pure val initial: State = { n: 0 }", `pure val NAMES = Set(${Array.from({ length: 14 }, (_, i) => `"n${i}"`).join(", ")})`].join("\n"));
+  assert(many.strDomain.length === 12 && many.strDomain.at(-1) === "n9", `a spec with many strings gives the step ${JSON.stringify(many.strDomain)}`);
+  const commands = synth(["type State = { n: int }", "type Cmd = Add(int) | Clear", "pure val initial: State = { n: 0 }", "pure def execute(s: State, c: Cmd): State = s", "pure def bump(s: State): State = { n: s.n + 1 }"].join("\n"));
+  assert(JSON.stringify(commands.leftOut) === JSON.stringify([{ name: "execute", why: "the step cannot pick its parameter `c: Cmd`" }]) && commands.events.map((event) => event.name).join() === "bump", `the left-out events read ${JSON.stringify(commands.leftOut)}`);
+}
+
 function definitionShapeChecks(): void {
   const quint = [
     "type State = { n: int }",
@@ -647,8 +675,22 @@ async function modelRunChecks(): Promise<void> {
   assert(property(atStart, "sometimesZero") === "at-start" && property(atStart, "sometimesTwo") === "holds", `the goals read ${JSON.stringify(atStart.properties)}`);
 
   // An event no run takes is named: nothing was checked after it.
-  const unfired = await pipelineOf('pure val admins: Set[str] = Set("root")\npure def canPromote(s: State, by: str): bool = admins.contains(by)\npure def promote(s: State, by: str): State = { count: s.count + 2 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0');
+  const unfired = await pipelineOf("pure def canPromote(s: State, by: int): bool = by > 100\npure def promote(s: State, by: int): State = { count: s.count + 2 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0");
   assert(stage(unfired, "always").status === "warn" && stage(unfired, "always").reason.startsWith("no simulated run fired probe.promote; 1 always invariant(s) held"), `an event no run takes reads ${JSON.stringify(stage(unfired, "always"))}`);
+
+  // A guard that asks for a member of a set of names passes: the step picks the strings the spec writes.
+  const invited = await pipelineOf('pure val INVITED: Set[str] = Set("alice", "bob")\npure def canJoin(s: State, name: str): bool = INVITED.contains(name)\npure def join(s: State, name: str): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0');
+  assert(stage(invited, "always").status === "ok" && !invited.checks.some((check) => check.id === "event.probe.join"), `an event guarded by a set of names reads ${JSON.stringify([stage(invited, "always"), invited.checks.filter((check) => check.id.startsWith("event."))])}`);
+
+  // An event the step cannot take is named, with the parameter it cannot pick, whatever rules the spec has.
+  const commands = "type Cmd = Add(int) | Clear\npure def execute(s: State, c: Cmd): State = match c {\n  | Add(k) => { count: s.count + k }\n  | Clear => { count: 0 }\n}\npure def bump(s: State): State = { count: s.count + 1 }";
+  const leftOut = (result: Awaited<ReturnType<typeof runSpecPipeline>>) => result.checks.find((check) => check.id === "event.probe.execute");
+  const goalsLeftOut = await pipelineOf(`${commands}\npure def sometimesTwo(s: State): bool = s.count == 2`);
+  assert(stage(goalsLeftOut, "sometimes").status === "warn" && stage(goalsLeftOut, "sometimes").reason.startsWith("left out of every run: probe.execute; 1 sometimes witness(es) reached"), `an event left out of a spec with goals alone reads ${JSON.stringify(stage(goalsLeftOut, "sometimes"))}`);
+  assert(leftOut(goalsLeftOut)?.status === "warn" && leftOut(goalsLeftOut)!.detail.startsWith("left out of every run: the step cannot pick its parameter `c: Cmd`, so no run takes execute"), `the left-out event reads ${JSON.stringify(leftOut(goalsLeftOut))}`);
+  assert(nextStep(goalsLeftOut.stages.map((item) => (item.stage === "review" ? { ...item, status: "ok" as const } : item))).action.startsWith("An event the step leaves out"), "an event the step leaves out did not get its own fix");
+  const invariantsLeftOut = await pipelineOf(`${commands}\npure def alwaysNotNegative(s: State): bool = s.count >= -100`);
+  assert(stage(invariantsLeftOut, "always").status === "warn" && stage(invariantsLeftOut, "always").reason.startsWith("cannot step the model of spec/probe.md: the step cannot pick `c: Cmd` of `execute`") && leftOut(invariantsLeftOut)?.status === "warn", `an event left out of a spec with invariants reads ${JSON.stringify([stage(invariantsLeftOut, "always"), leftOut(invariantsLeftOut)])}`);
 
   // A module whose runs all stop at a goal is run once more to the end: events and steps are still judged.
   const goalsOnly = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure def canReset(s: State): bool = s.count > 1000\npure def reset(s: State): State = { count: 0 }\npure def sometimesTwo(s: State): bool = s.count == 2");
@@ -764,9 +806,10 @@ async function modelRunChecks(): Promise<void> {
   for (const name of ["always", "sometimes"] as const) assert(nextStep([stage(still, name)]).action.startsWith("A rule that takes nothing is false in every state"), `a false constant without a machine asks next: ${JSON.stringify(nextStep([stage(still, name)]))}`);
   assert(property(still, "alwaysDoubles") === "broken" && property(still, "sometimesFour") === "holds" && property(still, "sometimesFive") === "unreached" && still.properties.every((item) => item.seed === undefined), `constants without a machine are recorded ${JSON.stringify(still.properties)}`);
   assert(still.checks.some((check) => check.id === "always.probe.alwaysDoubles" && check.detail === "invariant alwaysDoubles is false: it takes nothing, so it breaks without a step"), `a false constant says ${JSON.stringify(still.checks)}`);
-  // A transition no run can pick blocks no constant.
+  // A transition no run can pick blocks no constant, and is named all the same.
   const sure = await pipelineOf("type Op = Add(int) | Clear\npure def perform(s: State, op: Op): State = s\npure val alwaysSure: bool = 1 + 1 == 2");
   assert(stage(sure, "always").status === "ok" && property(sure, "alwaysSure") === "holds", `a true constant beside a transition no run can pick reads ${JSON.stringify(sure.stages)}`);
+  assert(sure.checks.some((check) => check.id === "event.probe.perform" && check.status === "warn" && check.detail.includes("`op: Op`")), `a transition no run can pick is not named: ${JSON.stringify(sure.checks)}`);
   // One that reads a `const` with no value cannot be run, so it neither passes nor fails.
   const open = await pipelineOf("const limit: int\npure val alwaysBounded: bool = limit > 0\npure val sometimesBounded: bool = limit > 1");
   for (const name of ["always", "sometimes"]) assert(stage(open, name).status === "warn" && stage(open, name).reason === `no value for a \`const\` read by probe.${name}Bounded`, `a rule over a const with no value reads ${JSON.stringify(stage(open, name))}`);
