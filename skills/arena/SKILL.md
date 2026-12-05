@@ -17,11 +17,15 @@ Build two to four candidates in isolation, judge them by the same evidence, keep
 2. One worktree per candidate, from the same base commit:
 
    ```sh
-   git worktree add ../<repo>-arena-a -b arena/<task>-a
-   git worktree add ../<repo>-arena-b -b arena/<task>-b
+   BASE=$(git rev-parse HEAD)
+   agentctl worktrees add ../<repo>-arena-a --branch arena/<task>-a --base "$BASE" \
+     --agent <agent> --why "arena candidate A: <approach>"
+   agentctl worktrees add ../<repo>-arena-b --branch arena/<task>-b --base "$BASE" \
+     --agent <agent> --why "arena candidate B: <approach>"
    ```
 
-   Record each in the task notes: owner (which agent), approach, base commit (see `worktrees`).
+   `add` records each candidate's agent, approach and base commit in the repository's worktree
+   registry; `agentctl worktrees list` shows them side by side (see `worktrees`).
 3. Give every candidate the same brief. Do not let one see another's code.
 
 ## Judge
@@ -40,4 +44,6 @@ self-contained and its tests come with it. Rerun the full check after each graft
 ## Clean up
 
 Remove losing worktrees and branches only after the person agrees; list them first:
-`git worktree list`. Never force-delete a branch with unpushed work.
+`agentctl worktrees list`. After `git worktree remove` of a clean candidate, `agentctl worktrees
+prune` drops its record; it never deletes a worktree or a branch. Never force-delete a branch
+with unpushed work.

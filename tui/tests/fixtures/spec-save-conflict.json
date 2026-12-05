@@ -1,0 +1,5 @@
+{
+  "kind": "spec-save",
+  "status": "error",
+  "message": "spec/notes/index.md changed since the editor loaded it, for example by a rule saved on its own or an agent. Review the file's changes before you save."
+}

@@ -1,0 +1,6 @@
+{
+  "kind": "spec-new",
+  "status": "error",
+  "message": "spec/billing/index.md already exists and is non-empty",
+  "file": "spec/billing/index.md"
+}

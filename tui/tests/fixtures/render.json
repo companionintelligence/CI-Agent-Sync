@@ -1,0 +1,32 @@
+{
+  "kind": "render",
+  "status": "ok",
+  "message": "Generated 21 portable artifacts under <store>/local/rendered",
+  "data": {
+    "output": "<store>/local/rendered",
+    "outputs": [
+      "vscode/settings.json",
+      "vscode/mcp.json",
+      "vscode/extensions.txt",
+      "workspace/companion-intelligence.code-workspace",
+      "workspace/companion-intelligence.local.code-workspace",
+      "workspace/repository-status.json",
+      "workspace/README.md",
+      "aider-desk/mcp-servers.json",
+      "aider-desk/README.md",
+      "clients/hermes.md",
+      "clients/openclaw.md",
+      "clients/claude.md",
+      "clients/codex.md",
+      "clients/gemini.md",
+      "clients/copilot.md",
+      "clients/opencode.md",
+      "clients/aider-desk.md",
+      "clients/antigravity.md",
+      "clients/pi.md",
+      "clients/capability-bundles.yaml",
+      "clients/harnesses.yaml"
+    ],
+    "machine": "macos-laptop"
+  }
+}

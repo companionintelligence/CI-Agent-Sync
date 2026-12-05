@@ -1,0 +1,8 @@
+{
+  "kind": "spec-rule-save",
+  "status": "ok",
+  "message": "Saved \"Story: Keep notes on this machine / The notebook never holds more notes than its limit\" in spec/notes/index.md",
+  "file": "spec/notes/index.md",
+  "rule": "Story: Keep notes on this machine / The notebook never holds more notes than its limit",
+  "base": "b71fd92b26ca0e19a3a84a85173b3c9e33abc6cccea9f4d703acf8a1fdaf6958"
+}

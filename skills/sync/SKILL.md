@@ -24,7 +24,9 @@ Iterate on requirements, model, generated core, shell, UI, and tests until only 
    agentctl spec check --repo .
    ```
    Stages reported: `model`, `always`, `sometimes`, `replay`, `types`, `proof`, `tests`,
-   `traces`, `explore`, `review`.
+   `traces`, `explore`, `review`. A skipped stage did not run: `replay`, `types`, `proof` and
+   `explore` always report skipped, and `step*`, `leadsTo*`, `law*` and `refines*` rules are
+   listed as not run, so run the repository's own type check, proofs and tests for those.
 3. **Cite specs in tests and keep drivers pure**:
    - Every test that checks spec behaviour cites the spec file and rule heading in a comment,
      e.g. `// spec/billing/index.md, "Stripe webhook is the only entitlement writer"`.

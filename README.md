@@ -32,12 +32,21 @@ identity remain local to each app.
 | --- | --- | --- |
 | Prepare a new machine | `./scripts/bootstrap-machine.zsh` | Installs the safe local shell of the store |
 | Connect credentials | `./bin/agentctl credentials op setup` then `./bin/agentctl credentials op import` | Uses 1Password without copying values into Git |
-| Open the GUI | `./bin/agent-atlas --open` or `./bin/agentctl atlas --open` | Starts the loopback-only console at `/` (specs, the 10-stage check, blueprints, skills, agents) and the setup wizard at `/setup` |
+| Open the GUI | `./bin/agent-atlas --open` or `./bin/agentctl atlas --open` | Starts the loopback-only console at `/` (each repository's Home, its specs with Problems, Rules and Coverage, Setup and New app) and the setup wizard at `/setup` |
 | Open the desktop app | `npm run desktop:dev` | The same console in a Tauri window; quitting stops it. See [docs/agent-atlas.md](docs/agent-atlas.md#desktop-app) |
-| Start a privacy-first app | `./bin/agentctl new local-first-app ../my-app --apply` | Copies a blueprint (spec, core, loopback server, cited tests) into a new folder; `new list` shows every blueprint |
-| Link skills into a repo | `./bin/agentctl skills link --repo ../my-app --apply` | Symlinks the first-party skills for Claude Code and Codex, makes `CLAUDE.md` import `AGENTS.md`; `--guardrails` adds Claude Code deny rules |
+| Open the console in a terminal | `./bin/agent-atlas-tui` or `npm run tui` | The same screens in a terminal (Rust, built on the first run); starts a console on `127.0.0.1`, or attaches to a running one with `--url`. See [docs/agent-atlas.md](docs/agent-atlas.md#terminal-console) |
+| Start a privacy-first app | `./bin/agentctl new local-first-app ../my-app --apply` | Copies a blueprint (spec, core, loopback server, cited tests, CI workflow) into a new folder. `api-service` is a keyed JSON API with export and erase; `mobile-companion` is a phone web app paired by a code from your terminal; `new list` shows every blueprint |
+| Link skills into a repo | `./bin/agentctl skills link --repo ../my-app --apply` | Symlinks the first-party skills for Claude Code and Codex, makes `CLAUDE.md` import `AGENTS.md`; `--guardrails` writes `.claude/settings.json` with Claude Code rules that deny edits to `gen/`, `.spec-cache/` and `spec/lock.json`, and ask before a sign-off; a settings file of your own is kept, and the plan prints the rules to merge by hand |
+| Start a task in its own worktree | `./bin/agentctl worktrees add ../CI-Agent-Sync-docs --branch me/docs --agent claude-code --why "Rewrite the setup guide"` | Runs `git worktree add` on a new branch and records which agent made it and why, in the repository's git folder; `record` registers a worktree made another way. See [skills/worktrees/SKILL.md](skills/worktrees/SKILL.md) |
+| See who made each worktree | `./bin/agentctl worktrees list` | Every worktree with its branch, agent, reason and age, marking the unregistered and missing ones; `prune` and `forget` tidy the record and never delete a worktree or branch |
+| Watch checks from any terminal | `./bin/agent-atlas --open`, then `./bin/agentctl spec check --repo ../my-app` | The open console marks the checkout running and shows the outcome when the check ends, over a loopback event stream. See [docs/agent-atlas.md](docs/agent-atlas.md#live-updates) |
+| See where a repository stands | `./bin/agentctl status --repo ../my-app` | Write, check and sign off at a glance, with the problems and the one next step; `agent-sync` with no arguments shows it for the current folder. See [docs/verification.md](docs/verification.md#where-a-repository-stands) |
+| Upgrade what agentctl wrote | `./bin/agentctl skills upgrade --repo ../my-app` | Plans updates to what `skills link` and `ci init` recorded. `--apply` replaces a file or block recorded in `../my-app/.agent-configs/managed.json` only while it still matches its sha256 (`--diff` shows your edits), upgrades the guardrails and the `.gitignore` links block while they are still in the form their first version wrote, recorded or not, records what it upgrades (adding the links block where there is none), and leaves a link in `../my-app/.agent-configs/managed.local.json` alone once you repoint it |
+| Gate CI on signed-off specs | `./bin/agentctl ci init --repo ../my-app --apply` | Writes `../my-app/.github/workflows/spec-check.yml`, which runs `spec check --frozen` with the pinned tools, started by hand; `--triggers pr` is the owner's call. See [docs/verification.md](docs/verification.md#the-frozen-check-in-ci) |
 | Check the machine | `./bin/agentctl doctor --json` | Reports commands, configs, endpoints, and credential backend status |
 | Check reliability boundaries | `npm test` | Exercises bounded child processes, wizard failure responses, and action-size limits |
+| Check the docs | `./bin/agentctl docs check` | Every relative link and anchor, backticked path, `npm run` script, `./bin/` file and `agentctl` command in the docs exists. See [docs/agent-atlas.md](docs/agent-atlas.md#docs-check) |
+| Check token contrast | `./bin/agentctl contrast check` | Every pair in `integrations/contrast-pairs.yaml` meets WCAG AA in both themes; `./bin/agentctl check` runs it too. See [docs/agent-atlas.md](docs/agent-atlas.md#contrast-gate) |
 | Check Hub + Memory CLIs | `./bin/agentctl companion status --json` | Runs the native `cihub` and `ci` checks through one stable bridge |
 | Use a terminal menu | `./bin/agentctl companion tui` | Launches a small read-oriented TUI for Hub, Memory, readiness, and backup |
 | Check the fleet | `./bin/agentctl fleet smoke --json --strict` | Verifies Tailscale and Hub liveness for named targets |
@@ -54,11 +63,12 @@ identity remain local to each app.
 | Back up agent configs | `./bin/agentctl backup` | Creates a redacted snapshot under `local/backups/` |
 | Plan a sync | `./bin/agentctl sync` | Shows what would be distributed; use `--apply` only after review |
 | Check verification toolchains | `./bin/agentctl spec toolchains` | Probes the pinned Quint, Effect, LemmaScript, Dafny, Storybook and Bombadil installs. See [docs/verification.md](docs/verification.md) |
+| Install the verification tools | `./scripts/setup-toolchains.sh status` then `./scripts/setup-toolchains.sh install --apply` | Installs the pinned Quint (with Apalache and its evaluator), Dafny and Bombadil releases, each checked against its sha256, with wrappers in `~/.local/bin`; `install` alone prints the plan. See [docs/verification.md](docs/verification.md#installing-the-toolchains-on-a-machine) |
 | Run a repo's spec checks | `./bin/agentctl spec check --repo .` | Runs each spec registry entry's check, bounded, and with literate specs the ten stages and a `next:` line; a skipped check never counts as passed. `--frozen` fails on unaccepted spec changes, for CI |
 | Start a spec registry | `./bin/agentctl spec init --repo . --apply` | Writes `.agent-configs/specs.toml` from the template, only when the file is absent |
 | Check spec stories and rules | `./bin/agentctl spec stories --repo .` | Validates `spec/**/*.md` and checks every rule against its Quint model. See [docs/spec-format.md](docs/spec-format.md) |
 | Generate code from a spec | `./bin/agentctl spec gen --repo .` | Writes the TypeScript core, Effect adapter, React hook and trace replay from the model; `--check` finds drift. See [docs/spec-gen.md](docs/spec-gen.md) |
-| Check a spec end to end | `./bin/agentctl spec verify --repo . --only ID` | Stories, generator drift, committed traces against the model, typecheck, invariants, witnesses, TLC properties and the LemmaScript proof. A run that takes no step is an error, and a violation shows its counterexample |
+| Check a spec end to end | `./bin/agentctl spec verify --repo . --only ID` | Stories, generator drift, committed traces against the model, typecheck, invariants, witnesses, TLC properties and the LemmaScript proof. A run that takes no step is an error, and a violation shows its counterexample. A literate spec is only parsed here, and reads skipped: `spec check` runs it |
 | Accept a reviewed spec | `./bin/agentctl spec review --repo .` then `./bin/agentctl spec accept --repo . --only ID --apply` | Records the hashes of the spec, the model, the generated files and the traces manifest, with the seed of every run; `spec check` reports a stale acceptance |
 
 The shortest useful setup is:
@@ -117,7 +127,9 @@ The bounded process, service discovery, and recovery contract is in
 To expose the console beyond the laptop, you must opt in explicitly with
 `--allow-remote`; the console adds no authentication, so loopback is the
 recommended and supported default. Even then it answers only to an IP address
-or the `--bind` value, not to other host names.
+or the `--bind` value, not to other host names. To run it as a CI Hub app behind
+the Hub's proxy, with its own sign-in, use Hub mode and its container image, in
+[docs/hub.md](docs/hub.md).
 
 
 ## How it fits together

@@ -1,0 +1,323 @@
+{
+  "status": "ok",
+  "v": 1,
+  "repo": {
+    "id": "demo-notes",
+    "name": "demo-notes",
+    "display": "~/devel/ci/demo-notes"
+  },
+  "generated_at": "2026-12-03T21:58:00.000Z",
+  "config": {
+    "spec_dir": "spec",
+    "mode": "typescript"
+  },
+  "state": "failing",
+  "steps": [
+    {
+      "id": "write",
+      "label": "Write",
+      "state": "error",
+      "detail": "2 problems in the specs"
+    },
+    {
+      "id": "check",
+      "label": "Check",
+      "state": "error",
+      "detail": "2 problems"
+    },
+    {
+      "id": "signoff",
+      "label": "Sign off",
+      "state": "current",
+      "detail": "10 changes waiting"
+    }
+  ],
+  "counts": {
+    "rules": {
+      "label": "0 of 6 hold",
+      "sub": "6 not checked",
+      "total": 6,
+      "hold": 0,
+      "broken": 0,
+      "unchecked": 6
+    },
+    "stories": {
+      "label": "2 of 2 tested",
+      "total": 2,
+      "tested": 2
+    },
+    "signoff": {
+      "label": "10 changes waiting",
+      "sub": "Never signed off",
+      "waiting": 10,
+      "lock": false
+    },
+    "notes": {
+      "label": "1 open on the prototype",
+      "sub": "1 done",
+      "open": 1,
+      "done": 1,
+      "prototypes": 1
+    }
+  },
+  "next": {
+    "id": "fix",
+    "label": "Fix 2 problems",
+    "detail": "rule \"### A rule outside a story\" must be under a ## story heading",
+    "route": "#/spec?spec=spec%2Fbroken.md&tab=problems",
+    "command": "agentctl spec check"
+  },
+  "check": {
+    "state": "done",
+    "stale": false,
+    "last": {
+      "run": "Bk3nQ8sVwX2a",
+      "at": "2026-12-03T21:55:00.000Z",
+      "source": "cli",
+      "frozen": false,
+      "status": "error",
+      "duration_ms": 912,
+      "stages": [
+        {
+          "stage": "model",
+          "title": "Model",
+          "status": "error",
+          "reason": "2 spec issue(s): spec/broken.md: rule \"### A rule outside a story\" must be under a ## story heading"
+        },
+        {
+          "stage": "always",
+          "title": "Always",
+          "status": "skipped",
+          "reason": "model stage failed"
+        },
+        {
+          "stage": "sometimes",
+          "title": "Sometimes",
+          "status": "skipped",
+          "reason": "model stage failed"
+        },
+        {
+          "stage": "replay",
+          "title": "Replay",
+          "status": "skipped",
+          "reason": "model stage failed"
+        },
+        {
+          "stage": "types",
+          "title": "Types",
+          "status": "skipped",
+          "reason": "model stage failed"
+        },
+        {
+          "stage": "proof",
+          "title": "Proof",
+          "status": "skipped",
+          "reason": "model stage failed"
+        },
+        {
+          "stage": "tests",
+          "title": "Tests",
+          "status": "skipped",
+          "reason": "model stage failed"
+        },
+        {
+          "stage": "traces",
+          "title": "Traces",
+          "status": "skipped",
+          "reason": "model stage failed"
+        },
+        {
+          "stage": "explore",
+          "title": "Explore",
+          "status": "skipped",
+          "reason": "model stage failed"
+        },
+        {
+          "stage": "review",
+          "title": "Review",
+          "status": "warn",
+          "reason": "10 unaccepted change(s) since spec/lock.json; run `agentctl spec accept --apply`"
+        }
+      ],
+      "summary": "1 failed · 1 warning · 8 skipped",
+      "skipped": [
+        "Always",
+        "Sometimes",
+        "Replay",
+        "Types",
+        "Proof",
+        "Tests",
+        "Traces",
+        "Explore"
+      ],
+      "agent_next": "Fix the first spec issue: run `agentctl spec stories --repo .` and correct the heading, frontmatter or Quint it names."
+    },
+    "tests": {
+      "at": "2026-12-03T21:55:00.000Z",
+      "stale": false,
+      "lines": [
+        {
+          "id": "spec.notes",
+          "status": "ok",
+          "detail": "passed in 192 ms",
+          "command": "npm test"
+        }
+      ]
+    }
+  },
+  "problems": [
+    {
+      "id": "issue:spec/broken.md:3",
+      "kind": "issue",
+      "spec": "spec/broken.md",
+      "title": "rule \"### A rule outside a story\" must be under a ## story heading",
+      "detail": "Line 3.",
+      "fix": "Fix the first spec issue: run `agentctl spec stories --repo .` and correct the heading, frontmatter or Quint it names.",
+      "command": "agentctl spec stories --repo .",
+      "route": "#/spec?spec=spec%2Fbroken.md&tab=problems",
+      "stale": false
+    },
+    {
+      "id": "issue:spec/broken.md:5",
+      "kind": "issue",
+      "spec": "spec/broken.md",
+      "title": "```quint block is only allowed under a ### rule heading",
+      "detail": "Line 5.",
+      "fix": "Fix the first spec issue: run `agentctl spec stories --repo .` and correct the heading, frontmatter or Quint it names.",
+      "command": "agentctl spec stories --repo .",
+      "route": "#/spec?spec=spec%2Fbroken.md&tab=problems",
+      "stale": false
+    }
+  ],
+  "specs": [
+    {
+      "file": "spec/broken.md",
+      "title": "Broken",
+      "module": "broken",
+      "state": "failing",
+      "label": "2 problems · No rules yet · No stories yet · 1 change waiting",
+      "rules": {
+        "label": "No rules yet",
+        "total": 0,
+        "hold": 0,
+        "broken": 0,
+        "unchecked": 0
+      },
+      "stories": {
+        "label": "No stories yet",
+        "total": 0,
+        "tested": 0
+      },
+      "waiting": 1,
+      "problems": 2,
+      "route": "#/spec?spec=spec%2Fbroken.md&tab=problems",
+      "rule_status": [],
+      "story_status": []
+    },
+    {
+      "file": "spec/notes/index.md",
+      "title": "Notes",
+      "module": "notes",
+      "state": "unchecked",
+      "label": "0 of 6 hold · 2 of 2 tested · 9 changes waiting",
+      "rules": {
+        "label": "0 of 6 hold",
+        "sub": "6 not checked",
+        "total": 6,
+        "hold": 0,
+        "broken": 0,
+        "unchecked": 6
+      },
+      "stories": {
+        "label": "2 of 2 tested",
+        "total": 2,
+        "tested": 2
+      },
+      "waiting": 9,
+      "problems": 0,
+      "route": "#/spec?spec=spec%2Fnotes%2Findex.md&tab=rules",
+      "rule_status": [
+        {
+          "key": "Story: Keep notes on this machine / A note can be added while the notebook has room",
+          "heading": "A note can be added while the notebook has room",
+          "story": "Keep notes on this machine",
+          "line": 10,
+          "outcome": "unchecked",
+          "why": "Skipped on the last check.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Keep notes on this machine / The notebook never holds more than its limit",
+          "heading": "The notebook never holds more than its limit",
+          "story": "Keep notes on this machine",
+          "line": 25,
+          "outcome": "unchecked",
+          "why": "Skipped on the last check.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Keep notes on this machine / Every note has an id below the next id",
+          "heading": "Every note has an id below the next id",
+          "story": "Keep notes on this machine",
+          "line": 31,
+          "outcome": "unchecked",
+          "why": "Skipped on the last check.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Archive what is done / Only a live note can be archived",
+          "heading": "Only a live note can be archived",
+          "story": "Archive what is done",
+          "line": 41,
+          "outcome": "unchecked",
+          "why": "Skipped on the last check.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Archive what is done / Some run fills the notebook",
+          "heading": "Some run fills the notebook",
+          "story": "Archive what is done",
+          "line": 48,
+          "outcome": "unchecked",
+          "why": "Skipped on the last check.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Archive what is done / Some run archives a note",
+          "heading": "Some run archives a note",
+          "story": "Archive what is done",
+          "line": 54,
+          "outcome": "unchecked",
+          "why": "Skipped on the last check.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        }
+      ],
+      "story_status": [
+        {
+          "title": "Keep notes on this machine",
+          "line": 6,
+          "rules": 3,
+          "tested": true
+        },
+        {
+          "title": "Archive what is done",
+          "line": 37,
+          "rules": 3,
+          "tested": true
+        }
+      ]
+    }
+  ]
+}

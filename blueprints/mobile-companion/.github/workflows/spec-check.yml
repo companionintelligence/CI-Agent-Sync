@@ -1,0 +1,140 @@
+# agent-sync-template: ci-spec-check 2
+#
+# Spec check: runs `agentctl spec check --repo . --frozen`. The run fails when any of the ten
+# stages fails, and, because it is frozen, when a spec change has not been signed off in
+# spec/lock.json (a person runs `agentctl spec accept --repo . --apply` and commits the lock).
+#
+# `agentctl ci init --repo . --apply` installs this file and records its sha256 in
+# .agent-configs/managed.json. `agentctl skills upgrade` and `ci init --apply` replace it with a
+# newer template only while it still matches that record; once you edit it, it is yours and is
+# left alone (`agentctl ci init --repo . --diff` shows what a newer template would change).
+#
+# Triggers: by hand (workflow_dispatch) unless the owner chose more. Running the check on every
+# pull request and on pushes to main spends hosted-runner minutes, so it is the repository
+# owner's decision (the cost rule in CI Agent Sync's integrations/verification/policy.yaml).
+# `agentctl ci init --repo . --triggers pr --apply` adds those triggers and `--triggers manual`
+# takes them away again; either way the file stays managed and upgradable.
+#
+# Least privilege: read-only contents, no secrets, no credentials left in the checkout, every
+# action pinned to a full commit SHA (tag in the comment), npm install scripts off.
+
+name: Spec check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spec-check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The exact pins in CI Agent Sync's integrations/verification/toolchains.yaml.
+  QUINT_VERSION: "0.34.0"
+  QUINT_EVALUATOR_VERSION: "v0.8.0"
+  LEMMASCRIPT_VERSION: "0.6.14"
+  BOMBADIL_VERSION: "0.8.0"
+  DAFNY_VERSION: "4.11.0"
+  # CI Agent Sync is not published to npm yet (`npm view @companionintelligence/agent-sync
+  # version` answers 404), so this job runs agentctl from source: the public repository at
+  # this full commit, checked after the fetch. The pin must be a commit on main (here #60), so
+  # it stays fetchable; move it deliberately, to another commit on main. Once the package is
+  # published, the "Fetch CI Agent Sync" and "Run the frozen spec check" steps become one:
+  # npx --yes @companionintelligence/agent-sync@<version> spec check --repo . --frozen
+  AGENT_SYNC_REPOSITORY: https://github.com/companionintelligence/CI-Agent-Sync.git
+  AGENT_SYNC_COMMIT: 12c0c905fc04fafba494caff352f61cd6dd42fe5
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  spec-check:
+    name: Spec check (frozen)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Runs before setup-node on purpose: this composite action installs Node 16 and .NET
+      # for itself, and the Node 22 set up next must come first on PATH. Its own steps use
+      # actions/setup-dotnet@v4 and actions/setup-node@v4 by tag, which pinning this SHA
+      # does not pin.
+      - name: Install Dafny
+        uses: dafny-lang/setup-dafny-action@be023fc606339d46ed6b077dcb8614d0279ded31 # v1.9.1
+        with:
+          dafny-version: ${{ env.DAFNY_VERSION }}
+
+      - name: Set up Node 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install Quint, LemmaScript and Bombadil at the pinned versions
+        run: |
+          set -euo pipefail
+          # The registry must report the integrity that toolchains.yaml pins for each version.
+          pinned() {
+            actual="$(npm view "$1" dist.integrity)"
+            if [ "$actual" != "$2" ]; then echo "::error::$1 has integrity $actual, not the pinned $2"; exit 1; fi
+          }
+          pinned "@informalsystems/quint@${QUINT_VERSION}" "sha512-+lErYsupIixqctj52iu1ddw+0zQ5P9JUff66XjgNvxCVGht+SXT9OFuHVRbW5Wv25jYSe/A+w/lEar+Tu3SJbg=="
+          pinned "lemmascript@${LEMMASCRIPT_VERSION}" "sha512-JQ3ylVl0QxPguMvi1FyqZklVRqo4qAXbIaEU+vfRynTuZJt0rvVHxO2lI/+TIS6W4Ne/24rlBafE5Trt+HVt4w=="
+          pinned "@antithesishq/bombadil@${BOMBADIL_VERSION}" "sha512-BVMjC4vDR2wOhSS0uWMiS3KqVWb8Y9BdN+KiJwBSXi7+vZ5HkLkBfTCk83Dal5E0Evb3wSOT46SFxLgNCGXbmQ=="
+          # Installed outside the checkout, so package.json and the lockfile stay as they are.
+          # The tools' own dependencies resolve at install time; to lock those as well, add the
+          # tools to devDependencies with exact versions and let `npm ci` install them.
+          npm install --prefix "$RUNNER_TEMP/spec-tools" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund \
+            "@informalsystems/quint@${QUINT_VERSION}" "lemmascript@${LEMMASCRIPT_VERSION}" "@antithesishq/bombadil@${BOMBADIL_VERSION}"
+          echo "$RUNNER_TEMP/spec-tools/node_modules/.bin" >> "$GITHUB_PATH"
+
+      # Quint fetches its evaluator on first use without checking a checksum; seed it from the
+      # release archive whose sha256 toolchains.yaml pins.
+      - name: Seed the Quint evaluator from its checksummed release
+        run: |
+          set -euo pipefail
+          dir="$HOME/.quint/rust-evaluator-${QUINT_EVALUATOR_VERSION}"
+          archive="$RUNNER_TEMP/quint-evaluator.tar.gz"
+          mkdir -p "$dir"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output "$archive" \
+            "https://github.com/quint-co/quint/releases/download/evaluator/${QUINT_EVALUATOR_VERSION}/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz"
+          echo "774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51  $archive" | sha256sum --check -
+          tar -xzf "$archive" -C "$dir"
+          test -x "$dir/quint_evaluator"
+
+      - name: Show the toolchain versions
+        run: |
+          set -euo pipefail
+          node --version
+          quint --version | grep -F "$QUINT_VERSION"
+          dafny --version | grep -F "$DAFNY_VERSION"
+          bombadil --version 2>&1 | grep -F "$BOMBADIL_VERSION"
+          test "$(node -p 'require(process.argv[1]).version' "$RUNNER_TEMP/spec-tools/node_modules/lemmascript/package.json")" = "$LEMMASCRIPT_VERSION"
+
+      # The registry entries run their own checks (often `npm test`), so install what the
+      # repository locks. Remove --ignore-scripts if a dependency needs its install script.
+      - name: Install the repository's dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --ignore-scripts --no-audit --no-fund
+          else
+            echo "No package-lock.json; nothing to install."
+          fi
+
+      - name: Fetch CI Agent Sync at the pinned commit
+        run: |
+          set -euo pipefail
+          store="$RUNNER_TEMP/agent-sync"
+          git init --quiet "$store"
+          git -C "$store" fetch --quiet --depth 1 "$AGENT_SYNC_REPOSITORY" "$AGENT_SYNC_COMMIT"
+          git -C "$store" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$store" rev-parse HEAD)" = "$AGENT_SYNC_COMMIT"
+          cd "$store"
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
+      - name: Run the frozen spec check
+        run: node --experimental-strip-types --no-warnings "$RUNNER_TEMP/agent-sync/src/cli.ts" spec check --repo . --frozen

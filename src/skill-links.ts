@@ -3,30 +3,94 @@
 // plan-first like `sync`: without --apply it only reports. It never replaces a real file or
 // folder, never follows a link it did not make, and keeps every link out of Git.
 //
-// Everything it makes stays inside the repository, where the .gitignore block names it. An
-// agent folder reached through any symlink is a conflict, and nothing is linked there: the block
-// names each link by its plain path, which Git does not match through a symlink. `.claude` for
-// the guardrails may be a symlink inside the repository, but not one that leads out of it, into
-// .git or nowhere. CLAUDE.md, .gitignore and .claude/settings.json are never written through a
-// symlink. Git does not read a symlinked .gitignore, so while .gitignore is one no link is made.
+// The files and blocks it writes (CLAUDE.md or its import block, the .gitignore links block,
+// the Claude Code guardrails) are recorded in the project's .agent-configs/managed.json (see
+// managed-files.ts): a later `agentctl skills upgrade` replaces only what still matches the
+// record, so a local edit is never overwritten.
+//
+// The links are recorded too, with the folder each points at, in .agent-configs/managed.local.json
+// (see link-record.ts): a link points into this machine's CI Agent Sync checkout, so that record
+// stays out of Git. A link that still points where CI Agent Sync put it is repointed at this
+// store's skill when the two differ (it was made from another checkout), a link that points
+// anywhere else is a local edit and is left alone, and a link whose skill the store no longer has
+// is reported. The .gitignore block never drops a path it listed, so a link left on disk never
+// becomes a file Git could commit.
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { HOME, ROOT, readYaml } from "./core.ts";
-import { childWithin } from "./path-containment.ts";
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { ROOT, readYaml } from "./core.ts";
+import { LINK_RECORD_FILE, readLinkRecord, writeLinkRecord, type LinkEntry, type LinkRecord } from "./link-record.ts";
+import { MANIFEST_FILE, applyManaged, currentText, errorCode, findBlock, isRefused, planManaged, readManifest, resolveInRepo, unionSelection, writeManifest, type BlockTarget, type FileTarget, type ManagedOp, type ManagedTarget, type Manifest } from "./managed-files.ts";
+import { misplaced } from "./repo-paths.ts";
 
 export const LINKS_BEGIN = "# agent-sync:links:begin";
 export const LINKS_END = "# agent-sync:links:end";
+export const IMPORTS_BEGIN = "<!-- agent-sync:imports:begin -->";
+export const IMPORTS_END = "<!-- agent-sync:imports:end -->";
+
+/** The templates `skills link` manages. Bump a version whenever its content changes. */
+export const LINK_TEMPLATES = {
+  claudeMd: { id: "claude-md", version: 1 },
+  claudeImport: { id: "claude-md-import", version: 1 },
+  gitignore: { id: "gitignore-links", version: 2 },
+  guardrails: { id: "claude-guardrails", version: 2 },
+} as const;
+const LINK_TEMPLATE_IDS = new Set<string>(Object.values(LINK_TEMPLATES).map((template) => template.id));
+
+/** Whether a manifest record belongs to `skills link`, so `skills upgrade` plans it with the links. */
+export function isLinkTemplate(template: string): boolean {
+  return LINK_TEMPLATE_IDS.has(template);
+}
+
+export type LinkStatus = "create" | "present" | "upgrade" | "kept" | "skip";
 
 export type LinkOp = {
-  readonly kind: "link" | "claude-md" | "gitignore" | "guardrails";
+  readonly kind: "link" | "claude-md" | "gitignore" | "guardrails" | "workflow" | "managed";
   readonly path: string;
-  readonly status: "create" | "present" | "update" | "conflict" | "skip";
+  readonly status: LinkStatus;
   readonly detail: string;
+  /** For a link, this store's skill folder: an absolute path, never sent to the browser. */
   readonly target?: string;
 };
 
-export type LinkPlan = { readonly repo: string; readonly agents: string[]; readonly skills: string[]; readonly ops: LinkOp[] };
+/** One link path the plan looked at, and what applying the plan does to the link and its record. */
+type LinkStep = {
+  readonly path: string;
+  readonly skill: string;
+  readonly status: LinkStatus;
+  readonly detail: string;
+  /** This store's skill folder: where a create or an upgrade points the link. */
+  readonly to: string;
+  /** For an upgrade, where the link points now (its recorded target); checked again before it is repointed. */
+  readonly from?: string;
+  /** The record entry after applying: undefined leaves it, null drops it. A create or an upgrade sets it only once it succeeds. */
+  readonly entry?: LinkEntry | null;
+  /** Whether the .gitignore block lists the path: a link CI Agent Sync made, or will make. */
+  readonly ignore: boolean;
+  /** Not reported: a link already in place outside the selection, recorded quietly. */
+  readonly quiet?: boolean;
+};
+
+export type LinkPlan = {
+  readonly repo: string;
+  readonly agents: string[];
+  readonly skills: string[];
+  /** The skills as asked for; ["all"] follows the store as it gains skills. */
+  readonly selection: string[];
+  readonly guardrails: boolean;
+  readonly ops: LinkOp[];
+  readonly steps: LinkStep[];
+  readonly managed: ManagedOp[];
+  readonly manifest: Manifest;
+  readonly record: LinkRecord;
+  /** False when the .gitignore links block is kept and does not list the link record, so it is not written. */
+  readonly recordable: boolean;
+  /** The selection's links not made because nothing would keep them out of Git: the links block is kept and .gitignore does not list them. */
+  readonly blocked: string[];
+  /** Set when managed.json or managed.local.json cannot be read; then nothing is applied. */
+  readonly problem?: string;
+};
 
 type ProjectLinks = { agents: Record<string, { dir: string; verified?: boolean }>; default_agents: string[] };
 
@@ -41,213 +105,390 @@ export function firstPartySkillIds(): string[] {
   return raw.map((skill: { id: string }) => String(skill.id)).filter((id: string) => existsSync(join(ROOT, "skills", id, "SKILL.md")));
 }
 
-/** Whether anything, a dangling symlink included, is at the path. */
-function lexists(path: string): boolean {
+/**
+ * Why a selection someone typed cannot be linked, or undefined when it can: an empty list or an
+ * agent or skill this store does not know. A typo must fail rather than link nothing (or, once
+ * recorded, everything).
+ */
+export function selectionProblem(options: { agents?: string[]; skills?: string[] }): string | undefined {
+  const targets = projectLinkTargets();
+  if (options.agents !== undefined) {
+    const unknown = options.agents.filter((agent) => !Object.hasOwn(targets.agents, agent));
+    if (!options.agents.length || unknown.length) return `${unknown.length ? `unknown agent: ${unknown.join(", ")}` : "no agent named"}; choose from ${Object.keys(targets.agents).join(", ")}`;
+  }
+  if (options.skills !== undefined) {
+    const known = firstPartySkillIds();
+    const unknown = options.skills.filter((id) => id !== "all" && !known.includes(id));
+    if (!options.skills.length || unknown.length) return `${unknown.length ? `unknown skill: ${unknown.join(", ")}` : "no skill named"}; name first-party skills (agentctl skills plan lists them) or all`;
+  }
+  return undefined;
+}
+
+function readIfFile(path: string): string | null {
   try {
-    lstatSync(path);
-    return true;
+    return readFileSync(path, "utf8");
   } catch {
-    return false;
+    return null;
   }
 }
 
-/** What is at the path, without following a symlink there. Only a missing path is absent. */
-function entryKind(path: string): "absent" | "file" | "symlink" | "other" {
+/** What is at a link's path: nothing, something that is not a link, or a link and where it resolves. */
+type Found = { readonly kind: "absent" } | { readonly kind: "other" } | { readonly kind: "link"; readonly points: string };
+
+function inspect(path: string): Found {
   try {
-    const stat = lstatSync(path);
-    return stat.isSymbolicLink() ? "symlink" : stat.isFile() ? "file" : "other";
+    if (!lstatSync(path).isSymbolicLink()) return { kind: "other" };
+    return { kind: "link", points: resolve(dirname(path), readlinkSync(path)) };
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "other";
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : { kind: "other" };
   }
 }
 
-/** Whether two paths name the same file or folder. */
-function sameEntry(a: string, b: string): boolean {
+/** Names of the links in one agent folder that point at this store's skill of the same name. */
+function linksIntoStore(repo: string, dir: string): string[] {
+  const skills = resolve(ROOT, "skills");
+  if (misplaced(repo, dir)) return [];
   try {
-    const first = statSync(a);
-    const second = statSync(b);
-    return first.dev === second.dev && first.ino === second.ino;
+    return readdirSync(join(repo, dir), { withFileTypes: true })
+      .filter((entry) => entry.isSymbolicLink())
+      .map((entry) => entry.name)
+      .filter((name) => {
+        const found = inspect(join(repo, dir, name));
+        return found.kind === "link" && dirname(found.points) === skills && basename(found.points) === name;
+      })
+      .sort();
   } catch {
-    return false;
+    return [];
   }
+}
+
+/** Plan one link path against what is there and what the record says CI Agent Sync made. */
+function planLinkAt(repo: string, rel: string, skill: string, wanted: boolean, known: boolean, recorded: LinkEntry | undefined): LinkStep | undefined {
+  const to = join(ROOT, "skills", skill);
+  const step = (status: LinkStatus, detail: string, extra: Partial<LinkStep> = {}): LinkStep => ({ path: rel, skill, status, detail, to, ignore: false, ...extra });
+  const dropped = recorded ? { entry: null } : {};
+  const stale = `this store no longer has the ${skill} skill; remove the link when you are done with it (rm ${rel}), and .gitignore keeps listing it`;
+  // A folder that leads out of the repository or into .git is not looked into, and nothing is
+  // linked through any symlinked folder: .gitignore names a link by its plain path.
+  const where = resolveInRepo(repo, rel, { link: true, direct: true });
+  if (typeof where !== "string") {
+    if (wanted) return step("kept", `${where.problem}; nothing linked`);
+    return recorded ? step("skip", `${where.problem}; left alone`) : undefined;
+  }
+  const found = inspect(where);
+  if (found.kind === "absent") {
+    if (!wanted) return recorded ? step("skip", "no longer here; dropped from the link record", { entry: null }) : undefined;
+    return step("create", `link to this store's skills/${skill}`, { entry: { skill, target: to }, ignore: true });
+  }
+  if (found.kind === "other") {
+    if (wanted) return step("kept", "something other than a link is here; it is left alone", dropped);
+    return recorded ? step("skip", "replaced by something other than a link; left alone and dropped from the link record", { entry: null }) : undefined;
+  }
+  if (found.points === resolve(to)) {
+    if (!known) return step("skip", stale, { ignore: true });
+    return step("present", "already linked", { ignore: true, quiet: !wanted, ...(recorded?.skill === skill && recorded.target === to ? {} : { entry: { skill, target: to } }) });
+  }
+  if (recorded && found.points === resolve(recorded.target)) {
+    if (!known) return step("skip", `${stale} (it still points at the checkout it was linked from)`, { ignore: true });
+    return step("upgrade", `linked from another checkout of CI Agent Sync and unchanged since; repoint it to this store's skills/${skill}`, { from: found.points, entry: { skill, target: to }, ignore: true });
+  }
+  // A link CI Agent Sync recorded stays in .gitignore wherever it points now.
+  if (wanted) {
+    return step("kept", recorded
+      ? "points somewhere other than where CI Agent Sync put it, so it was changed here; it is left alone and dropped from the link record"
+      : "links somewhere other than this store's skill, and CI Agent Sync did not record making it; it is left alone", { ...dropped, ignore: Boolean(recorded) });
+  }
+  return recorded ? step("skip", "relinked by hand; left alone and dropped from the link record", { entry: null, ignore: true }) : undefined;
 }
 
 /**
- * The real path of a folder in the repository (`.claude/skills`, `.agents/skills`, `.claude`),
- * or why nothing may be made in it: the nearest part of it that exists is a symlink that leads
- * out of the repository, into .git or nowhere, or is not a folder. With `direct`, a folder
- * reached through any symlink is refused too. A folder that does not exist yet is fine;
- * applying creates it inside the repository.
+ * The guardrails a Claude Code project gets: generated code and the sign-off ledger are not
+ * edited by hand, and a command that signs specs off asks first. A rule matches a command by
+ * how it starts, so there is one for every installed spelling of `spec accept`: both names, from
+ * PATH or this checkout's bin/, and the short `accept`. `agentctl` written again as the first
+ * word reaches the same commands where a name passes it on.
  */
-export function repoFolder(repo: string, rel: string, direct = false): { real: string } | { refused: string } {
-  let root: string;
-  try {
-    root = realpathSync(repo);
-  } catch {
-    return { refused: "the repository does not exist" };
-  }
-  const folder = resolve(root, rel);
-  if (!childWithin(root, folder, sep)) return { refused: `${rel} is outside the repository` };
-  let probe = folder;
-  while (!lexists(probe)) probe = dirname(probe);
-  const shown = relative(root, probe) || ".";
-  let real: string;
-  try {
-    real = realpathSync(probe);
-  } catch {
-    return { refused: `${shown} is a symlink that leads nowhere; nothing is linked or written through it` };
-  }
-  if (!childWithin(root, real, sep)) return { refused: `${shown} is a symlink that leads out of the repository; nothing is linked or written through it` };
-  const first = relative(root, real).split(sep)[0];
-  if (first && sameEntry(join(root, first), join(root, ".git"))) return { refused: `${shown} leads into .git through a symlink; nothing is linked or written there` };
-  if (direct && real !== probe) return { refused: `${shown} is reached through a symlink; links made there would not be kept out of Git, so nothing is linked there` };
-  if (!statSync(real).isDirectory()) return { refused: `${shown} is not a folder; nothing is linked or written in it` };
-  return { real: join(real, relative(probe, folder)) };
-}
-
-function linkState(path: string, target: string): Pick<LinkOp, "status" | "detail"> {
-  let stat;
-  try {
-    stat = lstatSync(path);
-  } catch {
-    return { status: "create", detail: `link to ${target.startsWith(`${HOME}/`) ? `~${target.slice(HOME.length)}` : target}` };
-  }
-  if (!stat.isSymbolicLink()) return { status: "conflict", detail: "a real file or folder is here; it is left alone" };
-  const current = resolve(dirname(path), readlinkSync(path));
-  return current === resolve(target) ? { status: "present", detail: "already linked" } : { status: "conflict", detail: `links to ${current}, not this store; it is left alone` };
-}
-
-/** The guardrails a Claude Code project gets: generated code and the sign-off ledger are not edited by hand. */
 export const GUARDRAILS = {
+  permissions: {
+    deny: ["Edit(gen/**)", "Write(gen/**)", "Edit(spec/lock.json)", "Write(spec/lock.json)", "Edit(.spec-cache/**)", "Write(.spec-cache/**)"],
+    ask: [
+      "Bash(agentctl spec accept:*)", "Bash(./bin/agentctl spec accept:*)",
+      "Bash(agentctl accept:*)", "Bash(./bin/agentctl accept:*)",
+      "Bash(agent-sync spec accept:*)", "Bash(./bin/agent-sync spec accept:*)",
+      "Bash(agent-sync accept:*)", "Bash(./bin/agent-sync accept:*)",
+      "Bash(agentctl agentctl:*)", "Bash(agent-sync agentctl:*)", "Bash(./bin/agent-sync agentctl:*)",
+    ],
+  },
+};
+
+/** The guardrails as version 1 wrote them, before .agent-configs/managed.json recorded what was written. */
+const GUARDRAILS_V1 = `${JSON.stringify({
   permissions: {
     deny: ["Edit(gen/**)", "Write(gen/**)", "Edit(spec/lock.json)", "Write(spec/lock.json)", "Edit(.spec-cache/**)", "Write(.spec-cache/**)"],
     ask: ["Bash(agentctl spec accept:*)", "Bash(./bin/agentctl spec accept:*)"],
   },
-};
+}, null, 2)}\n`;
 
-/** Plan the links for one project. Pure apart from reading the file system. */
+function guardrailsTarget(): FileTarget {
+  return { kind: "file", path: ".claude/settings.json", template: LINK_TEMPLATES.guardrails.id, version: LINK_TEMPLATES.guardrails.version, content: `${JSON.stringify(GUARDRAILS, null, 2)}\n`, earlier: [GUARDRAILS_V1], ownSymlink: true };
+}
+
+/** Whether the project's guardrails are still exactly as version 1 wrote them, recorded or not. */
+export function hasFirstGuardrails(repo: string): boolean {
+  const text = currentText(repo, guardrailsTarget());
+  return typeof text === "string" && text.replace(/\r\n/gu, "\n") === GUARDRAILS_V1;
+}
+
+export function gitignoreBlock(ignorePaths: ReadonlyArray<string>): string {
+  return [LINKS_BEGIN, "# Machine-specific links to a CI Agent Sync checkout, and their record (agentctl skills link).", ...ignorePaths, LINKS_END].join("\n");
+}
+
+function linksBlock(content: string): BlockTarget {
+  return { kind: "block", path: ".gitignore", block: "agent-sync:links", begin: LINKS_BEGIN, end: LINKS_END, template: LINK_TEMPLATES.gitignore.id, version: LINK_TEMPLATES.gitignore.version, content, earlier: isFirstLinksBlock };
+}
+
+/** The line version 1 of the links block opened with, before there was a record of links. */
+const LINKS_V1_COMMENT = "# Machine-specific links to a CI Agent Sync checkout (agentctl skills link).";
+
+const unique = (items: ReadonlyArray<string>): string[] => [...new Set(items)];
+const ignoreLine = (path: string): string => `/${path.split("\\").join("/")}`;
+
+/**
+ * Whether a links block is as version 1 wrote it: its comment, then only paths of skill links.
+ * On Windows version 1 wrote those paths with backslashes.
+ */
+function isFirstLinksBlock(block: string): boolean {
+  const lines = block.split("\n");
+  const dirs = unique(Object.values(projectLinkTargets().agents).map((config) => config.dir));
+  const isLink = (line: string) => dirs.some((dir) => line.startsWith(`/${dir}/`) && /^[a-z0-9][a-z0-9-]*$/u.test(line.slice(dir.length + 2)));
+  return lines[0] === LINKS_BEGIN && lines[1] === LINKS_V1_COMMENT && lines.at(-1) === LINKS_END && lines.slice(2, -1).every((line) => isLink(line.split("\\").join("/")));
+}
+
+/** Whether the project's .gitignore links block is still exactly as version 1 wrote it. */
+export function hasFirstLinksBlock(repo: string): boolean {
+  const text = currentText(repo, linksBlock(""));
+  return typeof text === "string" && isFirstLinksBlock(text.replace(/\r\n/gu, "\n"));
+}
+
+/** Whether the project's .gitignore is a symlink, which Git does not read: it keeps nothing out of Git. */
+function gitignoreIsLink(repo: string): boolean {
+  try {
+    return lstatSync(join(repo, ".gitignore")).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** The project's .gitignore as Git reads it: a symlinked one reads as absent. */
+function gitignoreText(repo: string): string | null {
+  return gitignoreIsLink(repo) ? null : readIfFile(join(repo, ".gitignore"));
+}
+
+const SYMLINKED_GITIGNORE = ".gitignore is a symlink, which Git does not read";
+
+/** The paths the .gitignore links block lists now, as lines (version 1's with forward slashes). */
+function listedPaths(repo: string): string[] {
+  const text = gitignoreText(repo);
+  const found = text === null ? "absent" : findBlock(text, linksBlock(""));
+  if (typeof found !== "object") return [];
+  const paths = found.text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => /^\/[^\s#]/u.test(line));
+  return isFirstLinksBlock(found.text.replace(/\r\n/gu, "\n")) ? paths.map((line) => ignoreLine(line.slice(1))) : paths;
+}
+
+function gitignoreLines(repo: string): Set<string> {
+  return new Set((gitignoreText(repo) ?? "").split(/\r?\n/u).map((line) => line.trim().replace(/\/$/u, "")));
+}
+
+const covers = (lines: ReadonlySet<string>, path: string): boolean => lines.has(ignoreLine(path)) || lines.has(path);
+
+/**
+ * Plan the links for one project. Reads only. An agent or skill list left undefined is the
+ * default (the default agents, every skill); an empty list links nothing.
+ */
 export function planLinks(repoDir: string, options: { agents?: string[]; skills?: string[]; guardrails?: boolean } = {}): LinkPlan {
   const repo = resolve(repoDir);
+  const { manifest, problem: manifestProblem } = readManifest(repo);
+  const { record, problem: recordProblem } = readLinkRecord(repo);
+  const problem = manifestProblem ?? recordProblem;
   const targets = projectLinkTargets();
-  const agents = (options.agents?.length ? options.agents : targets.default_agents).filter((agent) => targets.agents[agent]);
+  // Own keys only: `constructor` or `__proto__` is no agent, though every object answers to it.
+  const agents = unique(options.agents ?? targets.default_agents).filter((agent) => Object.hasOwn(targets.agents, agent));
   const known = firstPartySkillIds();
-  const skills = options.skills?.length && !options.skills.includes("all") ? options.skills.filter((id) => known.includes(id)) : known;
+  const all = options.skills === undefined || options.skills.includes("all");
+  const skills = all ? known : unique(options.skills!).filter((id) => known.includes(id));
   const ops: LinkOp[] = [];
-  const dirs = [...new Set(agents.map((agent) => targets.agents[agent].dir))];
-  for (const dir of dirs) {
-    const folder = repoFolder(repo, dir, true);
-    if ("refused" in folder) {
-      ops.push({ kind: "link", path: dir, status: "conflict", detail: folder.refused });
-      continue;
-    }
-    for (const id of skills) {
-      const path = join(repo, dir, id);
-      const target = join(ROOT, "skills", id);
-      ops.push({ kind: "link", path: relative(repo, path), target, ...linkState(join(folder.real, id), target) });
-    }
+  if (manifestProblem) ops.push({ kind: "managed", path: MANIFEST_FILE, status: "kept", detail: `${manifestProblem}; nothing will be written` });
+  if (recordProblem) ops.push({ kind: "managed", path: LINK_RECORD_FILE, status: "kept", detail: `${recordProblem}; nothing will be written` });
+
+  // The selection's links first, then every link the record holds or that points into this
+  // store from any agent folder, so none is forgotten when the selection or the store changes.
+  let steps: LinkStep[] = [];
+  const seen = new Set<string>();
+  const visit = (rel: string, skill: string, wanted: boolean) => {
+    if (seen.has(rel)) return;
+    seen.add(rel);
+    const step = planLinkAt(repo, rel, skill, wanted, known.includes(skill), record.links[rel]);
+    if (step) steps.push(step);
+  };
+  for (const dir of unique(agents.map((agent) => targets.agents[agent].dir))) for (const id of skills) visit(`${dir}/${id}`, id, true);
+  for (const rel of Object.keys(record.links).sort()) visit(rel, record.links[rel].skill, false);
+  for (const dir of unique(Object.values(targets.agents).map((config) => config.dir))) for (const name of linksIntoStore(repo, dir)) visit(`${dir}/${name}`, name, false);
+
+  const managedTargets: ManagedTarget[] = [];
+  const kindOf = new Map<string, LinkOp["kind"]>();
+  const manage = (kind: LinkOp["kind"], target: ManagedTarget) => {
+    managedTargets.push(target);
+    kindOf.set(target.path, kind);
+  };
+
+  // CLAUDE.md imports AGENTS.md, so one instruction file serves every harness. A CLAUDE.md the
+  // person wrote gets a marked import block appended, never a rewrite. Once recorded, it stays
+  // in the plan, so an upgrade reaches it.
+  if (agents.includes("claude") || manifest.managed["CLAUDE.md"] || manifest.managed["CLAUDE.md#agent-sync:imports"]) {
+    const text = readIfFile(join(repo, "CLAUDE.md"));
+    const wholeFile = { kind: "file", path: "CLAUDE.md", template: LINK_TEMPLATES.claudeMd.id, version: LINK_TEMPLATES.claudeMd.version, content: "@AGENTS.md\n", ownSymlink: true } as const;
+    const importBlock = { kind: "block", path: "CLAUDE.md", block: "agent-sync:imports", begin: IMPORTS_BEGIN, end: IMPORTS_END, template: LINK_TEMPLATES.claudeImport.id, version: LINK_TEMPLATES.claudeImport.version, content: [IMPORTS_BEGIN, "@AGENTS.md", IMPORTS_END].join("\n"), ownSymlink: true } as const;
+    if (!existsSync(join(repo, "AGENTS.md"))) ops.push({ kind: "claude-md", path: "CLAUDE.md", status: "skip", detail: "no AGENTS.md yet; `agentctl spec block --repo . --apply` writes the loop into it" });
+    else if (text === null || text === wholeFile.content || manifest.managed["CLAUDE.md"]) manage("claude-md", wholeFile);
+    else if (manifest.managed["CLAUDE.md#agent-sync:imports"] || text.includes(IMPORTS_BEGIN) || !/^@AGENTS\.md\s*$/mu.test(text)) manage("claude-md", importBlock);
+    else ops.push({ kind: "claude-md", path: "CLAUDE.md", status: "present", detail: "already imports @AGENTS.md (your own line; not managed)" });
   }
+
+  // Every link CI Agent Sync made or will make is machine-specific, and so is the link record.
+  // A path the block lists stays listed, so a link on any machine never shows up in Git.
+  const ignored = unique([...listedPaths(repo), ...steps.filter((step) => step.ignore).map((step) => ignoreLine(step.path)), ignoreLine(LINK_RECORD_FILE)]).sort();
+  manage("gitignore", linksBlock(gitignoreBlock(ignored)));
+
+  // Once the guardrails file is managed, or while it is as version 1 wrote it, it stays in the
+  // plan, so an upgrade reaches it.
+  const guardrails = Boolean(options.guardrails) || Boolean(manifest.managed[".claude/settings.json"]) || hasFirstGuardrails(repo);
+  if (guardrails) manage("guardrails", guardrailsTarget());
+
+  const managed = planManaged(repo, managedTargets, manifest, { hint: (path) => `agentctl skills upgrade --repo . --diff ${path}` });
+
+  // A link is never made, and the record never written, while the block that keeps them out of
+  // Git is not ours to change and .gitignore does not list them some other way.
+  let recordable = true;
+  const blocked: string[] = [];
+  const symlinked = gitignoreIsLink(repo);
+  if (managed.some((op) => op.target.path === ".gitignore" && op.status === "kept")) {
+    const lines = gitignoreLines(repo);
+    steps = steps.map((step) => {
+      if (step.status !== "create" || covers(lines, step.path)) return step;
+      blocked.push(step.path);
+      const detail = symlinked
+        ? `not linked: ${SYMLINKED_GITIGNORE}, so nothing would keep this machine-specific link out of Git`
+        : `not linked while the .gitignore links block is kept: add ${ignoreLine(step.path)} to .gitignore first, so this machine-specific link stays out of Git`;
+      return { ...step, status: "kept", detail, entry: undefined };
+    });
+    recordable = covers(lines, LINK_RECORD_FILE);
+  }
+
+  for (const step of steps) if (!step.quiet) ops.push({ kind: "link", path: step.path, status: step.status, detail: step.detail, target: step.to });
   for (const agent of agents) {
     if (targets.agents[agent].verified === false) ops.push({ kind: "link", path: targets.agents[agent].dir, status: "skip", detail: `${agent}: confirm the harness reads ${targets.agents[agent].dir} before relying on it` });
   }
-  // CLAUDE.md imports AGENTS.md, so one instruction file serves every harness.
-  const agentsMd = join(repo, "AGENTS.md");
-  const claudeMd = join(repo, "CLAUDE.md");
-  if (agents.includes("claude")) {
-    const claude = entryKind(claudeMd);
-    if (!existsSync(agentsMd)) ops.push({ kind: "claude-md", path: "CLAUDE.md", status: "skip", detail: "no AGENTS.md yet; `agentctl spec block --repo . --apply` writes the loop into it" });
-    else if (claude === "symlink") ops.push({ kind: "claude-md", path: "CLAUDE.md", status: "skip", detail: "a symlink; it is never written through" });
-    else if (claude === "other") ops.push({ kind: "claude-md", path: "CLAUDE.md", status: "conflict", detail: "not a file; it is left alone" });
-    else if (claude === "absent") ops.push({ kind: "claude-md", path: "CLAUDE.md", status: "create", detail: "a CLAUDE.md that imports @AGENTS.md" });
-    else if (/^@AGENTS\.md\s*$/mu.test(readFileSync(claudeMd, "utf8"))) ops.push({ kind: "claude-md", path: "CLAUDE.md", status: "present", detail: "already imports @AGENTS.md" });
-    else ops.push({ kind: "claude-md", path: "CLAUDE.md", status: "update", detail: "append an @AGENTS.md import" });
+  if (!recordable && steps.some((step) => step.entry !== undefined)) {
+    ops.push({ kind: "managed", path: LINK_RECORD_FILE, status: "skip", detail: symlinked ? `not written: ${SYMLINKED_GITIGNORE}, so nothing would keep the link record out of Git` : `not written while .gitignore does not list ${ignoreLine(LINK_RECORD_FILE)}; add it, so a later run can tell these links were made here` });
   }
-  const gitignore = join(repo, ".gitignore");
-  const ignore = entryKind(gitignore);
-  const here = repoFolder(repo, ".");
-  if ("refused" in here) {
-    ops.push({ kind: "gitignore", path: ".gitignore", status: "conflict", detail: here.refused });
-  } else if (ignore === "symlink" || ignore === "other") {
-    // Nothing would keep a new link out of Git, so none is made.
-    for (const [index, op] of ops.entries()) {
-      if (op.kind === "link" && op.status === "create") ops[index] = { ...op, status: "skip", detail: "not linked: .gitignore cannot keep it out of Git" };
-    }
-    ops.push({ kind: "gitignore", path: ".gitignore", status: "conflict", detail: ignore === "symlink" ? "a symlink; it is never written through, and no link is made" : "not a file; no link is made" });
-  } else {
-    const linkPaths = ops.filter((op) => op.kind === "link" && op.status !== "skip" && op.status !== "conflict").map((op) => `/${op.path}`);
-    const block = [LINKS_BEGIN, "# Machine-specific links to a CI Agent Sync checkout (agentctl skills link).", ...linkPaths, LINKS_END].join("\n");
-    const current = ignore === "file" ? readFileSync(gitignore, "utf8") : "";
-    ops.push({ kind: "gitignore", path: ".gitignore", status: current.includes(block) ? "present" : current.includes(LINKS_BEGIN) ? "update" : "create", detail: `${linkPaths.length} link path(s) kept out of Git` });
+  for (const op of managed) {
+    const kind = kindOf.get(op.target.path) ?? "managed";
+    let detail = op.detail;
+    if (kind === "gitignore" && op.status !== "kept") detail = `${detail}; ${ignored.length - 1} link path(s) and the link record kept out of Git`;
+    if (kind === "gitignore" && op.status === "kept" && symlinked) detail = `${SYMLINKED_GITIGNORE}, so it keeps nothing out of Git: replace it with a file to link skills here. Nothing written`;
+    if (kind === "guardrails" && op.status === "kept" && (op.ownLink || !isRefused(op)) && !manifest.managed[op.key]) detail = `${detail}. To merge by hand: ${JSON.stringify(GUARDRAILS)}`;
+    ops.push({ kind, path: op.target.path, status: op.status, detail });
   }
-  if (options.guardrails) {
-    const folder = repoFolder(repo, ".claude");
-    const settings = "refused" in folder ? "refused" : entryKind(join(folder.real, "settings.json"));
-    const byHand = `merge by hand: ${JSON.stringify(GUARDRAILS)}`;
-    ops.push("refused" in folder
-      ? { kind: "guardrails", path: ".claude/settings.json", status: "conflict", detail: folder.refused }
-      : settings === "absent"
-        ? { kind: "guardrails", path: ".claude/settings.json", status: "create", detail: "deny edits to gen/**, spec/lock.json and .spec-cache/**; ask before spec accept" }
-        : { kind: "guardrails", path: ".claude/settings.json", status: "skip", detail: settings === "symlink" ? `a symlink; it is never written through; ${byHand}` : `exists; ${byHand}` });
-  }
-  return { repo, agents, skills, ops };
+  return { repo, agents, skills, selection: all ? ["all"] : skills, guardrails, ops, steps, managed, manifest, record, recordable, blocked, ...(problem ? { problem } : {}) };
 }
 
-function writeGitignore(repo: string, linkPaths: string[]): void {
-  const file = join(repo, ".gitignore");
-  const kind = entryKind(file);
-  if (kind !== "file" && kind !== "absent") return;
-  const block = [LINKS_BEGIN, "# Machine-specific links to a CI Agent Sync checkout (agentctl skills link).", ...linkPaths, LINKS_END].join("\n");
-  const current = kind === "file" ? readFileSync(file, "utf8") : "";
-  const start = current.indexOf(LINKS_BEGIN);
-  const end = current.indexOf(LINKS_END);
-  const next = start >= 0 && end > start
-    ? `${current.slice(0, start)}${block}${current.slice(end + LINKS_END.length)}`
-    : `${current}${current && !current.endsWith("\n") ? "\n" : ""}${current ? "\n" : ""}${block}\n`;
-  if (next !== current) writeFileSync(file, next, { encoding: "utf8", flag: kind === "absent" ? "wx" : "w" });
+/** Point an existing link somewhere else in one step: a new link at a temporary name renamed over it. */
+function repoint(path: string, from: string, to: string): { status: LinkStatus; detail: string } {
+  const now = inspect(path);
+  if (now.kind !== "link" || now.points !== from) return { status: "kept", detail: "changed after the plan was made; left alone (run the command again)" };
+  const temp = join(dirname(path), `.${basename(path)}.agent-sync-${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    symlinkSync(to, temp, "dir");
+    renameSync(temp, path);
+    return { status: "upgrade", detail: "repointed to this store's skill" };
+  } catch (error) {
+    rmSync(temp, { force: true });
+    return { status: "kept", detail: `not repointed (${errorCode(error)}); the link is left as it was` };
+  }
+}
+
+function makeLink(repo: string, step: LinkStep): { status: LinkStatus; detail: string } {
+  const path = resolveInRepo(repo, step.path, { link: true, direct: true });
+  if (typeof path !== "string") return { status: "kept", detail: `${path.problem}; nothing linked` };
+  if (step.status === "upgrade") return repoint(path, step.from!, step.to);
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    symlinkSync(step.to, path, "dir");
+    return { status: "create", detail: "linked" };
+  } catch (error) {
+    return { status: "kept", detail: `not linked (${errorCode(error)}); whatever is there is left alone` };
+  }
 }
 
 /**
- * Carry out a plan: only `create` and `update` operations run, and each is checked again
- * first, so nothing is linked or written outside the repository or through a symlink even
- * when the plan is stale. Returns the plan as applied.
+ * Carry out a plan. The managed files go first, so the .gitignore block lists a link before it
+ * is made; a link it does not cover is not made. Then the links are made or repointed, and the
+ * link record and the manifest save what was done (the manifest also the selection, so `skills
+ * upgrade` plans the same links again). Kept and skipped operations change nothing, and with a
+ * problem reading either record nothing at all is written. Returns the operations as applied.
  */
 export function applyLinks(plan: LinkPlan): LinkOp[] {
-  const done: LinkOp[] = [];
-  for (const op of plan.ops) {
-    const path = join(plan.repo, op.path);
-    if (op.kind === "link" && op.status === "create" && op.target) {
-      const folder = repoFolder(plan.repo, dirname(op.path), true);
-      if ("refused" in folder) {
-        done.push({ ...op, status: "conflict", detail: folder.refused });
-        continue;
-      }
-      mkdirSync(folder.real, { recursive: true });
-      symlinkSync(op.target, join(folder.real, basename(op.path)), "dir");
-      done.push({ ...op, detail: "linked" });
-    } else if (op.kind === "claude-md" && op.status === "create") {
-      writeFileSync(path, "@AGENTS.md\n", { encoding: "utf8", flag: "wx" });
-      done.push({ ...op, detail: "created" });
-    } else if (op.kind === "claude-md" && op.status === "update") {
-      if (entryKind(path) !== "file") {
-        done.push({ ...op, status: "conflict", detail: "no longer a file; it is left alone" });
-        continue;
-      }
-      const current = readFileSync(path, "utf8");
-      writeFileSync(path, `${current}${current.endsWith("\n") ? "" : "\n"}\n@AGENTS.md\n`, "utf8");
-      done.push({ ...op, detail: "appended @AGENTS.md" });
-    } else if (op.kind === "guardrails" && op.status === "create") {
-      const folder = repoFolder(plan.repo, ".claude");
-      if ("refused" in folder) {
-        done.push({ ...op, status: "conflict", detail: folder.refused });
-        continue;
-      }
-      mkdirSync(folder.real, { recursive: true });
-      writeFileSync(join(folder.real, "settings.json"), `${JSON.stringify(GUARDRAILS, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
-      done.push({ ...op, detail: "created" });
-    } else {
-      done.push(op);
+  if (plan.problem) return plan.ops.map((op) => (op.status === "create" || op.status === "upgrade" ? { ...op, status: "kept" as const, detail: `${plan.problem}; nothing written` } : op));
+  const manifest = plan.manifest;
+  const written = new Map(applyManaged(plan.repo, plan.managed, manifest).map((op) => [op.target.path, op]));
+  const block = written.get(".gitignore");
+  const blockInPlace = block !== undefined && block.status !== "kept";
+  const lines = blockInPlace ? new Set<string>() : gitignoreLines(plan.repo);
+  const covered = (path: string) => blockInPlace || covers(lines, path);
+
+  const record = plan.record;
+  const linked = new Map<string, LinkOp>();
+  let recordChanged = false;
+  for (const step of plan.steps) {
+    let entry = step.entry;
+    if (step.status === "create" || step.status === "upgrade") {
+      const outcome = covered(step.path)
+        ? makeLink(plan.repo, step)
+        : { status: "kept" as const, detail: `not linked: .gitignore does not list ${ignoreLine(step.path)}, and this machine-specific link has to stay out of Git` };
+      if (outcome.status !== step.status) entry = undefined;
+      linked.set(step.path, { kind: "link", path: step.path, status: outcome.status, detail: outcome.detail, target: step.to });
+    }
+    if (entry === null && record.links[step.path]) {
+      delete record.links[step.path];
+      recordChanged = true;
+    } else if (entry) {
+      record.links[step.path] = entry;
+      recordChanged = true;
     }
   }
-  const linkPaths = plan.ops.filter((op) => op.kind === "link" && (op.status === "create" || op.status === "present")).map((op) => `/${op.path}`);
-  if (plan.ops.some((op) => op.kind === "gitignore" && (op.status === "create" || op.status === "update"))) writeGitignore(plan.repo, linkPaths);
-  return done;
+
+  const extra: LinkOp[] = [];
+  if (covered(LINK_RECORD_FILE)) {
+    try {
+      writeLinkRecord(plan.repo, record);
+    } catch (error) {
+      extra.push({ kind: "managed", path: LINK_RECORD_FILE, status: "kept", detail: `${error instanceof Error ? error.message : "not written"}; a later run cannot tell these links were made here` });
+    }
+  } else if (recordChanged && plan.recordable) {
+    extra.push({ kind: "managed", path: LINK_RECORD_FILE, status: "skip", detail: `not written: the .gitignore links block was not written, and .gitignore does not list ${ignoreLine(LINK_RECORD_FILE)}` });
+  }
+
+  manifest.skills_link = unionSelection(manifest.skills_link, { agents: plan.agents, skills: plan.selection, guardrails: plan.guardrails });
+  const done = plan.ops.map((op) => {
+    if (op.kind === "link") return linked.get(op.path) ?? op;
+    const result = op.status === "skip" ? undefined : written.get(op.path);
+    // Nothing written (kept or already present): the plan's fuller detail stands.
+    return !result || (result.status === op.status && (op.status === "kept" || op.status === "present")) ? op : { ...op, status: result.status, detail: result.detail };
+  });
+  try {
+    writeManifest(plan.repo, manifest);
+  } catch (error) {
+    extra.push({ kind: "managed", path: MANIFEST_FILE, status: "kept", detail: `${error instanceof Error ? error.message : "not written"}; the next upgrade cannot tell these files are unedited` });
+  }
+  return [...done, ...extra];
 }

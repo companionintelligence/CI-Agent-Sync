@@ -3,7 +3,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { HOME, directoryExists, parseArgs, readYaml } from "./core.ts";
 import { childWithin } from "./path-containment.ts";
-import { applyLinks, planLinks } from "./skill-links.ts";
+import { STATUS_ICON, isRefused } from "./managed-files.ts";
+import { applyLinks, planLinks, selectionProblem } from "./skill-links.ts";
+import { upgradeCommand } from "./skills-upgrade.ts";
 
 export type DefaultSkill = {
   id: string;
@@ -59,33 +61,49 @@ export function skillsPlan(): SkillPlanRow[] {
   return rows;
 }
 
-const LINK_ICON: Record<string, string> = { create: "+", update: "~", present: "✓", conflict: "!", skip: "-" };
-
 /** `skills link --repo DIR [--agents a,b] [--skills a,b|all] [--guardrails] [--apply] [--json]` */
 function linkCommand(args: string[]): number {
+  const usage = "usage: agentctl skills link --repo DIR [--agents claude,codex] [--skills ID,ID|all] [--guardrails] [--apply] [--json]";
   const parsed = parseArgs(args);
   const repo = parsed.values.get("--repo");
-  if (!repo) {
-    console.error("usage: agentctl skills link --repo DIR [--agents claude,codex] [--skills ID,ID|all] [--guardrails] [--apply] [--json]");
+  if (!repo || parsed.flags.has("--agents") || parsed.flags.has("--skills")) {
+    console.error(usage);
     return 2;
   }
-  const list = (key: string) => (parsed.values.get(key) || "").split(",").map((item) => item.trim()).filter(Boolean);
-  const plan = planLinks(repo, { agents: list("--agents"), skills: list("--skills"), guardrails: parsed.flags.has("--guardrails") });
+  // Left out, an option takes the default; given, it must name what to link.
+  const list = (key: string) => (parsed.values.has(key) ? (parsed.values.get(key) || "").split(",").map((item) => item.trim()).filter(Boolean) : undefined);
+  const selection = { agents: list("--agents"), skills: list("--skills") };
+  const problem = selectionProblem(selection);
+  if (problem) {
+    console.error(`${problem}\n${usage}`);
+    return 2;
+  }
+  const plan = planLinks(repo, { ...selection, guardrails: parsed.flags.has("--guardrails") });
   const apply = parsed.flags.has("--apply");
   const ops = apply ? applyLinks(plan) : plan.ops;
-  if (parsed.flags.has("--json")) process.stdout.write(`${JSON.stringify({ schema_version: 1, applied: apply, repo: plan.repo, agents: plan.agents, skills: plan.skills, ops }, null, 2)}\n`);
+  // A link that could not be made (something else is in its place), a place a managed file
+  // cannot go, a planned write that did not happen, and a manifest that cannot be read or saved
+  // fail the run, as in `skills upgrade`; a managed file kept because it was edited does not, and
+  // neither does a symlink of the person's own.
+  const wasKept = new Set(plan.ops.filter((op) => op.status === "kept").map((op) => `${op.kind} ${op.path}`));
+  const failed = plan.managed.some((op) => isRefused(op) && !op.ownLink)
+    || ops.some((op) => op.status === "kept" && (op.kind === "link" || op.kind === "managed" || !wasKept.has(`${op.kind} ${op.path}`)));
+  if (parsed.flags.has("--json")) process.stdout.write(`${JSON.stringify({ schema_version: 1, applied: apply && !failed, repo: plan.repo, agents: plan.agents, skills: plan.skills, ops }, null, 2)}\n`);
   else {
-    for (const op of ops) console.log(`${LINK_ICON[op.status] ?? "·"} ${op.kind} ${op.path}: ${op.detail}`);
-    console.log(apply ? `Applied for ${plan.agents.join(", ")}` : `Plan for ${plan.agents.join(", ")} (no changes; pass --apply to write)`);
+    for (const op of ops) console.log(`${STATUS_ICON[op.status] ?? "·"} ${op.kind} ${op.path}: ${op.detail}`);
+    const agents = plan.agents.join(", ");
+    if (!apply) console.log(`Plan for ${agents} (no changes; pass --apply to write)`);
+    else console.log(failed ? `Not everything was applied for ${agents}. Fix what stands in the way above, then run the command again.` : `Applied for ${agents}`);
   }
-  return ops.some((op) => op.status === "conflict") ? 1 : 0;
+  return failed ? 1 : 0;
 }
 
 export async function skillsCommand(args: string[]): Promise<number> {
   if (args[0] === "apply") return skillsApply(args.slice(1));
   if (args[0] === "link") return linkCommand(args.slice(1));
+  if (args[0] === "upgrade") return upgradeCommand(args.slice(1));
   if (args[0] !== "plan") {
-    console.error("usage: agentctl skills plan [--json] | agentctl skills apply [--confirm] [--harness NAME] | agentctl skills link --repo DIR [--apply]");
+    console.error("usage: agentctl skills plan [--json] | agentctl skills apply [--confirm] [--harness NAME] | agentctl skills link --repo DIR [--apply] | agentctl skills upgrade --repo DIR [--apply]");
     return 2;
   }
   const rows = skillsPlan();

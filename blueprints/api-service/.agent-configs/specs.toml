@@ -1,0 +1,15 @@
+#:schema https://raw.githubusercontent.com/companionintelligence/CI-Agent-Sync/main/integrations/verification/specs.schema.json
+version = 1
+repo = "{{name}}"
+
+[[spec]]
+id = "accounts"
+title = "Accounts: keep items behind a key, export them, erase them"
+kind = "state-machine"
+tool = "quint"
+status = "draft"
+artefacts = ["spec/accounts/index.md", "src/store.ts", "test/store.test.ts", "test/server.test.ts"]
+covers = ["src/store.ts", "src/server.ts"]
+requires = ["node", "quint"]
+check = ["npm", "test"]
+notes = "Move to checked once `npm test` and `agentctl spec check --repo .` pass on the default branch."

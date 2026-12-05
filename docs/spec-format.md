@@ -343,7 +343,7 @@ HEAD (`agentctl spec check --only door`). It runs the check with
 the variable also writes its `--json` envelope to a new file there. So when the check
 is `agentctl spec verify`, or a script that runs kit verbs, the record keeps each run's
 seed, samples and steps, the traces and the proof summary, under `runs`. It then writes
-`.agent-configs/acceptance/door.json`:
+`.agent-configs/acceptance/<id>.json`, here `door.json`:
 
 ```json
 {
@@ -427,13 +427,43 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
 
 - Scaffold with `agentctl spec new [--name area/sub]` (writes `spec/<name>/index.md`, never
   overwriting non-empty files).
+- Declare with `pure val` and `pure def`, each at the start of a line; a definition's head
+  may run over several lines. Write an event and its guard with their types: the event takes
+  `State` first and returns `State` or `{ state: State, out: ... }`, and its guard
+  `can<Event>` takes `State` first and returns `bool`. A truth value named like a rule
+  (`pure val alwaysOpen: bool`) states that rule, and is run or listed as one; its type may
+  be left out where the body can be nothing but a truth value, such as a comparison, a call
+  of a definition that returns one, an `if` or `match` whose every branch is one, or the name
+  of a definition that is one. A rule typed as a function
+  (`pure def alwaysOpen: (State) => bool = ...`) is one over what the function takes. Any
+  other constant is a value, whatever its name. The model stage also
+  reads each definition's types from Quint, and fails, naming it, where they show an event,
+  guard, invariant, goal or `initial` that the check does not read as one, such as a plain
+  `def` or an event typed as a function: the check runs only what it reads. Written types
+  show an event where they name the state as `initial`'s type does, first and in the result.
+  Types Quint infers show one only over a record, tuple or sum state, and only where the model
+  does not use it as a helper, or where a guard `can<Event>` is written for it. The model uses a
+  definition as a helper where an event, a guard, `initial` or another helper names it, in any
+  spec; a rule or a law that names it does not make it one, and neither does a helper only
+  rules and laws use. Any other definition is a helper: an event without its types over an
+  `int` or `Set` state, or one whose types spell out the record `State` names, is not run, so
+  write its types as above.
 - Configure monorepo owners (`spec.owners`), excluded subdirectories (`spec.exclude`),
   toolchain mode (`"typescript"` default, `"vibelang"` experimental sandbox, or `"specs-only"`),
-  and cache directory (`.spec-cache`) in `x.json` or `package.json#x`.
+  and cache directory (`.spec-cache`) in `x.json` or `package.json#x`. A `spec.dir` or owner
+  that leaves the repository or enters `.git`, through `..` or through a symbolic link, is
+  reported and ignored. A test folder or `src/` reached through a link that leads out of the
+  repository or into `.git` is not read, so its tests cite nothing and its `//@` contracts
+  are not tracked (a sign-off that held them now lists them as removed). Nor is
+  `test/traces/` or a trace in it reached that way, or through a link that leads nowhere.
 - `agentctl spec check` reports all 10 stages (`model`, `always`, `sometimes`, `replay`,
   `types`, `proof`, `tests`, `traces`, `explore`, `review`), validates test citations and
   type-only `gen/` imports in `test/drivers/*.ts`, and validates `test/traces/*.jsonl`.
+  It runs no trace replay, `tsc`, proof or exploration, so those four stages report
+  skipped, and it lists the `step*`, `leadsTo*`, `law*` and `refines*` rules it does not
+  run ([what each stage runs](verification.md#commands)).
 - `agentctl spec review` and `agentctl spec accept --apply` track per-document, per-story,
   per-rule (prose + Quint + transitive dependencies), and `//@` contract fingerprints in
-  `spec/lock.json`.
+  `spec/lock.json`. A dependency the lock does not list counts as signed off while the
+  lock records the rule that defines it as that rule reads now.
 - `agentctl spec studio` launches the loopback-only Stories · Live Layout · States Graph UI.

@@ -1,0 +1,5 @@
+{
+  "status": "error",
+  "message": "Step 1, archive(7), is not one of the events offered in the state before it (the arguments come from the parameter domains and the values already in the state).",
+  "step": 1
+}

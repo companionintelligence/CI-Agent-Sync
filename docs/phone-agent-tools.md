@@ -79,8 +79,9 @@ copy at `~/.claude/skills/turbotap/SKILL.md` before you use it.
 - `turbotap deploy` builds and launches WebDriverAgent on the phone. The CLI runs the deploy script it embeds with `bash`, on
   your machine. Only that script's remote steps use SSH, to the Mac. Those steps clone upstream WebDriverAgent at a pinned
   commit, apply the patch, run `xcodebuild`, read a plaintext keychain password file, unlock a signing keychain, add it to
-  the user's keychain search list, copy provisioning profiles, and kill the running runner for that device. Read
-  `scripts/deploy_wda_mac.sh` in the upstream repository before you run it.
+  the user's keychain search list, copy provisioning profiles, and kill the running runner for that device. Read the
+  script before you run it. After `setup-turbotap.sh install --apply`, the pinned checkout has it at
+  `~/.local/share/ci-agent-sync/tools/turbotap/src/scripts/deploy_wda_mac.sh`.
 - `turbotap unlock` types a passcode from `passcode_cmd` or `WDA_PASSCODE`. On the stock WebDriverAgent path, the research
   found the fallback sends each passcode digit in a plain HTTP request.
 - `turbotap otp-type` reads the newest six-digit code from the Mac's Messages database over SSH and types it into the phone.

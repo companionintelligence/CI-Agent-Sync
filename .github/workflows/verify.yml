@@ -8,7 +8,11 @@ jobs:
   verify:
     runs-on: macos-latest
     steps:
+      # The whole history, not one commit: the tests check that the CI template's
+      # AGENT_SYNC_COMMIT pin is on main, and on CI they fail when they cannot.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -19,6 +23,9 @@ jobs:
         run: npm ci
       - name: Install the pinned Dafny for the path-containment proof
         run: .github/scripts/install-dafny.sh
+      # verify.sh builds, tests and lints the terminal console (tui/) with cargo.
+      - name: Install the pinned Rust toolchain
+        run: .github/scripts/install-rust.sh
       - name: Build TypeScript control plane and browser bundle
         run: npm run build
       - name: Verify scripts and secret hygiene

@@ -332,19 +332,37 @@ async function mapLimited<T, R>(items: ReadonlyArray<T>, limit: number, task: (i
   return results;
 }
 
-export async function toolchainsChecks(options: { repo: string; only?: ReadonlyArray<string>; timeoutMs?: number; toolchains?: ReadonlyArray<Toolchain> }): Promise<Check[]> {
+/** The toolchains scripts/setup-toolchains.sh installs from their checksummed releases. */
+export const SETUP_SCRIPT_TOOLCHAINS: ReadonlyArray<string> = ["quint", "dafny", "bombadil"];
+const SETUP_HINT = "; to install the pinned release with its checksums checked, run ./scripts/setup-toolchains.sh install --apply in CI Agent Sync";
+
+/**
+ * The toolchains scripts/setup-toolchains.sh can install here: those with a pinned release asset for this platform,
+ * as its pins helper lists them. Empty when the helper fails, as on a platform the script does not support.
+ */
+export async function setupScriptTools(env: NodeJS.ProcessEnv = {}): Promise<Set<string>> {
+  const listed = await runCommandAsync(process.execPath, [join(ROOT, "scripts", "toolchain-pins.mjs"), "assets"], { env, timeoutMs: 10_000, maxBuffer: 256 * 1024 });
+  if (listed.exitCode !== 0) return new Set();
+  const assets = listed.stdout.split("\n").filter((line) => line && !line.startsWith("#")).map((line) => line.split("\t"));
+  return new Set(assets.filter((fields) => fields[2] !== "skip").map((fields) => fields[0]));
+}
+
+/** `setupEnv` is the environment for the setup script's pins helper, such as CI_AGENT_SYNC_PLATFORM in the tests. */
+export async function toolchainsChecks(options: { repo: string; only?: ReadonlyArray<string>; timeoutMs?: number; toolchains?: ReadonlyArray<Toolchain>; setupEnv?: NodeJS.ProcessEnv }): Promise<Check[]> {
   const loaded = options.toolchains ? { toolchains: [...options.toolchains], checks: [] as Check[] } : loadToolchains();
   const checks = [...loaded.checks];
   const unknown = (options.only || []).filter((id) => !loaded.toolchains.some((toolchain) => toolchain.id === id));
   for (const id of unknown) checks.push({ id: `toolchain.${id}`, status: "error", detail: "not in toolchains.yaml" });
   const selected = loaded.toolchains.filter((toolchain) => !options.only?.length || options.only.includes(toolchain.id));
   const probes = await mapLimited(selected, 4, (toolchain) => probeToolchain(toolchain, { repo: options.repo, timeoutMs: options.timeoutMs }));
+  // The setup script is named only for a missing tool it can install on this platform.
+  const installable = probes.some((probe) => probe.status === "not-installed" && SETUP_SCRIPT_TOOLCHAINS.includes(probe.id)) ? await setupScriptTools(options.setupEnv) : new Set<string>();
   for (const [index, probe] of probes.entries()) {
     const toolchain = selected[index];
     checks.push({
       id: `toolchain.${probe.id}`,
       status: probe.status,
-      detail: probe.detail,
+      detail: probe.status === "not-installed" && installable.has(probe.id) ? `${probe.detail}${SETUP_HINT}` : probe.detail,
       ring: toolchain.ring,
       ...(toolchain.version ? { pinned: toolchain.version } : {}),
       ...(toolchain.minimum ? { minimum: toolchain.minimum } : {}),
@@ -534,6 +552,22 @@ export async function checkEntries(options: CheckOptions): Promise<{ checks: Che
     if (acceptance !== undefined) checks.push(acceptance);
   }
   return { checks, selection };
+}
+
+/**
+ * What the run log keeps of a check (src/run-log.ts): each entry's own result, with its command,
+ * and every other registry, acceptance or toolchain line that failed. A selection that names
+ * nothing is the command's mistake, not the repository's, so its line is not kept.
+ */
+function recordedChecks(repo: string, checks: ReadonlyArray<Check>): Array<{ id: string; status: string; detail: string; command?: string }> {
+  const loaded = loadRegistry(repo);
+  const entries = "missing" in loaded || !loaded.decoded.ok ? [] : loaded.decoded.registry.spec ?? [];
+  return checks.flatMap((check) => {
+    const entry = typeof check.entry === "string" && check.id === `spec.${check.entry}` ? entries.find((item) => item.id === check.entry) : undefined;
+    const failure = check.status === "error" && /^(?:registry|acceptance|toolchains)(?:\.|$)/u.test(check.id);
+    if (!entry && !failure) return [];
+    return [{ id: check.id, status: check.status, detail: check.detail, ...(entry?.check ? { command: entry.check.join(" ") } : {}) }];
+  });
 }
 
 // ── init ────────────────────────────────────────────────────────────────────────────
@@ -802,11 +836,23 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
     case "list":
       return report(listChecks(repo), { json, title: "Spec entries" });
     case "check": {
-      const { checks, selection } = await checkEntries({ repo, only: listValue(args, "--only"), tools: listValue(args, "--tool"), changedFrom: lastValue(args, "--changed-from") });
+      // The run log lets an open console show this run as it starts and ends; writing the
+      // log never fails the check (src/run-log.ts).
+      const run = (await import("./run-log.ts")).beginCliRun(repo, { frozen: args.flags.has("--frozen") });
+      // What the check starts from, so a spec changed while it runs reads as changed since.
+      const fingerprint = (await import("./spec-fingerprint.ts")).specFingerprint(repo);
+      const only = listValue(args, "--only");
+      const tools = listValue(args, "--tool");
+      const changedFrom = lastValue(args, "--changed-from");
+      const { checks, selection } = await checkEntries({ repo, only, tools, changedFrom });
+      // Only a check of the whole registry says how every entry stands. A filtered one says how
+      // those it ran stand, until a whole one runs again.
+      const results = recordedChecks(repo, checks);
+      const registry = only.length === 0 && tools.length === 0 && changedFrom === undefined ? { checks: results } : { partial: results };
       const { loadLiterateSpecs } = await import("./spec-literate.ts");
       const lit = loadLiterateSpecs(repo);
       if (lit.specs.length > 0 || lit.issues.length > 0) {
-        const { freezeStages, nextStep, runSpecPipeline } = await import("./spec-pipeline.ts");
+        const { CHECK_SAMPLES, CHECK_STEPS, freezeStages, nextStep, runSpecPipeline } = await import("./spec-pipeline.ts");
         const pipeline = await runSpecPipeline(repo);
         // --frozen is the CI mode: an unaccepted spec change fails instead of waiting.
         const stages = args.flags.has("--frozen") ? freezeStages(pipeline.stages) : pipeline.stages;
@@ -818,9 +864,12 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
         const next = blocking ? { action: blocking.detail } : nextStep(stages);
         const code = report([...checks, ...stageChecks], { json, title: "Spec checks", extra: { selection, stages, next, frozen: args.flags.has("--frozen") } });
         if (!json) console.log(`next: ${next.action}`);
+        run.finish({ status: code === 0 ? "ok" : "error", stages, next, rules: pipeline.properties, typechecked: pipeline.typechecked, fingerprint, modules: pipeline.modules, samples: CHECK_SAMPLES, steps: CHECK_STEPS, ...registry });
         return code;
       }
-      return report(checks, { json, title: "Spec checks", extra: { selection } });
+      const code = report(checks, { json, title: "Spec checks", extra: { selection } });
+      run.finish({ status: code === 0 ? "ok" : "error", fingerprint, ...registry });
+      return code;
     }
     case "new": {
       const { scaffoldNewSpec } = await import("./spec-literate.ts");

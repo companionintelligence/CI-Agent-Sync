@@ -1,0 +1,594 @@
+{
+  "app": {
+    "name": "CI Agent Sync",
+    "version": "0.2.1",
+    "tagline": "Portable policy for every agent, model, and mission.",
+    "safety": "Loopback-only · explicit local actions · no secrets in the browser"
+  },
+  "generated_at": "2026-12-03T20:35:17.157Z",
+  "counts": {
+    "harnesses": 13,
+    "providers": 18,
+    "mcp_servers": 23,
+    "bundles": 10,
+    "marketplace_harnesses": 2
+  },
+  "providers": [
+    {
+      "id": "anthropic",
+      "name": "Anthropic",
+      "env": "ANTHROPIC_API_KEY",
+      "clients": [
+        "claude",
+        "hermes",
+        "opencode",
+        "aider-desk",
+        "pi"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "openai",
+      "name": "Openai",
+      "env": "OPENAI_API_KEY",
+      "clients": [
+        "codex",
+        "hermes",
+        "openclaw",
+        "opencode",
+        "aider-desk",
+        "pi"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "openrouter",
+      "name": "Openrouter",
+      "env": "OPENROUTER_API_KEY",
+      "clients": [
+        "hermes",
+        "opencode",
+        "aider-desk",
+        "pi"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama",
+      "env": "OLLAMA_API_KEY",
+      "endpoint_env": "OLLAMA_HOST",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "opencode",
+        "aider-desk",
+        "pi"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "omlx",
+      "name": "Omlx",
+      "env": "OMLX_API_KEY",
+      "endpoint_env": "OMLX_BASE_URL",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "opencode",
+        "aider-desk",
+        "pi"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "companion-hub",
+      "name": "Companion Hub",
+      "env": "COMPANION_HUB_API_KEY",
+      "endpoint_env": "COMPANION_HUB_BASE_URL",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "class": "companion"
+    },
+    {
+      "id": "companion-hub-qa",
+      "name": "Companion Hub Qa",
+      "env": "COMPANION_HUB_QA_API_KEY",
+      "endpoint_env": "COMPANION_HUB_BASE_URL",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "class": "companion"
+    },
+    {
+      "id": "companion-hub-inference",
+      "name": "Companion Hub Inference",
+      "env": "COMPANION_HUB_INFERENCE_API_KEY",
+      "endpoint_env": "COMPANION_HUB_BASE_URL",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "class": "companion"
+    },
+    {
+      "id": "companion-hub-fleet-qa",
+      "name": "Companion Hub Fleet Qa",
+      "env": "FLEET_HUB_API_KEYS_JSON",
+      "endpoint_env": "COMPANION_HUB_BASE_URL",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "claude",
+        "codex",
+        "opencode",
+        "vscode",
+        "aider-desk",
+        "pi",
+        "antigravity"
+      ],
+      "class": "companion"
+    },
+    {
+      "id": "companion-memory",
+      "name": "Companion Memory",
+      "env": "COMPANION_MEMORY_API_KEY",
+      "endpoint_env": "COMPANION_MEMORY_BASE_URL",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "class": "companion"
+    },
+    {
+      "id": "companion-memory-cli",
+      "name": "Companion Memory Cli",
+      "env": "CI_API_KEY",
+      "endpoint_env": "COMPANION_MEMORY_BASE_URL",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "class": "companion"
+    },
+    {
+      "id": "omniroute",
+      "name": "Omniroute",
+      "env": "OMNIROUTE_API_KEY",
+      "endpoint_env": "OMNIROUTE_BASE_URL",
+      "clients": [
+        "opencode",
+        "claude",
+        "codex",
+        "hermes",
+        "openclaw",
+        "vscode"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "android-mcp",
+      "name": "Android Mcp",
+      "env": "ANDROID_MCP_TOKEN",
+      "clients": [
+        "claude",
+        "codex",
+        "opencode",
+        "vscode",
+        "hermes",
+        "openclaw",
+        "antigravity"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "android-mcp-beam-pro",
+      "name": "Android Mcp Beam Pro",
+      "env": "ANDROID_MCP_TOKEN_BEAM_PRO",
+      "clients": [
+        "claude"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "android-mcp-beam-pro-1",
+      "name": "Android Mcp Beam Pro 1",
+      "env": "ANDROID_MCP_TOKEN_BEAM_PRO_1",
+      "clients": [
+        "claude"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "android-mcp-tab-s8-ultra",
+      "name": "Android Mcp Tab S8 Ultra",
+      "env": "ANDROID_MCP_TOKEN_TAB_S8_ULTRA",
+      "clients": [
+        "claude"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "android-mcp-tab-s9-ultra",
+      "name": "Android Mcp Tab S9 Ultra",
+      "env": "ANDROID_MCP_TOKEN_TAB_S9_ULTRA",
+      "clients": [
+        "claude"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "cloudflare",
+      "name": "Cloudflare",
+      "env": "CLOUDFLARE_API_TOKEN",
+      "clients": [
+        "claude",
+        "codex",
+        "hermes",
+        "openclaw",
+        "opencode",
+        "vscode",
+        "aider-desk",
+        "pi",
+        "antigravity"
+      ],
+      "class": "deployment"
+    }
+  ],
+  "harnesses": [
+    {
+      "id": "hermes",
+      "name": "Hermes",
+      "command": "hermes",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "skills"
+      ],
+      "smoke": "version"
+    },
+    {
+      "id": "openclaw",
+      "name": "Openclaw",
+      "command": "openclaw",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "skills",
+        "gateway"
+      ],
+      "smoke": "gateway"
+    },
+    {
+      "id": "claude",
+      "name": "Claude",
+      "command": "claude",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "skills",
+        "plugins"
+      ],
+      "smoke": "version"
+    },
+    {
+      "id": "chatgpt",
+      "name": "Chatgpt",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "cloud-account"
+      ],
+      "smoke": "app"
+    },
+    {
+      "id": "codex",
+      "name": "Codex",
+      "command": "codex",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "skills"
+      ],
+      "smoke": "version"
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini",
+      "command": "gemini",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "skills"
+      ],
+      "smoke": "version"
+    },
+    {
+      "id": "copilot",
+      "name": "Copilot",
+      "command": "copilot",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "skills"
+      ],
+      "smoke": "version"
+    },
+    {
+      "id": "opencode",
+      "name": "Opencode",
+      "command": "opencode",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "plugins"
+      ],
+      "smoke": "version"
+    },
+    {
+      "id": "aider-desk",
+      "name": "Aider Desk",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp"
+      ],
+      "smoke": "app"
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "plugins"
+      ],
+      "smoke": "app"
+    },
+    {
+      "id": "pi",
+      "name": "Pi",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp"
+      ],
+      "smoke": "app"
+    },
+    {
+      "id": "vscode",
+      "name": "Vscode",
+      "command": "code",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "plugins"
+      ],
+      "smoke": "version"
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama",
+      "command": "ollama",
+      "capabilities": [
+        "local-models",
+        "coding"
+      ],
+      "smoke": "runtime"
+    }
+  ],
+  "bundles": [
+    {
+      "id": "core",
+      "name": "Core",
+      "description": "Shared workspace context and read-oriented Companion services",
+      "servers": [
+        "companion-hub",
+        "companion-memory",
+        "ci-engineering"
+      ],
+      "high_risk": false
+    },
+    {
+      "id": "development",
+      "name": "Development",
+      "description": "Core development, documentation, browser, and GitHub tools",
+      "servers": [
+        "ci-common",
+        "markitdown",
+        "playwright",
+        "github"
+      ],
+      "high_risk": false
+    },
+    {
+      "id": "marketing",
+      "name": "Marketing",
+      "description": "Brand Studio to CI-Common to CI-Engineering to Metricool",
+      "servers": [
+        "ci-brand-studio",
+        "ci-common",
+        "metricool"
+      ],
+      "high_risk": false
+    },
+    {
+      "id": "mobile",
+      "name": "Mobile",
+      "description": "Explicitly enabled Android device-control workflow",
+      "servers": [
+        "android-remote-control"
+      ],
+      "high_risk": true
+    },
+    {
+      "id": "nanokvm",
+      "name": "Nanokvm",
+      "description": "Explicitly enabled remote NanoKVM control for named appliances",
+      "servers": [
+        "nanokvm-bench-1-kvm",
+        "nanokvm-bench-2-kvm",
+        "nanokvm-bench-3-kvm",
+        "nanokvm-bench-4-kvm",
+        "nanokvm-bench-5-kvm",
+        "nanokvm-bench-6-kvm"
+      ],
+      "high_risk": true
+    },
+    {
+      "id": "operator-readonly",
+      "name": "Operator Readonly",
+      "description": "Read-only Companion Hub control room for CEO, support, and launch readiness",
+      "servers": [
+        "companion-hub"
+      ],
+      "high_risk": false
+    },
+    {
+      "id": "platform-qa",
+      "name": "Platform Qa",
+      "description": "Explicit CI-Engineering fleet-qa control for Companion Hub platform and marketplace validation",
+      "servers": [
+        "ci-engineering"
+      ],
+      "high_risk": true
+    },
+    {
+      "id": "operator-admin",
+      "name": "Operator Admin",
+      "description": "Explicitly approved Hub administration after a read-only preflight",
+      "servers": [
+        "companion-hub"
+      ],
+      "high_risk": true
+    },
+    {
+      "id": "deployment-admin",
+      "name": "Deployment Admin",
+      "description": "Explicitly approved Cloudflare or Companion Hub deployment workflow",
+      "servers": [],
+      "high_risk": true
+    },
+    {
+      "id": "game-engine",
+      "name": "Game Engine",
+      "description": "Unity and Unreal editor control and Blender scene work for CI-MetaHuman and the XR projects; every server is default-off until reviewed",
+      "servers": [
+        "unity",
+        "unreal-engine-mcp",
+        "blender"
+      ],
+      "high_risk": true
+    }
+  ],
+  "marketplace": [
+    {
+      "id": "hermes",
+      "name": "Hermes",
+      "slug": "ci-hermes",
+      "repository": "companionintelligence/CI-Hermes",
+      "profile": "core"
+    },
+    {
+      "id": "openclaw",
+      "name": "Openclaw",
+      "slug": "ci-openclaw",
+      "repository": "companionintelligence/CI-OpenClaw",
+      "profile": "core"
+    }
+  ],
+  "profiles": [
+    {
+      "id": "ceo",
+      "name": "Ceo",
+      "bundles": [
+        "core",
+        "operator-readonly"
+      ],
+      "workflows": [
+        "ceo-operations",
+        "platform-readiness",
+        "incident-response",
+        "launch-review",
+        "doc-claim-audit"
+      ],
+      "default_chain": "reasoning",
+      "mutation_policy": "ledger_and_confirmation"
+    },
+    {
+      "id": "engineering",
+      "name": "Engineering",
+      "bundles": [
+        "core",
+        "development",
+        "platform-qa"
+      ],
+      "workflows": [
+        "platform-qa",
+        "deployment",
+        "incident-response",
+        "release-readiness",
+        "spec-first-change",
+        "doc-claim-audit",
+        "counterexample-to-regression"
+      ],
+      "default_chain": "tool_calling",
+      "mutation_policy": "ledger_and_confirmation"
+    },
+    {
+      "id": "marketing",
+      "name": "Marketing",
+      "bundles": [
+        "core",
+        "marketing"
+      ],
+      "workflows": [
+        "marketing-video",
+        "campaign-review",
+        "metricool-publish"
+      ],
+      "default_chain": "marketing_draft",
+      "mutation_policy": "ledger_and_confirmation"
+    }
+  ],
+  "commands": {
+    "setup": "./bin/agentctl credentials op setup",
+    "doctor": "./bin/agentctl doctor --json",
+    "fleet": "./bin/agentctl fleet smoke --json",
+    "marketplace": "./bin/agentctl marketplace audit --strict",
+    "sync": "./bin/agentctl sync"
+  }
+}

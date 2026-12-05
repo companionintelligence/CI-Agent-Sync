@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import {
   ROOT,
   contentType,
+  killCommandsForExit,
   labelFor,
   legacyScriptAsync,
   readYaml,
@@ -16,13 +17,29 @@ import {
 } from "./core.ts";
 import { backupPlan, createBackup, renderArtifacts } from "./operations.ts";
 import { doctor } from "./doctor.ts";
-import { consoleCatalog, newSpec, runStageCheck, saveSpec, scaffold, signOff, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos } from "./console-api.ts";
+import { consoleCatalog, hidePaths, newSpec, runStageCheck, saveSpec, scaffold, signOff, simulateSpec, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos, type ActionHooks } from "./console-api.ts";
 import { skillsPlan } from "./skills.ts";
+import { saveSpecRule, specRule } from "./spec-rule-edit.ts";
+import { reviewDiff } from "./spec-review-diff.ts";
+import { prototypePage, prototypesPayload, savePrototypeNotes } from "./prototypes.ts";
+import { worktreesPayload } from "./console-api.ts";
+import { EVENTS_PATH, createEventHub } from "./run-events.ts";
+import { hubRequested, startHubAtlas, type ConsoleServer } from "./hub-mode.ts"; // HUB MODE hook
 
 export const APP_NAME = "CI Agent Sync";
 export const APP_VERSION = "0.2.1";
 const WEB_ROOT = join(ROOT, "web");
 const STARTED_AT = new Date().toISOString();
+
+/**
+ * The shell that started this console and holds its stdin open: the desktop app, the
+ * terminal console (`tui/`), or none when it was started from a terminal for a browser.
+ */
+export function consoleShell(env: NodeJS.ProcessEnv = process.env): "desktop" | "tui" | "none" {
+  if (env.CI_AGENT_SYNC_DESKTOP === "1") return "desktop";
+  if (env.CI_AGENT_SYNC_TUI === "1") return "tui";
+  return "none";
+}
 
 /** The pages that carry the token: the console at / and the setup wizard at /setup. */
 const PAGES: Record<string, string> = {
@@ -36,6 +53,14 @@ const PAGES: Record<string, string> = {
 
 function json(value: unknown): string {
   return JSON.stringify(value);
+}
+
+/**
+ * Error text for the browser: credentials redacted, and no path of this machine. Routes answer
+ * with repository-relative messages; this is the backstop for an error none of them expected.
+ */
+export function publicDetail(error: unknown): string {
+  return hidePaths(safeDetail(error));
 }
 
 function overviewPayload(): any {
@@ -67,6 +92,8 @@ export const TOKEN_HEADER = "x-agent-atlas-token";
 const TOKEN_META = '<meta name="agent-atlas-token" content="" />';
 const LOOPBACK_NAMES = new Set(["127.0.0.1", "localhost", "::1"]);
 const OWN_FETCH_SITES = new Set(["same-origin", "none"]);
+/** Reads that run a tool, so only the page may start them: they need its token, as an action does. */
+const TOKEN_READS = new Set(["/api/console/simulate", "/api/console/replay"]);
 
 /** What a request must match to count as this wizard's own. */
 export type Boundary = { port: number; bind: string; allowRemote: boolean; token: string };
@@ -91,8 +118,9 @@ function hasToken(value: string | string[] | undefined, token: string): boolean 
 
 /**
  * Why the wizard refuses a request, or null to serve it. Every request must name this
- * server. An /api/ request must not come from another origin. A local action also needs
- * a JSON body, proof that it is same-origin and the token from the page.
+ * server. An /api/ request must not come from another origin. A read that runs a tool needs
+ * the token from the page. A local action also needs a JSON body, proof that it is
+ * same-origin and the token.
  */
 export function refusal(method: string, pathname: string, headers: IncomingHttpHeaders, boundary: Boundary): { status: number; message: string } | null {
   if (!isOwnHost(headers.host, boundary)) return { status: 403, message: "The wizard does not answer under this host name" };
@@ -101,6 +129,7 @@ export function refusal(method: string, pathname: string, headers: IncomingHttpH
   const origin = headers.origin?.toLowerCase();
   const site = headers["sec-fetch-site"] as string | undefined;
   if ((origin !== undefined && origin !== own) || (site !== undefined && !OWN_FETCH_SITES.has(site))) return { status: 403, message: "Requests from another origin are refused" };
+  if (TOKEN_READS.has(pathname)) return hasToken(headers[TOKEN_HEADER], boundary.token) ? null : { status: 403, message: "Reload the console page and try again" };
   if (method !== "POST" || !pathname.startsWith("/api/action/")) return null;
   if (!/^application\/json\s*(;|$)/i.test(headers["content-type"] ?? "")) return { status: 415, message: "Local actions need a JSON body" };
   if (origin !== own && site !== "same-origin") return { status: 403, message: "Local actions need a same-origin request" };
@@ -115,28 +144,39 @@ function page(token: string, file = "index.html"): string {
 
 function readBody(request: IncomingMessage, limit = MAX_ACTION_BODY_BYTES): Promise<string> {
   return new Promise((resolveBody, rejectBody) => {
-    let body = "";
+    // Bytes until the end: a UTF-8 character split across two chunks decodes whole.
+    const chunks: Buffer[] = [];
     let size = 0;
     let rejected = false;
-    request.on("data", (chunk) => {
+    request.on("data", (chunk: Buffer | string) => {
       if (rejected) return;
-      size += Buffer.byteLength(chunk);
+      const bytes = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      size += bytes.length;
       if (size > limit) {
         rejected = true;
         request.resume();
         rejectBody(new Error(`request body exceeds ${limit} bytes`));
         return;
       }
-      body += String(chunk);
+      chunks.push(bytes);
     });
-    request.on("end", () => resolveBody(body));
+    request.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
     request.on("error", rejectBody);
   });
 }
 
-function send(response: ServerResponse, status: number, type: string, body: string, method = "GET"): void {
-  // No other page may frame the wizard and collect clicks on its buttons.
-  response.writeHead(status, { "Content-Type": type, "Content-Length": Buffer.byteLength(body), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'", "Connection": "close" });
+/** A response: a route may replace default headers (only a sandboxed prototype does). */
+type Routed = { status: number; type: string; body: string; headers?: Record<string, string> };
+
+/**
+ * No other page may frame the wizard and collect clicks on its buttons, and a frame in one of
+ * its pages may only show this server's own pages: a prototype in the console's frame cannot
+ * navigate that frame to another site.
+ */
+export const PAGE_POLICY = "frame-ancestors 'none'; frame-src 'self'";
+
+function send(response: ServerResponse, status: number, type: string, body: string, method = "GET", headers: Record<string, string> = {}): void {
+  response.writeHead(status, { "Content-Type": type, "Content-Length": Buffer.byteLength(body), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Content-Security-Policy": PAGE_POLICY, "Connection": "close", ...headers });
   if (method !== "HEAD") response.end(body);
   else response.end();
 }
@@ -175,14 +215,38 @@ async function consoleRoute(url: URL): Promise<{ status: number; type: string; b
     if (name === "catalog") return { status: 200, type: JSON_TYPE, body: json(consoleCatalog(overviewPayload())) };
     if (name === "repos") {
       const { root, repos } = workspaceRepos();
-      return { status: 200, type: JSON_TYPE, body: json({ status: "ok", root, repos: repos.map(({ path: _path, ...repo }) => repo) }) };
+      const { repoDots } = await import("./repo-status.ts");
+      return { status: 200, type: JSON_TYPE, body: json({ status: "ok", root, repos: repoDots(repos).map(({ path: _path, ...repo }) => repo) }) };
     }
     if (name === "specs") {
       const result = await specsPayload(url.searchParams.get("repo"));
       return { status: result.status, type: JSON_TYPE, body: json(result.body) };
     }
+    // Loaded on demand, as the other payloads are: they read the spec registry's decoder.
+    if (name === "status" || name === "setup") {
+      const { setupRoute, statusRoute } = await import("./repo-status.ts");
+      const repo = url.searchParams.get("repo");
+      const result = name === "status" ? statusRoute(repo) : await setupRoute(repo, url.searchParams.get("fresh") === "1");
+      return { status: result.status, type: JSON_TYPE, body: json(result.body) };
+    }
+    if (name === "replay") {
+      const { replayRoute } = await import("./spec-replay.ts");
+      const result = await replayRoute(url.searchParams.get("repo"), url.searchParams.get("spec"), url.searchParams.get("property"), url.searchParams.get("seed"));
+      return { status: result.status, type: JSON_TYPE, body: json(result.body) };
+    }
     if (name === "spec-source") {
       const result = await specSource(url.searchParams.get("repo"), url.searchParams.get("file"));
+      return { status: result.status, type: JSON_TYPE, body: json(result.body) };
+    }
+    if (name === "spec-rule" || name === "review-diff" || name === "prototypes") {
+      const repo = url.searchParams.get("repo");
+      const result = name === "spec-rule" ? await specRule(repo, url.searchParams.get("file"), url.searchParams.get("rule"))
+        : name === "review-diff" ? await reviewDiff(repo)
+        : prototypesPayload(repo);
+      return { status: result.status, type: JSON_TYPE, body: json(result.body) };
+    }
+    if (name === "simulate") {
+      const result = await simulateSpec(url.searchParams.get("repo"), url.searchParams.get("spec"), url.searchParams.get("history"));
       return { status: result.status, type: JSON_TYPE, body: json(result.body) };
     }
     if (name === "link-plan") {
@@ -196,15 +260,19 @@ async function consoleRoute(url: URL): Promise<{ status: number; type: string; b
     }
     if (name === "toolchains") return { status: 200, type: JSON_TYPE, body: json(await toolchainProbe()) };
     if (name === "skills-plan") return { status: 200, type: JSON_TYPE, body: json({ status: "ok", rows: skillsPlan() }) };
+    if (name === "worktrees") {
+      const result = await worktreesPayload(url.searchParams.get("repo"));
+      return { status: result.status, type: JSON_TYPE, body: json(result.body) };
+    }
     if (name === "runtime") {
       return {
         status: 200,
         type: JSON_TYPE,
-        body: json({ status: "ok", name: APP_NAME, version: APP_VERSION, node: process.version, platform: process.platform, started_at: STARTED_AT, desktop: process.env.CI_AGENT_SYNC_DESKTOP === "1" }),
+        body: json({ status: "ok", name: APP_NAME, version: APP_VERSION, node: process.version, platform: process.platform, started_at: STARTED_AT, desktop: consoleShell() === "desktop", shell: consoleShell() }),
       };
     }
   } catch (error) {
-    return { status: 500, type: JSON_TYPE, body: json({ status: "error", message: safeDetail(error) }) };
+    return { status: 500, type: JSON_TYPE, body: json({ status: "error", message: publicDetail(error) }) };
   }
   return { status: 404, type: JSON_TYPE, body: json({ status: "error", message: "Unknown console payload" }) };
 }
@@ -217,12 +285,14 @@ export function docsPath(root: string, pathname: string): string | null {
   return safeChildPath(join(root, "docs"), pathname.slice("/docs/".length));
 }
 
-async function route(request: IncomingMessage, token: string): Promise<{ status: number; type: string; body: string }> {
+async function route(request: IncomingMessage, token: string): Promise<Routed> {
   const method = request.method || "GET";
   const url = new URL(request.url || "/", "http://127.0.0.1");
   if (method === "POST" && !url.pathname.startsWith("/api/action/")) return { status: 405, type: "application/json; charset=utf-8", body: json({ status: "error", message: "Only the named local actions accept POST" }) };
   if (Object.hasOwn(PAGES, url.pathname)) return { status: 200, type: "text/html; charset=utf-8", body: page(token, PAGES[url.pathname]) };
   if (url.pathname === "/api/overview") return { status: 200, type: "application/json; charset=utf-8", body: json(overviewPayload()) };
+  // A prototype is served sandboxed, without the token and to a frame only; its comment script posts to this origin only.
+  if (url.pathname === "/api/console/prototype") return prototypePage(url.searchParams.get("repo"), url.searchParams.get("name"), `http://${request.headers.host}`, request.headers["sec-fetch-dest"] as string | undefined);
   if (url.pathname.startsWith("/api/console/")) return consoleRoute(url);
   if (url.pathname === "/healthz") return { status: 200, type: "application/json; charset=utf-8", body: json({ ok: true, name: APP_NAME, version: APP_VERSION }) };
   if (url.pathname.startsWith("/api/check/")) {
@@ -242,14 +312,18 @@ async function route(request: IncomingMessage, token: string): Promise<{ status:
 }
 
 /** The allowlisted local actions; each needs the page token and `confirm: true`. */
-const LOCAL_ACTIONS = new Set(["/api/action/render", "/api/action/backup", "/api/action/spec-check", "/api/action/spec-new", "/api/action/spec-save", "/api/action/spec-accept", "/api/action/skills-link", "/api/action/scaffold"]);
+const LOCAL_ACTIONS = new Set(["/api/action/render", "/api/action/backup", "/api/action/spec-check", "/api/action/spec-new", "/api/action/spec-save", "/api/action/spec-accept", "/api/action/skills-link", "/api/action/scaffold", "/api/action/spec-rule-save", "/api/action/prototype-notes"]);
+/** Actions that carry text (a spec, a rule, the notes) get the larger body limit. */
+const TEXT_ACTIONS = new Set(["/api/action/spec-save", "/api/action/spec-rule-save", "/api/action/prototype-notes"]);
 
 // The route function above is split into a small request wrapper so POST bodies
 // are only read for the allowlisted local actions.
-async function handle(request: IncomingMessage, boundary: Boundary): Promise<{ status: number; type: string; body: string }> {
+// HUB MODE hook: Hub mode passes its own `check`, after its host, origin and session checks, and
+// what it adds to the actions.
+async function handle(request: IncomingMessage, boundary: Boundary, check: typeof refusal = refusal, hooks: ActionHooks = {}): Promise<Routed> {
   const method = request.method || "GET";
   const url = new URL(request.url || "/", "http://127.0.0.1");
-  const refused = refusal(method, url.pathname, request.headers, boundary);
+  const refused = check(method, url.pathname, request.headers, boundary);
   if (refused) {
     request.resume();
     return { status: refused.status, type: "application/json; charset=utf-8", body: json({ status: "error", message: refused.message }) };
@@ -258,7 +332,7 @@ async function handle(request: IncomingMessage, boundary: Boundary): Promise<{ s
     if (method !== "POST") return { status: 405, type: "application/json; charset=utf-8", body: json({ status: "error", message: "Use POST for local actions" }) };
     let payload: any = {};
     try {
-      payload = JSON.parse(await readBody(request, url.pathname === "/api/action/spec-save" ? MAX_SPEC_SAVE_BYTES : MAX_ACTION_BODY_BYTES));
+      payload = JSON.parse(await readBody(request, TEXT_ACTIONS.has(url.pathname) ? MAX_SPEC_SAVE_BYTES : MAX_ACTION_BODY_BYTES));
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("request body exceeds")) {
         return { status: 413, type: "application/json; charset=utf-8", body: json({ status: "error", message: error.message }) };
@@ -268,12 +342,14 @@ async function handle(request: IncomingMessage, boundary: Boundary): Promise<{ s
     if (payload?.confirm !== true) return { status: 400, type: "application/json; charset=utf-8", body: json({ status: "error", message: "This local action requires explicit confirmation" }) };
     try {
       const repo = typeof payload.repo === "string" ? payload.repo : null;
-      const consoleAction = url.pathname.endsWith("/spec-check") ? await runStageCheck(repo)
+      const consoleAction = url.pathname.endsWith("/spec-check") ? await runStageCheck(repo, typeof payload.tab === "string" ? payload.tab : undefined)
+        : url.pathname.endsWith("/spec-rule-save") ? await saveSpecRule(repo, payload.file, payload.rule, payload.base, payload.content)
+        : url.pathname.endsWith("/prototype-notes") ? savePrototypeNotes(repo, payload.notes, payload.base)
         : url.pathname.endsWith("/spec-new") ? await newSpec(repo, payload.name)
-        : url.pathname.endsWith("/spec-save") ? await saveSpec(repo, payload.file, payload.content)
+        : url.pathname.endsWith("/spec-save") ? await saveSpec(repo, payload.file, payload.content, payload.base)
         : url.pathname.endsWith("/spec-accept") ? await signOff(repo, payload.allowUnproved === true)
         : url.pathname.endsWith("/skills-link") ? await skillLinks(repo, Array.isArray(payload.agents) ? payload.agents.map(String) : [], payload.guardrails === true, true)
-        : url.pathname.endsWith("/scaffold") ? await scaffold(payload.blueprint, payload.name, true)
+        : url.pathname.endsWith("/scaffold") ? await scaffold(payload.blueprint, payload.name, true, hooks)
         : undefined;
       if (consoleAction) return { status: consoleAction.status, type: "application/json; charset=utf-8", body: json(consoleAction.body) };
       if (url.pathname.endsWith("/render")) {
@@ -283,11 +359,14 @@ async function handle(request: IncomingMessage, boundary: Boundary): Promise<{ s
       const result = createBackup();
       return { status: 200, type: "application/json; charset=utf-8", body: json({ kind: "backup", status: "ok", message: `Created redacted agent backup: ${result.output}`, data: result }) };
     } catch (error) {
-      return { status: 500, type: "application/json; charset=utf-8", body: json({ status: "error", message: safeDetail(error) }) };
+      return { status: 500, type: "application/json; charset=utf-8", body: json({ status: "error", message: publicDetail(error) }) };
     }
   }
   return route(request, boundary.token);
 }
+
+/** HUB MODE hook: what Hub mode (src/hub-mode.ts) reuses of this server. */
+export const HUB_CONSOLE: ConsoleServer = { handle, send, publicDetail, tokenHeader: TOKEN_HEADER, tokenReads: TOKEN_READS };
 
 function checkAssets(): number {
   const required = ["index.html", "styles.css", "app.js", "console/index.html", "console/console.css", "console/console.js", "assets/ci-common/tokens.css", "assets/ci-common/logo-mark.svg"];
@@ -308,20 +387,32 @@ export async function startAtlas(args: string[]): Promise<number> {
   const quiet = args.includes("--quiet");
   const allowRemote = args.includes("--allow-remote");
   if (args.includes("--help") || args.includes("-h")) {
-    console.log("Usage: agent-atlas [--open] [--bind ADDRESS] [--port PORT] [--allow-remote] [--quiet] [--check]");
+    console.log("Usage: agent-atlas [--open] [--bind ADDRESS] [--port PORT] [--allow-remote] [--quiet] [--check] [--hub]");
     return 0;
   }
   if (args.includes("--check")) return checkAssets();
+  // HUB MODE hook: chosen once, here. Without --hub or CI_AGENT_SYNC_HUB=1 nothing below changes.
+  if (hubRequested(args)) return startHubAtlas(args, HUB_CONSOLE);
   if (!Number.isInteger(port) || port < 0 || port > 65_535) { console.error(`Invalid port: ${portValue}`); return 2; }
   if (!allowRemote && !["127.0.0.1", "localhost", "::1"].includes(bind)) { console.error("Refusing non-loopback bind without --allow-remote"); return 2; }
   const token = randomBytes(32).toString("base64url");
+  const events = createEventHub();
   const server = createServer(async (request, response) => {
     try {
       const address = server.address();
-      const result = await handle(request, { port: typeof address === "object" && address ? address.port : port, bind, allowRemote, token });
-      send(response, result.status, result.type, result.body, request.method);
+      const boundary: Boundary = { port: typeof address === "object" && address ? address.port : port, bind, allowRemote, token };
+      // The live check events stay open, so they skip the buffered route; the request
+      // checks are the same as for every other /api/console route.
+      if (new URL(request.url || "/", "http://127.0.0.1").pathname === EVENTS_PATH) {
+        const refused = refusal(request.method || "GET", EVENTS_PATH, request.headers, boundary);
+        const answer = refused ? { status: refused.status, type: JSON_TYPE, body: json({ status: "error", message: refused.message }) } : events.serve(request, response);
+        if (answer) send(response, answer.status, answer.type, answer.body, request.method);
+        return;
+      }
+      const result = await handle(request, boundary);
+      send(response, result.status, result.type, result.body, request.method, result.headers);
     } catch (error) {
-      send(response, 500, "text/plain; charset=utf-8", `CI Agent Sync error: ${safeDetail(error)}\n`, request.method);
+      send(response, 500, "text/plain; charset=utf-8", `CI Agent Sync error: ${publicDetail(error)}\n`, request.method);
     }
   });
   server.requestTimeout = 60_000;
@@ -350,16 +441,25 @@ export async function startAtlas(args: string[]): Promise<number> {
     const stop = (): void => {
       if (stopping) return;
       stopping = true;
+      events.close();
       server.close(() => resolveStop());
       server.closeAllConnections();
     };
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
-    // The desktop shell holds this pipe open for as long as it runs. When the shell exits,
-    // even by a crash or a force quit, the pipe closes and the console stops with it.
-    if (process.env.CI_AGENT_SYNC_DESKTOP === "1") {
-      process.stdin.once("end", stop);
-      process.stdin.once("close", stop);
+    // The desktop app and the terminal console hold this pipe open for as long as they run.
+    // When the shell exits, even by a crash or a force quit, the pipe closes and the console
+    // stops with it. A tool still running for the shell would be left behind, and letting its
+    // check record what stopping it did would record a failure that never happened: kill it
+    // and leave at once, so the run log shows the check as stopped. Work that has not reached
+    // its tool yet ends the process when it asks for one.
+    if (consoleShell() !== "none") {
+      const shellGone = (): void => {
+        if (killCommandsForExit() > 0) process.exit(0);
+        stop();
+      };
+      process.stdin.once("end", shellGone);
+      process.stdin.once("close", shellGone);
       process.stdin.resume();
     }
   });

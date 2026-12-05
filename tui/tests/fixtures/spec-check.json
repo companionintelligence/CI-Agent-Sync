@@ -1,0 +1,62 @@
+{
+  "kind": "spec-check",
+  "status": "ok",
+  "repo": "demo-notes",
+  "duration_ms": 1588,
+  "stages": [
+    {
+      "stage": "model",
+      "status": "ok",
+      "reason": "1 spec module(s), 6 rule(s) parsed and typechecked"
+    },
+    {
+      "stage": "always",
+      "status": "ok",
+      "reason": "2 always invariant(s) held (200 samples of up to 10 steps); some runs stopped early, after as few as 4 step(s)"
+    },
+    {
+      "stage": "sometimes",
+      "status": "ok",
+      "reason": "2 sometimes witness(es) reached"
+    },
+    {
+      "stage": "replay",
+      "status": "skipped",
+      "reason": "this check replays no trace against the code"
+    },
+    {
+      "stage": "types",
+      "status": "skipped",
+      "reason": "this check does not run tsc (mode=typescript; tsconfig.json present)"
+    },
+    {
+      "stage": "proof",
+      "status": "skipped",
+      "reason": "this check runs no proof (lsc not installed)"
+    },
+    {
+      "stage": "tests",
+      "status": "ok",
+      "reason": "1 test file(s) audited (1 citing specs)"
+    },
+    {
+      "stage": "traces",
+      "status": "skipped",
+      "reason": "no test/traces/*.jsonl files"
+    },
+    {
+      "stage": "explore",
+      "status": "skipped",
+      "reason": "no index.html, src/index.html, or bombadil config"
+    },
+    {
+      "stage": "review",
+      "status": "warn",
+      "reason": "9 unaccepted change(s) since spec/lock.json; run `agentctl spec accept --apply`"
+    }
+  ],
+  "next": {
+    "stage": "review",
+    "action": "Unaccepted spec changes. Run `agentctl spec review --repo .`, read each finding, then sign off with `agentctl spec accept --repo . --apply`."
+  }
+}

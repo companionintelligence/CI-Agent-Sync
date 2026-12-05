@@ -1,0 +1,302 @@
+{
+  "status": "ok",
+  "v": 1,
+  "repo": {
+    "id": "demo-broken",
+    "name": "demo-broken",
+    "display": "~/devel/ci/demo-broken"
+  },
+  "generated_at": "2026-12-03T21:58:00.000Z",
+  "config": {
+    "spec_dir": "spec",
+    "mode": "typescript"
+  },
+  "state": "failing",
+  "steps": [
+    {
+      "id": "write",
+      "label": "Write",
+      "state": "done",
+      "detail": "1 spec, 6 rules"
+    },
+    {
+      "id": "check",
+      "label": "Check",
+      "state": "error",
+      "detail": "2 problems"
+    },
+    {
+      "id": "signoff",
+      "label": "Sign off",
+      "state": "current",
+      "detail": "9 changes waiting"
+    }
+  ],
+  "counts": {
+    "rules": {
+      "label": "4 of 6 hold",
+      "sub": "2 broken · 2 by definition",
+      "total": 6,
+      "hold": 4,
+      "broken": 2,
+      "unchecked": 0
+    },
+    "stories": {
+      "label": "2 of 2 tested",
+      "total": 2,
+      "tested": 2
+    },
+    "signoff": {
+      "label": "9 changes waiting",
+      "sub": "Never signed off",
+      "waiting": 9,
+      "lock": false
+    },
+    "notes": {
+      "label": "1 open on the prototype",
+      "sub": "1 done",
+      "open": 1,
+      "done": 1,
+      "prototypes": 1
+    }
+  },
+  "next": {
+    "id": "fix",
+    "label": "Fix 2 problems",
+    "detail": "The notebook never holds more than its limit",
+    "route": "#/spec?spec=spec%2Fnotes%2Findex.md&tab=problems",
+    "command": "agentctl spec check"
+  },
+  "check": {
+    "state": "done",
+    "stale": false,
+    "last": {
+      "run": "2f6Y37tybpQA",
+      "at": "2026-12-03T21:53:05.649Z",
+      "source": "cli",
+      "frozen": false,
+      "status": "error",
+      "duration_ms": 2076,
+      "stages": [
+        {
+          "stage": "model",
+          "title": "Model",
+          "status": "ok",
+          "reason": "1 spec module(s), 6 rule(s) parsed and typechecked"
+        },
+        {
+          "stage": "always",
+          "title": "Always",
+          "status": "error",
+          "reason": "invariant(s) failed: notes.alwaysBounded"
+        },
+        {
+          "stage": "sometimes",
+          "title": "Sometimes",
+          "status": "warn",
+          "reason": "witness sometimesArchived not reached"
+        },
+        {
+          "stage": "replay",
+          "title": "Replay",
+          "status": "skipped",
+          "reason": "this check replays no trace against the code"
+        },
+        {
+          "stage": "types",
+          "title": "Types",
+          "status": "skipped",
+          "reason": "this check does not run tsc (mode=typescript; tsconfig.json present)"
+        },
+        {
+          "stage": "proof",
+          "title": "Proof",
+          "status": "skipped",
+          "reason": "this check runs no proof (lsc not installed)"
+        },
+        {
+          "stage": "tests",
+          "title": "Tests",
+          "status": "ok",
+          "reason": "1 test file(s) audited (1 citing specs)"
+        },
+        {
+          "stage": "traces",
+          "title": "Traces",
+          "status": "skipped",
+          "reason": "no test/traces/*.jsonl files"
+        },
+        {
+          "stage": "explore",
+          "title": "Explore",
+          "status": "skipped",
+          "reason": "no index.html, src/index.html, or bombadil config"
+        },
+        {
+          "stage": "review",
+          "title": "Review",
+          "status": "warn",
+          "reason": "9 unaccepted change(s) since spec/lock.json; run `agentctl spec accept --apply`"
+        }
+      ],
+      "summary": "2 passed · 1 failed · 2 warnings · 5 skipped",
+      "skipped": [
+        "Replay",
+        "Types",
+        "Proof",
+        "Traces",
+        "Explore"
+      ],
+      "agent_next": "An invariant broke on a simulated run. Read the counterexample: fix the transition, or, if the run is legal, add the behaviour as a rule (\"Discovered by simulation: ...\")."
+    },
+    "tests": {
+      "at": "2026-12-03T21:53:05.649Z",
+      "stale": false,
+      "lines": [
+        {
+          "id": "spec.notes",
+          "status": "ok",
+          "detail": "passed in 220 ms",
+          "command": "npm test"
+        }
+      ]
+    }
+  },
+  "problems": [
+    {
+      "id": "rule:spec/notes/index.md#Story: Keep notes on this machine / The notebook never holds more than its limit",
+      "kind": "rule",
+      "spec": "spec/notes/index.md",
+      "rule": "Story: Keep notes on this machine / The notebook never holds more than its limit",
+      "title": "The notebook never holds more than its limit",
+      "detail": "Broke on a simulated run. Seed 0xfc1365de0dbd668d.",
+      "fix": "An invariant broke on a simulated run. Read the counterexample: fix the transition, or, if the run is legal, add the behaviour as a rule (\"Discovered by simulation: ...\").",
+      "seed": "0xfc1365de0dbd668d",
+      "command": "agentctl spec check",
+      "route": "#/spec?spec=spec%2Fnotes%2Findex.md&tab=rules&rule=Story%3A+Keep+notes+on+this+machine+%2F+The+notebook+never+holds+more+than+its+limit&replay=0xfc1365de0dbd668d",
+      "stale": false
+    },
+    {
+      "id": "goal:spec/notes/index.md#Story: Archive what is done / Some run archives a note",
+      "kind": "goal",
+      "spec": "spec/notes/index.md",
+      "rule": "Story: Archive what is done / Some run archives a note",
+      "title": "Some run archives a note",
+      "detail": "Not reached in 200 simulated runs of up to 10 steps.",
+      "fix": "A goal was never reached, so its witness is vacuous. Loosen the guard that blocks it or correct the goal; never delete the witness.",
+      "command": "agentctl spec check",
+      "route": "#/spec?spec=spec%2Fnotes%2Findex.md&tab=rules&rule=Story%3A+Archive+what+is+done+%2F+Some+run+archives+a+note&try=1",
+      "stale": false
+    }
+  ],
+  "specs": [
+    {
+      "file": "spec/notes/index.md",
+      "title": "Notes",
+      "module": "notes",
+      "state": "failing",
+      "label": "2 problems · 4 of 6 hold · 2 of 2 tested · 9 changes waiting",
+      "rules": {
+        "label": "4 of 6 hold",
+        "sub": "2 broken · 2 by definition",
+        "total": 6,
+        "hold": 4,
+        "broken": 2,
+        "unchecked": 0
+      },
+      "stories": {
+        "label": "2 of 2 tested",
+        "total": 2,
+        "tested": 2
+      },
+      "waiting": 9,
+      "problems": 2,
+      "route": "#/spec?spec=spec%2Fnotes%2Findex.md&tab=problems",
+      "rule_status": [
+        {
+          "key": "Story: Keep notes on this machine / A note can be added while the notebook has room",
+          "heading": "A note can be added while the notebook has room",
+          "story": "Keep notes on this machine",
+          "line": 10,
+          "outcome": "holds",
+          "why": "A definition: it typechecks.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Keep notes on this machine / The notebook never holds more than its limit",
+          "heading": "The notebook never holds more than its limit",
+          "story": "Keep notes on this machine",
+          "line": 25,
+          "outcome": "broken",
+          "why": "Broke on a simulated run. Seed 0xfc1365de0dbd668d.",
+          "property": "alwaysBounded",
+          "seed": "0xfc1365de0dbd668d",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Keep notes on this machine / Every note has an id below the next id",
+          "heading": "Every note has an id below the next id",
+          "story": "Keep notes on this machine",
+          "line": 31,
+          "outcome": "holds",
+          "why": "Held on 200 simulated runs of up to 10 steps.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Archive what is done / Only a live note can be archived",
+          "heading": "Only a live note can be archived",
+          "story": "Archive what is done",
+          "line": 41,
+          "outcome": "holds",
+          "why": "A definition: it typechecks.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Archive what is done / Some run fills the notebook",
+          "heading": "Some run fills the notebook",
+          "story": "Archive what is done",
+          "line": 48,
+          "outcome": "holds",
+          "why": "Reached on a simulated run.",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        },
+        {
+          "key": "Story: Archive what is done / Some run archives a note",
+          "heading": "Some run archives a note",
+          "story": "Archive what is done",
+          "line": 54,
+          "outcome": "unreached",
+          "why": "Not reached in 200 simulated runs of up to 10 steps.",
+          "property": "sometimesArchived",
+          "cited_by": [
+            "test/notes.test.ts"
+          ]
+        }
+      ],
+      "story_status": [
+        {
+          "title": "Keep notes on this machine",
+          "line": 6,
+          "rules": 3,
+          "tested": true
+        },
+        {
+          "title": "Archive what is done",
+          "line": 37,
+          "rules": 3,
+          "tested": true
+        }
+      ]
+    }
+  ]
+}

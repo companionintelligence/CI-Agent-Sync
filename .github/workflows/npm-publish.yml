@@ -116,6 +116,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ format('refs/tags/{0}', inputs.tag) }}
+          # The whole history, as in verify.yml: the tests check the CI template's
+          # AGENT_SYNC_COMMIT pin against main.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -126,6 +129,9 @@ jobs:
         run: npm ci
       - name: Install the pinned Dafny for the path-containment proof
         run: .github/scripts/install-dafny.sh
+      # As in verify.yml: verify.sh builds, tests and lints tui/ with cargo.
+      - name: Install the pinned Rust toolchain
+        run: .github/scripts/install-rust.sh
       - name: Build TypeScript control plane and browser bundle
         run: npm run build
       - name: Verify scripts and secret hygiene

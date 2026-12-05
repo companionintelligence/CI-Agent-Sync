@@ -41,11 +41,13 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-// Relative to package/. dist/cli.js and dist/atlas-bin.js are the bin targets.
+// Relative to package/. dist/agent-sync-bin.js, dist/cli.js and dist/atlas-bin.js are the
+// bin targets.
 const REQUIRED = [
   "package.json",
   "LICENSE",
   "README.md",
+  "dist/agent-sync-bin.js",
   "dist/cli.js",
   "dist/atlas-bin.js",
   "bin/agentctl",

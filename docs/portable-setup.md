@@ -194,9 +194,9 @@ cp sync/targets.yaml.example sync/targets.yaml
 
 The default is a dry-run plan. Dirty or detached Git checkouts are skipped, and
 only files in [sync/manifest.yaml](../sync/manifest.yaml) can be copied. A
-target can add `.agent-configs/sync.yml` to disable sync or select a narrower
-set of groups. Deletions require both an explicit manifest entry and
-`--prune --apply`.
+target can copy `.agent-configs/sync.yml.example` to `sync.yml` in the same
+folder to disable sync or select a narrower set of groups. Deletions require
+both an explicit manifest entry and `--prune --apply`.
 
 ## MCP safety
 

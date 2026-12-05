@@ -1,13 +1,98 @@
-import { commandLine, confirmDialog, h, pill, statusTone, toast, type Child } from "../dom.ts";
-import { api } from "../api.ts";
-import { emit, track } from "../store.ts";
+// Setup's Operate: the two confirmed local writes (portable config, redacted backup) and the
+// read-only checks of this machine and the fleet. The palette runs the same operations.
 
-type CheckResult = { kind?: string; status: string; message?: string; exit_code?: number; data?: unknown };
-const results = new Map<string, CheckResult>();
+import { commandLine, confirmDialog, h, pill, statusTone, toast } from "../dom.ts";
+import { api, type CheckResult } from "../api.ts";
+import { forgetSetup, forgetStatus } from "../status.ts";
+import { emit, store, track } from "../store.ts";
+import type { SectionParts } from "./setup.ts";
+import { plural } from "./spec-common.ts";
+
+/** What a card shows: a check's outcome, or the answer of a local write. */
+type Outcome = Partial<CheckResult> & { status: string };
+const results = new Map<string, Outcome>();
 const busy = new Set<string>();
+
+const WRITES = {
+  render: {
+    title: "Generate portable config",
+    body: "Renders every harness's portable artifacts under local/rendered/. Native app state is not touched.",
+    confirm: "Writes portable artifacts under local/rendered/ in this store. No harness configuration or credential is changed.",
+  },
+  backup: {
+    title: "Create redacted backup",
+    body: "Snapshots the agent configs found on this machine under local/backups/, with credential values redacted.",
+    confirm: "Copies the agent configs on this machine into local/backups/, redacting credential values. Sessions, OAuth stores and databases are skipped.",
+  },
+} as const;
+
+const CHECKS = {
+  "backup-plan": { title: "Preview backup", body: "Lists the files a backup would include, and skips missing ones.", command: "./bin/agentctl backup --dry-run" },
+  doctor: { title: "Doctor", body: "Commands, configs, endpoints and the credential backend on this machine.", command: "./bin/agentctl doctor --json" },
+  fleet: { title: "Fleet smoke", body: "Tailscale and Hub liveness for the named targets.", command: "./bin/agentctl fleet smoke --json" },
+  marketplace: { title: "Marketplace audit", body: "Release tags, Hub and Memory wiring, and image pins.", command: "./bin/agentctl marketplace audit --strict" },
+} as const;
+
+type Write = keyof typeof WRITES;
+type Check = keyof typeof CHECKS;
+export type Operation = Write | Check;
+
+function isWrite(kind: Operation): kind is Write {
+  return kind in WRITES;
+}
+
+async function write(kind: Write): Promise<void> {
+  const { title, confirm } = WRITES[kind];
+  if (!(await confirmDialog(title, h("p", null, confirm), title))) return;
+  const repo = store.repo;
+  try {
+    const value = await track(title, () => (kind === "render" ? api.render() : api.backup()));
+    results.set(kind, value);
+    toast(value.message ?? "Done", "ok");
+  } catch (error) {
+    results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
+  }
+  forgetSetup();
+  forgetStatus(repo);
+  emit();
+}
+
+async function check(kind: Check): Promise<void> {
+  if (busy.has(kind)) return;
+  const { title } = CHECKS[kind];
+  busy.add(kind);
+  emit();
+  try {
+    results.set(kind, await track(title, () => api.check(kind), (value) => value.message || summarize(value.data) || value.status));
+  } catch (error) {
+    results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
+  } finally {
+    busy.delete(kind);
+    emit();
+  }
+}
+
+/** Run an operation as its button does: a write asks first. */
+export function runOperation(kind: Operation): void {
+  void (isWrite(kind) ? write(kind) : check(kind));
+}
+
+type PlanFile = { path: string; status: string };
+
+/** The files of a backup plan, each with what a backup would do with it (`copy` or `skip`). */
+function planFiles(data: unknown): PlanFile[] {
+  const sources = (data as { sources?: unknown } | null | undefined)?.sources;
+  if (!Array.isArray(sources)) return [];
+  return sources.filter((source): source is PlanFile => typeof source?.path === "string" && typeof source?.status === "string");
+}
 
 function summarize(data: unknown): string {
   if (!data || typeof data !== "object") return "";
+  const files = planFiles(data);
+  if (files.length) {
+    const copied = files.filter((file) => file.status === "copy").length;
+    return `${plural(files.length, "file")} in the plan: ${copied} to copy, ${files.length - copied} skipped`;
+  }
   const record = data as Record<string, unknown>;
   const summary = record.summary as Record<string, number> | undefined;
   if (summary) return Object.entries(summary).map(([key, value]) => `${value} ${key}`).join(" · ");
@@ -18,7 +103,13 @@ function summarize(data: unknown): string {
   return "";
 }
 
-function checkCard(kind: string, title: string, body: string, command: string): HTMLElement {
+function planList(files: PlanFile[]): HTMLElement | null {
+  if (!files.length) return null;
+  return h("ul", { class: "op-list plan-files" }, files.map((file) => h("li", null, pill(file.status, file.status === "copy" ? "info" : "muted"), h("code", null, file.path))));
+}
+
+function checkCard(kind: Check): HTMLElement {
+  const { title, body, command } = CHECKS[kind];
   const result = results.get(kind);
   return h(
     "article",
@@ -26,27 +117,13 @@ function checkCard(kind: string, title: string, body: string, command: string): 
     h("header", null, h("h3", null, title), result ? pill(result.status, statusTone(result.status)) : pill("read-only", "muted")),
     h("p", { class: "small" }, body),
     result ? h("p", { class: "small mono" }, result.message || summarize(result.data) || `exit ${result.exit_code ?? 0}`) : null,
-    h("footer", null, h("button", {
-      class: "secondary-button",
-      type: "button",
-      disabled: busy.has(kind),
-      onclick: async () => {
-        busy.add(kind);
-        emit();
-        try {
-          results.set(kind, await track(title, () => api.check(kind), (value) => value.message || summarize(value.data) || value.status));
-        } catch (error) {
-          results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
-        } finally {
-          busy.delete(kind);
-          emit();
-        }
-      },
-    }, busy.has(kind) ? "Running…" : "Run"), commandLine(command)),
+    planList(planFiles(result?.data)),
+    h("footer", null, h("button", { class: "secondary-button", type: "button", "data-focus": `run:${kind}`, disabled: busy.has(kind), onclick: () => void check(kind) }, busy.has(kind) ? "Running…" : "Run"), commandLine(command)),
   );
 }
 
-function actionCard(kind: "render" | "backup", title: string, body: string, confirmText: string): HTMLElement {
+function writeCard(kind: Write): HTMLElement {
+  const { title, body } = WRITES[kind];
   const result = results.get(kind);
   return h(
     "article",
@@ -54,37 +131,17 @@ function actionCard(kind: "render" | "backup", title: string, body: string, conf
     h("header", null, h("h3", null, title), result ? pill(result.status, statusTone(result.status)) : pill("local write", "warn")),
     h("p", { class: "small" }, body),
     result?.message ? h("p", { class: "small mono" }, result.message) : null,
-    h("footer", null, h("button", {
-      class: "primary-button",
-      type: "button",
-      onclick: async () => {
-        if (!(await confirmDialog(title, h("p", null, confirmText), title))) return;
-        try {
-          const value = await track(title, () => (kind === "render" ? api.render() : api.backup()));
-          results.set(kind, value);
-          toast(value.message ?? "Done", "ok");
-        } catch (error) {
-          results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
-        }
-        emit();
-      },
-    }, title)),
+    h("footer", null, h("button", { class: "primary-button", type: "button", "data-focus": `run:${kind}`, onclick: () => void write(kind) }, title)),
   );
 }
 
-export function operateView(): Child {
-  return h(
-    "div",
-    { class: "view" },
-    h("header", { class: "view-head" }, h("div", null, h("span", { class: "kicker" }, "Operate"), h("h1", null, "Keep the machine and the fleet honest"), h("p", { class: "lede" }, "Read-only checks report evidence. The two local actions write only under the ignored local/ folder, and only after you confirm."))),
-    h("div", { class: "op-grid" },
-      actionCard("render", "Generate portable config", "Renders every harness's portable artifacts under local/rendered/. Native app state is not touched.", "Writes portable artifacts under local/rendered/ in this store. No harness configuration or credential is changed."),
-      actionCard("backup", "Create redacted backup", "Snapshots the agent configs found on this machine under local/backups/, with credential values redacted.", "Copies the agent configs on this machine into local/backups/, redacting credential values. Sessions, OAuth stores and databases are skipped."),
-      checkCard("backup-plan", "Preview backup", "Lists the files a backup would include, and skips missing ones.", "./bin/agentctl backup --dry-run"),
-      checkCard("doctor", "Doctor", "Commands, configs, endpoints and the credential backend on this machine.", "./bin/agentctl doctor --json"),
-      checkCard("fleet", "Fleet smoke", "Tailscale and Hub liveness for the named targets.", "./bin/agentctl fleet smoke --json"),
-      checkCard("marketplace", "Marketplace audit", "Release tags, Hub and Memory wiring, and image pins.", "./bin/agentctl marketplace audit --strict"),
-    ),
-    h("div", { class: "quiet-note" }, h("strong", null, "Not here on purpose. "), "Sync, credential import, fleet changes and deploys stay in the terminal, where each one shows its plan and asks before it writes.", commandLine("./bin/agentctl sync")),
-  );
+export function operateSection(): SectionParts {
+  return {
+    title: "Operate",
+    lede: "Read-only checks report evidence. The two local actions write only under the ignored local/ folder, and only after you confirm.",
+    body: [
+      h("div", { class: "op-grid" }, writeCard("render"), writeCard("backup"), checkCard("backup-plan"), checkCard("doctor"), checkCard("fleet"), checkCard("marketplace")),
+      h("div", { class: "quiet-note" }, h("strong", null, "Not here on purpose. "), "Sync, credential import, fleet changes and deploys stay in the terminal, where each one shows its plan and asks before it writes.", commandLine("./bin/agentctl sync")),
+    ],
+  };
 }

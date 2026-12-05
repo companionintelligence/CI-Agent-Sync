@@ -35,3 +35,58 @@ blueprints:
       - agentctl spec check --repo .
       - agentctl skills link --repo . --apply
       - npm run dev
+      - "Ask a person to sign off (agentctl spec accept --repo . --apply): the frozen CI check fails until spec/lock.json is committed"
+
+  api-service:
+    name: API service
+    path: blueprints/api-service
+    summary: A JSON API with accounts, per-account items, export and erase. A literate spec with Quint rules, a pure TypeScript core with strict decoders, and a node:http shell tested on a random port.
+    privacy: Loopback by default, with Host and Origin checks; keys stored only as sha256 hashes; audit lines without client address, account, query or body; every account can export and erase its data.
+    stack:
+      runtime: Node 22 (type stripping, no build step)
+      spec: Literate spec/**/*.md with Quint 0.34.0
+      core: Pure TypeScript with strict decoders (unknown fields refused)
+      server: node:http, loopback unless HOST is set, JSON bodies up to 16 KB
+      auth: Random keys shown once, stored as sha256
+      tests: node:test, rule-citing unit tests and HTTP tests on port 0
+      storage: Local JSON file written atomically (mode 600) and a JSON-lines audit log
+    specs: [accounts]
+    skills: [spec-first, sync, shell, architect, privacy-review, make-it-secure]
+    bundles: [development]
+    pipeline: [idea, spec, verify, build, review, accept]
+    command: agentctl new api-service <dir> --apply
+    next_steps:
+      - cd <dir> && git init
+      - npm install
+      - npm test
+      - agentctl spec check --repo .
+      - agentctl skills link --repo . --apply
+      - npm run dev
+      - "Ask a person to sign off (agentctl spec accept --repo . --apply): the frozen CI check fails until spec/lock.json is committed"
+
+  mobile-companion:
+    name: Mobile companion
+    path: blueprints/mobile-companion
+    summary: An installable phone web app (PWA) that pairs with your computer using a short-lived code typed from the computer's terminal. A literate spec with Quint rules, a pure TypeScript pairing core, a loopback server and an offline-first page.
+    privacy: The server binds to 127.0.0.1 only; phones reach it through adb reverse or an HTTPS reverse proxy you run. Pairing codes are single-use, expire in two minutes and are withdrawn after five wrong guesses. Jots stay in the phone's own storage.
+    stack:
+      runtime: Node 22 (type stripping, no build step)
+      spec: Literate spec/**/*.md with Quint 0.34.0
+      core: Pure TypeScript pairing rules with injected time and randomness, ready to port to Dart
+      server: node:http on loopback; owner commands on the terminal (pair, devices, revoke)
+      ui: Installable PWA with a versioned service worker; API calls never cached
+      tests: node:test, rule-citing tests, HTTP tests on port 0 and a service worker test
+      storage: Paired devices in a local JSON file (key hashes only); jots in the phone's localStorage
+    specs: [pairing]
+    skills: [spec-first, sync, shell, design, privacy-review, make-it-secure]
+    bundles: [development]
+    pipeline: [idea, spec, verify, build, review, accept]
+    command: agentctl new mobile-companion <dir> --apply
+    next_steps:
+      - cd <dir> && git init
+      - npm install
+      - npm test
+      - agentctl spec check --repo .
+      - agentctl skills link --repo . --apply
+      - npm run dev, then type pair in that terminal and open the page on your phone (see README.md)
+      - "Ask a person to sign off (agentctl spec accept --repo . --apply): the frozen CI check fails until spec/lock.json is committed"

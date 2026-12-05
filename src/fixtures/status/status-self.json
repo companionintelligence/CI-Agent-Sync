@@ -1,0 +1,75 @@
+{
+  "status": "ok",
+  "v": 1,
+  "repo": {
+    "id": "self",
+    "name": "CI-Agent-Sync",
+    "display": "~/devel/ci/CI-Agent-Sync"
+  },
+  "generated_at": "2026-12-03T21:58:00.000Z",
+  "config": {
+    "spec_dir": "spec",
+    "mode": "typescript"
+  },
+  "state": "never-checked",
+  "steps": [
+    {
+      "id": "write",
+      "label": "Write",
+      "state": "todo",
+      "detail": "No literate specs"
+    },
+    {
+      "id": "check",
+      "label": "Check",
+      "state": "todo",
+      "detail": "Not checked yet"
+    },
+    {
+      "id": "signoff",
+      "label": "Sign off",
+      "state": "current",
+      "detail": "1 change waiting"
+    }
+  ],
+  "counts": {
+    "rules": {
+      "label": "No rules yet",
+      "total": 0,
+      "hold": 0,
+      "broken": 0,
+      "unchecked": 0
+    },
+    "stories": {
+      "label": "No stories yet",
+      "total": 0,
+      "tested": 0
+    },
+    "signoff": {
+      "label": "1 change waiting",
+      "sub": "Never signed off",
+      "waiting": 1,
+      "lock": false
+    },
+    "notes": {
+      "label": "No prototypes",
+      "open": 0,
+      "done": 0,
+      "prototypes": 0
+    }
+  },
+  "next": {
+    "id": "check",
+    "label": "Run check",
+    "detail": "This repository has not been checked yet.",
+    "route": "#/home?details=check",
+    "action": "run-check",
+    "command": "agentctl spec check"
+  },
+  "check": {
+    "state": "never",
+    "stale": false
+  },
+  "problems": [],
+  "specs": []
+}

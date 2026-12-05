@@ -1,0 +1,48 @@
+{
+  "status": "ok",
+  "v": 1,
+  "repo": {
+    "id": "self",
+    "name": "CI-Agent-Sync",
+    "display": "~/devel/ci/CI-Agent-Sync"
+  },
+  "done": 1,
+  "total": 3,
+  "label": "1 of 3",
+  "steps": [
+    {
+      "id": "tools",
+      "label": "Install the verification tools",
+      "optional": false,
+      "scope": "machine",
+      "state": "done",
+      "detail": "Node 22.22.3, Quint 0.34.0, Dafny 4.11.0, Bombadil 0.8.0",
+      "command": "~/devel/ci/CI-Agent-Sync/scripts/setup-toolchains.sh install --apply",
+      "check": "agentctl spec toolchains",
+      "route": "#/setup?section=tools"
+    },
+    {
+      "id": "agents",
+      "label": "Connect your agents",
+      "optional": true,
+      "scope": "repository",
+      "state": "todo",
+      "detail": "23 skills to link for Claude Code and Codex",
+      "command": "agentctl skills link --repo . --apply",
+      "check": "agentctl skills link --repo .",
+      "route": "#/setup?section=agents"
+    },
+    {
+      "id": "ci",
+      "label": "Add the CI check",
+      "optional": true,
+      "scope": "repository",
+      "state": "todo",
+      "detail": "No spec check workflow yet.",
+      "command": "agentctl ci init --repo . --apply",
+      "check": "agentctl ci init --repo .",
+      "route": "#/setup?section=ci"
+    }
+  ],
+  "probed_at": "2026-12-03T21:58:00.000Z"
+}

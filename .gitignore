@@ -29,3 +29,5 @@ _apalache-out/
 # Desktop shell build output (cargo tauri build / cargo build) and generated Tauri schemas.
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
+# Terminal console build output (cargo build in tui/).
+tui/target/

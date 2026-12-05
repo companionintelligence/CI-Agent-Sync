@@ -1,0 +1,20 @@
+{
+  "status": "ok",
+  "spec": "notes",
+  "rule": "Story: Keep notes on this machine / The notebook never holds more than its limit",
+  "property": "alwaysBounded",
+  "seed": "0xfc1365de0dbd668d",
+  "history": [
+    [
+      "add"
+    ],
+    [
+      "add"
+    ],
+    [
+      "add"
+    ]
+  ],
+  "reproduced": true,
+  "message": "3 steps from the initial state break the rule."
+}

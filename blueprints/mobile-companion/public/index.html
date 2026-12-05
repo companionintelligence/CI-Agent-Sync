@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#0a6358" />
+    <title>{{name}}</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>{{name}}</h1>
+        <p id="link" role="status">Checking the connection to your computer…</p>
+      </header>
+
+      <form id="pair" hidden>
+        <h2>Pair this phone</h2>
+        <p class="hint">On your computer, type <code>pair</code> in the companion's terminal and enter the code it shows.</p>
+        <label for="code">Pairing code</label>
+        <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required />
+        <label for="label">Name for this phone</label>
+        <input id="label" name="label" maxlength="40" autocomplete="off" required />
+        <button type="submit">Pair</button>
+      </form>
+
+      <section id="paired" hidden>
+        <button id="unpair" type="button" class="quiet">Unpair this phone</button>
+      </section>
+
+      <section aria-labelledby="jots-title">
+        <h2 id="jots-title">Jots</h2>
+        <p class="hint">Kept on this phone only, even after pairing.</p>
+        <form id="jot">
+          <label for="jot-text" class="visually-hidden">New jot</label>
+          <textarea id="jot-text" rows="2" maxlength="500" required></textarea>
+          <button type="submit">Save jot</button>
+        </form>
+        <ul id="jots" aria-label="Jots"></ul>
+      </section>
+    </main>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

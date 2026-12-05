@@ -20,7 +20,7 @@ read. They are registered in [integrations/skills.yaml](../integrations/skills.y
 | [shell](shell/SKILL.md) | Wiring `gen/` state machines into `src/` HTTP/storage/I/O | `mode: "typescript"` / `vibelang` sandbox |
 | [spec-studio](spec-studio/SKILL.md) | Reviewing Stories, live Layout, and States graphs side by side | `agentctl spec studio` |
 | [architect](architect/SKILL.md) | Planning a change across spec, core, shell, UI and data | `agentctl spec check` |
-| [arena](arena/SKILL.md) | Comparing several candidate implementations by the same checks | `git worktree`, `agentctl spec check` |
+| [arena](arena/SKILL.md) | Comparing several candidate implementations by the same checks | `agentctl worktrees`, `agentctl spec check` |
 | [why](why/SKILL.md) | Tracing a behaviour to the rule, story, test and commit behind it | Spec citations, `spec/lock.json` |
 | [bug-review](bug-review/SKILL.md) | Hardening pass 1: real defects, each proved by a test or counterexample | Tests, `agentctl spec check` |
 | [make-it-secure](make-it-secure/SKILL.md) | Hardening pass 2: senders, boundaries, egress, loopback guards | Tests that fail closed |
@@ -29,7 +29,7 @@ read. They are registered in [integrations/skills.yaml](../integrations/skills.y
 | [make-it-complete](make-it-complete/SKILL.md) | Hardening pass 5: every story, rule, state and claim covered | `agentctl spec check --frozen` |
 | [design](design/SKILL.md) | Interfaces on the CI-Common tokens, AA contrast, no literal colours | CI-Common tokens |
 | [prototype](prototype/SKILL.md) | Agreeing a flow in throwaway single-file HTML before the spec | `prototype/` |
-| [worktrees](worktrees/SKILL.md) | Working beside other agents: one worktree per task, no destructive git | `git worktree` |
+| [worktrees](worktrees/SKILL.md) | Working beside other agents: one worktree per task, recorded with who made it and why, no destructive git | `agentctl worktrees`, `git worktree` |
 | [privacy-review](privacy-review/SKILL.md) | Checking data, network, telemetry and secrets against the privacy-first defaults | The privacy defaults table |
 
 Start with `spec-first`; it routes to the others by the kind of rule. After a green check, the
@@ -39,7 +39,14 @@ hardening loop runs `bug-review`, `make-it-secure`, `make-it-faster`, `make-it-b
 To give every harness in a project the same reviewed copy, link the skills instead of copying
 them: `agentctl skills link --repo DIR` shows the plan and `--apply` writes symlinks into
 `.claude/skills` and `.agents/skills`, a `CLAUDE.md` that imports `AGENTS.md`, and a managed
-`.gitignore` block (`--guardrails` adds a Claude Code settings file when none exists).
+`.gitignore` block (`--guardrails` adds a Claude Code settings file when none exists). It records
+what it wrote in `DIR/.agent-configs/managed.json` (commit it), so that later
+`agentctl skills upgrade --repo DIR --apply` replaces only what still matches that record and
+keeps your local edits. Where each link points belongs to one machine, so that goes in
+`DIR/.agent-configs/managed.local.json`, which the `.gitignore` block keeps out of Git. An upgrade
+from another checkout of this store repoints the links it made; a link you changed, or one whose
+skill the store no longer has, is reported and left alone, and stays listed in `.gitignore`.
+An agent or skill name the store does not know stops the command before anything is written.
 
 ## Install
 

@@ -1,0 +1,105 @@
+{
+  "status": "ok",
+  "checks": [
+    {
+      "id": "toolchain.node",
+      "status": "ok",
+      "detail": "22.22.3 at ~/.local/bin/node (needs 22.6.0 or later)",
+      "ring": "adopt",
+      "minimum": "22.6.0",
+      "version": "22.22.3",
+      "provides": []
+    },
+    {
+      "id": "toolchain.java",
+      "status": "ok",
+      "detail": "21.0.13.0.3 at <path>/java (needs 21 or later)",
+      "ring": "trial",
+      "minimum": "21",
+      "version": "21.0.13.0.3",
+      "provides": []
+    },
+    {
+      "id": "toolchain.chromium",
+      "status": "ok",
+      "detail": "158.0.8127.107 at <path>/Google Chrome",
+      "ring": "trial",
+      "version": "158.0.8127.107",
+      "provides": []
+    },
+    {
+      "id": "toolchain.quint",
+      "status": "ok",
+      "detail": "0.34.0 (pinned) at ~/.local/bin/quint",
+      "ring": "trial",
+      "pinned": "0.34.0",
+      "version": "0.34.0",
+      "provides": [
+        "quint"
+      ]
+    },
+    {
+      "id": "toolchain.effect",
+      "status": "ok",
+      "detail": "4.1.6 (pinned) at node_modules/effect",
+      "ring": "trial",
+      "pinned": "4.1.6",
+      "version": "4.1.6",
+      "provides": [
+        "effect-schema",
+        "property"
+      ]
+    },
+    {
+      "id": "toolchain.lemmascript",
+      "status": "ok",
+      "detail": "0.6.14 (pinned) at node_modules/lemmascript",
+      "ring": "trial",
+      "pinned": "0.6.14",
+      "version": "0.6.14",
+      "provides": [
+        "lemmascript"
+      ]
+    },
+    {
+      "id": "toolchain.dafny",
+      "status": "ok",
+      "detail": "4.11.0 (pinned) at ~/.local/bin/dafny",
+      "ring": "trial",
+      "pinned": "4.11.0",
+      "version": "4.11.0",
+      "provides": [
+        "dafny"
+      ]
+    },
+    {
+      "id": "toolchain.storybook",
+      "status": "not-installed",
+      "detail": "no node_modules/storybook in the repository root",
+      "ring": "trial",
+      "pinned": "10.6.9",
+      "provides": [
+        "storybook"
+      ]
+    },
+    {
+      "id": "toolchain.bombadil",
+      "status": "ok",
+      "detail": "0.8.0 (pinned) at ~/.local/bin/bombadil",
+      "ring": "trial",
+      "pinned": "0.8.0",
+      "version": "0.8.0",
+      "provides": [
+        "bombadil"
+      ]
+    },
+    {
+      "id": "toolchain.vibelang",
+      "status": "info",
+      "detail": "ring hold: not probed",
+      "ring": "hold",
+      "pinned": "0.0.13",
+      "provides": []
+    }
+  ]
+}

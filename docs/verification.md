@@ -13,6 +13,7 @@ a managed section of `AGENTS.md` and `CLAUDE.md`.
 | Registry template | `integrations/verification/specs.toml.example` |
 | Policy | `integrations/verification/policy.yaml` |
 | Toolchains | `integrations/verification/toolchains.yaml` |
+| Toolchain install | `scripts/setup-toolchains.sh`, which reads the pins through `scripts/toolchain-pins.mjs` ([below](#installing-the-toolchains-on-a-machine)) |
 | Commands | `agentctl spec toolchains`, `validate`, `list`, `check`, `init`, `block`, `schema` (`src/verification.ts`) |
 | Trace replay | `src/itf.ts`, a decoder for Quint's ITF traces |
 | Spec kit | `spec/**/*.md` stories and rules with Quint models: the format in [spec-format.md](spec-format.md), the generator in [spec-gen.md](spec-gen.md), commands in `src/spec-kit.ts` |
@@ -137,17 +138,48 @@ The spec kit adds `stories`, `gen`, `traces`, `index`, `model`, `always`, `somet
 them. `check` also reports an acceptance (`.agent-configs/acceptance/<id>.json`) whose
 files changed since it was recorded: an error for a required entry, a warning otherwise.
 
-When the repository has literate specs (`spec/**/*.md`), `check` also runs the
+When the repository has literate specs (`spec/**/*.md`), `check` also reports
 ten stages (model, always, sometimes, replay, types, proof, tests, traces,
 explore, review), lists each failing rule under its stage, and ends with a
 `next:` line that names the one thing to do first: a registry error, then the
 first failing stage's fix, then the first warning's, then a toolchain to
-install. A run with skipped stages says so; only a run where all ten pass points
-to the hardening loop (`bug-review`, `make-it-secure`, `make-it-faster`,
-`make-it-better`, `make-it-complete`). With `--frozen`, for CI, a spec change
-that has not been signed off is an error instead of a warning. The console's Run
-check button runs the same ten stages in any checkout, shows the `next:` step in
-the Activity drawer, and asks for a first spec when a checkout has none.
+install, then a first spec. A run with skipped stages says so and is never
+called passing; then comes the hardening loop (`bug-review`, `make-it-secure`,
+`make-it-faster`, `make-it-better`, `make-it-complete`). With `--frozen`, for CI,
+a spec change that has not been signed off is an error instead of a warning. The
+console's Run check button runs the same check in any checkout, shows the
+`next:` step in the Activity drawer, and asks for a first spec when a checkout
+has none.
+
+A stage passes only on what it ran:
+
+| Stage | What runs |
+| --- | --- |
+| model | Quint typechecks each spec's module and reads each definition's types. An invariant, goal, event, guard or `initial` they show and the check does not read, such as one declared with a plain `def`, is an error. Types left out show an event only over a record, tuple or sum state, where no event, guard, `initial` or other helper names it (a rule, a law or a helper only they use does not count) or a guard `can<Event>` is written for it; any other is read as a helper ([spec-format.md](spec-format.md)). Skipped without Quint, or when no spec has Quint. |
+| always, sometimes | Quint simulates each `always*` invariant and `sometimes*` goal on the whole model, 200 samples of up to 10 steps. The step picks each `int` from -1, 0, 1 and 5, and each `str` from `"a"`, `"b"` and up to six strings the spec compares with `==` or `!=`. Skipped when there is none to run. A broken invariant or a run that takes no step is an error. A goal that no run reaches or that holds in the initial state, a run whose result Quint does not state, and an event no run fires are warnings; the rule of a goal that holds in the initial state reads unchecked. A module whose runs all stop at a goal is run once more to the end, so its events are counted and one that takes no step is still an error. When Quint prints no witness counts, the reason says events were not counted. `step*`, `leadsTo*`, `law*` and `refines*` rules, and invariants or goals over more than the state, are listed and not run. |
+| tests | The citations in the test files: one of a spec file that does not exist, or of a heading its spec does not have at any `#` level, is an error; each further heading quoted after the first, after a comma or "and", is checked too, unless the quoted list runs on into a sentence, as in `"x" and "y" are the inputs`; an aside after it, in brackets or after a dash, does not count as one. No test is run. |
+| traces | Each `test/traces/*.jsonl` file is well formed; one with no step after its initial state is a warning. No trace is compared with the model. A trace reached through a link that leads out of the repository, into `.git` or nowhere is not read, which is a warning. |
+| review | The specs against `spec/lock.json`. |
+| replay, types, proof, explore | Nothing: each is skipped with its reason. The check replays no trace against the code, and runs no `tsc`, proof or exploration. |
+
+A spec whose `always*` or `sometimes*` rules over the state cannot run on its
+whole model, with no `pure val initial`, no transition or a transition
+parameter the step cannot pick, warns on that stage and names what is missing.
+A rule that takes nothing needs no step, so a spec without a state machine runs
+it by itself, beside any rules over the state it cannot run: a true one holds, a
+false invariant is an error and a false goal is not reached. Both are named
+false without a step, and their fix is to the definition, since no transition
+can change them. One that reads a `const` with no value cannot run there, which
+is a warning that names the constant.
+
+Each `check` appends a `check.started` line to the run log before it starts and
+a `check.finished` line, with its status, stages and `next:` step, when it ends,
+so an open console shows a check started in a terminal while it runs (see
+[Live updates](agent-atlas.md#live-updates)). The log is `runs.jsonl` in
+`$CI_AGENT_SYNC_STATE`, else `$XDG_STATE_HOME/ci-agent-sync`, else
+`~/.local/state/ci-agent-sync`. Ctrl-C, or a check that ends before it
+finishes, records the run as stopped. A log that cannot be written changes
+neither the result nor the output.
 
 Every command takes `--json` and prints the standard envelope,
 `{schema_version, summary, checks}`, where each check has an `id`, a `status`
@@ -160,6 +192,67 @@ The managed section sits between `<!-- agent-sync:specs:begin -->` and
 `<!-- agent-sync:specs:end -->`. `block --apply` updates both `AGENTS.md` and
 `CLAUDE.md` when they exist, creates `AGENTS.md` when neither does, appends the
 section when a file has no markers, and changes nothing outside them.
+
+## Where a repository stands
+
+`agentctl status` reads one repository and says where it stands in three steps,
+Write, Check and Sign off, with four counts, the problems and the next step:
+
+```sh
+./bin/agentctl status --repo ../demo-notes
+```
+
+```text
+demo-notes  ~/devel/ci/demo-notes
+
+  ✓ Write     1 spec, 6 rules
+  ✓ Check     6 of 6 rules hold
+  ● Sign off  9 changes waiting
+
+  Rules     6 of 6 hold · 2 by definition
+  Stories   2 of 2 tested
+  Sign-off  9 changes waiting · Never signed off
+  Notes     1 open on the prototype · 1 done
+
+  Last check 4 min ago in the console: 4 passed · 1 warning · 5 skipped
+
+Next: Review 9 changes
+  Read each change, then sign off.
+  cd ~/devel/ci/demo-notes && agentctl review
+```
+
+Nothing runs. The status comes from the literate specs and their review ledger,
+the run log that checks write (from a terminal or the console), the test files
+that cite the rules, the prototype notes and the registry. A rule counted "by
+definition" holds because its model typechecks, not because a run found it true.
+A stage the last check failed or warned on is a problem unless a rule's problem
+already says it, so a warning alone reads as Failing in `status` and both
+consoles although the check exited 0; review's changes wait under Sign off and a
+tests warning shows as untested stories instead. A skipped stage is not a pass:
+with one skipped, the best a repository shows is "No failures", never "All
+green". For citations it reads at most 20,000 test files, those under `test/`
+and `tests/` first; when some are left unread it says how many it read and asks
+for no missing citation. A check vouches only for what it ran: once a spec's
+Quint changes, or a spec appears, its rules read unchecked until the next check,
+though a rule it found broken stays a problem from before the change. A terminal
+check of part of the registry (`--only`, `--tool` or `--changed-from`) updates
+the entries it ran: a failure shows until a later check of that entry passes,
+and the other entries keep their last result. A failed check that records
+nothing to fix says that it failed, and never reads as passed.
+
+| Command | What it does |
+| --- | --- |
+| `agentctl status [--repo DIR] [--json]` | The status of DIR, by default the current folder. It exits 0 whatever the state is, 1 when DIR is not a folder and 2 for a bad argument. `--json` prints the payload the console's `/api/console/status` route answers ([What the browser can see](agent-atlas.md#what-the-browser-can-see)). |
+| `agentctl setup [--repo DIR] [--json]` | The setup checklist: the verification tools on this machine, then your agents and the CI check in the repository, both optional. It runs version commands only and writes nothing; each open step names the command that does it. The exit codes are those of `status`. |
+| `agentctl review [--repo DIR] [--only IDS] [--json]` | `spec review`: what waits for sign-off, with literate specs, `//@` contracts and removed spec files. |
+| `agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]` | `spec accept`. Without `--apply` it changes nothing. For literate specs and `//@` contracts it runs the check, refuses while a stage fails and names the stages it skipped or warned about and the rules it did not run; with `--apply` it records the specs and contracts in `spec/lock.json`. A frontmatter spec is named with `--only`. |
+| `agentctl open [--bind ADDRESS] [--port PORT]` | `atlas --open`: starts the loopback console and opens it in a browser. |
+
+The package's `agent-sync` command is `agentctl` under another name, except
+with no arguments: then it shows the status of the repository in the current
+folder. In a checkout it is `./bin/agent-sync`. With arguments it passes them on,
+so `agent-sync store …` still reaches the store commands. `agentctl` with no
+arguments prints its usage, as before.
 
 ## Gates
 
@@ -263,6 +356,146 @@ are reported as not installed, with a note, and `check` does not run the
 entries that require them. Run those checks with `yarn` directly until probes
 can read Plug'n'Play installs.
 
+### Installing the toolchains on a machine
+
+`scripts/setup-toolchains.sh` installs Quint, Dafny and Bombadil from the GitHub
+release assets that `toolchains.yaml` pins, so `agentctl spec check` and the
+spec pipeline run them instead of skipping. It takes every version, URL and
+sha256 from `toolchains.yaml`, which `scripts/toolchain-pins.mjs` reads with the
+repository's `yaml` package, so run `npm ci` first.
+
+```sh
+./scripts/setup-toolchains.sh status            # read-only: pins, cache, wrappers, PATH
+./scripts/setup-toolchains.sh install           # the plan: assets, URLs, sha256s, folders
+./scripts/setup-toolchains.sh install --apply   # download, check and install
+./scripts/setup-toolchains.sh verify            # read-only: is the install as recorded?
+```
+
+`--tool quint`, `--tool dafny` or `--tool bombadil` (repeatable) limits a run
+to those tools. `agentctl spec toolchains` names the script when one of the
+three is missing and has a pinned release asset for this platform.
+
+What it installs:
+
+- Quint 0.34.0, the standalone binary. Its version folder is the `QUINT_HOME`
+  the wrapper sets, pre-seeded with Apalache 0.62.4 and the Quint Rust
+  evaluator 0.8.0 from their checksummed archives, so Quint finds them there
+  instead of downloading unchecked copies on first use.
+- Dafny 4.11.0, the release zip, which bundles Z3.
+- Bombadil 0.8.0, the standalone binary.
+
+On macOS arm64 that is about 360 MB to download (Apalache alone is 192 MB) and
+about 430 MB on disk. Dafny publishes no Linux arm64 zip and Bombadil no Intel
+macOS binary, so on those platforms the plan skips the tool and prints the other
+install channel `toolchains.yaml` lists, with its note: `dotnet tool install
+dafny`, which needs .NET 8 and a separate Z3, or Bombadil's npm package, which
+has no Intel macOS binary either. The script installs neither Java 21, which
+`quint verify` needs, nor Chromium, which Bombadil drives.
+
+Where it puts them:
+
+```text
+~/.cache/ci-agent-sync/toolchains/       CI_AGENT_SYNC_TOOLCHAINS moves it
+  quint/0.34.0/                          QUINT_HOME for the quint wrapper
+    bin/quint
+    apalache-dist-0.62.4/apalache/bin/apalache-mc
+    rust-evaluator-v0.8.0/quint_evaluator
+    .ci-agent-sync-install               the install record
+  dafny/4.11.0/dafny/dafny
+  bombadil/0.8.0/bin/bombadil
+~/.local/bin/quint, dafny, bombadil      CI_AGENT_SYNC_BIN_DIR moves them
+```
+
+Checksums come first. `install --apply` downloads every asset of the selected
+tools and checks each against its pinned sha256 before anything is unpacked,
+moved or run. On a mismatch it deletes the download and stops, naming the asset,
+the expected sha256 and the one it got, and nothing is installed. curl runs
+over https only, redirects included, with `--fail`, connect and total timeouts
+and retries, and ignores `~/.curlrc`. An archive member with an absolute path
+or `..` is refused. Each tool is unpacked into a temp folder beside its cache
+folder, all of them before the first is renamed into place. A run that fails or
+is stopped puts back any folder it had moved aside, so each tool is left as its
+previous install or its complete new one. The pins helper refuses a floating
+tag such as `latest`, a tag that does not name the pinned version, a URL that
+is not `https://github.com/`, and a sha256 that is not 64 lowercase hex digits.
+
+Each version folder holds an install record, `.ci-agent-sync-install`: the
+assets with their URL and sha256, and the sha256 of every file installed.
+`verify` checks every file against the record, the record against the current
+pins, and each wrapper against the one the script writes, its mode included,
+and exits 1 on any difference. It also fails when a wrapper the script wrote
+runs a version folder that is gone or has no install record, and it runs a
+wrapper, to read the version it reports, only when the files that wrapper runs
+passed their checks. `install --apply` keeps a folder that matches its record
+and installs again over one of its own that does not. A new pin installs beside
+the old version folder and moves the wrapper to it; delete the old folder
+yourself.
+
+Each wrapper is a POSIX `sh` script, mode 0755, with a comment that marks it as
+this script's. It runs the cached binary with the arguments it was given. The
+quint wrapper sets `QUINT_HOME` to its version folder only when `QUINT_HOME` is
+unset, so a value you set wins. The dafny wrapper sets
+`DOTNET_CLI_TELEMETRY_OPTOUT=1`. `install --apply` rewrites a wrapper of its own
+whose text or mode has changed. The script edits no shell startup file: when
+the wrapper folder is not on `PATH`, it prints the `export PATH=...` line to add.
+It never asks for root.
+
+The script does not overwrite what it did not write. A wrapper without its
+marker, a symlink in a wrapper's place, or a cache folder without an install
+record (one unpacked by hand, say) stops the run before anything downloads.
+`--replace` swaps them out, and only after the new downloads are checked. It
+replaces a link itself and leaves what the link pointed to alone.
+
+The downloads can take many minutes, and something else may write to the cache
+or the wrapper folder meanwhile. `install --apply` holds a lock, the folder
+`.setup-toolchains.lock` in the cache, from before its plan to its end, so two
+installs never run at once. The lock keeps out only this script, so after the
+downloads, right before its first change, the run looks at every wrapper and
+version folder again: one that appeared, or lost the script's marker or install
+record, is refused the same way, and nothing is changed. It looks once more
+right before each swap, and puts a wrapper where there was none with `ln`,
+which fails if something got there first.
+
+`CI_AGENT_SYNC_TOOLCHAINS_FILE` points the script at another pins file and
+`CI_AGENT_SYNC_PLATFORM` (`darwin-arm64`, `darwin-x64`, `linux-x64` or
+`linux-arm64`) overrides the detected platform. The tests use both, with a
+temp `HOME`, cache and wrapper folder.
+
+LemmaScript is not installed by the script. It installs only as an exact-pinned
+devDependency of the repository that uses it
+(`npm install --save-dev --save-exact --ignore-scripts lemmascript@0.6.14`), so
+its lockfile pins what it pulls in. `status` shows whether this checkout's
+`package.json` pins it exactly and what `node_modules` holds.
+
+To remove everything the script installed, delete the wrappers that carry its
+marker and every version folder that holds its install record, then the tool
+folders left empty. The lines run in `sh`, whichever shell you paste them into,
+so they behave the same from bash, zsh or dash:
+
+```sh
+sh <<'EOF'
+cache="${CI_AGENT_SYNC_TOOLCHAINS:-$HOME/.cache/ci-agent-sync/toolchains}"
+bin="${CI_AGENT_SYNC_BIN_DIR:-$HOME/.local/bin}"
+marker="Installed by CI-Agent-Sync scripts/setup-toolchains.sh"
+for tool in quint dafny bombadil; do
+  if [ -f "$bin/$tool" ] && [ ! -L "$bin/$tool" ] && grep -qs "$marker" "$bin/$tool"; then
+    rm -f "$bin/$tool"
+  fi
+  for dir in "$cache/$tool"/*; do
+    if [ -d "$dir" ] && [ ! -L "$dir" ] && grep -qs "$marker" "$dir/.ci-agent-sync-install"; then
+      rm -rf "$dir"
+    fi
+  done
+  rmdir "$cache/$tool" 2>/dev/null || true
+done
+rmdir "$cache" 2>/dev/null || true
+EOF
+```
+
+A version folder without an install record, such as one unpacked by hand, is
+left in place, and so is a temp folder that a stopped install left behind.
+`status` lists both; delete them yourself if you no longer want them.
+
 ### Exit 0 is not evidence
 
 Some runs exit 0 having checked less than they seem. On Quint 0.34.0:
@@ -328,30 +561,59 @@ writes when the tests should replay them without Quint.
 3. Add the managed section: `./bin/agentctl spec block --repo ../Some-Repo --apply`.
    Run `--check` in a gate to catch drift.
 4. Optionally receive the policy, the toolchains, the JSON Schema and the
-   template: add `verification` to `groups` in the target's
-   `.agent-configs/sync.yml`, then run `./bin/agentctl sync` and review the plan
-   before `--apply`. The files land in `.agent-configs/verification/`. The sync
-   never writes the target's own `.agent-configs/specs.toml`.
+   template: add `verification` to `groups` in
+   `../Some-Repo/.agent-configs/sync.yml`, then run `./bin/agentctl sync` and
+   review the plan before `--apply`. The files land in
+   `../Some-Repo/.agent-configs/verification/`. The sync never writes the
+   target's own `.agent-configs/specs.toml`.
 5. When CI Agent Sync carries `skills/`, install them with
    `npx skills add companionintelligence/CI-Agent-Sync`. The managed section
    links to them only then.
+6. Add the frozen check to CI: `./bin/agentctl ci init --repo ../Some-Repo --apply`
+   (see [The frozen check in CI](#the-frozen-check-in-ci)).
 
 This repository keeps its own registry in `.agent-configs/specs.toml`.
 
+## The frozen check in CI
+
+`./bin/agentctl ci init --repo ../Some-Repo` plans `../Some-Repo/.github/workflows/spec-check.yml`
+from `integrations/ci/spec-check.yml`; `--apply` writes it and records its sha256 in
+`../Some-Repo/.agent-configs/managed.json`. Commit the two together. The workflow installs Quint,
+its evaluator, LemmaScript, Bombadil and Dafny at the versions `toolchains.yaml` pins
+(checking the npm integrity and the evaluator's sha256, with install scripts off),
+fetches CI Agent Sync at a pinned commit on `main` (the tests check it is there, so it
+stays fetchable) and runs `spec check --repo . --frozen`. Its
+actions are pinned to full commits, it reads no secrets, and it can only read the
+repository's contents.
+
+A fresh project fails the frozen check until a person has read the review
+(`agentctl spec review --repo .`), signed off with `agentctl spec accept --repo . --apply`
+and committed `spec/lock.json`. Agents never sign off. A skipped stage does not
+fail the frozen check, so read which stages ran ([what each stage runs](#commands)).
+
+The workflow starts only by hand (`workflow_dispatch`), because the cost rule leaves
+automatic triggers to the owner. `ci init --triggers pr --apply` adds pull requests and
+pushes to `main`; `--triggers manual` takes them away again. Either way the file stays
+managed: `ci init --apply` and `agentctl skills upgrade --repo . --apply` replace it with
+a newer template only while it still matches the recorded sha256. Once someone edits it,
+it is kept, and `--diff` shows what the newer template would change. Every blueprint
+(`agentctl new`) ships with the workflow and its manifest.
+
 ## Safety boundary
 
-- Nothing is written without `--apply` or `--write`, except by `spec gen` and `spec
-  traces`, whose job is to write generated files: `gen` replaces only a file that is
-  absent or carries the generated header, and writes a spec's outputs all or none, and
-  `traces` replaces only the traces its previous manifest lists. `init` never
-  overwrites a registry, and `block` and `index` change only the text between their
-  markers.
+- Nothing in the repository is written without `--apply` or `--write`, except by
+  `spec gen` and `spec traces`, whose job is to write generated files: `gen` replaces
+  only a file that is absent or carries the generated header, and writes a spec's
+  outputs all or none, and `traces` replaces only the traces its previous manifest
+  lists. `init` never overwrites a registry, and `block` and `index` change only the
+  text between their markers.
 - Writes stay inside the repository: a path that leaves it through `..` or a
   symlink is refused. `gen` and `traces` resolve every file before they write, then
   write under a temporary name and rename it into place, so a symlink is replaced,
-  never written through. The one write outside the repository is the report a kit verb
+  never written through. The writes outside the repository are the report a kit verb
   writes to a new file in the directory that `AGENT_SYNC_SPEC_REPORTS` names
-  (`spec accept` sets it to a temporary directory).
+  (`spec accept` sets it to a temporary directory), and the two lines each `check`
+  appends to the run log, a file only its owner can read.
 - Checks run without a shell and with stdin closed, in their own process
   group, with the entry's timeout and an output cap. A process that leaves the
   group and keeps the output open does not hold up the result: a second after

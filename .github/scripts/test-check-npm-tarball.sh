@@ -25,7 +25,7 @@ bad() { printf '  FAIL  %s\n' "$1"; failures=$((failures + 1)); }
 # ── 1. the rules, over lists ─────────────────────────────────────────────────────────
 echo "rules (no tarball)"
 
-required="package.json LICENSE README.md dist/cli.js dist/atlas-bin.js bin/agentctl bin/agent-store-legacy web/index.html web/app.js sync/manifest.yaml"
+required="package.json LICENSE README.md dist/agent-sync-bin.js dist/cli.js dist/atlas-bin.js bin/agentctl bin/agent-store-legacy web/index.html web/app.js sync/manifest.yaml"
 
 # lists_check <entry or ""> <extra tracked path or ""> [required entry to leave out]
 lists_check() {
@@ -36,7 +36,7 @@ lists_check() {
     [ "${item}" = "${omit}" ] || printf 'package/%s\n' "${item}" >>"${work}/entries"
     printf '%s\n' "${item}" >>"${work}/tracked"
   done
-  printf '%s\n' src/cli.ts src/atlas-bin.ts >>"${work}/tracked"
+  printf '%s\n' src/agent-sync-bin.ts src/cli.ts src/atlas-bin.ts >>"${work}/tracked"
   if [ -n "${entry}" ]; then printf 'package/%s\n' "${entry}" >>"${work}/entries"; fi
   if [ -n "${tracked_extra}" ]; then printf '%s\n' "${tracked_extra}" >>"${work}/tracked"; fi
   set +e
@@ -56,7 +56,7 @@ for path in \
   agents/claude/claude.redacted.json agents/vscode/extensions.txt sync/targets.yaml profiles/machines/local.yaml \
   agents/state.db agents/agent.log agents/notes.bak agents/known_hosts agents/.DS_Store \
   agents/local/x.json docs/work/x.txt docs/state/raw/x.txt integrations/reports/raw/x.txt sync/node_modules/pkg/index.js \
-  src/cli.ts video/storyboard.json reports/raw.md; do
+  node_modules/pkg/index.js src/cli.ts video/storyboard.json reports/raw.md; do
   lists_check "${path}" "${path}"
   if [ "${rc}" = 1 ] && grep -qF -- "${path}" <<<"${out}"; then pass "flags even when tracked: ${path}"; else bad "did not flag tracked ${path} (rc=${rc})"; fi
 done
@@ -112,6 +112,8 @@ if [ ! -d "${root}/node_modules" ]; then
 fi
 tree="${work}/tree"
 git clone -q --no-hardlinks "${root}" "${tree}"
+# A link to the real checkout's node_modules, so nothing is ever planted under it: it would
+# be written into that checkout and outlive the run.
 ln -s "${root}/node_modules" "${tree}/node_modules"
 (cd "${tree}" && npm run build:cli --silent)
 
@@ -146,12 +148,20 @@ while IFS= read -r dir; do
     printf '%s/%s\n' "${dir}" "${name}" >>"${work}/planted"
   done
 done <"${work}/dirs"
-for path in local/x.json work/x.txt state/raw/x.txt reports/raw/x.txt node_modules/pkg/index.js \
+# No root node_modules/ here (see the link above): npm never packs it, and section 1 checks the name.
+for path in local/x.json work/x.txt state/raw/x.txt reports/raw/x.txt \
   agents/local/x.json agents/work/x.txt docs/state/raw/x.txt integrations/reports/raw/x.txt sync/node_modules/pkg/index.js; do
   mkdir -p "${tree}/$(dirname "${path}")"
   printf 'SENTINEL\n' >"${tree}/${path}"
   printf '%s\n' "${path}" >>"${work}/planted"
 done
+# Every sentinel has to be inside the throwaway clone, never written through a link out of it.
+escaped="$(cd "${tree}" && node -e '
+  const fs = require("node:fs");
+  const inside = fs.realpathSync(".") + "/";
+  const planted = fs.readFileSync(process.argv[1], "utf8").split("\n").filter(Boolean);
+  console.log(planted.filter((path) => !fs.realpathSync(path).startsWith(inside)).join(" "));' "${work}/planted")"
+if [ -z "${escaped}" ]; then pass "every sentinel was planted inside the clone"; else bad "sentinels were written outside the clone, through a link: ${escaped}"; fi
 sort -o "${work}/planted" "${work}/planted"
 planted_count="$(wc -l <"${work}/planted" | tr -d ' ')"
 

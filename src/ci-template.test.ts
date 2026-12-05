@@ -1,0 +1,341 @@
+// The spec-check workflow template (integrations/ci/spec-check.yml) and `agentctl ci init`.
+// Returns notes for what it could not run on this machine.
+
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { parse as parseYaml } from "yaml";
+import { CI_TEMPLATE_FILE, CI_WORKFLOW, ciTemplate, ciTemplateFrom } from "./ci-init.ts";
+import { ROOT, commandPath, runCommand } from "./core.ts";
+import { MANIFEST_FILE, readManifest, sha256Text } from "./managed-files.ts";
+import { setupStatus } from "./repo-status.ts";
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+type Toolchain = { id: string; version: string; install?: Array<{ channel: string; package?: string; integrity?: string }>; components?: Array<{ name: string; version: string; sha256?: Record<string, string> }> };
+
+function templateChecks(): void {
+  const text = readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8");
+  const workflow = parseYaml(text) as any;
+  assert(workflow && typeof workflow === "object" && workflow.jobs, "the workflow template does not parse as YAML");
+
+  // Least privilege, and a run that cannot hang or pile up.
+  assert(JSON.stringify(workflow.permissions) === JSON.stringify({ contents: "read" }), "the workflow asks for more than read access to contents");
+  assert(!/secrets\./u.test(text) && !/\$\{\{\s*secrets/u.test(text), "the workflow reads a secret");
+  assert(typeof workflow.concurrency?.group === "string" && workflow.concurrency.group.includes("github.ref"), "the workflow has no concurrency group");
+  assert(Object.keys(workflow.on).join(",") === "workflow_dispatch", "the template adds an automatic trigger; that is the owner's decision (--triggers pr)");
+  const jobs = Object.values(workflow.jobs) as any[];
+  for (const job of jobs) {
+    assert(Number.isInteger(job["timeout-minutes"]) && job["timeout-minutes"] > 0 && job["timeout-minutes"] <= 60, "a job has no timeout-minutes");
+    assert(!job.permissions && !job.secrets, "a job widens permissions or passes secrets");
+  }
+  const steps = jobs.flatMap((job) => job.steps as any[]);
+  const checkout = steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
+  assert(checkout?.with?.["persist-credentials"] === false, "the checkout leaves a credential in the repository");
+
+  // Every action is pinned to a full commit, with the tag in a comment.
+  const uses = text.split("\n").filter((line) => /^\s*(-\s*)?uses:/u.test(line));
+  assert(uses.length >= 3, "the template lost its actions");
+  for (const line of uses) assert(/uses: [\w.-]+\/[\w.-]+@[0-9a-f]{40} # v\d+(\.\d+)*$/u.test(line), `an action is not pinned to a commit: ${line.trim()}`);
+  const env = workflow.env as Record<string, string>;
+  assert(/^[0-9a-f]{40}$/u.test(env.AGENT_SYNC_COMMIT) && env.AGENT_SYNC_REPOSITORY.startsWith("https://github.com/"), "CI Agent Sync is not fetched at a full commit");
+
+  // Installs: npm scripts off; the exact versions, integrity and checksum toolchains.yaml pins.
+  for (const step of steps.filter((item) => typeof item.run === "string")) {
+    const installs = (step.run as string).split("\n").filter((item) => !item.trim().startsWith("#") && /\bnpm (install|ci)\b/u.test(item));
+    for (const line of installs) assert(line.includes("--ignore-scripts"), `an npm install runs package scripts: ${line.trim()}`);
+  }
+  const toolchains = (parseYaml(readFileSync(join(ROOT, "integrations", "verification", "toolchains.yaml"), "utf8")) as { toolchains: Toolchain[] }).toolchains;
+  const pin = (id: string) => toolchains.find((item) => item.id === id)!;
+  const expected: Record<string, [string, string]> = { QUINT_VERSION: ["quint", "@informalsystems/quint"], LEMMASCRIPT_VERSION: ["lemmascript", "lemmascript"], BOMBADIL_VERSION: ["bombadil", "@antithesishq/bombadil"], DAFNY_VERSION: ["dafny", ""] };
+  for (const [name, [id, pkg]] of Object.entries(expected)) {
+    assert(env[name] === pin(id).version, `${name} is ${env[name]}, but toolchains.yaml pins ${id} ${pin(id).version}`);
+    if (!pkg) continue;
+    const npm = pin(id).install?.find((channel) => channel.channel === "npm");
+    assert(npm?.package === `${pkg}@${pin(id).version}` && npm.integrity, `toolchains.yaml has no npm pin for ${id}`);
+    assert(text.includes(`pinned "${pkg}@\${${name}}" "${npm.integrity}"`), `the template does not check the integrity toolchains.yaml pins for ${pkg}`);
+  }
+  const evaluator = pin("quint").components?.find((component) => component.name === "Quint Rust evaluator");
+  assert(evaluator && env.QUINT_EVALUATOR_VERSION === `v${evaluator.version}`, "the Quint evaluator version differs from toolchains.yaml");
+  const archive = "quint_evaluator-x86_64-unknown-linux-gnu.tar.gz";
+  assert(text.includes(`/${archive}"`) && text.includes(`echo "${evaluator.sha256?.[archive]}  $archive" | sha256sum --check -`), "the Quint evaluator is not checked against the sha256 toolchains.yaml pins");
+  assert(text.includes("spec check --repo . --frozen"), "the workflow does not run the frozen spec check");
+
+  // The pr variant is the same file with the owner's triggers.
+  const pr = parseYaml(ciTemplate(CI_WORKFLOW, "pr").content) as any;
+  assert(Object.keys(pr.on).sort().join(",") === "pull_request,push,workflow_dispatch" && JSON.stringify(pr.on.push.branches) === JSON.stringify(["main"]), "the pr variant lost its triggers");
+  assert(ciTemplate(CI_WORKFLOW, "pr").content.replace("  pull_request:\n  push:\n    branches: [main]\n", "") === text, "the pr variant changes more than the triggers");
+}
+
+const templatePin = (): string => String((parseYaml(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8")) as any).env.AGENT_SYNC_COMMIT);
+
+/**
+ * The workflow fetches CI Agent Sync at AGENT_SYNC_COMMIT, so the pin has to stay fetchable: a
+ * commit on main, never one on a branch that is later squashed, rewritten or deleted. What the
+ * workflow runs there has to exist too: a lockfile for `npm ci` and a `spec check` with --frozen.
+ *
+ * On CI this has to run, so a skip there fails: the store's workflows check out the whole history
+ * for it. Elsewhere it is skipped with a note when the clone cannot tell: no git, no origin/main,
+ * the pin not fetched, or an origin/main with no commit in common with this checkout (a clone of
+ * another checkout whose main was rewritten since, or a shallow clone). That origin/main is not the
+ * main this branch comes from, so it says nothing about GitHub's.
+ */
+function pinChecks(root = ROOT, pin = templatePin(), onCi = Boolean(process.env.CI)): string[] {
+  const skip = (why: string): string[] => {
+    assert(!onCi, `the AGENT_SYNC_COMMIT pin was not checked against main on CI (${why}); the workflow's checkout needs the whole history (fetch-depth: 0)`);
+    return [`the AGENT_SYNC_COMMIT pin against main (${why})`];
+  };
+  if (!commandPath("git")) return skip("git is not installed");
+  const git = (...args: string[]) => runCommand("git", ["-C", root, ...args], { timeoutMs: 30_000 });
+  if (git("rev-parse", "--verify", "--quiet", "origin/main^{commit}").exitCode !== 0) return skip("this checkout has no origin/main");
+  if (git("cat-file", "-e", `${pin}^{commit}`).exitCode !== 0) return skip(`${pin.slice(0, 12)} is not in this clone; git fetch origin main`);
+  if (git("merge-base", "HEAD", "origin/main").exitCode !== 0) return skip("origin/main has no commit in common with this checkout, so it is not the main this branch comes from");
+  assert(git("merge-base", "--is-ancestor", pin, "origin/main").exitCode === 0, `AGENT_SYNC_COMMIT ${pin} is not on origin/main (fetch main first if it is stale): a commit only on a branch stops being fetchable once the branch is squashed or deleted, so pin a commit on main`);
+  assert(git("cat-file", "-e", `${pin}:package-lock.json`).exitCode === 0, "the pinned commit has no package-lock.json, so the workflow's npm ci fails");
+  assert(git("show", `${pin}:src/cli.ts`).stdout.includes("--frozen"), "the pinned commit's agentctl has no spec check --frozen");
+  return [];
+}
+
+/** pinChecks against small repositories: a pin it accepts, one it refuses, and each skip, which fails on CI. */
+function pinFixtureChecks(): string[] {
+  if (!commandPath("git")) return ["the AGENT_SYNC_COMMIT pin check against fixture repositories (git is not installed)"];
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "ci-template-pin-")));
+  const git = (cwd: string, ...args: string[]): string => {
+    const result = runCommand("git", ["-C", cwd, "-c", "user.name=Agent Sync Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { timeoutMs: 30_000 });
+    assert(result.exitCode === 0, `git ${args.join(" ")} failed: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  const commit = (repo: string, file: string, text: string): string => {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
+    writeFileSync(join(repo, file), text);
+    git(repo, "add", "--all");
+    git(repo, "commit", "--quiet", "--message", `Add ${file}`);
+    return git(repo, "rev-parse", "HEAD");
+  };
+  const outcome = (root: string, pin: string, onCi: boolean): string => {
+    try {
+      const notes = pinChecks(root, pin, onCi);
+      return notes.length > 0 ? `skipped: ${notes.join("; ")}` : "passed";
+    } catch (error) {
+      return `failed: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  };
+  try {
+    // GitHub's repository: main with what the workflow needs, and a branch past it.
+    const github = join(dir, "github");
+    mkdirSync(github);
+    git(github, "init", "--quiet", "--initial-branch=main");
+    commit(github, "package-lock.json", "{}\n");
+    const onMain = commit(github, "src/cli.ts", "spec check --frozen\n");
+    git(github, "switch", "--quiet", "--create", "feature");
+    const onBranch = commit(github, "src/feature.ts", "export {};\n");
+    // A clone of it, on the branch, with origin/main where GitHub has main.
+    const clone = join(dir, "clone");
+    git(dir, "clone", "--quiet", github, clone);
+
+    for (const onCi of [false, true]) {
+      const where = onCi ? "on CI" : "off CI";
+      assert(outcome(clone, onMain, onCi) === "passed", `a pin on main was not accepted ${where}: ${outcome(clone, onMain, onCi)}`);
+      assert(outcome(clone, onBranch, onCi).includes("is not on origin/main"), `a pin only on a branch was accepted ${where}: ${outcome(clone, onBranch, onCi)}`);
+    }
+    // Each case that cannot tell: a note off CI, a failure on CI.
+    const cannotTell: Array<[string, string, string, () => void]> = [
+      ["a pin this clone does not have", clone, "0123456789abcdef0123456789abcdef01234567", () => {}],
+      ["a checkout without origin/main", github, onMain, () => {}],
+      // main rewritten since this clone was made from another checkout: origin/main shares no commit with HEAD.
+      ["an origin/main from rewritten history", clone, onMain, () => { git(clone, "update-ref", "refs/remotes/origin/main", git(clone, "commit-tree", "-m", "Rewritten main", "HEAD^{tree}")); }],
+    ];
+    for (const [name, root, pin, arrange] of cannotTell) {
+      arrange();
+      const local = outcome(root, pin, false);
+      assert(local.startsWith("skipped: the AGENT_SYNC_COMMIT pin against main ("), `${name} was not skipped with a note off CI: ${local}`);
+      const ci = outcome(root, pin, true);
+      assert(ci.startsWith("failed: the AGENT_SYNC_COMMIT pin was not checked against main on CI ("), `${name} was not a failure on CI: ${ci}`);
+    }
+    return [];
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Every job of the store's own workflows that runs verify.sh checks out the whole history, so the
+ * pin check above has origin/main and the pinned commit to look at, and does not fail there.
+ */
+function storeWorkflowChecks(): void {
+  const folder = join(ROOT, ".github", "workflows");
+  const verifying: string[] = [];
+  for (const file of readdirSync(folder).filter((name) => /\.ya?ml$/u.test(name))) {
+    const workflow = parseYaml(readFileSync(join(folder, file), "utf8")) as any;
+    for (const [name, job] of Object.entries(workflow.jobs ?? {}) as Array<[string, any]>) {
+      const steps = (job.steps ?? []) as any[];
+      if (!steps.some((step) => /(^|[\s/])scripts\/verify\.sh\b/u.test(String(step.run ?? "")))) continue;
+      verifying.push(`${file} ${name}`);
+      const checkout = steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
+      assert(checkout?.with?.["fetch-depth"] === 0, `${file} job ${name} runs verify.sh on a checkout without the whole history, so the AGENT_SYNC_COMMIT pin check fails there: give its actions/checkout fetch-depth: 0`);
+      // verify.sh fails on any clippy warning, so the toolchain must not float to a newer clippy.
+      const before = steps.slice(0, steps.findIndex((step) => /(^|[\s/])scripts\/verify\.sh\b/u.test(String(step.run ?? ""))));
+      assert(before.some((step) => String(step.run ?? "").trim() === ".github/scripts/install-rust.sh"), `${file} job ${name} runs verify.sh without installing the pinned Rust toolchain first (.github/scripts/install-rust.sh)`);
+      assert(!steps.some((step) => /rustup (?:toolchain install|default) (?:stable|beta|nightly)\b/u.test(String(step.run ?? ""))), `${file} job ${name} installs a floating Rust toolchain`);
+    }
+  }
+  assert(verifying.includes("verify.yml verify") && verifying.includes("npm-publish.yml verify"), `the jobs that run verify.sh were not found: ${verifying.join(", ") || "none"}`);
+  const rust = readFileSync(join(ROOT, ".github", "scripts", "install-rust.sh"), "utf8");
+  assert(/^readonly version=\d+\.\d+\.\d+$/mu.test(rust) && rust.includes('rustup default "$version"'), ".github/scripts/install-rust.sh does not pin one Rust release");
+}
+
+/** A checkout that converts line endings must give the same template, and Git keeps them LF. */
+function lineEndingChecks(): string[] {
+  const text = readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8");
+  const crlf = text.replace(/\n/gu, "\r\n");
+  for (const triggers of ["manual", "pr"] as const) {
+    const converted = ciTemplateFrom(crlf, CI_WORKFLOW, triggers);
+    const original = ciTemplate(CI_WORKFLOW, triggers);
+    assert(converted.content === original.content && converted.version === original.version && !converted.content.includes("\r"), `a CRLF checkout gives a different ${triggers} workflow, so its sha256 never matches the record`);
+  }
+  if (!commandPath("git") || runCommand("git", ["-C", ROOT, "rev-parse", "--is-inside-work-tree"], { timeoutMs: 30_000 }).exitCode !== 0) return ["the eol attributes of the workflow template (no Git work tree here)"];
+  const files = [CI_TEMPLATE_FILE, ...readdirSync(join(ROOT, "blueprints")).filter((id) => existsSync(join(ROOT, "blueprints", id, CI_WORKFLOW))).flatMap((id) => [`blueprints/${id}/${CI_WORKFLOW}`, `blueprints/${id}/${MANIFEST_FILE}`])];
+  const attributes = runCommand("git", ["-C", ROOT, "check-attr", "eol", "--", ...files], { timeoutMs: 30_000 });
+  for (const file of files) assert(attributes.stdout.includes(`${file}: eol: lf\n`), `.gitattributes does not keep ${file} at LF line endings: ${attributes.stdout}${attributes.stderr}`);
+  return [];
+}
+
+/** shellcheck every run script, when it is installed. */
+function shellChecks(dir: string): string[] {
+  if (!commandPath("shellcheck")) return ["the workflow's run scripts against shellcheck (shellcheck is not installed)"];
+  const workflow = parseYaml(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8")) as any;
+  const scripts = (Object.values(workflow.jobs) as any[]).flatMap((job) => job.steps as any[]).filter((step) => typeof step.run === "string");
+  for (const [index, step] of scripts.entries()) {
+    const file = join(dir, `step-${index}.sh`);
+    writeFileSync(file, `#!/usr/bin/env bash\n${step.run}`);
+    const result = runCommand("shellcheck", ["--shell=bash", "--severity=style", file], { timeoutMs: 30_000 });
+    assert(result.exitCode === 0, `shellcheck found problems in "${step.name}":\n${result.stdout}${result.stderr}`);
+  }
+  return [];
+}
+
+/** `agentctl ci init`: creates, keeps an edited workflow, upgrades an unedited one. */
+function ciInitChecks(repo: string): void {
+  const cli = (...args: string[]) => {
+    const result = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "ci", "init", "--repo", repo, ...args], { cwd: ROOT, timeoutMs: 60_000 });
+    return { exitCode: result.exitCode, stderr: result.stderr, body: args.includes("--json") ? JSON.parse(result.stdout) : result.stdout };
+  };
+  const path = join(repo, CI_WORKFLOW);
+  const template = ciTemplate();
+
+  const plan = cli("--json");
+  assert(plan.exitCode === 0 && plan.body.applied === false && plan.body.ops[0].status === "create", `ci init did not plan a create: ${plan.stderr}`);
+  const created = cli("--apply", "--json");
+  assert(created.exitCode === 0 && created.body.ops[0].status === "create" && readFileSync(path, "utf8") === template.content, "ci init --apply did not write the template");
+  const record = readManifest(repo).manifest.managed[CI_WORKFLOW];
+  assert(record?.template === "ci-spec-check" && record.version === template.version && record.sha256 === sha256Text(template.content), "ci init did not record the workflow it wrote");
+  assert(cli("--json").body.ops[0].status === "present", "an installed workflow was not reported present");
+
+  // An edit is the repository's: kept, and --diff shows it.
+  writeFileSync(path, `${template.content}# our own step\n`);
+  const kept = cli("--apply", "--json");
+  assert(kept.exitCode === 0 && kept.body.ops[0].status === "kept" && readFileSync(path, "utf8").endsWith("# our own step\n"), "ci init overwrote an edited workflow");
+  assert(String(cli("--diff").body).includes("-# our own step"), "ci init --diff does not show the edit");
+
+  // Unedited since an older template wrote it: upgraded.
+  const older = template.content.replace("timeout-minutes: 20", "timeout-minutes: 15");
+  writeFileSync(path, older);
+  const manifest = JSON.parse(readFileSync(join(repo, MANIFEST_FILE), "utf8"));
+  manifest.managed[CI_WORKFLOW] = { kind: "file", template: "ci-spec-check", version: 0, sha256: sha256Text(older) };
+  writeFileSync(join(repo, MANIFEST_FILE), JSON.stringify(manifest));
+  const upgraded = cli("--apply", "--json");
+  assert(upgraded.exitCode === 0 && upgraded.body.ops[0].status === "upgrade" && readFileSync(path, "utf8") === template.content, "ci init did not upgrade an unedited workflow");
+
+  // The owner's trigger choice is a recorded variant that later runs keep.
+  const pr = cli("--triggers", "pr", "--apply", "--json");
+  assert(pr.exitCode === 0 && pr.body.ops[0].status === "upgrade" && readFileSync(path, "utf8").includes("  pull_request:\n"), "--triggers pr did not switch the unedited workflow");
+  assert(cli("--json").body.ops[0].status === "present" && readManifest(repo).manifest.managed[CI_WORKFLOW]?.template === "ci-spec-check-pr", "a later ci init dropped the owner's triggers");
+  assert(cli("--triggers", "sometimes").exitCode === 2, "an unknown --triggers value was accepted");
+}
+
+/** A run that fails gives nothing to commit, and says whether the workflow was written. */
+function ciFailureChecks(dir: string): void {
+  const run = (repo: string, ...args: string[]) => runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "ci", "init", "--repo", repo, ...args], { cwd: ROOT, timeoutMs: 60_000 });
+  const noSteps = (out: string) => !out.includes("Applied") && !out.includes("pass --apply") && !out.includes("Commit ");
+  const damaged = join(dir, "damaged");
+  mkdirSync(join(damaged, ".agent-configs"), { recursive: true });
+  writeFileSync(join(damaged, MANIFEST_FILE), "not json\n");
+  for (const args of [[], ["--apply"]]) {
+    const result = run(damaged, ...args);
+    assert(result.exitCode === 1 && result.stdout.includes("Nothing was written.") && noSteps(result.stdout), `ci init ${args.join(" ")} with a damaged record answered ${result.exitCode}: ${result.stdout}${result.stderr}`);
+  }
+  // Something else where the workflow's folder goes: refused, and no manifest is created.
+  const occupied = join(dir, "occupied");
+  mkdirSync(occupied);
+  writeFileSync(join(occupied, ".github"), "x\n");
+  const refused = run(occupied, "--apply", "--json");
+  const answer = JSON.parse(refused.stdout) as { applied: boolean; problem?: string; next_steps: string[] };
+  assert(refused.exitCode === 1 && answer.applied === false && answer.problem?.startsWith(CI_WORKFLOW) === true && answer.next_steps.length === 0 && !existsSync(join(occupied, MANIFEST_FILE)), `ci init --apply into a file answered ${refused.exitCode}: ${refused.stdout}${refused.stderr}`);
+  // Root writes into a read-only folder, and Windows has no such mode.
+  if (process.platform === "win32" || process.getuid?.() === 0) return;
+  const shut = join(dir, "shut");
+  mkdirSync(join(shut, ".github", "workflows"), { recursive: true });
+  chmodSync(join(shut, ".github", "workflows"), 0o555);
+  try {
+    const result = run(shut, "--apply", "--json");
+    const view = JSON.parse(result.stdout) as { applied: boolean; problem?: string };
+    assert(result.exitCode === 1 && view.applied === false && view.problem?.includes("EACCES") === true && !existsSync(join(shut, MANIFEST_FILE)), `ci init --apply into a read-only folder answered ${result.exitCode}: ${result.stdout}${result.stderr}`);
+    const text = run(shut, "--apply");
+    assert(text.exitCode === 1 && text.stdout.includes("Nothing was written.") && !existsSync(join(shut, MANIFEST_FILE)), `ci init --apply into a read-only folder printed: ${text.stdout}${text.stderr}`);
+  } finally {
+    chmodSync(join(shut, ".github", "workflows"), 0o755);
+  }
+  const locked = join(dir, "locked");
+  mkdirSync(join(locked, ".agent-configs"), { recursive: true });
+  chmodSync(join(locked, ".agent-configs"), 0o555);
+  try {
+    const result = run(locked, "--apply");
+    assert(result.exitCode === 1 && result.stdout.includes("The workflow is written but not recorded.") && noSteps(result.stdout) && existsSync(join(locked, CI_WORKFLOW)), `ci init --apply that cannot save its record answered ${result.exitCode}: ${result.stdout}${result.stderr}`);
+  } finally {
+    chmodSync(join(locked, ".agent-configs"), 0o755);
+  }
+}
+
+/** A workflow folder that leads into .git: nothing is written or called applied, and the setup says why. */
+async function ciPlaceChecks(dir: string): Promise<string[]> {
+  if (process.platform === "win32") return ["a workflow folder reached through a link (Windows needs a privilege to make one)"];
+  const repo = join(dir, "placed");
+  mkdirSync(join(repo, ".git", "hooks"), { recursive: true });
+  symlinkSync(join(".git", "hooks"), join(repo, ".github"));
+  const cli = (...args: string[]) => runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "ci", "init", "--repo", repo, ...args], { cwd: ROOT, timeoutMs: 60_000 });
+  for (const args of [[], ["--apply"]]) {
+    const run = cli(...args);
+    assert(run.exitCode === 1 && run.stdout.includes("leads into .git") && run.stdout.includes("Nothing was written.") && !run.stdout.includes("Applied") && !run.stdout.includes("Commit "), `ci init ${args.join(" ")} answered ${run.exitCode}: ${run.stdout}${run.stderr}`);
+  }
+  const json = JSON.parse(cli("--apply", "--json").stdout) as { applied: boolean; problem?: string; next_steps: string[] };
+  assert(json.applied === false && json.problem?.startsWith(`${CI_WORKFLOW} is under`) && json.problem.includes("leads into .git") && json.next_steps.length === 0 && readdirSync(join(repo, ".git", "hooks")).length === 0, `ci init --json answered ${JSON.stringify(json)}`);
+  assert(!existsSync(join(repo, MANIFEST_FILE)), "a refused ci init created a manifest");
+  const step = (await setupStatus(repo, { id: "r", name: "r", display: "~/r" }, { probe: () => Promise.resolve([]) })).steps.find((item) => item.label === "Add the CI check")!;
+  assert(step.state === "error" && step.detail.includes("leads into .git"), `the setup says of the workflow: ${JSON.stringify(step)}`);
+  // A symlink at the workflow's own place is not written through, and nothing calls it kept on purpose.
+  const linked = join(dir, "linked-workflow");
+  mkdirSync(join(linked, ".github", "workflows"), { recursive: true });
+  writeFileSync(join(linked, "shared.yml"), "name: shared\n");
+  symlinkSync(join("..", "..", "shared.yml"), join(linked, CI_WORKFLOW));
+  const symlinked = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "ci", "init", "--repo", linked, "--apply"], { cwd: ROOT, timeoutMs: 60_000 });
+  assert(symlinked.exitCode === 1 && symlinked.stdout.includes(`${CI_WORKFLOW} is a symlink; it is never written through; nothing written`) && !symlinked.stdout.includes("left as it is") && readFileSync(join(linked, "shared.yml"), "utf8") === "name: shared\n", `ci init --apply onto a symlinked workflow answered ${symlinked.exitCode}: ${symlinked.stdout}${symlinked.stderr}`);
+  const ci = (await setupStatus(linked, { id: "l", name: "l", display: "~/l" }, { probe: () => Promise.resolve([]) })).steps.find((item) => item.label === "Add the CI check")!;
+  assert(ci.state === "error" && ci.detail.includes("is a symlink") && !ci.detail.includes("left as it is"), `the setup says of a symlinked workflow: ${JSON.stringify(ci)}`);
+  return [];
+}
+
+export async function ciTemplateChecks(): Promise<string[]> {
+  templateChecks();
+  storeWorkflowChecks();
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "ci-template-")));
+  try {
+    const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir)];
+    ciInitChecks(dir);
+    ciFailureChecks(dir);
+    return [...notes, ...(await ciPlaceChecks(dir))];
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

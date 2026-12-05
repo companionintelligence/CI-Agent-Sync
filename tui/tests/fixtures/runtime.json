@@ -1,0 +1,9 @@
+{
+  "status": "ok",
+  "name": "CI Agent Sync",
+  "version": "0.2.1",
+  "node": "v22.22.3",
+  "platform": "darwin",
+  "started_at": "2026-12-03T20:33:08.869Z",
+  "desktop": false
+}

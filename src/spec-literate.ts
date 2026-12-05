@@ -14,6 +14,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
+import type { DefinitionTypes } from "./quint-ir.ts";
+import { misplaced } from "./repo-paths.ts";
 import { resolveInsideRepo } from "./verification.ts";
 
 export type ToolchainMode = "vibelang" | "typescript" | "specs-only";
@@ -241,8 +243,23 @@ export function loadXConfig(repo: string): { config: XConfig; issues: LiterateIs
     ? (rawX.spec as Record<string, unknown>)
     : {};
 
-  const specDirRaw = typeof specSection.dir === "string" && specSection.dir.trim().length > 0 ? specSection.dir.trim() : "spec";
-  const specDir = posix.normalize(specDirRaw.replace(/\\/gu, "/")).replace(/\/+$/u, "");
+  const folder = (raw: string): string => posix.normalize(raw.replace(/\\/gu, "/")).replace(/\/+$/u, "");
+  // A spec folder or owner that is, as written or through a symbolic link, outside the
+  // repository or inside .git is reported and left out: the status reads these folders on
+  // every request.
+  const ignored: Array<{ file: string; entry: string; why: "outside" | "git" }> = [];
+  const leftOut = (dir: string, file: string, entry: string): boolean => {
+    const why = misplaced(repo, dir);
+    // Through a link that leads nowhere there is nothing to read.
+    if (why !== "outside" && why !== "git") return false;
+    ignored.push({ file, entry, why });
+    return true;
+  };
+  const configFile = source === "package.json" ? "package.json" : "x.json";
+
+  const configuredDir = typeof specSection.dir === "string" && specSection.dir.trim().length > 0 ? specSection.dir.trim() : undefined;
+  let specDir = folder(configuredDir ?? "spec");
+  if (configuredDir !== undefined && leftOut(specDir, configFile, `spec.dir ${JSON.stringify(configuredDir)}`)) specDir = "spec";
 
   const exclude: string[] = [];
   if (Array.isArray(specSection.exclude)) {
@@ -254,15 +271,26 @@ export function loadXConfig(repo: string): { config: XConfig; issues: LiterateIs
   }
 
   const owners: Record<string, string> = {};
-  if (pkgJson?.specOwners && typeof pkgJson.specOwners === "object" && !Array.isArray(pkgJson.specOwners)) {
-    for (const [key, val] of Object.entries(pkgJson.specOwners as Record<string, unknown>)) {
-      if (typeof val === "string" && val.trim().length > 0) owners[key] = posix.normalize(val.trim().replace(/\\/gu, "/")).replace(/\/+$/u, "");
+  const addOwners = (listed: unknown, file: string, key: string): void => {
+    if (!listed || typeof listed !== "object" || Array.isArray(listed)) return;
+    for (const [area, val] of Object.entries(listed as Record<string, unknown>)) {
+      if (typeof val !== "string" || val.trim().length === 0) continue;
+      const dir = folder(val.trim());
+      if (!leftOut(dir, file, `${key}.${area} ${JSON.stringify(val.trim())}`)) owners[area] = dir;
     }
-  }
-  if (specSection.owners && typeof specSection.owners === "object" && !Array.isArray(specSection.owners)) {
-    for (const [key, val] of Object.entries(specSection.owners as Record<string, unknown>)) {
-      if (typeof val === "string" && val.trim().length > 0) owners[key] = posix.normalize(val.trim().replace(/\\/gu, "/")).replace(/\/+$/u, "");
-    }
+  };
+  addOwners(pkgJson?.specOwners, "package.json", "specOwners");
+  addOwners(specSection.owners, configFile, "spec.owners");
+  // One issue per file: its id in the status is the file.
+  for (const file of new Set(ignored.map((item) => item.file))) {
+    const clauses = (["outside", "git"] as const).flatMap((why) => {
+      const entries = ignored.filter((item) => item.file === file && item.why === why).map((item) => item.entry);
+      if (entries.length === 0) return [];
+      const one = entries.length === 1;
+      const where = why === "outside" ? `${one ? "leaves" : "leave"} the repository` : `${one ? "is" : "are"} inside .git`;
+      return [`${entries.join(" and ")} ${where} and ${one ? "is" : "are"} ignored`];
+    });
+    issues.push({ file, path: "", message: clauses.join("; ") });
   }
 
   const modeRaw = rawX?.mode;
@@ -375,25 +403,25 @@ function collapseWhitespace(text: string): string {
   return text.replace(/\s+/gu, " ").trim();
 }
 
-function splitParams(raw: string): Array<{ name: string; type: string }> {
-  const trimmed = raw.trim();
-  if (!trimmed) return [];
-  const params: Array<{ name: string; type: string }> = [];
+/** The parts of `raw` between the commas that stand outside every bracket, empty ones left out. */
+function atCommas(raw: string): string[] {
+  const parts: string[] = [];
   let depth = 0;
   let current = "";
-  for (const ch of trimmed) {
+  for (const ch of raw) {
     if (ch === "(" || ch === "[" || ch === "{") depth += 1;
     else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
     if (ch === "," && depth === 0) {
-      if (current.trim()) params.push(parseParam(current));
+      parts.push(current);
       current = "";
     } else {
       current += ch;
     }
   }
-  if (current.trim()) params.push(parseParam(current));
-  return params;
+  return [...parts, current].map((part) => part.trim()).filter(Boolean);
 }
+
+const splitParams = (raw: string): Array<{ name: string; type: string }> => atCommas(raw).map(parseParam);
 
 function parseParam(part: string): { name: string; type: string } {
   const idx = part.indexOf(":");
@@ -421,11 +449,379 @@ function checkReservedName(name: string, file: string, line: number, column: num
   }
 }
 
+/** Quint source with each comment blanked and every line kept, so no bracket or `=` in one is read as code. */
+export function blankComments(code: string): string {
+  return code.replace(/("(?:[^"\\\n]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/gu, (found: string, text: string | undefined) => text ?? found.replace(/[^\n]/gu, " "));
+}
+
+/** The first index from `from` where `stop` holds, given how many brackets are open before it; strings are skipped. */
+function scanTo(text: string, from: number, stop: (index: number, depth: number) => boolean): number {
+  let depth = 0;
+  for (let i = from; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "\"") {
+      const end = text.indexOf("\"", i + 1);
+      if (end < 0) return -1;
+      i = end;
+      continue;
+    }
+    if (stop(i, depth)) return i;
+    if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+  }
+  return -1;
+}
+
+/** Whether the `=` at `index` opens a body: part of no `=>`, `==`, `<=`, `>=` or `!=`. */
+const opensBody = (text: string, index: number): boolean => text[index] === "=" && !/[<>!=]/u.test(text[index - 1] ?? "") && !/[>=]/u.test(text[index + 1] ?? "");
+
+/** A definition up to the `=` that opens its body. */
+type DefinitionHead = {
+  readonly keyword: "val" | "def" | "temporal" | "run";
+  readonly name: string;
+  /** What stands between its parentheses, when it has any. */
+  readonly params?: string;
+  readonly returnType?: string;
+  /** What follows the `=` in the text read. */
+  readonly body: string;
+};
+
+const HEAD_RE = /^(?:pure\s+)?(val|def|temporal|run)\s+([A-Za-z_][A-Za-z0-9_]*)/u;
+
+/**
+ * The definition that comment-free `text` opens with, or undefined when it does not hold the
+ * whole head. Brackets may nest in the parameters and in the types.
+ */
+function definitionHead(text: string): DefinitionHead | undefined {
+  const match = HEAD_RE.exec(text);
+  if (!match) return undefined;
+  const keyword = match[1] as DefinitionHead["keyword"];
+  const name = match[2];
+  let at = match[0].length;
+  const skipSpace = (): void => {
+    while (/\s/u.test(text[at] ?? "")) at += 1;
+  };
+  skipSpace();
+  let params: string | undefined;
+  if (text[at] === "(") {
+    const end = scanTo(text, at, (index, depth) => text[index] === ")" && depth === 1);
+    if (end < 0) return undefined;
+    params = text.slice(at + 1, end);
+    at = end + 1;
+    skipSpace();
+  }
+  const head = { keyword, name, ...(params === undefined ? {} : { params }) };
+  if (text[at] !== ":") return opensBody(text, at) ? { ...head, body: text.slice(at + 1).trim() } : undefined;
+  const equals = scanTo(text, at + 1, (index, depth) => depth === 0 && opensBody(text, index));
+  if (equals < 0) return undefined;
+  const returnType = text.slice(at + 1, equals).trim();
+  return { ...head, ...(returnType ? { returnType } : {}), body: text.slice(equals + 1).trim() };
+}
+
+type NamedRole = { readonly role: QuintRole; readonly target?: string };
+
+const BOOL: ReadonlySet<string> = new Set(["bool"]);
+
+/** The role a name's prefix gives a definition, when it gives one. A guard returns one of `truths`. */
+function prefixRole(name: string, returnType: string | undefined, truths: ReadonlySet<string> = BOOL): NamedRole | undefined {
+  if (/^always[A-Z0-9_]/u.test(name)) return { role: "always" };
+  if (/^step[A-Z0-9_]/u.test(name)) return { role: "step" };
+  if (/^sometimes[A-Z0-9_]/u.test(name)) return { role: "sometimes" };
+  if (/^leadsTo[A-Z0-9_]/u.test(name)) return { role: "leadsTo" };
+  if (/^law[A-Z0-9_]/u.test(name)) return { role: "law" };
+  if (/^refines[A-Z0-9_]/u.test(name)) return { role: "refines", target: name.slice("refines".length) };
+  if (/^declassify[A-Z0-9_]/u.test(name)) return { role: "declassify" };
+  if (/^can[A-Z]/u.test(name) && returnType !== undefined && truths.has(returnType)) {
+    const rest = name.slice(3);
+    return { role: "guard", target: rest.charAt(0).toLowerCase() + rest.slice(1) };
+  }
+  return undefined;
+}
+
+/** The roles that state a rule: each is run, or listed as not run. */
+const RULE_ROLES: ReadonlySet<QuintRole> = new Set<QuintRole>(["always", "step", "sometimes", "leadsTo", "law", "refines"]);
+
+/** The rule a definition's name says it states, when it names one. */
+function ruleNamed(name: string): NamedRole | undefined {
+  const named = prefixRole(name, undefined);
+  return named && RULE_ROLES.has(named.role) ? named : undefined;
+}
+
+/** The role of a value, by its name. */
+function valueRole(name: string): NamedRole {
+  if (name === "initial") return { role: "initial" };
+  if (name.endsWith("Values") && name.length > "Values".length) return { role: "values", target: name.slice(0, -"Values".length) };
+  if (name.startsWith("weight_")) return { role: "weight", target: name.slice("weight_".length) };
+  if (name.startsWith("eval_witness_")) return { role: "eval-witness", target: name.slice("eval_witness_".length) };
+  if (name.startsWith("eval_refuse_")) return { role: "eval-refuse", target: name.slice("eval_refuse_".length) };
+  if (name.startsWith("fair_")) return { role: "fair", target: name.slice("fair_".length) };
+  if (name.startsWith("within_")) return { role: "within", target: name.slice("within_".length) };
+  return { role: "helper" };
+}
+
+/** The index of the bracket that closes the one at `open`, or -1. */
+const closing = (text: string, open: number): number => scanTo(text, open, (index, depth) => depth === 1 && /[)\]}]/u.test(text[index]));
+
+/** What a function type takes and returns, when `type` is one: `(A, B) => R` or `A => R`. */
+function functionType(type: string): { readonly takes: string[]; readonly returns: string } | undefined {
+  const text = type.trim();
+  const arrow = scanTo(text, 0, (index, depth) => depth === 0 && text.startsWith("=>", index));
+  if (arrow < 0) return undefined;
+  const taken = text.slice(0, arrow).trim();
+  const bracketed = taken.startsWith("(") && closing(taken, 0) === taken.length - 1;
+  return { takes: atCommas(bracketed ? taken.slice(1, -1) : taken), returns: text.slice(arrow + 2).trim() };
+}
+
+/** Whether `type` is a truth value's, or a function's to one. */
+const answers = (type: string, truths: ReadonlySet<string>): boolean => truths.has(functionType(type)?.returns ?? type);
+
+/** `bool`, and the names the blocks' types give it, one through another. */
+function truthTypes(blocks: ReadonlyArray<string>): ReadonlySet<string> {
+  const aliases = blocks.flatMap((code) => [...blankComments(code).matchAll(/^[ \t]*type[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t\r]*$/gmu)].map((match) => ({ name: match[1], of: match[2] })));
+  const truths = new Set(BOOL);
+  for (let size = 0; size < truths.size; ) {
+    size = truths.size;
+    for (const alias of aliases) if (truths.has(alias.of)) truths.add(alias.name);
+  }
+  return truths;
+}
+
+/** The definitions that are truth values, by name: those written as one, and those called for one. */
+type TruthNames = { readonly values: ReadonlySet<string>; readonly calls: ReadonlySet<string> };
+
+/** A definition written without a type, with the names of its parameters when it has any. */
+type Untyped = { readonly name: string; readonly params?: ReadonlySet<string>; readonly body: string };
+
+/**
+ * The names the blocks declare `bool`, or a function to it, and those of the definitions written
+ * without a type at the top of a block whose bodies can only be truth values. One such body may
+ * name another, so they are read again until none is added.
+ */
+function truthNames(blocks: ReadonlyArray<string>, truths: ReadonlySet<string>): TruthNames {
+  const values = new Set<string>();
+  const calls = new Set<string>();
+  const untyped: Untyped[] = [];
+  for (const code of blocks) {
+    const lines = blankComments(code).split(/\r?\n/u);
+    const depths = openBrackets(lines);
+    // Only the block's own definitions name truth values: not one inside braces, and not one
+    // indented under the definition before it, such as a `val` in a body written without braces.
+    let top: number | undefined;
+    lines.forEach((line, index) => {
+      if (!/^\s*(?:pure\s+)?(?:val|def)\b/u.test(line) || depths[index] !== 0) return;
+      const indent = line.length - line.trimStart().length;
+      if (top !== undefined && indent > top) return;
+      top = indent;
+      const head = definitionHead(lines.slice(index, index + HEAD_LINES).map((each) => each.trim()).join(" "));
+      if (head?.returnType !== undefined && answers(head.returnType, truths)) (head.params !== undefined || functionType(head.returnType) ? calls : values).add(head.name);
+      const found = head && head.returnType === undefined ? definitionAt(lines, 0, index) : undefined;
+      if (found === undefined || found.head.returnType !== undefined) return;
+      const params = splitParams(found.head.params ?? "").map((param) => param.name);
+      untyped.push({ name: found.head.name, ...(params.length ? { params: new Set(params) } : {}), body: wholeBody(lines, depths, index, found.last, found.head.body) });
+    });
+  }
+  for (let added = true; added; ) {
+    added = false;
+    for (const { name, params, body } of untyped) {
+      const into = params ? calls : values;
+      // A parameter hides the definition it is named like.
+      if (into.has(name) || !alwaysTruth(body, params ? without({ values, calls }, params) : { values, calls })) continue;
+      into.add(name);
+      added = true;
+    }
+  }
+  return { values, calls };
+}
+
+/** `names` without those `hidden` by a parameter or by what a pattern binds. */
+const without = (names: TruthNames, hidden: ReadonlySet<string>): TruthNames => ({ values: new Set([...names.values].filter((name) => !hidden.has(name))), calls: new Set([...names.calls].filter((name) => !hidden.has(name))) });
+
+/** `text` with its strings emptied and without what stands inside brackets. */
+function outsideBrackets(text: string): string {
+  let depth = 0;
+  let outside = "";
+  for (const ch of text.replace(/"(?:[^"\\]|\\.)*"/gu, "\"\"")) {
+    if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+    if (depth === 0) outside += ch;
+    if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+  }
+  return outside;
+}
+
+/** A body ending in a method that answers yes or no, as `outsideBrackets` leaves it. */
+const ASKS_LAST = /\.\s*(?:forall|exists|contains|in|subseteq|and|or|iff|implies|not)\s*\(\)$/u;
+
+/** `if` or `else` as a word, read where it starts. */
+const BRANCH_WORD = /(?:if|else)(?![A-Za-z0-9_])/uy;
+
+/** The two branches of the `if (...) ... else ...` that `text` is as a whole, or undefined when it is none. */
+function ifBranches(text: string): readonly [string, string] | undefined {
+  const opened = /^if\s*\(/u.exec(text);
+  if (!opened) return undefined;
+  const condition = closing(text, opened[0].length - 1);
+  if (condition < 0) return undefined;
+  // Each `if` in the first branch takes the next `else` outside every bracket for its own.
+  let open = 0;
+  const otherwise = scanTo(text, condition + 1, (index, depth) => {
+    BRANCH_WORD.lastIndex = index;
+    const word = depth === 0 && !/[A-Za-z0-9_.]/u.test(text[index - 1] ?? "") ? BRANCH_WORD.exec(text)?.[0] : undefined;
+    if (word === "if") open += 1;
+    if (word !== "else") return false;
+    open -= 1;
+    return open < 0;
+  });
+  return otherwise < 0 ? undefined : [text.slice(condition + 1, otherwise).trim(), text.slice(otherwise + "else".length).trim()];
+}
+
+/** The arms of the `match ... { | ... => ... }` that `text` is as a whole, each with the names its pattern binds, or undefined when it is none. */
+function matchArms(text: string): Array<{ readonly binds: ReadonlySet<string>; readonly value: string }> | undefined {
+  if (!/^match\b/u.test(text)) return undefined;
+  const open = scanTo(text, "match".length, (index, depth) => depth === 0 && text[index] === "{");
+  if (open < 0 || closing(text, open) !== text.length - 1) return undefined;
+  const inner = text.slice(open + 1, -1);
+  const arms: Array<{ readonly binds: ReadonlySet<string>; readonly value: string }> = [];
+  for (let from = 0; from <= inner.length; ) {
+    const bar = scanTo(inner, from, (index, depth) => depth === 0 && inner[index] === "|");
+    const arm = inner.slice(from, bar < 0 ? inner.length : bar).trim();
+    from = bar < 0 ? inner.length + 1 : bar + 1;
+    if (!arm) continue;
+    const arrow = scanTo(arm, 0, (index, depth) => depth === 0 && arm.startsWith("=>", index));
+    if (arrow < 0) return undefined;
+    // Past the variant's name, a pattern names what it binds.
+    const binds = arm.slice(0, arrow).trim().replace(/^[A-Za-z_][A-Za-z0-9_]*/u, "").match(/[A-Za-z_][A-Za-z0-9_]*/gu) ?? [];
+    arms.push({ binds: new Set(binds), value: arm.slice(arrow + "=>".length).trim() });
+  }
+  return arms.length ? arms : undefined;
+}
+
+/**
+ * Whether comment-free `body` can only be a truth value, whatever its other names stand for:
+ * written as one or as the name of one, compared or joined by an operator outside every bracket,
+ * ending in a call that answers yes or no, or an `if` or `match` whose every branch can only be
+ * one. A body that opens with a definition of its own is not read.
+ */
+function alwaysTruth(body: string, names: TruthNames): boolean {
+  let text = body.trim();
+  while (text.startsWith("(") && closing(text, 0) === text.length - 1 && atCommas(text.slice(1, -1)).length === 1) text = text.slice(1, -1).trim();
+  if (text === "true" || text === "false" || names.values.has(text)) return true;
+  const branches = ifBranches(text);
+  if (branches) return branches.every((branch) => alwaysTruth(branch, names));
+  const arms = matchArms(text);
+  if (arms) return arms.every((arm) => alwaysTruth(arm.value, arm.binds.size ? without(names, arm.binds) : names));
+  // What these words open goes on past any operator in it.
+  if (/^(?:if|match|val|def|pure|nondet)\b/u.test(text)) return false;
+  const outside = outsideBrackets(text);
+  if (/=>|->/u.test(outside)) return false;
+  if (/==|!=|<|>|(?<![A-Za-z0-9_.])(?:and|or|iff|implies)(?![A-Za-z0-9_])/u.test(outside) || /^not\s*\(/u.test(text)) return true;
+  const called = /^([A-Za-z_][A-Za-z0-9_]*)\s*\(\)$/u.exec(outside)?.[1];
+  return ASKS_LAST.test(outside) || (called !== undefined && names.calls.has(called));
+}
+
+/**
+ * The rule a definition without parameters states, when its name names one and it is a truth
+ * value, or a function to one: declared so, or, with no type written and no value's name, with a
+ * body that can only be one. Such a definition is run or listed as that rule, and never holds by
+ * definition.
+ */
+function claimRole(head: DefinitionHead, truths: ReadonlySet<string>, names: TruthNames): NamedRole | undefined {
+  const named = ruleNamed(head.name);
+  if (!named) return undefined;
+  if (head.returnType !== undefined) return answers(head.returnType, truths) ? named : undefined;
+  return valueRole(head.name).role === "helper" && alwaysTruth(head.body, names) ? named : undefined;
+}
+
+/**
+ * The role of a definition: one with parameters by its name's prefix first; one without them
+ * states a rule only as a truth value, and a `val` is otherwise read by its name as a value.
+ */
+function definitionRole(head: DefinitionHead, truths: ReadonlySet<string>, names: TruthNames): NamedRole {
+  if (head.params !== undefined) return prefixRole(head.name, head.returnType, truths) ?? { role: "helper" };
+  if (head.name === "initial") return { role: "initial" };
+  if (ruleNamed(head.name)) return claimRole(head, truths, names) ?? valueRole(head.name);
+  if (head.keyword === "val") return valueRole(head.name);
+  return prefixRole(head.name, head.returnType, truths) ?? valueRole(head.name);
+}
+
+/** A helper that takes the state first and returns it, alone or with effects, is a transition. */
+function isTransition(params: ReadonlyArray<{ readonly type: string }>, returnType: string | undefined, stateType: string | undefined): boolean {
+  const returned = returnType ?? "";
+  return Boolean(stateType) && params.length >= 1 && params[0].type === stateType && (returned === stateType || (returned.includes(`state: ${stateType}`) && returned.includes("out:")));
+}
+
+/** A name whose prefix keeps a definition out of the step, whatever it takes and returns. */
+const NOT_AN_EVENT = /^(?:always|step|sometimes|leadsTo|law|refines|declassify|can)[A-Z0-9_]/u;
+
+/** Whether the step takes `decl` as an event. */
+export function isStepTransition(decl: QuintDecl, stateType: string | undefined): boolean {
+  return !NOT_AN_EVENT.test(decl.name) && (decl.role === "transition" || (decl.role === "helper" && isTransition(decl.params, decl.returnType, stateType)));
+}
+
+/** How many lines a definition's head may run over. */
+const HEAD_LINES = 64;
+
+const NEXT_DECLARATION = /^(?:pure|def|val|type|const|import|var|action|run|temporal|assume|module)\b/u;
+
+type FoundDefinition = { readonly head: DefinitionHead; readonly text: string; readonly last: number };
+
+/**
+ * The `val` or `def`, `pure` or not, that starts line `start` of comment-free lines, with the
+ * last line of its head. Outside every bracket, a head may run over several lines.
+ */
+function definitionAt(lines: ReadonlyArray<string>, depth: number, start: number): FoundDefinition | undefined {
+  let text = lines[start].trim();
+  if (!/^(?:pure|val|def)\b/u.test(text)) return undefined;
+  let head = definitionHead(text);
+  let last = start;
+  while (!head && depth === 0 && last + 1 < lines.length && last + 1 - start < HEAD_LINES) {
+    const next = lines[last + 1].trim();
+    if (NEXT_DECLARATION.test(next)) break;
+    text = `${text} ${next}`.trim();
+    last += 1;
+    head = definitionHead(text);
+  }
+  return head && /^(?:pure\s+)?(?:val|def)\b/u.test(text) ? { head, text, last } : undefined;
+}
+
+/** The `pure val` or `pure def` that starts line `start` of comment-free lines, as `definitionAt` reads it. */
+function pureDefinition(lines: ReadonlyArray<string>, depth: number, start: number): FoundDefinition | undefined {
+  const found = /^pure\b/u.test(lines[start].trim()) ? definitionAt(lines, depth, start) : undefined;
+  return found && /^pure\s+(?:val|def)\b/u.test(found.text) ? found : undefined;
+}
+
+/** How many lines of a body are read to tell what it is. */
+const BODY_LINES = 256;
+
+/** The body of the definition on line `start` whose head ends on line `last`: up to the next declaration at its depth, or the end of what holds it. */
+function wholeBody(lines: ReadonlyArray<string>, depths: ReadonlyArray<number>, start: number, last: number, first: string): string {
+  const body = [first];
+  for (let k = last + 1; k < lines.length && k - last <= BODY_LINES; k += 1) {
+    const text = lines[k].trim();
+    if (depths[k] < depths[start] || (depths[k] === depths[start] && NEXT_DECLARATION.test(text))) break;
+    body.push(text);
+  }
+  return body.join(" ").trim();
+}
+
+/** How many brackets are open at the start of each line of comment-free Quint. */
+function openBrackets(lines: ReadonlyArray<string>): number[] {
+  let depth = 0;
+  return lines.map((line) => {
+    const before = depth;
+    for (const ch of line.replace(/"(?:[^"\\]|\\.)*"/gu, "")) {
+      if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+      else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+    }
+    return before;
+  });
+}
+
 function extractQuintDeclarations(
   code: string,
   startLine: number,
   file: string,
   issues: LiterateIssue[],
+  truths: ReadonlySet<string>,
+  names: TruthNames,
 ): {
   declarations: QuintDecl[];
   imports: Array<{ module: string; from: string; alias?: string; line: number }>;
@@ -434,7 +830,12 @@ function extractQuintDeclarations(
   const declarations: QuintDecl[] = [];
   const imports: Array<{ module: string; from: string; alias?: string; line: number }> = [];
   const mentionSet = new Set<string>();
+  const mention = (text: string): void => {
+    for (const tok of text.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/gu)) mentionSet.add(tok[1]);
+  };
   const lines = code.split(/\r?\n/u);
+  const uncommented = blankComments(code).split(/\r?\n/u);
+  const depths = openBrackets(uncommented);
 
   // Strip comments and check for disallowed Quint top-level keywords (`var`, `action`, `init`, `step`).
   for (let i = 0; i < lines.length; i += 1) {
@@ -506,91 +907,41 @@ function extractQuintDeclarations(
       continue;
     }
 
-    // pure val name(: Type)? = ...
-    const valMatch = /^pure\s+val\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*([^=]+))?\s*=(.*)$/u.exec(stripped);
-    if (valMatch) {
-      const [, name, typeAnn, rhs] = valMatch;
-      const col = rawLine.indexOf(name) + 1;
+    // pure val name(: Type)? = ... and pure def name(params)(: Type)? = ..., read without comments
+    const found = pureDefinition(uncommented, depths[i], i);
+    if (found) {
+      const { head, last } = found;
+      const name = head.name;
+      const col = Math.max(0, rawLine.indexOf(name)) + 1;
       checkReservedName(name, file, lineNo, col, issues);
-      let role: QuintRole = "helper";
-      let target: string | undefined;
-      if (name === "initial") role = "initial";
-      else if (name.endsWith("Values") && name.length > "Values".length) {
-        role = "values";
-        target = name.slice(0, -"Values".length);
-      } else if (name.startsWith("weight_")) {
-        role = "weight";
-        target = name.slice("weight_".length);
-      } else if (name.startsWith("eval_witness_")) {
-        role = "eval-witness";
-        target = name.slice("eval_witness_".length);
-      } else if (name.startsWith("eval_refuse_")) {
-        role = "eval-refuse";
-        target = name.slice("eval_refuse_".length);
-      } else if (name.startsWith("fair_")) {
-        role = "fair";
-        target = name.slice("fair_".length);
-      } else if (name.startsWith("within_")) {
-        role = "within";
-        target = name.slice("within_".length);
-      }
+      const returnType = head.returnType;
+      // Without parameters or a type, only the whole body says whether a rule is stated.
+      const untyped = head.params === undefined && returnType === undefined && ruleNamed(name) !== undefined;
+      const { role, target } = definitionRole(untyped ? { ...head, body: wholeBody(uncommented, depths, i, last, head.body) } : head, truths, names);
+      // A rule written as a function is read with the parameters and the result its type gives.
+      const asFunction = head.params === undefined && returnType !== undefined && RULE_ROLES.has(role) ? functionType(returnType) : undefined;
+      const params = asFunction ? asFunction.takes.map((type, index) => ({ name: `arg${index + 1}`, type })) : splitParams(head.params ?? "");
+      const returns = asFunction ? asFunction.returns : returnType;
+      const typed = returnType ? `: ${returnType}` : "";
       declarations.push({
         name,
         role,
         line: lineNo,
         column: col,
-        signature: stripped,
-        params: [],
-        ...(typeAnn ? { returnType: typeAnn.trim() } : {}),
-        ...(target ? { target } : {}),
-        raw: rawLine,
-      });
-      for (const tok of `${typeAnn ?? ""} ${rhs}`.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/gu)) mentionSet.add(tok[1]);
-      continue;
-    }
-
-    // pure def name(params): ReturnType = ...
-    const defMatch = /^pure\s+def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*(?::\s*([^=]+))?\s*=(.*)$/u.exec(stripped);
-    if (defMatch) {
-      const [, name, paramStr, retTypeRaw, rhs] = defMatch;
-      const col = rawLine.indexOf(name) + 1;
-      checkReservedName(name, file, lineNo, col, issues);
-      const params = splitParams(paramStr);
-      const retType = retTypeRaw?.trim();
-      let role: QuintRole = "helper";
-      let target: string | undefined;
-      if (/^always[A-Z0-9_]/u.test(name)) role = "always";
-      else if (/^step[A-Z0-9_]/u.test(name)) role = "step";
-      else if (/^sometimes[A-Z0-9_]/u.test(name)) role = "sometimes";
-      else if (/^leadsTo[A-Z0-9_]/u.test(name)) role = "leadsTo";
-      else if (/^law[A-Z0-9_]/u.test(name)) role = "law";
-      else if (/^refines[A-Z0-9_]/u.test(name)) {
-        role = "refines";
-        target = name.slice("refines".length);
-      } else if (/^declassify[A-Z0-9_]/u.test(name)) role = "declassify";
-      else if (/^can[A-Z]/u.test(name) && retType === "bool") {
-        role = "guard";
-        const rest = name.slice(3);
-        target = rest.charAt(0).toLowerCase() + rest.slice(1);
-      }
-      declarations.push({
-        name,
-        role,
-        line: lineNo,
-        column: col,
-        signature: `${name}(${paramStr})${retType ? `: ${retType}` : ""}`,
+        signature: head.params !== undefined ? `${name}(${head.params})${typed}` : head.keyword === "val" ? (last === i ? stripped : found.text) : `${name}${typed}`,
         params,
-        ...(retType ? { returnType: retType } : {}),
+        ...(returns ? { returnType: returns } : {}),
         ...(target ? { target } : {}),
-        raw: rawLine,
+        raw: lines.slice(i, last + 1).join("\n"),
       });
-      for (const tok of `${paramStr} ${retTypeRaw ?? ""} ${rhs}`.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/gu)) mentionSet.add(tok[1]);
+      // A rule mentions what its lines name; a head on one line, without its own keyword and name.
+      if (last === i) mention(stripped.replace(new RegExp(`^(?:pure\\s+)?(?:val|def)\\s+${name}\\b`, "u"), ""));
+      else for (let k = i; k <= last; k += 1) mention(lines[k].replace(/\/\/.*$/u, ""));
+      i = last;
       continue;
     }
 
-    for (const tok of stripped.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/gu)) {
-      mentionSet.add(tok[1]);
-    }
+    mention(stripped);
   }
 
   return { declarations, imports, mentions: [...mentionSet] };
@@ -741,6 +1092,9 @@ export function parseLiterateSpec(
   }
 
   const seenRuleKeys = new Set<string>();
+  const allBlocks = stories.flatMap((story) => story.rules.flatMap((rule) => rule.quintBlocks.map((block) => block.code)));
+  const truths = truthTypes(allBlocks);
+  const names = truthNames(allBlocks, truths);
   const allRules: LiterateRule[] = [];
   const allDecls: QuintDecl[] = [];
   const allImports: Array<{ module: string; from: string; alias?: string; line: number }> = [];
@@ -760,7 +1114,7 @@ export function parseLiterateSpec(
       const ruleDecls: QuintDecl[] = [];
       const mentionSet = new Set<string>();
       for (const block of rule.quintBlocks) {
-        const extracted = extractQuintDeclarations(block.code, block.startLine, file, issues);
+        const extracted = extractQuintDeclarations(block.code, block.startLine, file, issues, truths, names);
         ruleDecls.push(...extracted.declarations);
         allImports.push(...extracted.imports);
         for (const m of extracted.mentions) mentionSet.add(m);
@@ -782,15 +1136,7 @@ export function parseLiterateSpec(
   // Determine stateType from `pure val initial: State = ...` and classify transitions (first param === stateType, return === stateType or `{ state: StateType, out: ... }`).
   const initialDecl = allDecls.find((d) => d.role === "initial");
   const stateType = initialDecl?.returnType;
-  const classifiedDecls = allDecls.map((decl) => {
-    if (decl.role === "helper" && stateType && decl.params.length >= 1 && decl.params[0].type === stateType) {
-      const ret = decl.returnType ?? "";
-      if (ret === stateType || (ret.includes(`state: ${stateType}`) && ret.includes("out:"))) {
-        return { ...decl, role: "transition" as const };
-      }
-    }
-    return decl;
-  });
+  const classifiedDecls = allDecls.map((decl) => (decl.role === "helper" && isTransition(decl.params, decl.returnType, stateType) ? { ...decl, role: "transition" as const } : decl));
 
   const classifiedRules = allRules.map((rule) => ({
     ...rule,
@@ -835,6 +1181,127 @@ export function parseLiterateSpec(
   };
 
   return { ok: issues.length === 0, spec, issues };
+}
+
+/** A definition Quint reads at the top of a spec's module, as it types it. */
+export type QuintDefinition = {
+  readonly name: string;
+  /** The spec's line its name stands on. */
+  readonly line: number;
+  /** Its text from `val`, `def`, `temporal` or `run` on, with the lines after it. */
+  readonly text: string;
+  readonly types: DefinitionTypes;
+  /** The model names it (modelHelpers): an event, a guard, `initial`, or a helper one of them names. */
+  readonly named: boolean;
+};
+
+/** A definition Quint reads in a spec's module, with that module's name. */
+export type ModuleDefinition = { readonly module: string; readonly def: Omit<QuintDefinition, "named"> };
+
+/**
+ * The definitions without written types that take the state and return it, and are helpers: an
+ * event, a guard, `initial`, another value the model reads or a helper names one, and no guard
+ * `can<Event>` is written for it. A rule or a law naming one does not make it a helper, and
+ * neither does a helper that only rules and laws name, so a rule never takes an event out of
+ * the step. Each definition as its module's name and its own, with a space between; `names`
+ * holds what each names.
+ */
+export function modelHelpers(defined: ReadonlyArray<ModuleDefinition>, names: ReadonlyMap<string, ReadonlySet<string>>): Set<string> {
+  const keyOf = (item: ModuleDefinition): string => `${item.module} ${item.def.name}`;
+  const byKey = new Map(defined.map((item) => [keyOf(item), item]));
+  const callers = new Map<string, string[]>();
+  for (const [from, targets] of names) for (const to of targets) if (to !== from) callers.set(to, [...(callers.get(to) ?? []), from]);
+  const guards = new Set(defined.filter((item) => /^can[A-Z]/u.test(item.def.name)).map(keyOf));
+  const guarded = (item: ModuleDefinition): boolean => guards.has(`${item.module} can${item.def.name.charAt(0).toUpperCase()}${item.def.name.slice(1)}`);
+  const moves = (item: ModuleDefinition): boolean => item.def.types.movesState && !prefixRole(item.def.name, undefined) && !/^can[A-Z]/u.test(item.def.name) && valueRole(item.def.name).role === "helper";
+  // Rules and laws are not the model. An event, a guard, `initial` and the other values the
+  // model reads are, and so is a helper, unless only rules and laws name it.
+  const modelValue = (name: string): boolean => /^can[A-Z]/u.test(name) || valueRole(name).role !== "helper";
+  const known = new Map<string, boolean>();
+  const inModel = (key: string, trail: ReadonlySet<string>): boolean => {
+    const seen = known.get(key);
+    if (seen !== undefined) return seen;
+    if (trail.has(key)) return false;
+    const item = byKey.get(key);
+    const name = item?.def.name ?? key.slice(key.indexOf(" ") + 1);
+    const from = callers.get(key) ?? [];
+    const result = prefixRole(name, undefined) !== undefined
+      ? false
+      : (item !== undefined && moves(item)) || modelValue(name) || from.length === 0 || from.some((caller) => inModel(caller, new Set([...trail, key])));
+    known.set(key, result);
+    return result;
+  };
+  return new Set(defined.filter((item) => moves(item) && !item.def.types.written && !guarded(item) && (callers.get(keyOf(item)) ?? []).some((caller) => inModel(caller, new Set([keyOf(item)])))).map(keyOf));
+}
+
+/**
+ * The text of the definition whose name stands at `line` and `column` (1-based) of comment-free
+ * `lines`, from its keyword on; undefined when no keyword writes it, as for a variant's
+ * constructor.
+ */
+export function writtenDefinition(lines: ReadonlyArray<string>, line: number, column: number): string | undefined {
+  const at = lines[line - 1] ?? "";
+  const before = [...lines.slice(Math.max(0, line - 1 - HEAD_LINES), line - 1), at.slice(0, column - 1)].join("\n");
+  const keyword = /(?<![A-Za-z0-9_.])((?:pure\s+)?(?:val|def|temporal|run))\s+$/u.exec(before)?.[1];
+  if (keyword === undefined) return undefined;
+  return `${keyword.replace(/\s+/gu, " ")} ${[at.slice(column - 1), ...lines.slice(line, line + HEAD_LINES)].map((each) => each.trim()).join(" ")}`;
+}
+
+/**
+ * Whether a definition Quint types as taking the state first and returning it is an event: one
+ * with its types written always is, and one without them unless the model names it as a helper
+ * (modelHelpers) and no guard is named for it.
+ */
+function movesAsEvent(def: QuintDefinition, guarded: boolean): boolean {
+  return def.types.movesState && (def.types.written || !def.named || guarded);
+}
+
+/** What a definition is, by its name and by Quint's types; `guarded` when a guard is named for it. */
+function typedRole(def: QuintDefinition, head: DefinitionHead | undefined, truths: ReadonlySet<string>, names: TruthNames, stateType: string | undefined, guarded: boolean): QuintRole {
+  const rule = ruleNamed(def.name);
+  const value = valueRole(def.name).role;
+  if (rule && head?.params !== undefined) return rule.role;
+  if (rule) return def.types.truth && (head?.returnType !== undefined || value === "helper") ? rule.role : value;
+  const named = prefixRole(def.name, undefined);
+  if (!named && /^can[A-Z]/u.test(def.name) && def.types.asksState) return "guard";
+  if (!named && value === "helper" && movesAsEvent(def, guarded)) return "transition";
+  if (!head) return named?.role ?? value;
+  const { role } = definitionRole(head, truths, names);
+  return role === "helper" && isTransition(splitParams(head.params ?? ""), head.returnType, stateType) ? "transition" : role;
+}
+
+/** Whether the check reads `decl` as the `role` the definition has, `asks` for one Quint types as taking the state first. */
+function readsAs(decl: QuintDecl, role: QuintRole, asks: boolean, stateType: string | undefined): boolean {
+  if (role === "transition") return isStepTransition(decl, stateType);
+  if (role === "guard" && asks) return decl.role === "guard" && decl.params[0]?.type === stateType;
+  return decl.role === role;
+}
+
+/** A definition Quint reads at the top of a spec's module that the check does not read as what it is. */
+export type UnreadDefinition = {
+  readonly name: string;
+  readonly role: QuintRole;
+  readonly line: number;
+  /** An event Quint types as returning the state beside `out`, not alone. */
+  readonly effects: boolean;
+};
+
+/**
+ * Those of `defined`, the definitions Quint reads in a spec's module, that the spec's
+ * declarations do not hold as the role each has by its name and types, so the check would leave
+ * them out. Helpers are not asked for: the check has nothing to run for them.
+ */
+export function unreadDefinitions(spec: LiterateSpec, defined: ReadonlyArray<QuintDefinition>): UnreadDefinition[] {
+  const blocks = spec.rules.flatMap((rule) => rule.quintBlocks.map((block) => block.code));
+  const truths = truthTypes(blocks);
+  const names = truthNames(blocks, truths);
+  const guards = new Set(defined.map((def) => def.name).filter((name) => /^can[A-Z]/u.test(name)));
+  return defined.flatMap((def) => {
+    const role = typedRole(def, definitionHead(def.text), truths, names, spec.stateType, guards.has(`can${def.name.charAt(0).toUpperCase()}${def.name.slice(1)}`));
+    if (role === "helper") return [];
+    const held = spec.declarations.some((decl) => decl.name === def.name && def.line >= decl.line && def.line < decl.line + decl.raw.split("\n").length && readsAs(decl, role, def.types.asksState, spec.stateType));
+    return held ? [] : [{ name: def.name, role, line: def.line, effects: role === "transition" && def.types.effects }];
+  });
 }
 
 export type LoadedLiterateSpecs = {

@@ -15,14 +15,23 @@ import { kvmCommand } from "./kvm.ts";
 import { profileCommand } from "./profile.ts";
 import { platformCommand } from "./platform.ts";
 import { decoderLoadProblem, validateStore } from "./validate.ts";
+import { contrastCommand } from "./contrast.ts";
+import { docsCommand } from "./docs-check.ts";
 
 function usage(): void {
   console.log(`CI Agent Sync — portable Companion Intelligence control plane
 
 Usage:
+  agentctl status [--repo DIR] [--json]           where the repository stands, and the next step
+  agentctl setup [--repo DIR] [--json]            the setup checklist (read-only)
+  agentctl review [--repo DIR] [--only IDS] [--json]
+  agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]
+  agentctl open [--bind ADDRESS] [--port PORT]    the console in a browser
   agentctl atlas [--open] [--bind ADDRESS] [--port PORT]
   agentctl doctor [--json] [--strict]
   agentctl validate [--json]
+  agentctl contrast check [--json]
+  agentctl docs check [--json]
   agentctl profile list|show NAME [--json]
   agentctl companion status|hub|memory|tui [options]
   agentctl kvm status|targets|mcp <target> [options]
@@ -34,8 +43,15 @@ Usage:
   agentctl render [--agent NAME] [--machine NAME] [--output PATH] [--force]
   agentctl new <blueprint> <dir> [--name NAME] [--apply]   (agentctl new list)
   agentctl skills plan | apply [--confirm] [--harness NAME] | link --repo DIR [--agents A,B] [--guardrails] [--apply]
+  agentctl skills upgrade --repo DIR [--apply] [--json] [--diff [PATH]]
+  agentctl ci init --repo DIR [--triggers manual|pr] [--apply] [--json] [--diff]
   agentctl spec toolchains|validate|list|check [--frozen]|init|block|schema [options]
   agentctl spec stories|gen|traces|index|model|always|sometimes|proof|verify|review|accept [options]
+  agentctl worktrees list [--repo DIR] [--json]   (who made each worktree, and why)
+  agentctl worktrees add PATH --branch NAME [--base REF] --agent NAME --why TEXT [--repo DIR] [--json]
+  agentctl worktrees record PATH --agent NAME --why TEXT [--base REF] [--repo DIR] [--json]
+  agentctl worktrees forget PATH [--repo DIR] [--json]
+  agentctl worktrees prune [--repo DIR] [--json]
   agentctl <compatibility command> [...]
 
 The TypeScript control plane owns the wizard, doctor, validation, profile,
@@ -104,12 +120,18 @@ function legacy(script: string, args: string[]): number {
   return outputResult(legacyScript(script, args));
 }
 
+// A person at this keyboard can answer what a secret store's command line asks. Anything
+// else that runs a doctor (the console, a backup) gets probes with no terminal at all.
+async function runDoctor(args: string[]): Promise<number> {
+  return (await doctor({ json: args.includes("--json"), strict: args.includes("--strict"), terminal: process.stdin.isTTY === true })).exitCode;
+}
+
 async function storeCommand(args: string[]): Promise<number> {
   const target = args[0];
   if (!target || target === "help" || target === "--help") { usage(); return target ? 0 : 2; }
   if (target === "render") return parseRender(args.slice(1));
   if (target === "backup") return parseBackup(args.slice(1));
-  if (target === "doctor") return (await doctor({ json: args.includes("--json"), strict: args.includes("--strict") })).exitCode;
+  if (target === "doctor") return runDoctor(args);
   return runStore(args);
 }
 
@@ -118,11 +140,15 @@ async function agentctlCommand(args: string[]): Promise<number> {
   if (!target || target === "help" || target === "--help" || target === "-h") { usage(); return 0; }
   switch (target) {
     case "atlas": return startAtlas(args);
-    case "doctor": return (await doctor({ json: args.includes("--json"), strict: args.includes("--strict") })).exitCode;
+    case "open": return startAtlas(["--open", ...args]);
+    case "doctor": return runDoctor(args);
     case "validate": return (await validateStore({ json: args.includes("--json") })).exitCode;
+    case "contrast": return contrastCommand(args);
+    case "docs": return docsCommand(args);
     case "profile":
     case "profiles": return profileCommand(args);
     case "skills": return skillsCommand(args);
+    case "ci": return (await import("./ci-init.ts")).ciCommand(args);
     case "new":
     case "create": return newCommand(args);
     case "companion": return companionCommand(args);
@@ -132,9 +158,11 @@ async function agentctlCommand(args: string[]): Promise<number> {
     case "render": return parseRender(args);
     case "redact": return redactStream();
     case "redact-config": return redactConfigFile(args);
-    // Loaded on demand. The spec commands load Effect through the registry decoder, as
-    // `validate` and `check` do; the other commands never load it.
-    case "spec": {
+    // Loaded on demand. The spec and status commands load Effect through the registry
+    // decoder, as `validate` and `check` do; the other commands never load it.
+    case "spec":
+    case "review":
+    case "accept": {
       let verification: typeof import("./verification.ts");
       try {
         verification = await import("./verification.ts");
@@ -142,8 +170,23 @@ async function agentctlCommand(args: string[]): Promise<number> {
         console.error(decoderLoadProblem(error));
         return 1;
       }
-      return verification.specCommand(args);
+      if (target === "spec") return verification.specCommand(args);
+      // `agentctl review` and `agentctl accept` are `spec review` and `spec accept`, run only on
+      // files that are in the repository.
+      return (await import("./short-verbs.ts")).shortSpecCommand(target as "review" | "accept", args);
     }
+    case "status":
+    case "setup": {
+      let repoStatus: typeof import("./repo-status.ts");
+      try {
+        repoStatus = await import("./repo-status.ts");
+      } catch (error) {
+        console.error(decoderLoadProblem(error));
+        return 1;
+      }
+      return target === "status" ? repoStatus.statusCommand(args) : repoStatus.setupCommand(args);
+    }
+    case "worktrees": return (await import("./worktrees.ts")).worktreesCommand(args);
     case "inventory": return runStore(["inventory", ...args]);
     case "credentials":
     case "audit":
@@ -152,7 +195,7 @@ async function agentctlCommand(args: string[]): Promise<number> {
     case "vscode":
     case "repos":
       return runStore([target, ...args]);
-    case "health": return (await doctor({ json: args.includes("--json"), strict: args.includes("--strict") })).exitCode;
+    case "health": return runDoctor(args);
     case "test": {
       const result = runCommand("npm", ["test", "--", ...args], { cwd: ROOT, timeoutMs: 120_000 });
       return outputResult(result);

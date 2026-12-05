@@ -1,0 +1,2143 @@
+{
+  "schema_version": 1,
+  "app": {
+    "name": "CI Agent Sync",
+    "version": "0.2.1",
+    "tagline": "Portable policy for every agent, model, and mission.",
+    "safety": "Loopback-only · explicit local actions · no secrets in the browser"
+  },
+  "generated_at": "2026-12-03T20:35:17.107Z",
+  "counts": {
+    "harnesses": 13,
+    "providers": 18,
+    "mcp_servers": 23,
+    "bundles": 10,
+    "marketplace_harnesses": 2,
+    "skills": 23,
+    "toolchains": 10,
+    "workflows": 12,
+    "blueprints": 3,
+    "stages": 10
+  },
+  "stages": [
+    {
+      "id": "model",
+      "title": "Model",
+      "tool": "Quint",
+      "detail": "Every literate spec parses, Quint typechecks its module and the check reads every property and event Quint does. Without Quint, or Quint in a spec, the stage is skipped."
+    },
+    {
+      "id": "always",
+      "title": "Always",
+      "tool": "Quint",
+      "detail": "Invariants (`always*`) hold on simulated runs that take steps; with none to run, the stage is skipped. An event no run takes is a warning. `step*`, `leadsTo*`, `law*` and `refines*` rules are listed, not run."
+    },
+    {
+      "id": "sometimes",
+      "title": "Sometimes",
+      "tool": "Quint",
+      "detail": "Each `sometimes*` goal is reached by a simulated run past the initial state; with none to run, the stage is skipped."
+    },
+    {
+      "id": "replay",
+      "title": "Replay",
+      "tool": "ITF",
+      "detail": "Skipped: this check replays no trace against the code."
+    },
+    {
+      "id": "types",
+      "title": "Types",
+      "tool": "TypeScript",
+      "detail": "Skipped: this check does not run the TypeScript compiler."
+    },
+    {
+      "id": "proof",
+      "title": "Proof",
+      "tool": "LemmaScript + Dafny",
+      "detail": "Skipped: this check runs no proof."
+    },
+    {
+      "id": "tests",
+      "title": "Tests",
+      "tool": "Citation audit",
+      "detail": "Tests cite the spec rule they check; drivers import `gen/` as types only."
+    },
+    {
+      "id": "traces",
+      "title": "Traces",
+      "tool": "JSONL form",
+      "detail": "Recorded `test/traces/*.jsonl` runs are well formed, and one with no step after its initial state is a warning. They are not compared with the model."
+    },
+    {
+      "id": "explore",
+      "title": "Explore",
+      "tool": "Bombadil",
+      "detail": "Skipped: this check runs no exploration. The reason names the web pages and Bombadil specs it found."
+    },
+    {
+      "id": "review",
+      "title": "Review",
+      "tool": "spec/lock.json",
+      "detail": "Every changed story, rule and contract has human sign-off."
+    }
+  ],
+  "phases": [
+    {
+      "id": "idea",
+      "title": "Idea",
+      "command": "agentctl spec new --repo . --name <name>",
+      "gate": "A story names the user and the outcome",
+      "output": "spec/<name>.md with stories",
+      "skills": [
+        "spec-first"
+      ]
+    },
+    {
+      "id": "spec",
+      "title": "Spec",
+      "command": "agentctl spec stories --repo .",
+      "gate": "Every rule is checked against its Quint model",
+      "output": "Stories, rules and a Quint model",
+      "skills": [
+        "spec-first",
+        "quint-spec",
+        "sync"
+      ]
+    },
+    {
+      "id": "verify",
+      "title": "Verify",
+      "command": "agentctl spec check --repo .",
+      "gate": "No stage fails; a skipped stage never counts as passed",
+      "output": "10-stage evidence",
+      "skills": [
+        "sync",
+        "quint-spec",
+        "bombadil-property"
+      ]
+    },
+    {
+      "id": "generate",
+      "title": "Generate",
+      "command": "agentctl spec gen --repo .",
+      "gate": "`--check` finds no drift from the model",
+      "output": "gen/ core, Effect adapter, React hook, replay",
+      "skills": [
+        "sync",
+        "shell"
+      ]
+    },
+    {
+      "id": "build",
+      "title": "Build",
+      "command": "agentctl spec verify --repo . --only <id>",
+      "gate": "Shell wired through parseEvent/parseState; tests cite rules",
+      "output": "Application shell over the generated core",
+      "skills": [
+        "shell",
+        "effect-schema-contract",
+        "storybook-contract",
+        "lemmascript-proof"
+      ]
+    },
+    {
+      "id": "review",
+      "title": "Review",
+      "command": "agentctl spec review --repo .",
+      "gate": "A human reads each finding in spec/lock.json",
+      "output": "Review findings",
+      "skills": [
+        "spec-studio",
+        "doc-claim-binding"
+      ]
+    },
+    {
+      "id": "accept",
+      "title": "Accept",
+      "command": "agentctl spec accept --repo . --apply",
+      "gate": "Sign-off records spec, model, generated-file and trace hashes",
+      "output": "spec/lock.json",
+      "skills": [
+        "sync",
+        "spec-studio"
+      ]
+    },
+    {
+      "id": "ship",
+      "title": "Ship",
+      "command": "agentctl platform evidence --strict",
+      "gate": "Redacted, hash-addressed release evidence",
+      "output": "local/evidence/ bundle",
+      "skills": [
+        "doc-claim-binding"
+      ]
+    }
+  ],
+  "skills": {
+    "policy": {
+      "source": "reviewed_repository_or_native_agent_store",
+      "install_mode": "audit_then_explicit_install",
+      "copy_native_state": false,
+      "trust": "read_skill_instructions_before_execution"
+    },
+    "source": "companionintelligence/CI-Agent-Sync",
+    "license": "PolyForm-Noncommercial-1.0.0",
+    "first_party": [
+      {
+        "id": "spec-first",
+        "name": "Spec First",
+        "path": "skills/spec-first/SKILL.md",
+        "purpose": "The umbrella for spec-first work. The .agent-configs/specs.toml registry, the status ladder, choosing a tool by kind of rule, the six-step agent loop, agentctl spec, evidence rules and the PR verification block.",
+        "load_when": "Load before changing behaviour in a repository that has .agent-configs/specs.toml, before adding a model, proof, schema, story or UI property, and before writing docs or a PR that says a behaviour is checked. Covers the spec registry, the status ladder, choosing a tool for a rule, the six-step agent loop, the agentctl spec commands, evidence rules and the PR verification block.",
+        "lines": 181,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill spec-first --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill spec-first --global --agent codex",
+          "opencode": "copy skills/spec-first/SKILL.md to ~/.config/opencode/skills/spec-first/SKILL.md",
+          "hermes": "copy skills/spec-first/SKILL.md to ~/.hermes/skills/spec-first/SKILL.md",
+          "openclaw": "copy skills/spec-first/SKILL.md to ~/.openclaw/skills/spec-first/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill spec-first --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill spec-first --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill spec-first --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill spec-first --global --agent antigravity",
+          "pi": "copy skills/spec-first/SKILL.md to ~/.pi/skills/spec-first/SKILL.md",
+          "aider-desk": "copy skills/spec-first/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/spec-first as a skill in the app settings"
+        }
+      },
+      {
+        "id": "quint-spec",
+        "name": "Quint Spec",
+        "path": "skills/quint-spec/SKILL.md",
+        "purpose": "Model protocols, lifecycles and races in Quint 0.34.0. Invariants and observations, typecheck, run, test, bounded verify on a per-run Apalache port, QUINT_HOME and replaying ITF traces against TypeScript code.",
+        "load_when": "Load when a rule is about state over time: a protocol, lifecycle, retry, lease, queue, consent flow or race, or when a registry entry has tool = \"quint\". Covers modelling in Quint 0.34.0, invariant and observation definitions, quint typecheck, run, test and bounded verify with a per-run Apalache port, vacuity witnesses, QUINT_HOME and the unverified first-use downloads, and replaying quint run --mbt traces in a TypeScript test.",
+        "lines": 249,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill quint-spec --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill quint-spec --global --agent codex",
+          "opencode": "copy skills/quint-spec/SKILL.md to ~/.config/opencode/skills/quint-spec/SKILL.md",
+          "hermes": "copy skills/quint-spec/SKILL.md to ~/.hermes/skills/quint-spec/SKILL.md",
+          "openclaw": "copy skills/quint-spec/SKILL.md to ~/.openclaw/skills/quint-spec/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill quint-spec --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill quint-spec --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill quint-spec --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill quint-spec --global --agent antigravity",
+          "pi": "copy skills/quint-spec/SKILL.md to ~/.pi/skills/quint-spec/SKILL.md",
+          "aider-desk": "copy skills/quint-spec/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/quint-spec as a skill in the app settings"
+        }
+      },
+      {
+        "id": "lemmascript-proof",
+        "name": "Lemmascript Proof",
+        "path": "skills/lemmascript-proof/SKILL.md",
+        "purpose": "Prove small pure TypeScript decision functions in place with LemmaScript 0.6.14 and Dafny 4.11.0, with unread-annotations at error and the gates CI owns.",
+        "load_when": "Load when proving a small pure TypeScript decision function in place (policy and grant checks, path containment, redirect or scope validation, ranking, redaction), or when a registry entry has tool = \"lemmascript\". Covers //@ contracts, lsc check over LemmaScript-files.txt, lemmascript.json with unread-annotations set to error, the number and string model caveats, and the gates CI must own because the tool's own additions-only check can be bypassed.",
+        "lines": 196,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill lemmascript-proof --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill lemmascript-proof --global --agent codex",
+          "opencode": "copy skills/lemmascript-proof/SKILL.md to ~/.config/opencode/skills/lemmascript-proof/SKILL.md",
+          "hermes": "copy skills/lemmascript-proof/SKILL.md to ~/.hermes/skills/lemmascript-proof/SKILL.md",
+          "openclaw": "copy skills/lemmascript-proof/SKILL.md to ~/.openclaw/skills/lemmascript-proof/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill lemmascript-proof --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill lemmascript-proof --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill lemmascript-proof --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill lemmascript-proof --global --agent antigravity",
+          "pi": "copy skills/lemmascript-proof/SKILL.md to ~/.pi/skills/lemmascript-proof/SKILL.md",
+          "aider-desk": "copy skills/lemmascript-proof/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/lemmascript-proof as a skill in the app settings"
+        }
+      },
+      {
+        "id": "dafny-reference-model",
+        "name": "Dafny Reference Model",
+        "path": "skills/dafny-reference-model/SKILL.md",
+        "purpose": "Write Dafny 4.11.0 reference models, audit .dfy files against a baseline, and use generated JavaScript only as a test oracle.",
+        "load_when": "Load when writing a Dafny reference model with proofs, using Dafny-generated JavaScript as a test-only oracle for a differential test, auditing .dfy files (including LemmaScript output), or when a registry entry has tool = \"dafny\". Covers the sha256-checked 4.11.0 install, dfyconfig.toml, the verify, format and audit gate, exit codes, the oracle recipe, and why generated JavaScript never ships.",
+        "lines": 212,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill dafny-reference-model --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill dafny-reference-model --global --agent codex",
+          "opencode": "copy skills/dafny-reference-model/SKILL.md to ~/.config/opencode/skills/dafny-reference-model/SKILL.md",
+          "hermes": "copy skills/dafny-reference-model/SKILL.md to ~/.hermes/skills/dafny-reference-model/SKILL.md",
+          "openclaw": "copy skills/dafny-reference-model/SKILL.md to ~/.openclaw/skills/dafny-reference-model/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill dafny-reference-model --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill dafny-reference-model --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill dafny-reference-model --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill dafny-reference-model --global --agent antigravity",
+          "pi": "copy skills/dafny-reference-model/SKILL.md to ~/.pi/skills/dafny-reference-model/SKILL.md",
+          "aider-desk": "copy skills/dafny-reference-model/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/dafny-reference-model as a skill in the app settings"
+        }
+      },
+      {
+        "id": "effect-schema-contract",
+        "name": "Effect Schema Contract",
+        "path": "skills/effect-schema-contract/SKILL.md",
+        "purpose": "Data contracts at boundaries with effect 4.1.6 Schema. Subpath imports, decoding with every error, a sound JSON Schema export, Standard Schema interop and effect/Arbitrary properties.",
+        "load_when": "Load when defining or changing a data contract at a boundary (wire format, config file, manifest, registry, webhook payload), publishing JSON Schema for other languages, adding property tests over generated data, or when a registry entry has tool = \"effect-schema\" or \"property\". Covers Effect 4 (effect 4.1.6) Schema APIs and subpath imports, decoding with every error, a sound JSON Schema export, Standard Schema interop with Zod and Hono, and effect/Arbitrary properties.",
+        "lines": 216,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill effect-schema-contract --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill effect-schema-contract --global --agent codex",
+          "opencode": "copy skills/effect-schema-contract/SKILL.md to ~/.config/opencode/skills/effect-schema-contract/SKILL.md",
+          "hermes": "copy skills/effect-schema-contract/SKILL.md to ~/.hermes/skills/effect-schema-contract/SKILL.md",
+          "openclaw": "copy skills/effect-schema-contract/SKILL.md to ~/.openclaw/skills/effect-schema-contract/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill effect-schema-contract --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill effect-schema-contract --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill effect-schema-contract --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill effect-schema-contract --global --agent antigravity",
+          "pi": "copy skills/effect-schema-contract/SKILL.md to ~/.pi/skills/effect-schema-contract/SKILL.md",
+          "aider-desk": "copy skills/effect-schema-contract/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/effect-schema-contract as a skill in the app settings"
+        }
+      },
+      {
+        "id": "storybook-contract",
+        "name": "Storybook Contract",
+        "path": "skills/storybook-contract/SKILL.md",
+        "purpose": "Component contracts with Storybook 10.6.9 and the Vitest addon. Play functions, axe at error, telemetry off, exact pins after init and no Chromatic.",
+        "load_when": "Load when adding or changing a UI component in a React and Vite app, writing stories, play functions or accessibility checks, setting up Storybook tests, or when a registry entry has tool = \"storybook\". Covers Storybook 10.6.9 with the Vitest addon, play functions, axe at error, telemetry off, pinning after init, removing Chromatic, the security floor, and what changes in 11.",
+        "lines": 188,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill storybook-contract --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill storybook-contract --global --agent codex",
+          "opencode": "copy skills/storybook-contract/SKILL.md to ~/.config/opencode/skills/storybook-contract/SKILL.md",
+          "hermes": "copy skills/storybook-contract/SKILL.md to ~/.hermes/skills/storybook-contract/SKILL.md",
+          "openclaw": "copy skills/storybook-contract/SKILL.md to ~/.openclaw/skills/storybook-contract/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill storybook-contract --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill storybook-contract --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill storybook-contract --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill storybook-contract --global --agent antigravity",
+          "pi": "copy skills/storybook-contract/SKILL.md to ~/.pi/skills/storybook-contract/SKILL.md",
+          "aider-desk": "copy skills/storybook-contract/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/storybook-contract as a skill in the app settings"
+        }
+      },
+      {
+        "id": "bombadil-property",
+        "name": "Bombadil Property",
+        "path": "skills/bombadil-property/SKILL.md",
+        "purpose": "Temporal properties of web UIs with Bombadil 0.8.0. Extractors, weighted actions, real and virtual time, reachability witnesses and no secrets in tool arguments.",
+        "load_when": "Load when stating what a web UI may and must do over time (no secret in the URL, no success without a success response, a control disabled while a request is in flight, a spinner that resolves), running Bombadil against a local build, or when a registry entry has tool = \"bombadil\". Covers Bombadil 0.8.0 LTL properties, extractors, weighted actions, real and virtual time, reachability witnesses, exit codes, secrets in --header or --cookie, and the Chromium-only limits.",
+        "lines": 210,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill bombadil-property --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill bombadil-property --global --agent codex",
+          "opencode": "copy skills/bombadil-property/SKILL.md to ~/.config/opencode/skills/bombadil-property/SKILL.md",
+          "hermes": "copy skills/bombadil-property/SKILL.md to ~/.hermes/skills/bombadil-property/SKILL.md",
+          "openclaw": "copy skills/bombadil-property/SKILL.md to ~/.openclaw/skills/bombadil-property/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill bombadil-property --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill bombadil-property --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill bombadil-property --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill bombadil-property --global --agent antigravity",
+          "pi": "copy skills/bombadil-property/SKILL.md to ~/.pi/skills/bombadil-property/SKILL.md",
+          "aider-desk": "copy skills/bombadil-property/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/bombadil-property as a skill in the app settings"
+        }
+      },
+      {
+        "id": "doc-claim-binding",
+        "name": "Doc Claim Binding",
+        "path": "skills/doc-claim-binding/SKILL.md",
+        "purpose": "Never type a product fact by hand. Cite a spec id, claim id or test, and check claims before a docs push.",
+        "load_when": "Load before writing or editing docs, a README, an ADR, release notes, an llms.txt or a PR description that states a product fact (a count, a default, a flag, a port, an environment variable, a limit, availability or a guarantee), and before pushing a docs change. Covers never typing a product fact by hand, citing a spec id, claim id or test, and checking claims before a docs push.",
+        "lines": 122,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill doc-claim-binding --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill doc-claim-binding --global --agent codex",
+          "opencode": "copy skills/doc-claim-binding/SKILL.md to ~/.config/opencode/skills/doc-claim-binding/SKILL.md",
+          "hermes": "copy skills/doc-claim-binding/SKILL.md to ~/.hermes/skills/doc-claim-binding/SKILL.md",
+          "openclaw": "copy skills/doc-claim-binding/SKILL.md to ~/.openclaw/skills/doc-claim-binding/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill doc-claim-binding --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill doc-claim-binding --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill doc-claim-binding --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill doc-claim-binding --global --agent antigravity",
+          "pi": "copy skills/doc-claim-binding/SKILL.md to ~/.pi/skills/doc-claim-binding/SKILL.md",
+          "aider-desk": "copy skills/doc-claim-binding/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/doc-claim-binding as a skill in the app settings"
+        }
+      },
+      {
+        "id": "sync",
+        "name": "Sync",
+        "path": "skills/sync/SKILL.md",
+        "purpose": "Iterate on literate spec/**/*.md files, x.json monorepo owners, the 10-stage check pipeline, and spec/lock.json review/accept.",
+        "load_when": "Load when iterating on literate specs in `spec/**/*.md`, running the 10-stage `check` loop (`model`, `always`, `sometimes`, `replay`, `types`, `proof`, `tests`, `traces`, `explore`, `review`), reconciling `spec/lock.json` diffs, or updating `x.json` monorepo owners and `spec.exclude`.",
+        "lines": 51,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill sync --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill sync --global --agent codex",
+          "opencode": "copy skills/sync/SKILL.md to ~/.config/opencode/skills/sync/SKILL.md",
+          "hermes": "copy skills/sync/SKILL.md to ~/.hermes/skills/sync/SKILL.md",
+          "openclaw": "copy skills/sync/SKILL.md to ~/.openclaw/skills/sync/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill sync --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill sync --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill sync --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill sync --global --agent antigravity",
+          "pi": "copy skills/sync/SKILL.md to ~/.pi/skills/sync/SKILL.md",
+          "aider-desk": "copy skills/sync/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/sync as a skill in the app settings"
+        }
+      },
+      {
+        "id": "shell",
+        "name": "Shell",
+        "path": "skills/shell/SKILL.md",
+        "purpose": "Wire generated state machines into src/ shells with parseEvent/parseState, authenticated by senders, secret hygiene, and typescript vs vibelang sandbox mode.",
+        "load_when": "Load when wiring generated state machines (`gen/<name>.ts`, `gen/<name>.effect.ts`, `gen/<name>.effect.vibe`, `gen/<name>.react.ts`) into the application shell (HTTP, storage, queues, I/O) or configuring `mode: \"typescript\"` vs experimental `mode: \"vibelang\"` in `x.json`.",
+        "lines": 41,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill shell --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill shell --global --agent codex",
+          "opencode": "copy skills/shell/SKILL.md to ~/.config/opencode/skills/shell/SKILL.md",
+          "hermes": "copy skills/shell/SKILL.md to ~/.hermes/skills/shell/SKILL.md",
+          "openclaw": "copy skills/shell/SKILL.md to ~/.openclaw/skills/shell/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill shell --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill shell --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill shell --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill shell --global --agent antigravity",
+          "pi": "copy skills/shell/SKILL.md to ~/.pi/skills/shell/SKILL.md",
+          "aider-desk": "copy skills/shell/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/shell as a skill in the app settings"
+        }
+      },
+      {
+        "id": "spec-studio",
+        "name": "Spec Studio",
+        "path": "skills/spec-studio/SKILL.md",
+        "purpose": "Launch and use the loopback Spec Studio workbench to inspect/edit Stories & Rules, live Layout previews, and interactive States graphs side by side.",
+        "load_when": "Load when launching or using Spec Studio (`agentctl spec studio`) to inspect and edit Stories & Rules, live Layout previews, and interactive States graphs side by side, run 10-stage checks, and record human sign-off into `spec/lock.json`.",
+        "lines": 43,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill spec-studio --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill spec-studio --global --agent codex",
+          "opencode": "copy skills/spec-studio/SKILL.md to ~/.config/opencode/skills/spec-studio/SKILL.md",
+          "hermes": "copy skills/spec-studio/SKILL.md to ~/.hermes/skills/spec-studio/SKILL.md",
+          "openclaw": "copy skills/spec-studio/SKILL.md to ~/.openclaw/skills/spec-studio/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill spec-studio --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill spec-studio --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill spec-studio --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill spec-studio --global --agent antigravity",
+          "pi": "copy skills/spec-studio/SKILL.md to ~/.pi/skills/spec-studio/SKILL.md",
+          "aider-desk": "copy skills/spec-studio/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/spec-studio as a skill in the app settings"
+        }
+      },
+      {
+        "id": "architect",
+        "name": "Architect",
+        "path": "skills/architect/SKILL.md",
+        "purpose": "Plan a change before writing it. Stories first, then rules and the model, then the generated core, the shell and the UI, with the checks that prove each step.",
+        "load_when": "Load before a change that touches more than one layer (spec, generated core, shell, UI, data) or more than one repository, and before any change you cannot describe in one sentence.",
+        "lines": 45,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill architect --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill architect --global --agent codex",
+          "opencode": "copy skills/architect/SKILL.md to ~/.config/opencode/skills/architect/SKILL.md",
+          "hermes": "copy skills/architect/SKILL.md to ~/.hermes/skills/architect/SKILL.md",
+          "openclaw": "copy skills/architect/SKILL.md to ~/.openclaw/skills/architect/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill architect --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill architect --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill architect --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill architect --global --agent antigravity",
+          "pi": "copy skills/architect/SKILL.md to ~/.pi/skills/architect/SKILL.md",
+          "aider-desk": "copy skills/architect/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/architect as a skill in the app settings"
+        }
+      },
+      {
+        "id": "arena",
+        "name": "Arena",
+        "path": "skills/arena/SKILL.md",
+        "purpose": "Try several candidate implementations in separate worktrees, score each by the same checks, and keep the best parts of each.",
+        "load_when": "Load when two or more designs are plausible and the choice matters, or when asked to \"try a few approaches\"; runs candidates in separate git worktrees and scores them with the same checks.",
+        "lines": 50,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill arena --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill arena --global --agent codex",
+          "opencode": "copy skills/arena/SKILL.md to ~/.config/opencode/skills/arena/SKILL.md",
+          "hermes": "copy skills/arena/SKILL.md to ~/.hermes/skills/arena/SKILL.md",
+          "openclaw": "copy skills/arena/SKILL.md to ~/.openclaw/skills/arena/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill arena --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill arena --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill arena --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill arena --global --agent antigravity",
+          "pi": "copy skills/arena/SKILL.md to ~/.pi/skills/arena/SKILL.md",
+          "aider-desk": "copy skills/arena/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/arena as a skill in the app settings"
+        }
+      },
+      {
+        "id": "why",
+        "name": "Why",
+        "path": "skills/why/SKILL.md",
+        "purpose": "Answer \"why does it do that?\" by tracing a behaviour to the rule, story, test and commit that require it, or saying none does.",
+        "load_when": "Load when someone asks why the app does something, why a rule exists, or whether a behaviour is required; traces it to the story, rule, test and commit, or reports that nothing requires it.",
+        "lines": 33,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill why --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill why --global --agent codex",
+          "opencode": "copy skills/why/SKILL.md to ~/.config/opencode/skills/why/SKILL.md",
+          "hermes": "copy skills/why/SKILL.md to ~/.hermes/skills/why/SKILL.md",
+          "openclaw": "copy skills/why/SKILL.md to ~/.openclaw/skills/why/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill why --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill why --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill why --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill why --global --agent antigravity",
+          "pi": "copy skills/why/SKILL.md to ~/.pi/skills/why/SKILL.md",
+          "aider-desk": "copy skills/why/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/why as a skill in the app settings"
+        }
+      },
+      {
+        "id": "bug-review",
+        "name": "Bug Review",
+        "path": "skills/bug-review/SKILL.md",
+        "purpose": "First pass of the hardening loop after a green check. Read the change for real defects, prove each with a failing test or a counterexample, then fix it.",
+        "load_when": "Load after `agentctl spec check` passes, as the first pass of the hardening loop (bug-review, make-it-secure, make-it-faster, make-it-better, make-it-complete), or when asked to review a diff for bugs.",
+        "lines": 41,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill bug-review --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill bug-review --global --agent codex",
+          "opencode": "copy skills/bug-review/SKILL.md to ~/.config/opencode/skills/bug-review/SKILL.md",
+          "hermes": "copy skills/bug-review/SKILL.md to ~/.hermes/skills/bug-review/SKILL.md",
+          "openclaw": "copy skills/bug-review/SKILL.md to ~/.openclaw/skills/bug-review/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill bug-review --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill bug-review --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill bug-review --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill bug-review --global --agent antigravity",
+          "pi": "copy skills/bug-review/SKILL.md to ~/.pi/skills/bug-review/SKILL.md",
+          "aider-desk": "copy skills/bug-review/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/bug-review as a skill in the app settings"
+        }
+      },
+      {
+        "id": "make-it-secure",
+        "name": "Make It Secure",
+        "path": "skills/make-it-secure/SKILL.md",
+        "purpose": "Second pass. Senders, secrets, input at the boundary, egress, local-only defaults and what a counterexample says about an attacker.",
+        "load_when": "Load as the second pass of the hardening loop, before shipping anything that handles a request, a credential, personal data or a file path, or when asked for a security review.",
+        "lines": 39,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-secure --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-secure --global --agent codex",
+          "opencode": "copy skills/make-it-secure/SKILL.md to ~/.config/opencode/skills/make-it-secure/SKILL.md",
+          "hermes": "copy skills/make-it-secure/SKILL.md to ~/.hermes/skills/make-it-secure/SKILL.md",
+          "openclaw": "copy skills/make-it-secure/SKILL.md to ~/.openclaw/skills/make-it-secure/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-secure --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-secure --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-secure --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-secure --global --agent antigravity",
+          "pi": "copy skills/make-it-secure/SKILL.md to ~/.pi/skills/make-it-secure/SKILL.md",
+          "aider-desk": "copy skills/make-it-secure/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/make-it-secure as a skill in the app settings"
+        }
+      },
+      {
+        "id": "make-it-faster",
+        "name": "Make It Faster",
+        "path": "skills/make-it-faster/SKILL.md",
+        "purpose": "Third pass. Measure first, change one thing, measure again, and keep the spec checks green while optimising.",
+        "load_when": "Load as the third pass of the hardening loop, or when something is slow; measures before and after every change and keeps every spec stage green.",
+        "lines": 30,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-faster --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-faster --global --agent codex",
+          "opencode": "copy skills/make-it-faster/SKILL.md to ~/.config/opencode/skills/make-it-faster/SKILL.md",
+          "hermes": "copy skills/make-it-faster/SKILL.md to ~/.hermes/skills/make-it-faster/SKILL.md",
+          "openclaw": "copy skills/make-it-faster/SKILL.md to ~/.openclaw/skills/make-it-faster/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-faster --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-faster --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-faster --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-faster --global --agent antigravity",
+          "pi": "copy skills/make-it-faster/SKILL.md to ~/.pi/skills/make-it-faster/SKILL.md",
+          "aider-desk": "copy skills/make-it-faster/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/make-it-faster as a skill in the app settings"
+        }
+      },
+      {
+        "id": "make-it-better",
+        "name": "Make It Better",
+        "path": "skills/make-it-better/SKILL.md",
+        "purpose": "Fourth pass. Names, structure, error messages and the UI states a person sees, without changing what the spec says.",
+        "load_when": "Load as the fourth pass of the hardening loop, or when asked to clean up, polish or simplify; improves names, structure, messages and UI states without changing what the spec says.",
+        "lines": 32,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-better --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-better --global --agent codex",
+          "opencode": "copy skills/make-it-better/SKILL.md to ~/.config/opencode/skills/make-it-better/SKILL.md",
+          "hermes": "copy skills/make-it-better/SKILL.md to ~/.hermes/skills/make-it-better/SKILL.md",
+          "openclaw": "copy skills/make-it-better/SKILL.md to ~/.openclaw/skills/make-it-better/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-better --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-better --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-better --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-better --global --agent antigravity",
+          "pi": "copy skills/make-it-better/SKILL.md to ~/.pi/skills/make-it-better/SKILL.md",
+          "aider-desk": "copy skills/make-it-better/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/make-it-better as a skill in the app settings"
+        }
+      },
+      {
+        "id": "make-it-complete",
+        "name": "Make It Complete",
+        "path": "skills/make-it-complete/SKILL.md",
+        "purpose": "Last pass. Every story has rules, every rule a test, every state a UI, every claim a citation, and the lock is signed off.",
+        "load_when": "Load as the last pass of the hardening loop, before asking for sign-off or opening a pull request; checks that every story, rule, state and claim is covered.",
+        "lines": 28,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-complete --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-complete --global --agent codex",
+          "opencode": "copy skills/make-it-complete/SKILL.md to ~/.config/opencode/skills/make-it-complete/SKILL.md",
+          "hermes": "copy skills/make-it-complete/SKILL.md to ~/.hermes/skills/make-it-complete/SKILL.md",
+          "openclaw": "copy skills/make-it-complete/SKILL.md to ~/.openclaw/skills/make-it-complete/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-complete --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-complete --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-complete --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill make-it-complete --global --agent antigravity",
+          "pi": "copy skills/make-it-complete/SKILL.md to ~/.pi/skills/make-it-complete/SKILL.md",
+          "aider-desk": "copy skills/make-it-complete/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/make-it-complete as a skill in the app settings"
+        }
+      },
+      {
+        "id": "design",
+        "name": "Design",
+        "path": "skills/design/SKILL.md",
+        "purpose": "Interfaces on the CI-Common tokens. One accent on quiet surfaces, status colours only for status, AA contrast, no literal colours.",
+        "load_when": "Load when building or changing an interface in a Companion Intelligence app: colours, type, spacing, components, states, dark mode or accessibility on the CI-Common tokens.",
+        "lines": 36,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill design --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill design --global --agent codex",
+          "opencode": "copy skills/design/SKILL.md to ~/.config/opencode/skills/design/SKILL.md",
+          "hermes": "copy skills/design/SKILL.md to ~/.hermes/skills/design/SKILL.md",
+          "openclaw": "copy skills/design/SKILL.md to ~/.openclaw/skills/design/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill design --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill design --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill design --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill design --global --agent antigravity",
+          "pi": "copy skills/design/SKILL.md to ~/.pi/skills/design/SKILL.md",
+          "aider-desk": "copy skills/design/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/design as a skill in the app settings"
+        }
+      },
+      {
+        "id": "prototype",
+        "name": "Prototype",
+        "path": "skills/prototype/SKILL.md",
+        "purpose": "Throwaway single-file HTML prototypes under prototype/ with a notes file, to agree on a flow before it becomes a spec.",
+        "load_when": "Load when a flow or screen should be agreed before it becomes a spec, or when asked for a mock, sketch or clickable prototype; makes single-file HTML prototypes under prototype/.",
+        "lines": 70,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill prototype --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill prototype --global --agent codex",
+          "opencode": "copy skills/prototype/SKILL.md to ~/.config/opencode/skills/prototype/SKILL.md",
+          "hermes": "copy skills/prototype/SKILL.md to ~/.hermes/skills/prototype/SKILL.md",
+          "openclaw": "copy skills/prototype/SKILL.md to ~/.openclaw/skills/prototype/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill prototype --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill prototype --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill prototype --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill prototype --global --agent antigravity",
+          "pi": "copy skills/prototype/SKILL.md to ~/.pi/skills/prototype/SKILL.md",
+          "aider-desk": "copy skills/prototype/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/prototype as a skill in the app settings"
+        }
+      },
+      {
+        "id": "worktrees",
+        "name": "Worktrees",
+        "path": "skills/worktrees/SKILL.md",
+        "purpose": "Work beside other agents safely. One worktree per task, recorded owner and reason, and no destructive git without a person.",
+        "load_when": "Load when several agents or people work in one repository at once, when starting a task that needs its own branch, or before any git operation that could discard work.",
+        "lines": 52,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill worktrees --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill worktrees --global --agent codex",
+          "opencode": "copy skills/worktrees/SKILL.md to ~/.config/opencode/skills/worktrees/SKILL.md",
+          "hermes": "copy skills/worktrees/SKILL.md to ~/.hermes/skills/worktrees/SKILL.md",
+          "openclaw": "copy skills/worktrees/SKILL.md to ~/.openclaw/skills/worktrees/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill worktrees --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill worktrees --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill worktrees --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill worktrees --global --agent antigravity",
+          "pi": "copy skills/worktrees/SKILL.md to ~/.pi/skills/worktrees/SKILL.md",
+          "aider-desk": "copy skills/worktrees/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/worktrees as a skill in the app settings"
+        }
+      },
+      {
+        "id": "privacy-review",
+        "name": "Privacy Review",
+        "path": "skills/privacy-review/SKILL.md",
+        "purpose": "Check a change against the privacy-first defaults. Data stays local, no telemetry, no secrets in URLs or logs, declassify only on purpose.",
+        "load_when": "Load before shipping a change that stores, sends, logs or displays personal data, adds a network call or dependency, or changes a default; checks it against the privacy-first defaults.",
+        "lines": 39,
+        "installs": {
+          "claude": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill privacy-review --global --agent claude-code",
+          "codex": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill privacy-review --global --agent codex",
+          "opencode": "copy skills/privacy-review/SKILL.md to ~/.config/opencode/skills/privacy-review/SKILL.md",
+          "hermes": "copy skills/privacy-review/SKILL.md to ~/.hermes/skills/privacy-review/SKILL.md",
+          "openclaw": "copy skills/privacy-review/SKILL.md to ~/.openclaw/skills/privacy-review/SKILL.md",
+          "gemini": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill privacy-review --global --agent gemini-cli",
+          "copilot": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill privacy-review --global --agent github-copilot",
+          "vscode": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill privacy-review --global --agent github-copilot",
+          "antigravity": "DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill privacy-review --global --agent antigravity",
+          "pi": "copy skills/privacy-review/SKILL.md to ~/.pi/skills/privacy-review/SKILL.md",
+          "aider-desk": "copy skills/privacy-review/SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload skills/privacy-review as a skill in the app settings"
+        }
+      }
+    ],
+    "defaults": [
+      {
+        "id": "humanizer",
+        "repository": "blader/humanizer",
+        "license": "MIT",
+        "pinned_commit": "8c307f367c91bd974002f10f2be2965d642c13df",
+        "purpose": "Rewrite AI-sounding prose to read as human-written without changing meaning",
+        "installs": {
+          "claude": "/plugin marketplace add blader/humanizer, then /plugin install humanizer@humanizer (Claude Code 2.1.142+); older versions use npx skills add blader/humanizer --global --agent claude-code",
+          "codex": "npx skills add blader/humanizer --global --agent codex",
+          "opencode": "copy SKILL.md to ~/.config/opencode/skills/humanizer/SKILL.md",
+          "hermes": "copy SKILL.md to ~/.hermes/skills/humanizer/SKILL.md",
+          "openclaw": "copy SKILL.md to ~/.openclaw/skills/humanizer/SKILL.md",
+          "gemini": "npx skills add blader/humanizer --global --agent gemini-cli",
+          "copilot": "npx skills add blader/humanizer --global --agent github-copilot",
+          "vscode": "npx skills add blader/humanizer --global --agent github-copilot",
+          "antigravity": "npx skills add blader/humanizer --global --agent '*'",
+          "pi": "copy SKILL.md to ~/.pi/skills/humanizer/SKILL.md",
+          "aider-desk": "copy SKILL.md into the app's skills folder; verify the path in the app first",
+          "chatgpt": "download the repo ZIP and upload it as a skill in the app settings"
+        },
+        "not_applicable": [
+          "ollama"
+        ]
+      }
+    ],
+    "packs": [
+      {
+        "id": "turbotap-skills",
+        "repository": "Maxteabag/turbotap",
+        "pinned_commit": "2636a0162773049ef53db2fbc4b91cf9c25bc24f",
+        "license": "MIT (copyright 2026 Maxteabag)",
+        "purpose": "Driving a physical iPhone over Wi-Fi through a patched WebDriverAgent. The skill covers taps, typing, scrolls, screenshots, OCR and the stop-file and app-allowlist guards.",
+        "included": 1,
+        "excluded": 1,
+        "install": {
+          "claude": "node scripts/install-skill-pack.mjs turbotap-skills --agent claude",
+          "codex": "node scripts/install-skill-pack.mjs turbotap-skills --agent codex"
+        }
+      },
+      {
+        "id": "unity-meta-quest-skills",
+        "repository": "mirzaaghazadeh/unity-meta-quest-skills",
+        "pinned_commit": "0060c8d097fc2de855286984c43c104b16da7872",
+        "license": "MIT for the author's skills (skills/custom); each community skill keeps its upstream licence (its LICENSE and SOURCE.md; all MIT, Apache-2.0 or Unlicense)",
+        "purpose": "Unity and Meta Quest development (Quest builds, tests from the Unity CLI, XR Operator, project settings), Horizon Store preparation, XR design and comfort references, Blender clean-up",
+        "included": 30,
+        "excluded": 9,
+        "install": {
+          "claude": "node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent claude",
+          "codex": "node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent codex",
+          "gemini": "node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent gemini",
+          "copilot": "node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent copilot",
+          "opencode": "node scripts/install-skill-pack.mjs unity-meta-quest-skills --agent opencode"
+        }
+      }
+    ]
+  },
+  "toolchains": [
+    {
+      "id": "node",
+      "name": "Node.js",
+      "kind": "runtime",
+      "ring": "adopt",
+      "version": ">= 22.6.0",
+      "purpose": "Runs agentctl, Quint, LemmaScript, Storybook and the Bombadil wrapper. 22.6 is the first release with type stripping.",
+      "provides": [],
+      "license": "MIT",
+      "traps": 2
+    },
+    {
+      "id": "java",
+      "name": "Java Development Kit",
+      "kind": "runtime",
+      "ring": "trial",
+      "version": ">= 21",
+      "purpose": "Runs Apalache and TLC for `quint verify`. `quint typecheck`, `run` and `test` do not need it.",
+      "provides": [],
+      "license": "GPL-2.0-with-classpath-exception (OpenJDK); used as a separate program, nothing links to it.",
+      "traps": 4
+    },
+    {
+      "id": "chromium",
+      "name": "Chrome or Chromium",
+      "kind": "runtime",
+      "ring": "trial",
+      "version": "",
+      "purpose": "The browser Bombadil drives. Storybook's Vitest addon uses its own Playwright Chromium instead (see storybook).",
+      "provides": [],
+      "license": "BSD-3-Clause (Chromium); Google Chrome has its own terms. Used as a separate program.",
+      "traps": 1
+    },
+    {
+      "id": "quint",
+      "name": "Quint",
+      "kind": "tool",
+      "ring": "trial",
+      "version": "0.34.0",
+      "purpose": "Protocols, state machines, leases, queues and races: simulate in seconds, model-check with Apalache or TLC, replay ITF traces against code.",
+      "provides": [
+        "quint"
+      ],
+      "license": "Apache-2.0 (the npm packages say \"Apache 2.0\" and ship no LICENSE file). Apalache is Apache-2.0 and bundles Z3 and TLC (MIT). Nothing ships at runtime.",
+      "traps": 15
+    },
+    {
+      "id": "effect",
+      "name": "Effect (Schema and Arbitrary)",
+      "kind": "library",
+      "ring": "trial",
+      "version": "4.1.6",
+      "purpose": "Data contracts at boundaries: one Schema decodes at runtime with path-exact errors and exports JSON Schema for other languages. effect/Arbitrary derives property-test generators from schemas.",
+      "provides": [
+        "effect-schema",
+        "property"
+      ],
+      "license": "MIT",
+      "traps": 9
+    },
+    {
+      "id": "lemmascript",
+      "name": "LemmaScript",
+      "kind": "tool",
+      "ring": "trial",
+      "version": "0.6.14",
+      "purpose": "Small pure TypeScript decision cores proved in place: contracts in //@ comments, translated to Dafny and proved. The annotated .ts stays the production code.",
+      "provides": [
+        "lemmascript"
+      ],
+      "license": "MIT. Dafny and Z3 are MIT. Annotations are comments, so nothing ships at runtime.",
+      "traps": 9
+    },
+    {
+      "id": "dafny",
+      "name": "Dafny",
+      "kind": "tool",
+      "ring": "trial",
+      "version": "4.11.0",
+      "purpose": "Reference models with proofs for non-TypeScript code or as differential-test oracles; LemmaScript's backend.",
+      "provides": [
+        "dafny"
+      ],
+      "license": "MIT (Microsoft). Bundled Z3 and Boogie are MIT. Coco/R sources are GPL-2.0+ with an exception for generated code. Generated JavaScript, if shipped, also needs bignumber.js (MIT).",
+      "traps": 9
+    },
+    {
+      "id": "storybook",
+      "name": "Storybook",
+      "kind": "tool",
+      "ring": "trial",
+      "version": "10.6.9",
+      "purpose": "Component contracts for React and Vite: every state a story, a play function per interaction, axe at error, run as Vitest browser tests.",
+      "provides": [
+        "storybook"
+      ],
+      "license": "MIT. Dev-only.",
+      "traps": 10
+    },
+    {
+      "id": "bombadil",
+      "name": "Bombadil",
+      "kind": "tool",
+      "ring": "trial",
+      "version": "0.8.0",
+      "purpose": "Temporal properties of DOM web UIs against stubbed APIs: no secrets in URLs, no telemetry after opt-out, no success without a success event.",
+      "provides": [
+        "bombadil"
+      ],
+      "license": "MIT. The GitHub Action declares MIT in package.json but has no LICENSE file.",
+      "traps": 8
+    },
+    {
+      "id": "vibelang",
+      "name": "VibeLang",
+      "kind": "tool",
+      "ring": "hold",
+      "version": "0.0.13",
+      "purpose": "Nothing yet. An alpha Effect syntax layer, not a specification language. Revisit at a human-reviewed beta.",
+      "provides": [],
+      "license": "MIT and Apache-2.0",
+      "traps": 3
+    }
+  ],
+  "workflows": [
+    {
+      "id": "platform-readiness",
+      "name": "Platform Readiness",
+      "profiles": [
+        "ceo"
+      ],
+      "bundles": [
+        "operator-readonly"
+      ],
+      "sequence": [],
+      "command": "./bin/agentctl readiness --json --from-1password --deploy",
+      "writes": "false",
+      "requires": [],
+      "output": "readiness-report"
+    },
+    {
+      "id": "incident-response",
+      "name": "Incident Response",
+      "profiles": [
+        "ceo",
+        "engineering"
+      ],
+      "bundles": [
+        "operator-readonly"
+      ],
+      "sequence": [
+        "agentctl-readiness",
+        "preserve-evidence",
+        "propose-repair",
+        "confirm",
+        "verify"
+      ],
+      "command": "",
+      "writes": "false_until_confirmed",
+      "requires": [],
+      "output": "incident-brief"
+    },
+    {
+      "id": "launch-review",
+      "name": "Launch Review",
+      "profiles": [
+        "ceo"
+      ],
+      "bundles": [
+        "operator-readonly",
+        "platform-qa"
+      ],
+      "sequence": [
+        "agentctl-readiness",
+        "fleet-qa-snapshot",
+        "marketplace-evidence",
+        "go-no-go"
+      ],
+      "command": "",
+      "writes": "false_until_confirmed",
+      "requires": [],
+      "output": "launch-readiness-report"
+    },
+    {
+      "id": "release-readiness",
+      "name": "Release Readiness",
+      "profiles": [
+        "engineering"
+      ],
+      "bundles": [
+        "development",
+        "platform-qa"
+      ],
+      "sequence": [
+        "static-checks",
+        "fleet-qa-preflight",
+        "fleet-qa-readiness",
+        "scoped-run",
+        "evidence-bundle"
+      ],
+      "command": "",
+      "writes": "false_until_confirmed",
+      "requires": [],
+      "output": "release-evidence"
+    },
+    {
+      "id": "fleet-qa-marketplace",
+      "name": "Fleet Qa Marketplace",
+      "profiles": [
+        "ceo",
+        "engineering"
+      ],
+      "bundles": [
+        "operator-readonly",
+        "platform-qa"
+      ],
+      "sequence": [
+        "agentctl-readiness",
+        "fleet-qa-capabilities",
+        "fleet-qa-preflight",
+        "ledger-plan",
+        "ledger-approve",
+        "fleet-qa-start",
+        "fleet-qa-evidence",
+        "ledger-complete"
+      ],
+      "command": "",
+      "writes": "true",
+      "requires": [
+        "explicit_target",
+        "explicit_confirmation",
+        "action_ledger"
+      ],
+      "output": "fleet-qa-evidence-bundle"
+    },
+    {
+      "id": "campaign-review",
+      "name": "Campaign Review",
+      "profiles": [
+        "marketing"
+      ],
+      "bundles": [
+        "marketing"
+      ],
+      "sequence": [
+        "brand-plan",
+        "ci-common-build",
+        "ci-engineering-evidence",
+        "metricool-analytics"
+      ],
+      "command": "",
+      "writes": "false_until_confirmed",
+      "requires": [],
+      "output": "campaign-review"
+    },
+    {
+      "id": "metricool-publish",
+      "name": "Metricool Publish",
+      "profiles": [
+        "marketing"
+      ],
+      "bundles": [
+        "marketing"
+      ],
+      "sequence": [
+        "draft",
+        "preview",
+        "ledger-plan",
+        "confirm",
+        "publish",
+        "verify"
+      ],
+      "command": "",
+      "writes": "true",
+      "requires": [
+        "explicit_target",
+        "explicit_confirmation",
+        "action_ledger"
+      ],
+      "output": "publication-record"
+    },
+    {
+      "id": "spec-first-change",
+      "name": "Spec First Change",
+      "profiles": [
+        "engineering"
+      ],
+      "bundles": [
+        "development"
+      ],
+      "sequence": [
+        "read-registry-entry",
+        "change-spec",
+        "spec-check",
+        "change-code",
+        "spec-check",
+        "update-docs",
+        "verification-block"
+      ],
+      "command": "./bin/agentctl spec check --repo . --changed-from origin/HEAD",
+      "writes": "false_until_confirmed",
+      "requires": [],
+      "output": "verified-change"
+    },
+    {
+      "id": "doc-claim-audit",
+      "name": "Doc Claim Audit",
+      "profiles": [
+        "ceo",
+        "engineering"
+      ],
+      "bundles": [
+        "development"
+      ],
+      "sequence": [
+        "list-behaviour-claims",
+        "bind-claim-to-spec-or-test",
+        "spec-check",
+        "flag-unbound-claims",
+        "propose-doc-fix"
+      ],
+      "command": "",
+      "writes": "false_until_confirmed",
+      "requires": [],
+      "output": "doc-claim-report"
+    },
+    {
+      "id": "counterexample-to-regression",
+      "name": "Counterexample To Regression",
+      "profiles": [
+        "engineering"
+      ],
+      "bundles": [
+        "development"
+      ],
+      "sequence": [
+        "capture-counterexample",
+        "record-seed-bound-depth",
+        "write-regression-test",
+        "confirm-test-fails",
+        "fix-code",
+        "spec-check",
+        "verification-block"
+      ],
+      "command": "",
+      "writes": "false_until_confirmed",
+      "requires": [],
+      "output": "regression-test"
+    },
+    {
+      "id": "spec-v2-sync",
+      "name": "Spec V2 Sync",
+      "profiles": [
+        "engineering"
+      ],
+      "bundles": [
+        "development"
+      ],
+      "sequence": [
+        "spec-stories",
+        "spec-gen",
+        "spec-check-10-stages",
+        "test-citations",
+        "spec-review",
+        "spec-accept-lock"
+      ],
+      "command": "./bin/agentctl spec check --repo .",
+      "writes": "false_until_confirmed",
+      "requires": [],
+      "output": "spec-lock-acceptance"
+    },
+    {
+      "id": "spec-studio-review",
+      "name": "Spec Studio Review",
+      "profiles": [
+        "engineering"
+      ],
+      "bundles": [
+        "development"
+      ],
+      "sequence": [
+        "launch-studio",
+        "inspect-stories-layout-states",
+        "run-10-stage-check",
+        "sign-off-lock"
+      ],
+      "command": "./bin/agentctl spec studio --repo .",
+      "writes": "false_until_confirmed",
+      "requires": [],
+      "output": "spec-lock-acceptance"
+    }
+  ],
+  "blueprints": [
+    {
+      "id": "local-first-app",
+      "name": "Local-first app",
+      "summary": "A private notebook. A literate spec with Quint rules, a pure TypeScript core, a loopback-only Node server and a page with no third-party code.",
+      "privacy": "Binds to 127.0.0.1 and refuses other hosts and origins; data stays in a git-ignored local file; no analytics, CDNs or remote fonts.",
+      "stack": {
+        "runtime": "Node 22 (type stripping, no build step)",
+        "spec": "Literate spec/**/*.md with Quint 0.34.0",
+        "core": "Pure TypeScript, decoded at the boundary",
+        "server": "node:http on loopback",
+        "ui": "Plain HTML, CSS and a module script",
+        "tests": "node:test, one test per rule with a citation",
+        "storage": "Local JSON file written atomically"
+      },
+      "specs": [
+        "notes"
+      ],
+      "skills": [
+        "spec-first",
+        "sync",
+        "shell",
+        "architect",
+        "privacy-review",
+        "make-it-secure"
+      ],
+      "bundles": [
+        "development"
+      ],
+      "pipeline": [
+        "idea",
+        "spec",
+        "verify",
+        "build",
+        "review",
+        "accept"
+      ],
+      "command": "agentctl new local-first-app <dir> --apply"
+    },
+    {
+      "id": "api-service",
+      "name": "API service",
+      "summary": "A JSON API with accounts, per-account items, export and erase. A literate spec with Quint rules, a pure TypeScript core with strict decoders, and a node:http shell tested on a random port.",
+      "privacy": "Loopback by default, with Host and Origin checks; keys stored only as sha256 hashes; audit lines without client address, account, query or body; every account can export and erase its data.",
+      "stack": {
+        "runtime": "Node 22 (type stripping, no build step)",
+        "spec": "Literate spec/**/*.md with Quint 0.34.0",
+        "core": "Pure TypeScript with strict decoders (unknown fields refused)",
+        "server": "node:http, loopback unless HOST is set, JSON bodies up to 16 KB",
+        "auth": "Random keys shown once, stored as sha256",
+        "tests": "node:test, rule-citing unit tests and HTTP tests on port 0",
+        "storage": "Local JSON file written atomically (mode 600) and a JSON-lines audit log"
+      },
+      "specs": [
+        "accounts"
+      ],
+      "skills": [
+        "spec-first",
+        "sync",
+        "shell",
+        "architect",
+        "privacy-review",
+        "make-it-secure"
+      ],
+      "bundles": [
+        "development"
+      ],
+      "pipeline": [
+        "idea",
+        "spec",
+        "verify",
+        "build",
+        "review",
+        "accept"
+      ],
+      "command": "agentctl new api-service <dir> --apply"
+    },
+    {
+      "id": "mobile-companion",
+      "name": "Mobile companion",
+      "summary": "An installable phone web app (PWA) that pairs with your computer using a short-lived code typed from the computer's terminal. A literate spec with Quint rules, a pure TypeScript pairing core, a loopback server and an offline-first page.",
+      "privacy": "The server binds to 127.0.0.1 only; phones reach it through adb reverse or an HTTPS reverse proxy you run. Pairing codes are single-use, expire in two minutes and are withdrawn after five wrong guesses. Jots stay in the phone's own storage.",
+      "stack": {
+        "runtime": "Node 22 (type stripping, no build step)",
+        "spec": "Literate spec/**/*.md with Quint 0.34.0",
+        "core": "Pure TypeScript pairing rules with injected time and randomness, ready to port to Dart",
+        "server": "node:http on loopback; owner commands on the terminal (pair, devices, revoke)",
+        "ui": "Installable PWA with a versioned service worker; API calls never cached",
+        "tests": "node:test, rule-citing tests, HTTP tests on port 0 and a service worker test",
+        "storage": "Paired devices in a local JSON file (key hashes only); jots in the phone's localStorage"
+      },
+      "specs": [
+        "pairing"
+      ],
+      "skills": [
+        "spec-first",
+        "sync",
+        "shell",
+        "design",
+        "privacy-review",
+        "make-it-secure"
+      ],
+      "bundles": [
+        "development"
+      ],
+      "pipeline": [
+        "idea",
+        "spec",
+        "verify",
+        "build",
+        "review",
+        "accept"
+      ],
+      "command": "agentctl new mobile-companion <dir> --apply"
+    }
+  ],
+  "harnesses": [
+    {
+      "id": "hermes",
+      "name": "Hermes",
+      "command": "hermes",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "skills"
+      ],
+      "smoke": "version"
+    },
+    {
+      "id": "openclaw",
+      "name": "Openclaw",
+      "command": "openclaw",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "skills",
+        "gateway"
+      ],
+      "smoke": "gateway"
+    },
+    {
+      "id": "claude",
+      "name": "Claude",
+      "command": "claude",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "skills",
+        "plugins"
+      ],
+      "smoke": "version"
+    },
+    {
+      "id": "chatgpt",
+      "name": "Chatgpt",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "cloud-account"
+      ],
+      "smoke": "app"
+    },
+    {
+      "id": "codex",
+      "name": "Codex",
+      "command": "codex",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "skills"
+      ],
+      "smoke": "version"
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini",
+      "command": "gemini",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "skills"
+      ],
+      "smoke": "version"
+    },
+    {
+      "id": "copilot",
+      "name": "Copilot",
+      "command": "copilot",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "skills"
+      ],
+      "smoke": "version"
+    },
+    {
+      "id": "opencode",
+      "name": "Opencode",
+      "command": "opencode",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "plugins"
+      ],
+      "smoke": "version"
+    },
+    {
+      "id": "aider-desk",
+      "name": "Aider Desk",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp"
+      ],
+      "smoke": "app"
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "plugins"
+      ],
+      "smoke": "app"
+    },
+    {
+      "id": "pi",
+      "name": "Pi",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp"
+      ],
+      "smoke": "app"
+    },
+    {
+      "id": "vscode",
+      "name": "Vscode",
+      "command": "code",
+      "capabilities": [
+        "chat",
+        "coding",
+        "mcp",
+        "plugins"
+      ],
+      "smoke": "version"
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama",
+      "command": "ollama",
+      "capabilities": [
+        "local-models",
+        "coding"
+      ],
+      "smoke": "runtime"
+    }
+  ],
+  "providers": [
+    {
+      "id": "anthropic",
+      "name": "Anthropic",
+      "env": "ANTHROPIC_API_KEY",
+      "clients": [
+        "claude",
+        "hermes",
+        "opencode",
+        "aider-desk",
+        "pi"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "openai",
+      "name": "Openai",
+      "env": "OPENAI_API_KEY",
+      "clients": [
+        "codex",
+        "hermes",
+        "openclaw",
+        "opencode",
+        "aider-desk",
+        "pi"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "openrouter",
+      "name": "Openrouter",
+      "env": "OPENROUTER_API_KEY",
+      "clients": [
+        "hermes",
+        "opencode",
+        "aider-desk",
+        "pi"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama",
+      "env": "OLLAMA_API_KEY",
+      "endpoint_env": "OLLAMA_HOST",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "opencode",
+        "aider-desk",
+        "pi"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "omlx",
+      "name": "Omlx",
+      "env": "OMLX_API_KEY",
+      "endpoint_env": "OMLX_BASE_URL",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "opencode",
+        "aider-desk",
+        "pi"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "companion-hub",
+      "name": "Companion Hub",
+      "env": "COMPANION_HUB_API_KEY",
+      "endpoint_env": "COMPANION_HUB_BASE_URL",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "class": "companion"
+    },
+    {
+      "id": "companion-hub-qa",
+      "name": "Companion Hub Qa",
+      "env": "COMPANION_HUB_QA_API_KEY",
+      "endpoint_env": "COMPANION_HUB_BASE_URL",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "class": "companion"
+    },
+    {
+      "id": "companion-hub-inference",
+      "name": "Companion Hub Inference",
+      "env": "COMPANION_HUB_INFERENCE_API_KEY",
+      "endpoint_env": "COMPANION_HUB_BASE_URL",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "class": "companion"
+    },
+    {
+      "id": "companion-hub-fleet-qa",
+      "name": "Companion Hub Fleet Qa",
+      "env": "FLEET_HUB_API_KEYS_JSON",
+      "endpoint_env": "COMPANION_HUB_BASE_URL",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "claude",
+        "codex",
+        "opencode",
+        "vscode",
+        "aider-desk",
+        "pi",
+        "antigravity"
+      ],
+      "class": "companion"
+    },
+    {
+      "id": "companion-memory",
+      "name": "Companion Memory",
+      "env": "COMPANION_MEMORY_API_KEY",
+      "endpoint_env": "COMPANION_MEMORY_BASE_URL",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "class": "companion"
+    },
+    {
+      "id": "companion-memory-cli",
+      "name": "Companion Memory Cli",
+      "env": "CI_API_KEY",
+      "endpoint_env": "COMPANION_MEMORY_BASE_URL",
+      "clients": [
+        "hermes",
+        "openclaw",
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "class": "companion"
+    },
+    {
+      "id": "omniroute",
+      "name": "Omniroute",
+      "env": "OMNIROUTE_API_KEY",
+      "endpoint_env": "OMNIROUTE_BASE_URL",
+      "clients": [
+        "opencode",
+        "claude",
+        "codex",
+        "hermes",
+        "openclaw",
+        "vscode"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "android-mcp",
+      "name": "Android Mcp",
+      "env": "ANDROID_MCP_TOKEN",
+      "clients": [
+        "claude",
+        "codex",
+        "opencode",
+        "vscode",
+        "hermes",
+        "openclaw",
+        "antigravity"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "android-mcp-beam-pro",
+      "name": "Android Mcp Beam Pro",
+      "env": "ANDROID_MCP_TOKEN_BEAM_PRO",
+      "clients": [
+        "claude"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "android-mcp-beam-pro-1",
+      "name": "Android Mcp Beam Pro 1",
+      "env": "ANDROID_MCP_TOKEN_BEAM_PRO_1",
+      "clients": [
+        "claude"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "android-mcp-tab-s8-ultra",
+      "name": "Android Mcp Tab S8 Ultra",
+      "env": "ANDROID_MCP_TOKEN_TAB_S8_ULTRA",
+      "clients": [
+        "claude"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "android-mcp-tab-s9-ultra",
+      "name": "Android Mcp Tab S9 Ultra",
+      "env": "ANDROID_MCP_TOKEN_TAB_S9_ULTRA",
+      "clients": [
+        "claude"
+      ],
+      "class": "model"
+    },
+    {
+      "id": "cloudflare",
+      "name": "Cloudflare",
+      "env": "CLOUDFLARE_API_TOKEN",
+      "clients": [
+        "claude",
+        "codex",
+        "hermes",
+        "openclaw",
+        "opencode",
+        "vscode",
+        "aider-desk",
+        "pi",
+        "antigravity"
+      ],
+      "class": "deployment"
+    }
+  ],
+  "bundles": [
+    {
+      "id": "core",
+      "name": "Core",
+      "description": "Shared workspace context and read-oriented Companion services",
+      "servers": [
+        "companion-hub",
+        "companion-memory",
+        "ci-engineering"
+      ],
+      "high_risk": false
+    },
+    {
+      "id": "development",
+      "name": "Development",
+      "description": "Core development, documentation, browser, and GitHub tools",
+      "servers": [
+        "ci-common",
+        "markitdown",
+        "playwright",
+        "github"
+      ],
+      "high_risk": false
+    },
+    {
+      "id": "marketing",
+      "name": "Marketing",
+      "description": "Brand Studio to CI-Common to CI-Engineering to Metricool",
+      "servers": [
+        "ci-brand-studio",
+        "ci-common",
+        "metricool"
+      ],
+      "high_risk": false
+    },
+    {
+      "id": "mobile",
+      "name": "Mobile",
+      "description": "Explicitly enabled Android device-control workflow",
+      "servers": [
+        "android-remote-control"
+      ],
+      "high_risk": true
+    },
+    {
+      "id": "nanokvm",
+      "name": "Nanokvm",
+      "description": "Explicitly enabled remote NanoKVM control for named appliances",
+      "servers": [
+        "nanokvm-bench-1-kvm",
+        "nanokvm-bench-2-kvm",
+        "nanokvm-bench-3-kvm",
+        "nanokvm-bench-4-kvm",
+        "nanokvm-bench-5-kvm",
+        "nanokvm-bench-6-kvm"
+      ],
+      "high_risk": true
+    },
+    {
+      "id": "operator-readonly",
+      "name": "Operator Readonly",
+      "description": "Read-only Companion Hub control room for CEO, support, and launch readiness",
+      "servers": [
+        "companion-hub"
+      ],
+      "high_risk": false
+    },
+    {
+      "id": "platform-qa",
+      "name": "Platform Qa",
+      "description": "Explicit CI-Engineering fleet-qa control for Companion Hub platform and marketplace validation",
+      "servers": [
+        "ci-engineering"
+      ],
+      "high_risk": true
+    },
+    {
+      "id": "operator-admin",
+      "name": "Operator Admin",
+      "description": "Explicitly approved Hub administration after a read-only preflight",
+      "servers": [
+        "companion-hub"
+      ],
+      "high_risk": true
+    },
+    {
+      "id": "deployment-admin",
+      "name": "Deployment Admin",
+      "description": "Explicitly approved Cloudflare or Companion Hub deployment workflow",
+      "servers": [],
+      "high_risk": true
+    },
+    {
+      "id": "game-engine",
+      "name": "Game Engine",
+      "description": "Unity and Unreal editor control and Blender scene work for CI-MetaHuman and the XR projects; every server is default-off until reviewed",
+      "servers": [
+        "unity",
+        "unreal-engine-mcp",
+        "blender"
+      ],
+      "high_risk": true
+    }
+  ],
+  "profiles": [
+    {
+      "id": "ceo",
+      "name": "Ceo",
+      "bundles": [
+        "core",
+        "operator-readonly"
+      ],
+      "workflows": [
+        "ceo-operations",
+        "platform-readiness",
+        "incident-response",
+        "launch-review",
+        "doc-claim-audit"
+      ],
+      "default_chain": "reasoning",
+      "mutation_policy": "ledger_and_confirmation"
+    },
+    {
+      "id": "engineering",
+      "name": "Engineering",
+      "bundles": [
+        "core",
+        "development",
+        "platform-qa"
+      ],
+      "workflows": [
+        "platform-qa",
+        "deployment",
+        "incident-response",
+        "release-readiness",
+        "spec-first-change",
+        "doc-claim-audit",
+        "counterexample-to-regression"
+      ],
+      "default_chain": "tool_calling",
+      "mutation_policy": "ledger_and_confirmation"
+    },
+    {
+      "id": "marketing",
+      "name": "Marketing",
+      "bundles": [
+        "core",
+        "marketing"
+      ],
+      "workflows": [
+        "marketing-video",
+        "campaign-review",
+        "metricool-publish"
+      ],
+      "default_chain": "marketing_draft",
+      "mutation_policy": "ledger_and_confirmation"
+    }
+  ],
+  "marketplace": [
+    {
+      "id": "hermes",
+      "name": "Hermes",
+      "slug": "ci-hermes",
+      "repository": "companionintelligence/CI-Hermes",
+      "profile": "core"
+    },
+    {
+      "id": "openclaw",
+      "name": "Openclaw",
+      "slug": "ci-openclaw",
+      "repository": "companionintelligence/CI-OpenClaw",
+      "profile": "core"
+    }
+  ],
+  "mcp_servers": [
+    {
+      "id": "companion-hub",
+      "name": "Companion Hub",
+      "owner": "companionintelligence/Companion-Hub",
+      "transport": "streamable-http",
+      "state": "opt_in",
+      "capability": "read",
+      "clients": [
+        "vscode",
+        "claude",
+        "codex",
+        "opencode",
+        "hermes",
+        "openclaw"
+      ],
+      "notes": "Companion Hub control-plane MCP. Enable MCP in Hub, mint a scoped mcp key, and use read capability by default. Pair it with the separate qa:read and inference keys for the operator control room; write and full keys are never default."
+    },
+    {
+      "id": "companion-memory",
+      "name": "Companion Memory",
+      "owner": "companionintelligence/Companion-Memory",
+      "transport": "streamable-http",
+      "state": "opt_in",
+      "capability": "read",
+      "clients": [
+        "vscode",
+        "claude",
+        "codex",
+        "openclaw",
+        "hermes"
+      ],
+      "notes": "Companion Memory MCP. The external appliance URL is /api/mcp; use agent-configs-companion-memory with mcp + intents and read capability. The native CLI uses the separate full agent-configs-companion-memory-cli key because GraphQL is outside scoped routes."
+    },
+    {
+      "id": "ci-brand-studio",
+      "name": "Ci Brand Studio",
+      "owner": "companionintelligence/CI-Brand-Studio",
+      "transport": "stdio",
+      "state": "opt_in",
+      "capability": "",
+      "clients": [
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "notes": "The current origin/main MCP entrypoint is the Asset Engine dashboard server. It is local stdio, starts or attaches to a loopback dashboard, and requires confirmation for writes, approvals, services, and renders."
+    },
+    {
+      "id": "ci-engineering",
+      "name": "Ci Engineering",
+      "owner": "companionintelligence/CI-Engineering",
+      "transport": "stdio",
+      "state": "opt_in",
+      "capability": "",
+      "clients": [
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "notes": "Engineering, product-video, and guarded fleet-qa MCP. fleet_qa_* requires an explicit nodes list or all:true; marketplace app-suite control also requires confirm:true. Resolve FLEET_HUB_API_KEYS_JSON from agent-configs-companion-hub-fleet-qa only in the MCP process; confirmation remains server-side."
+    },
+    {
+      "id": "ci-common",
+      "name": "Ci Common",
+      "owner": "companionintelligence/CI-Common",
+      "transport": "stdio",
+      "state": "disabled_until_reviewed",
+      "capability": "",
+      "clients": [
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "notes": "Shared dashboard, campaign, social, and product-video surface. Mutations require confirm: true; keep the Hermes profile lean unless explicitly enabled."
+    },
+    {
+      "id": "metricool",
+      "name": "Metricool",
+      "owner": "metricool",
+      "transport": "streamable-http",
+      "state": "disabled_until_reviewed",
+      "capability": "",
+      "clients": [
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "notes": "Use the URL/OAuth flow for supported clients and authorize only trusted tools. Metricool grants broad account access within plan limits; publishing and scheduling remain approval-gated."
+    },
+    {
+      "id": "android-remote-control",
+      "name": "Android Remote Control",
+      "owner": "danielealbano/android-remote-control-mcp",
+      "transport": "streamable-http",
+      "state": "opt_in",
+      "capability": "",
+      "clients": [
+        "claude",
+        "codex",
+        "opencode",
+        "vscode"
+      ],
+      "notes": "High-risk device-control MCP. Runs on Android with Accessibility access. Prefer adb port forwarding to a loopback host; use a public HTTPS tunnel only when explicitly required. Restrict tools and stop the server when not in use."
+    },
+    {
+      "id": "nanokvm-bench-1-kvm",
+      "name": "Nanokvm Bench 1 Kvm",
+      "owner": "Sipeed NanoKVM",
+      "transport": "streamable-http",
+      "state": "opt_in",
+      "capability": "",
+      "clients": [
+        "claude",
+        "codex"
+      ],
+      "notes": "Remote keyboard, display, power, and virtual-media control. Confirm the named KVM target before every operation."
+    },
+    {
+      "id": "nanokvm-bench-2-kvm",
+      "name": "Nanokvm Bench 2 Kvm",
+      "owner": "Sipeed NanoKVM",
+      "transport": "streamable-http",
+      "state": "opt_in",
+      "capability": "",
+      "clients": [
+        "claude",
+        "codex"
+      ],
+      "notes": "Remote keyboard, display, power, and virtual-media control. Confirm the named KVM target before every operation."
+    },
+    {
+      "id": "nanokvm-bench-3-kvm",
+      "name": "Nanokvm Bench 3 Kvm",
+      "owner": "Sipeed NanoKVM",
+      "transport": "streamable-http",
+      "state": "opt_in",
+      "capability": "",
+      "clients": [
+        "claude",
+        "codex"
+      ],
+      "notes": "Remote keyboard, display, power, and virtual-media control. Confirm the named KVM target before every operation."
+    },
+    {
+      "id": "nanokvm-bench-4-kvm",
+      "name": "Nanokvm Bench 4 Kvm",
+      "owner": "Sipeed NanoKVM",
+      "transport": "streamable-http",
+      "state": "opt_in",
+      "capability": "",
+      "clients": [
+        "claude",
+        "codex"
+      ],
+      "notes": "Remote keyboard, display, power, and virtual-media control. Confirm the named KVM target before every operation."
+    },
+    {
+      "id": "nanokvm-bench-5-kvm",
+      "name": "Nanokvm Bench 5 Kvm",
+      "owner": "Sipeed NanoKVM",
+      "transport": "streamable-http",
+      "state": "opt_in",
+      "capability": "",
+      "clients": [
+        "claude",
+        "codex"
+      ],
+      "notes": "Remote keyboard, display, power, and virtual-media control. Confirm the named KVM target before every operation."
+    },
+    {
+      "id": "nanokvm-bench-6-kvm",
+      "name": "Nanokvm Bench 6 Kvm",
+      "owner": "Sipeed NanoKVM",
+      "transport": "streamable-http",
+      "state": "opt_in",
+      "capability": "",
+      "clients": [
+        "claude",
+        "codex"
+      ],
+      "notes": "Remote keyboard, display, power, and virtual-media control. Confirm the named KVM target before every operation."
+    },
+    {
+      "id": "markitdown",
+      "name": "Markitdown",
+      "owner": "",
+      "transport": "stdio",
+      "state": "disabled_until_reviewed",
+      "capability": "",
+      "clients": [
+        "vscode"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "chrome-devtools",
+      "name": "Chrome Devtools",
+      "owner": "",
+      "transport": "stdio",
+      "state": "disabled_until_reviewed",
+      "capability": "",
+      "clients": [
+        "vscode"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "playwright",
+      "name": "Playwright",
+      "owner": "",
+      "transport": "stdio",
+      "state": "disabled_until_reviewed",
+      "capability": "",
+      "clients": [
+        "vscode",
+        "codex"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "github",
+      "name": "Github",
+      "owner": "",
+      "transport": "streamable-http",
+      "state": "disabled_until_reviewed",
+      "capability": "",
+      "clients": [
+        "vscode"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "huggingface",
+      "name": "Huggingface",
+      "owner": "",
+      "transport": "streamable-http",
+      "state": "disabled_until_reviewed",
+      "capability": "",
+      "clients": [
+        "vscode"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "unity",
+      "name": "Unity",
+      "owner": "CoplayDev/unity-mcp",
+      "transport": "stdio",
+      "state": "verified_local_opt_in",
+      "capability": "",
+      "clients": [
+        "claude",
+        "codex"
+      ],
+      "notes": "Verified locally on 2026-11-12 with Unity 6.3 LTS: the 10.3.0 editor package loaded and announced StdioBridgeHost on 127.0.0.1:6400. The selected production baseline is Unity 6.3 LTS (6000.3.19f1); Unity 6.6 is installed but these projects still have upstream package compile errors on that editor. Telemetry stays off through DISABLE_TELEMETRY=true. The package documents no approval gate for scene, asset or script edits, so keep the client high-risk and approval-gated."
+    },
+    {
+      "id": "unreal-engine-mcp",
+      "name": "Unreal Engine Mcp",
+      "owner": "Epic Games (built into Unreal Engine 5.8)",
+      "transport": "streamable-http",
+      "state": "verified_local_opt_in",
+      "capability": "",
+      "clients": [
+        "claude",
+        "codex"
+      ],
+      "notes": "Verified locally on 2026-11-12 with Unreal 5.8.4: MCP initialize, tools/list, VibeUE, and VibeMetaHumans toolset discovery succeeded on 127.0.0.1:8000/mcp. The plugin at Engine/Plugins/Experimental/ModelContextProtocol ships no Config folder, so the port remains project-configured. Editor control is broad, so every write needs client approval. Keep this high-risk server opt-in and loopback-only."
+    },
+    {
+      "id": "blender",
+      "name": "Blender",
+      "owner": "ahujasid/mcp-for-blender",
+      "transport": "stdio",
+      "state": "disabled_until_reviewed",
+      "capability": "",
+      "clients": [
+        "claude",
+        "codex"
+      ],
+      "notes": "The Blender add-on listens on localhost:9876 with no auth or TLS. Install the server from PyPI 2.2.7, not a git checkout: the wheel ships blender_mcp/config.py, which the repo gitignores, so a source build fails on import. Keep safe mode on and telemetry off. The server can run arbitrary Python inside Blender, so every script needs client approval. Keep API keys out of add-on preferences; the policy keeps credentials in the keychain or native OAuth."
+    },
+    {
+      "id": "nanokvm",
+      "name": "Nanokvm",
+      "owner": "sipeed/NanoKVM",
+      "transport": "streamable-http",
+      "state": "opt_in",
+      "capability": "",
+      "clients": [
+        "opencode"
+      ],
+      "notes": "The device exposes /api/mcp and issues the key on its own MCP page; enable the switch there first. Use only per device after review. Never expose on untrusted networks. Clients get screen and keyboard control of the controlled host, so exclusions in integrations/kvm/targets.yaml (excluded_from_mcp) are enforced by the generator."
+    },
+    {
+      "id": "pikvm",
+      "name": "Pikvm",
+      "owner": "KultivatorConsulting/pikvm_mcp_server",
+      "transport": "stdio",
+      "state": "opt_in",
+      "capability": "",
+      "clients": [
+        "opencode"
+      ],
+      "notes": "Requires Node 18+ and a clone at the pinned revision with `npm install && npm run build`. Mouse calibration and typing act on a real machine, so keep approvals on. Set PIKVM_* per device; the password is never written to this repository."
+    }
+  ]
+}

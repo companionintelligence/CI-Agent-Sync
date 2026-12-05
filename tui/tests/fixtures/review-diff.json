@@ -1,0 +1,287 @@
+{
+  "status": "ok",
+  "repo": "demo-notes",
+  "lock": {
+    "file": "spec/lock.json",
+    "commit": "fe15b56f68dc",
+    "date": "2026-12-03T12:35:47-08:00",
+    "subject": "Sign off the notes spec"
+  },
+  "diffs": [
+    {
+      "spec": "spec/billing/index.md",
+      "key": "@document",
+      "path": "spec/billing/index.md",
+      "section": "document",
+      "kinds": [
+        "new"
+      ],
+      "lines": [
+        {
+          "op": "+",
+          "text": "# Billing Specification",
+          "b": 1
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 2
+        }
+      ],
+      "added": 2,
+      "removed": 0,
+      "reason": "spec/billing/index.md is not in the sign-off commit, so all of it is new."
+    },
+    {
+      "spec": "spec/billing/index.md",
+      "key": "## Story: Billing lifecycle",
+      "path": "spec/billing/index.md",
+      "section": "story",
+      "kinds": [
+        "new"
+      ],
+      "lines": [
+        {
+          "op": "+",
+          "text": "## Story: Billing lifecycle",
+          "b": 1
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 2
+        },
+        {
+          "op": "+",
+          "text": "> As a user, I want the billing state to start idle and advance safely.",
+          "b": 3
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 4
+        }
+      ],
+      "added": 4,
+      "removed": 0,
+      "reason": "spec/billing/index.md is not in the sign-off commit, so all of it is new."
+    },
+    {
+      "spec": "spec/billing/index.md",
+      "key": "Story: Billing lifecycle / Starts idle and transitions cleanly",
+      "path": "spec/billing/index.md",
+      "section": "rule",
+      "kinds": [
+        "new"
+      ],
+      "lines": [
+        {
+          "op": "+",
+          "text": "### Starts idle and transitions cleanly",
+          "b": 1
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 2
+        },
+        {
+          "op": "+",
+          "text": "```quint",
+          "b": 3
+        },
+        {
+          "op": "+",
+          "text": "type Status = Idle | Active",
+          "b": 4
+        },
+        {
+          "op": "+",
+          "text": "type State = { status: Status, count: int }",
+          "b": 5
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 6
+        },
+        {
+          "op": "+",
+          "text": "pure val initial: State = { status: Idle, count: 0 }",
+          "b": 7
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 8
+        },
+        {
+          "op": "+",
+          "text": "pure def canActivate(s: State): bool = s.status == Idle",
+          "b": 9
+        },
+        {
+          "op": "+",
+          "text": "pure def activate(s: State): State = { status: Active, count: s.count + 1 }",
+          "b": 10
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 11
+        },
+        {
+          "op": "+",
+          "text": "pure def alwaysNonNegative(s: State): bool = s.count >= 0",
+          "b": 12
+        },
+        {
+          "op": "+",
+          "text": "pure def sometimesActive(s: State): bool = s.status == Active",
+          "b": 13
+        },
+        {
+          "op": "+",
+          "text": "```",
+          "b": 14
+        }
+      ],
+      "added": 14,
+      "removed": 0,
+      "reason": "spec/billing/index.md is not in the sign-off commit, so all of it is new."
+    },
+    {
+      "spec": "spec/notes/index.md",
+      "key": "@document",
+      "path": "spec/notes/index.md",
+      "section": "document",
+      "kinds": [
+        "prose-changed"
+      ],
+      "lines": [
+        {
+          "op": " ",
+          "text": "# Notes",
+          "a": 1,
+          "b": 1
+        },
+        {
+          "op": " ",
+          "text": "",
+          "a": 2,
+          "b": 2
+        },
+        {
+          "op": "-",
+          "text": "A private notebook. Every note stays on the owner's machine: the app listens on loopback",
+          "a": 3
+        },
+        {
+          "op": "+",
+          "text": "A private notebook, kept on this machine. Every note stays on the owner's machine: the app listens on loopback",
+          "b": 3
+        },
+        {
+          "op": " ",
+          "text": "only, stores notes in a local file, and sends nothing anywhere.",
+          "a": 4,
+          "b": 4
+        },
+        {
+          "op": " ",
+          "text": "",
+          "a": 5,
+          "b": 5
+        }
+      ],
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "spec": "spec/notes/index.md",
+      "key": "Story: Keep notes on this machine / The notebook never holds more notes than its limit",
+      "path": "spec/notes/index.md",
+      "section": "rule",
+      "kinds": [
+        "new"
+      ],
+      "lines": [
+        {
+          "op": "+",
+          "text": "### The notebook never holds more notes than its limit",
+          "b": 1
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 2
+        },
+        {
+          "op": "+",
+          "text": "```quint",
+          "b": 3
+        },
+        {
+          "op": "+",
+          "text": "pure def alwaysBounded(s: State): bool = s.notes.length() <= MAX_NOTES",
+          "b": 4
+        },
+        {
+          "op": "+",
+          "text": "```",
+          "b": 5
+        },
+        {
+          "op": "+",
+          "text": "",
+          "b": 6
+        }
+      ],
+      "added": 6,
+      "removed": 0
+    },
+    {
+      "spec": "spec/notes/index.md",
+      "key": "Story: Keep notes on this machine / The notebook never holds more than its limit",
+      "path": "spec/notes/index.md",
+      "section": "rule",
+      "kinds": [
+        "removed"
+      ],
+      "lines": [
+        {
+          "op": "-",
+          "text": "### The notebook never holds more than its limit",
+          "a": 1
+        },
+        {
+          "op": "-",
+          "text": "",
+          "a": 2
+        },
+        {
+          "op": "-",
+          "text": "```quint",
+          "a": 3
+        },
+        {
+          "op": "-",
+          "text": "pure def alwaysBounded(s: State): bool = s.notes.length() <= MAX_NOTES",
+          "a": 4
+        },
+        {
+          "op": "-",
+          "text": "```",
+          "a": 5
+        },
+        {
+          "op": "-",
+          "text": "",
+          "a": 6
+        }
+      ],
+      "added": 0,
+      "removed": 6
+    }
+  ]
+}

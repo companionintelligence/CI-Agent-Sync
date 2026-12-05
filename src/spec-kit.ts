@@ -26,8 +26,8 @@ import { parseItfTrace } from "./itf.ts";
 import { findSpecFiles, loadSpecs, type SpecDocument, type SpecIssue } from "./spec-format.ts";
 import { isFrontmatterSpec, loadLiterateSpecs, loadXConfig, type LiterateSpec } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
-import { runSpecPipeline } from "./spec-pipeline.ts";
-import { QUINT_MISSING, QUINT_PINNED, loadModelIr, quintEnv, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
+import { notPassed, runSpecPipeline } from "./spec-pipeline.ts";
+import { QUINT_MISSING, QUINT_PINNED, SEED, loadModelIr, quintEnv, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
 import { HEADER_PREFIX, SPEC_GEN_VERSION, generate, plannedOutputs, type GenFile, type GenSources } from "./spec-gen.ts";
 import { DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, REGISTRY_FILE, parseRegistry } from "./spec-registry.ts";
 import { modelView, ruleChecks } from "./spec-rules.ts";
@@ -308,7 +308,7 @@ export async function genChecks(options: KitOptions & { check?: boolean; vibe?: 
 
 export const TRACES_MANIFEST = "manifest.json";
 const DROPPED_META = ["timestamp", "description"] as const;
-const SEED = /^(?:0x[0-9a-fA-F]{1,16}|\d{1,19})$/u;
+export { SEED };
 
 /** A fresh seed, written the way Quint prints one. */
 export function freshSeed(): string {
@@ -329,6 +329,21 @@ export type TraceStats = { readonly max: number; readonly min: number; readonly 
 export function quintTraceStats(output: string): TraceStats | undefined {
   const match = /Trace length statistics: max=(\d+), min=(\d+), average=(\d+(?:\.\d+)?)/u.exec(output);
   return match === null ? undefined : { max: Number(match[1]), min: Number(match[2]), average: Number(match[3]) };
+}
+
+/**
+ * What the trace lengths of a passing quint run of up to `steps` steps say it took. "unknown":
+ * it printed no statistics. "none": every run stopped in the initial state, so only that state
+ * was checked. "early": some runs stopped before `steps`. "full": every run took them all.
+ */
+export type StepsTaken = { readonly coverage: "unknown" } | { readonly coverage: "none" | "early" | "full"; readonly taken: TraceStats };
+
+export function stepsTaken(output: string, steps: number): StepsTaken {
+  const stats = quintTraceStats(output);
+  if (stats === undefined) return { coverage: "unknown" };
+  // In steps: a trace of one state took none.
+  const taken = { min: stats.min - 1, max: stats.max - 1, average: Math.round((stats.average - 1) * 100) / 100 };
+  return { coverage: taken.max <= 0 ? "none" : taken.min < steps ? "early" : "full", taken };
 }
 
 /**
@@ -763,6 +778,16 @@ export function cachedProvider(provider: IrProvider): IrProvider {
   };
 }
 
+/** What a verb for frontmatter specs says of a literate one: it runs nothing of it. */
+const LITERATE_UNRUN = "a literate spec, which `agentctl spec check` runs";
+
+function literateSkips(options: KitOptions, verb: "model" | "always" | "sometimes"): Check[] {
+  const only = options.only ?? [];
+  return loadLiterateSpecs(options.repo).specs
+    .filter((spec) => only.length === 0 || only.includes(spec.moduleName))
+    .map((spec) => ({ id: `${verb}.${spec.moduleName}`, status: "skipped", detail: `${spec.file}: ${LITERATE_UNRUN}` }));
+}
+
 /** `agentctl spec model`: each selected model typechecks. */
 export async function modelChecks(options: KitOptions): Promise<Check[]> {
   const { specs, checks } = selectSpecs(options.repo, options.only);
@@ -775,7 +800,7 @@ export async function modelChecks(options: KitOptions): Promise<Check[]> {
     const run = await provider(spec);
     checks.push(run.ok ? { id: `model.${spec.id}`, status: "ok", detail: `${spec.model} typechecks (quint ${run.ir.quint})` } : { id: `model.${spec.id}`, status: "error", detail: run.error });
   }
-  return checks;
+  return [...checks, ...literateSkips(options, "model")];
 }
 
 function freePort(): Promise<number> {
@@ -894,15 +919,15 @@ export async function alwaysChecks(options: RunOptions): Promise<Check[]> {
           checks.push({ id, status: "ok", detail: `holds (${run})`, ...evidence });
           continue;
         }
-        const stats = quintTraceStats(outcome.output);
-        if (stats === undefined) {
+        const stepped = stepsTaken(outcome.output, steps);
+        if (stepped.coverage === "unknown") {
           checks.push({ id, status: "error", detail: `${outcome.line}, but quint printed no trace length statistics, so it is not known whether any step was taken (${run})`, ...evidence });
           continue;
         }
-        const taken = { min: stats.min - 1, max: stats.max - 1, average: Math.round((stats.average - 1) * 100) / 100 };
-        if (stats.max <= 1) {
+        const { coverage, taken } = stepped;
+        if (coverage === "none") {
           checks.push({ id, status: "error", detail: `no step was taken in ${samples} samples: every run stopped in the initial state, so ${rule.name} was checked on the initial state alone. No event is enabled there; check the guards of the event actions (${run})`, trace_steps: taken, ...evidence });
-        } else if (stats.min < steps + 1) {
+        } else if (coverage === "early") {
           checks.push({ id, status: "warn", detail: `holds in ${samples} samples, but some runs stopped early: they took ${taken.min} to ${taken.max} steps (average ${taken.average}) of ${steps}. A run stops in a state where no event is enabled (a deadlock), so what it would have reached next was not checked (${run})`, trace_steps: taken, ...evidence });
         } else {
           checks.push({ id, status: "ok", detail: `holds in ${samples} samples of ${stepCount(steps)} each (${run})`, trace_steps: taken, ...evidence });
@@ -939,7 +964,7 @@ export async function alwaysChecks(options: RunOptions): Promise<Check[]> {
       checks.push({ id: `${spec.id}.deadlock`, status: "info", detail: "deadlocks are sampled, not checked: a quint run that stops before --steps makes its always rule a warning, and TLC runs with -deadlock, so it reports none; add a leadsTo rule if progress matters" });
     }
   }
-  return checks;
+  return [...checks, ...literateSkips(options, "always")];
 }
 
 /**
@@ -980,7 +1005,7 @@ export async function sometimesChecks(options: RunOptions): Promise<Check[]> {
       else checks.push({ id, status: "ok", detail: `reached after ${stepCount(witness.steps)}, within ${samples} samples of up to ${stepCount(steps)} (${run})`, witness, ...evidence });
     }
   }
-  return checks;
+  return [...checks, ...literateSkips(options, "sometimes")];
 }
 
 // ── proof ───────────────────────────────────────────────────────────────────────────
@@ -1119,8 +1144,10 @@ export async function verifyChecks(options: RunOptions): Promise<Check[]> {
   const proof = await proofChecks(shared);
   // The format checks appear once, from stories.
   const formatIds = new Set(stories.checks.filter((check) => check.id.startsWith("spec/") || check.id === "specs" || check.id.startsWith("selection.")).map((check) => check.id));
-  const rest = [...gen.checks, ...traces, ...model, ...always, ...sometimes, ...proof].filter((check) => !formatIds.has(check.id));
-  return [...stories.checks, ...rest];
+  const rest = [...gen.checks, ...traces, ...model, ...always, ...sometimes, ...proof].filter((check) => !formatIds.has(check.id) && !String(check.detail).endsWith(LITERATE_UNRUN));
+  // Nothing here runs a literate spec, so its parse alone passes nothing.
+  const parsed = stories.checks.map((check) => (check.id.startsWith("literate.") && check.status === "ok" ? { ...check, status: "skipped" as const, detail: `${check.detail}, parsed only; run \`agentctl spec check\` to typecheck and run it` } : check));
+  return [...parsed, ...rest];
 }
 
 // ── review and accept ───────────────────────────────────────────────────────────────
@@ -1210,9 +1237,11 @@ export function reviewChecks(options: KitOptions): ReviewResult {
       diffs.push({ id: spec.id, file, diff: hideHome(text) });
     }
   }
+  // The ledger covers literate specs, `//@` contracts and spec files removed since sign-off, so
+  // a repository that holds only contracts reports them here, as the console's Review does.
   const lit = loadLiterateSpecs(options.repo);
-  if (lit.specs.length > 0 || readLockFile(options.repo) !== undefined) {
-    const lockDiff = diffAgainstLock(options.repo);
+  const lockDiff = diffAgainstLock(options.repo);
+  if (lit.specs.length > 0 || readLockFile(options.repo) !== undefined || lockDiff.findings.length > 0) {
     if (lockDiff.findings.length === 0) {
       checks.push({ id: "review.lock", status: "ok", detail: "spec/lock.json matches all literate specs and contracts" });
     } else {
@@ -1241,7 +1270,14 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
   const only = options.only ?? [];
   const records: Record<string, unknown>[] = [];
   const lit = loadLiterateSpecs(options.repo);
-  if (only.length === 0 && (lit.specs.length > 0 || lit.issues.length > 0)) {
+  // The ledger path: literate specs, or changes the ledger holds in a repository without
+  // frontmatter specs, such as `//@` contracts alone, which the console signs off the same way.
+  const ledgerOnly = (): boolean => {
+    if (diffAgainstLock(options.repo).findings.length === 0) return false;
+    const frontmatter = selectSpecs(options.repo);
+    return frontmatter.specs.length === 0 && !frontmatter.checks.some((check) => check.status === "error");
+  };
+  if (only.length === 0 && (lit.specs.length > 0 || lit.issues.length > 0 || ledgerOnly())) {
     if (lit.issues.length > 0) {
       return { checks: lit.issues.map((i) => ({ id: `accept.${i.file}`, status: "error", detail: i.message })), records };
     }
@@ -1250,20 +1286,25 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
     if (failed.length > 0) {
       return { checks: pipeline.checks, records };
     }
+    const recorded = lit.specs.length > 0 ? `${lit.specs.length} spec(s)` : "the repository's contracts and removals";
+    const unpassed = notPassed(pipeline.stages, pipeline.unrun);
+    const also = unpassed ? `; ${unpassed}` : "";
+    // Every rule no run checked, a line each: the sentence names only the first few.
+    const notRun = pipeline.checks.filter((check) => check.id.startsWith("unrun."));
     if (!options.apply) {
       const diff = diffAgainstLock(options.repo);
       return {
-        checks: [{ id: "accept.lock", status: "info", detail: `would record ${lit.specs.length} spec(s) into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write` }],
+        checks: [...notRun, { id: "accept.lock", status: "info", detail: `would record ${recorded} into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write${also}` }],
         records,
       };
     }
     const saved = writeLockFile(options.repo, { allowUnproved: options.unproved === true });
     if (!saved.ok) {
-      return { checks: [{ id: "accept.lock", status: "error", detail: saved.error ?? "failed to write spec/lock.json" }], records };
+      return { checks: [...notRun, { id: "accept.lock", status: "error", detail: saved.error ?? "failed to write spec/lock.json" }], records };
     }
     if (saved.lock) records.push(saved.lock as unknown as Record<string, unknown>);
     return {
-      checks: [{ id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${lit.specs.length} spec(s)` }],
+      checks: [...notRun, { id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${recorded}${also}` }],
       records,
     };
   }

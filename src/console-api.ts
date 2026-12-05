@@ -3,8 +3,9 @@
 // reviewed YAML store or from a repository the workspace scan found; a request never names
 // a path. The spec modules load Effect, so they are imported on demand, as the CLI does.
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { accessSync, constants, existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { HOME, ROOT, labelFor, readYaml } from "./core.ts";
 
 export const CONSOLE_SCHEMA_VERSION = 1;
@@ -12,15 +13,15 @@ const MAX_WORKSPACE_REPOS = 250;
 
 /** The ten stages of `agentctl spec check`, in the order the pipeline runs them. */
 export const CHECK_STAGES = [
-  { id: "model", title: "Model", tool: "Quint", detail: "Every literate spec parses and its Quint module typechecks." },
-  { id: "always", title: "Always", tool: "Quint", detail: "Invariants (`always*`, `step*`) hold on simulated runs." },
-  { id: "sometimes", title: "Sometimes", tool: "Quint", detail: "Each `sometimes*` / `leadsTo*` goal is reached by some run: a witness, not a vacuous pass." },
-  { id: "replay", title: "Replay", tool: "ITF", detail: "Seeded traces replay against the generated TypeScript core." },
-  { id: "types", title: "Types", tool: "TypeScript", detail: "The generated core, adapters and shell typecheck." },
-  { id: "proof", title: "Proof", tool: "LemmaScript + Dafny", detail: "`//@` contracts on pure decision functions are proved in place." },
+  { id: "model", title: "Model", tool: "Quint", detail: "Every literate spec parses, Quint typechecks its module and the check reads every property and event Quint does. Without Quint, or Quint in a spec, the stage is skipped." },
+  { id: "always", title: "Always", tool: "Quint", detail: "Invariants (`always*`) hold on simulated runs that take steps; with none to run, the stage is skipped. An event no run takes is a warning. `step*`, `leadsTo*`, `law*` and `refines*` rules are listed, not run." },
+  { id: "sometimes", title: "Sometimes", tool: "Quint", detail: "Each `sometimes*` goal is reached by a simulated run past the initial state; with none to run, the stage is skipped." },
+  { id: "replay", title: "Replay", tool: "ITF", detail: "Skipped: this check replays no trace against the code." },
+  { id: "types", title: "Types", tool: "TypeScript", detail: "Skipped: this check does not run the TypeScript compiler." },
+  { id: "proof", title: "Proof", tool: "LemmaScript + Dafny", detail: "Skipped: this check runs no proof." },
   { id: "tests", title: "Tests", tool: "Citation audit", detail: "Tests cite the spec rule they check; drivers import `gen/` as types only." },
-  { id: "traces", title: "Traces", tool: "JSONL conformance", detail: "Recorded `test/traces/*.jsonl` runs conform to the model." },
-  { id: "explore", title: "Explore", tool: "Bombadil", detail: "Temporal properties of the web UI hold under generated input." },
+  { id: "traces", title: "Traces", tool: "JSONL form", detail: "Recorded `test/traces/*.jsonl` runs are well formed, and one with no step after its initial state is a warning. They are not compared with the model." },
+  { id: "explore", title: "Explore", tool: "Bombadil", detail: "Skipped: this check runs no exploration. The reason names the web pages and Bombadil specs it found." },
   { id: "review", title: "Review", tool: "spec/lock.json", detail: "Every changed story, rule and contract has human sign-off." },
 ] as const;
 
@@ -250,12 +251,103 @@ export function workspaceRepos(root = workspaceRoot()): { root: string; repos: (
   return { root: displayHome(root), repos };
 }
 
+function realOrSame(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * Error text for the browser with the workspace root, this store and the home folder named
+ * instead of spelled out (`<workspace>/demo/spec/a.md`), so an error the routes did not expect
+ * still shows no path of this machine.
+ */
+export function hidePaths(text: string): string {
+  const labels = new Map<string, string>();
+  for (const [path, label] of [[workspaceRoot(), "<workspace>"], [ROOT, "<store>"], [HOME, "~"]] as const) {
+    for (const variant of [path, realOrSame(path)]) if (variant && variant !== sep && !labels.has(variant)) labels.set(variant, label);
+  }
+  let hidden = text;
+  // The longest first, so a store inside the workspace reads as the store.
+  for (const [path, label] of [...labels].sort((a, b) => b[0].length - a[0].length)) {
+    const escaped = path.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    hidden = hidden.replace(new RegExp(`${escaped}(?=$|[\\\\/\\s'"\`),:;\\]])`, "gu"), label);
+  }
+  return hidden;
+}
+
+/**
+ * Whether text can be a repository id: a folder name, so up to 255 characters with no path
+ * separator or control character. Spaces and other scripts are fine; which folders exist is
+ * the workspace scan's answer.
+ */
+export const isRepoId = (text: string): boolean => text.length <= 255 && !/[\\/\u0000-\u001f\u007f-\u009f]/u.test(text);
+
 /** The checkout a repo id names, or null when the workspace scan does not list it. */
 export function repoPath(id: string | null | undefined): string | null {
   const wanted = id || "self";
-  if (!/^[A-Za-z0-9._-]{1,120}$/u.test(wanted)) return null;
+  if (!isRepoId(wanted)) return null;
   const found = workspaceRepos().repos.find((repo) => repo.id === wanted);
   return found ? found.path : null;
+}
+
+/** A repository as every payload names it: its scan id, its folder name and its path under ~. */
+export function repoRef(id: string | null | undefined, path: string): { id: string; name: string; display: string } {
+  return { id: id || "self", name: path === ROOT ? "CI-Agent-Sync" : basename(path), display: displayHome(path) };
+}
+
+// ── read-only repositories ──────────────────────────────────────────────────────────
+
+const SELF_READ_ONLY = "This copy of the store is read-only, so nothing in it can be written or signed off here. Pick another repository, or start one with New app.";
+const REPO_READ_ONLY = "This repository is read-only to CI Agent Sync, so nothing in it can be written or signed off here.";
+
+/** Whether this user may not write to `path`: no permission, or a read-only mount. */
+function refusesWrites(path: string): boolean {
+  try {
+    accessSync(path, constants.W_OK);
+    return false;
+  } catch (error) {
+    return ["EACCES", "EPERM", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
+/**
+ * Why nothing can be written at `target`, a file or folder of the checkout at `repo` that need
+ * not exist yet, when the checkout as a whole takes no writes, as the Hub image's own copy of
+ * this store and a repository bound read-only do; otherwise undefined, and a single folder or
+ * file shut within a writable checkout keeps the error of its own write. The words are shown as
+ * they are.
+ */
+export function readOnlyReason(repo: string, target = "."): string | undefined {
+  const top = resolve(repo);
+  if (!refusesWrites(top)) return undefined;
+  // A folder not made yet is judged by the nearest one above it that exists.
+  let at = resolve(top, target);
+  while (at !== top && at !== dirname(at) && !existsSync(at)) at = dirname(at);
+  if (!refusesWrites(at)) return undefined;
+  return top === ROOT ? SELF_READ_ONLY : REPO_READ_ONLY;
+}
+
+/**
+ * Why skills cannot be linked into the checkout at `repo`, whose harness folders and CLAUDE.md
+ * are made in its top folder: `reason` is what linking answers, `step` how the checklist's line
+ * ends. A read-only checkout (readOnlyReason, asked about its spec folder `specDir` too) is
+ * refused in the words of every other write. With only the top folder shut, specs can still be
+ * written and signed off, so the words are about linking alone.
+ */
+export function linkRefusal(repo: string, specDir: string): { reason: string; step: string } | undefined {
+  const top = readOnlyReason(repo);
+  if (top === undefined) return undefined;
+  if (readOnlyReason(repo, specDir) !== undefined) return { reason: top, step: "this repository is read-only here" };
+  return { reason: "The top folder of this repository takes no writes, so skills cannot be linked into it.", step: "the top folder of this repository takes no writes" };
+}
+
+/** The action's refusal when `target` cannot be written. 403 for a save, since there a 409 means the file changed. */
+function readOnlyRefusal(kind: string, path: string, target: string, status: 403 | 409 = 409): { status: number; body: Yaml } | undefined {
+  const reason = readOnlyReason(path, target);
+  return reason === undefined ? undefined : { status, body: { kind, status: "error", message: reason } };
 }
 
 // ── spec payloads (loaded on demand) ────────────────────────────────────────────────
@@ -276,54 +368,94 @@ export async function specsPayload(id: string | null): Promise<{ status: number;
     status: 200,
     body: {
       status: "ok",
-      repo: { id: id || "self", name: path === ROOT ? "CI-Agent-Sync" : basename(path), display: displayHome(path) },
+      repo: repoRef(id, path),
       config: studio.config,
       specs: studio.specs.map(({ raw, ...spec }) => ({ ...spec, lines: raw.split("\n").length })),
-      issues: studio.issues,
+      // A file the loader could not read is reported with the error's path: keep it relative.
+      issues: (studio.issues as ReadonlyArray<{ message: string }>).map((issue) => ({ ...issue, message: hidePaths(issue.message) })),
       review: studio.review,
       registry,
     },
   };
 }
 
-/** Probe every pinned toolchain (bounded `--version` calls; nothing is installed). */
-export async function toolchainProbe(): Promise<Yaml> {
+/** Probe every pinned toolchain, or those named (bounded `--version` calls; nothing is installed). */
+export async function toolchainProbe(only?: ReadonlyArray<string>): Promise<Yaml> {
   const verification = await import("./verification.ts");
-  const checks = await verification.toolchainsChecks({ repo: ROOT, timeoutMs: 5_000 });
+  const checks = await verification.toolchainsChecks({ repo: ROOT, only, timeoutMs: 5_000 });
   return { status: "ok", checks };
 }
 
-/** Run the 10-stage check for one workspace repo. The caller has confirmed it. */
-export async function runStageCheck(id: string | null): Promise<{ status: number; body: Yaml }> {
+/**
+ * Run the 10-stage check for one workspace repo. The caller has confirmed it. The run log
+ * gets the same started and finished records as `agentctl spec check` writes, so every
+ * other open tab sees this run; `tab` lets the tab that asked tell its own run apart.
+ */
+export async function runStageCheck(id: string | null, tab?: string): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return { status: 404, body: { status: "error", message: "Pick a repository from the workspace list" } };
-  const { nextStep, runSpecPipeline } = await import("./spec-pipeline.ts");
+  const [{ CHECK_SAMPLES, CHECK_STEPS, nextStep, runSpecPipeline }, { beginRun }, { specFingerprint }] = await Promise.all([import("./spec-pipeline.ts"), import("./run-log.ts"), import("./spec-fingerprint.ts")]);
   const started = Date.now();
-  const result = await runSpecPipeline(path);
-  const failed = result.stages.some((stage) => stage.status === "error");
-  return {
-    status: 200,
-    body: { kind: "spec-check", status: failed ? "error" : "ok", repo: id || "self", duration_ms: Date.now() - started, stages: result.stages, next: nextStep(result.stages) },
-  };
+  const run = beginRun(path, { source: "console", tab });
+  try {
+    // What the check starts from, so a spec changed while it runs reads as changed since.
+    const fingerprint = specFingerprint(path);
+    const result = await runSpecPipeline(path);
+    const failed = result.stages.some((stage) => stage.status === "error");
+    const next = nextStep(result.stages);
+    // Registry checks are not the console's to run, so this record carries none.
+    run.finish({ status: failed ? "error" : "ok", stages: result.stages, next, rules: result.properties, typechecked: result.typechecked, fingerprint, modules: result.modules, samples: CHECK_SAMPLES, steps: CHECK_STEPS });
+    return {
+      status: 200,
+      body: { kind: "spec-check", status: failed ? "error" : "ok", repo: id || "self", duration_ms: Date.now() - started, stages: result.stages, next },
+    };
+  } catch (error) {
+    run.finish({ status: "error", stages: [] });
+    throw error;
+  }
 }
 
 const NO_REPO = { status: 404, body: { status: "error", message: "Pick a repository from the workspace list" } };
+
+/**
+ * Replay a history of events on one spec's state machine with Quint and report the state,
+ * invariants, goals and enabled events. Read-only: Quint runs in a temporary folder.
+ */
+export async function simulateSpec(id: string | null, spec: string | null, history: string | null): Promise<{ status: number; body: Yaml }> {
+  const path = repoPath(id);
+  if (!path) return NO_REPO;
+  const { simulate } = await import("./spec-simulate.ts");
+  return simulate(path, id || "self", spec, history);
+}
 
 /** Write a starter literate spec into the chosen repo's spec folder (never over a non-empty file). */
 export async function newSpec(id: string | null, name: unknown): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return NO_REPO;
   if (typeof name !== "string" || !/^[a-z][A-Za-z0-9]*(\/[a-z][A-Za-z0-9]*)*$/u.test(name)) return { status: 400, body: { status: "error", message: "Name the area in lower camel case, such as notes or billing/refunds" } };
-  const { scaffoldNewSpec } = await import("./spec-literate.ts");
+  const { loadXConfig, scaffoldNewSpec } = await import("./spec-literate.ts");
+  const refused = readOnlyRefusal("spec-new", path, loadXConfig(path).config.specDir);
+  if (refused) return refused;
   const created = scaffoldNewSpec(path, name);
   return { status: created.ok ? 200 : 409, body: { kind: "spec-new", status: created.ok ? "ok" : "error", message: created.message, file: created.file } };
 }
 
-/** Save one spec file's Markdown. The path must be a .md file inside the repo's spec folder. */
-export async function saveSpec(id: string | null, file: unknown, content: unknown): Promise<{ status: number; body: Yaml }> {
+/** The hash a Source editor loads a spec with and sends back with its save. */
+export function specTextHash(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+/**
+ * Save one spec file's Markdown. The path must be a .md file inside the repo's spec folder.
+ * `base` is the hash of the text the editor loaded (spec-source sends it): a file that changed
+ * since (a rule saved on its own, an agent, another tab) is not overwritten (409). The file
+ * keeps its line endings: the Source editor's text comes from a textarea, which has only LF, so
+ * it is written with the line ending the file mostly uses, as a rule save writes its section.
+ */
+export async function saveSpec(id: string | null, file: unknown, content: unknown, base: unknown): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return NO_REPO;
-  const [{ loadLiterateSpecs }, { resolveInsideRepo }, fs, nodePath] = await Promise.all([import("./spec-literate.ts"), import("./verification.ts"), import("node:fs"), import("node:path")]);
+  const [{ loadLiterateSpecs }, { resolveInsideRepo }, { lineEnding }, fs, nodePath] = await Promise.all([import("./spec-literate.ts"), import("./verification.ts"), import("./spec-sections.ts"), import("node:fs"), import("node:path")]);
   const { config } = loadLiterateSpecs(path);
   const rel = typeof file === "string" ? nodePath.posix.normalize(file.replace(/\\/gu, "/")) : "";
   if (!rel.startsWith(`${config.specDir}/`) || !rel.endsWith(".md") || rel.includes("..") || typeof content !== "string" || content.length > 200_000) {
@@ -332,8 +464,23 @@ export async function saveSpec(id: string | null, file: unknown, content: unknow
   const resolved = resolveInsideRepo(path, rel);
   if ("error" in resolved) return { status: 403, body: { status: "error", message: resolved.error } };
   if (!resolved.exists) return { status: 404, body: { status: "error", message: `${rel} does not exist; create it with New spec` } };
-  fs.writeFileSync(resolved.real, content, "utf8");
-  return { status: 200, body: { kind: "spec-save", status: "ok", message: `Saved ${rel}`, file: rel } };
+  const refused = readOnlyRefusal("spec-save", path, resolved.real, 403);
+  if (refused) return refused;
+  if (typeof base !== "string") return { status: 400, body: { status: "error", message: "Send base, the hash the spec was loaded with, so a newer file is never overwritten" } };
+  let written: string;
+  try {
+    const current = fs.readFileSync(resolved.real, "utf8");
+    if (specTextHash(current) !== base) {
+      return { status: 409, body: { kind: "spec-save", status: "error", message: `${rel} changed since the editor loaded it, for example by a rule saved on its own or an agent. Review the file's changes before you save.` } };
+    }
+    written = content.replace(/\r\n?/gu, "\n").split("\n").join(lineEnding(current));
+    fs.writeFileSync(resolved.real, written, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return { status: 500, body: { kind: "spec-save", status: "error", message: `${rel} could not be saved${typeof code === "string" && /^[A-Z0-9_]{1,20}$/u.test(code) ? ` (${code})` : ""}` } };
+  }
+  // The hash of the bytes now in the file, which the next spec-source sends as well.
+  return { status: 200, body: { kind: "spec-save", status: "ok", message: `Saved ${rel}`, file: rel, base: specTextHash(written) } };
 }
 
 /** The raw Markdown of one spec, for the editor. */
@@ -342,7 +489,7 @@ export async function specSource(id: string | null, file: string | null): Promis
   if (!path) return NO_REPO;
   const { loadLiterateSpecs } = await import("./spec-literate.ts");
   const spec = loadLiterateSpecs(path).specs.find((item) => item.file === file);
-  return spec ? { status: 200, body: { status: "ok", file: spec.file, content: spec.raw } } : { status: 404, body: { status: "error", message: "No such spec" } };
+  return spec ? { status: 200, body: { status: "ok", file: spec.file, content: spec.raw, base: specTextHash(spec.raw) } } : { status: 404, body: { status: "error", message: "No such spec" } };
 }
 
 /**
@@ -352,27 +499,40 @@ export async function specSource(id: string | null, file: string | null): Promis
 export async function signOff(id: string | null, allowUnproved: boolean): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return NO_REPO;
-  const [{ runSpecPipeline }, { writeLockFile }] = await Promise.all([import("./spec-pipeline.ts"), import("./spec-lock.ts")]);
+  const [{ NAMED_NOT_RUN, notPassed, runSpecPipeline }, { writeLockFile }, { loadXConfig }] = await Promise.all([import("./spec-pipeline.ts"), import("./spec-lock.ts"), import("./spec-literate.ts")]);
+  const refused = readOnlyRefusal("spec-accept", path, loadXConfig(path).config.specDir);
+  if (refused) return refused;
   const pipeline = await runSpecPipeline(path);
   if (pipeline.stages.some((stage) => stage.status === "error")) {
     return { status: 409, body: { kind: "spec-accept", status: "error", message: "Sign-off refused: a check stage fails", stages: pipeline.stages } };
   }
   const saved = writeLockFile(path, { allowUnproved });
-  return { status: saved.ok ? 200 : 400, body: { kind: "spec-accept", status: saved.ok ? "ok" : "error", message: saved.ok ? "Signed off: spec/lock.json records the reviewed specs" : saved.error ?? "spec/lock.json was not written" } };
+  const rest = pipeline.unrun.length > NAMED_NOT_RUN ? "`agentctl spec check` lists every rule not run" : undefined;
+  const signed = ["Signed off: spec/lock.json records the reviewed specs", notPassed(pipeline.stages, pipeline.unrun), rest].filter(Boolean).join("; ");
+  return { status: saved.ok ? 200 : 400, body: { kind: "spec-accept", status: saved.ok ? "ok" : "error", message: saved.ok ? signed : saved.error ?? "spec/lock.json was not written" } };
 }
 
 /** The link plan for one repo, or apply it when the person has confirmed. */
 export async function skillLinks(id: string | null, agents: string[], guardrails: boolean, apply: boolean): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return NO_REPO;
-  const { applyLinks, planLinks } = await import("./skill-links.ts");
+  const { applyLinks, planLinks, selectionProblem } = await import("./skill-links.ts");
+  // No agent ticked links nothing rather than the defaults.
+  const problem = selectionProblem({ agents });
+  if (problem) return { status: 400, body: { kind: "skills-link", status: "error", message: `Choose the agents to link: ${problem}` } };
+  const [{ loadXConfig }, { SPEC_CONFIG_FILES, unreadable }] = await Promise.all([import("./spec-literate.ts"), import("./repo-paths.ts")]);
+  const refused = linkRefusal(path, unreadable(path, SPEC_CONFIG_FILES) ? "spec" : loadXConfig(path).config.specDir)?.reason;
+  if (apply && refused) return { status: 409, body: { kind: "skills-link", status: "error", message: refused } };
   const plan = planLinks(path, { agents, guardrails });
   const ops = apply ? applyLinks(plan) : plan.ops;
-  return { status: 200, body: { kind: "skills-link", status: ops.some((op) => op.status === "conflict") ? "warn" : "ok", applied: apply, agents: plan.agents, skills: plan.skills, ops } };
+  return { status: 200, body: { kind: "skills-link", status: ops.some((op) => op.status === "kept") ? "warn" : "ok", applied: apply, agents: plan.agents, skills: plan.skills, ...(refused ? { read_only: refused } : {}), ops: ops.map(({ target: _target, ...op }) => op) } };
 }
 
+/** What a mode adds to the console's actions. After New app writes `target`, it may change the answer. */
+export type ActionHooks = { afterScaffold?(target: string, answer: Yaml): Promise<Yaml> };
+
 /** Scaffold a blueprint into a new folder directly under the workspace root. */
-export async function scaffold(blueprint: unknown, name: unknown, apply: boolean): Promise<{ status: number; body: Yaml }> {
+export async function scaffold(blueprint: unknown, name: unknown, apply: boolean, hooks: ActionHooks = {}): Promise<{ status: number; body: Yaml }> {
   if (typeof blueprint !== "string" || typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/u.test(name)) {
     return { status: 400, body: { status: "error", message: "Name the new folder with letters, digits, dots, dashes or underscores" } };
   }
@@ -382,5 +542,19 @@ export async function scaffold(blueprint: unknown, name: unknown, apply: boolean
   if (plan.problem) return { status: 409, body: { kind: "scaffold", status: "error", message: plan.problem } };
   if (apply) applyScaffold(plan);
   const next = blueprints().find((item) => item.id === blueprint)?.next_steps.map((step) => step.replaceAll("<dir>", displayHome(target))) ?? [];
-  return { status: 200, body: { kind: "scaffold", status: "ok", applied: apply, target: displayHome(target), files: plan.files, next_steps: next, message: apply ? `Created ${name} from ${blueprint}` : `${plan.files.length} files would be written` } };
+  const answer = { kind: "scaffold", status: "ok", applied: apply, target: displayHome(target), files: plan.files, next_steps: next, message: apply ? `Created ${name} from ${blueprint}` : `${plan.files.length} files would be written` };
+  return { status: 200, body: apply && hooks.afterScaffold ? await hooks.afterScaffold(target, answer) : answer };
+}
+
+/**
+ * The worktrees of one workspace repo, with who made each and why (`agentctl worktrees`).
+ * Read-only, and without absolute paths: a worktree is named by its folder, or by its path
+ * from the repository.
+ */
+export async function worktreesPayload(id: string | null): Promise<{ status: number; body: Yaml }> {
+  const path = repoPath(id);
+  if (!path) return NO_REPO;
+  const { consoleWorktrees } = await import("./worktrees.ts");
+  const result = await consoleWorktrees(path);
+  return { status: result.status, body: { ...result.body, repo: { id: id || "self", name: path === ROOT ? "CI-Agent-Sync" : basename(path) } } };
 }

@@ -1,0 +1,34 @@
+{
+  "kind": "scaffold",
+  "status": "ok",
+  "applied": true,
+  "target": "<workspace>/demo-two",
+  "files": [
+    ".agent-configs/managed.json",
+    ".agent-configs/specs.toml",
+    ".github/workflows/spec-check.yml",
+    "AGENTS.md",
+    "README.md",
+    ".gitignore",
+    "package.json",
+    "public/app.js",
+    "public/index.html",
+    "public/styles.css",
+    "spec/notes/index.md",
+    "src/notes.ts",
+    "src/server.ts",
+    "test/notes.test.ts",
+    "tsconfig.json",
+    "x.json"
+  ],
+  "next_steps": [
+    "cd <workspace>/demo-two && git init",
+    "npm install",
+    "npm test",
+    "agentctl spec check --repo .",
+    "agentctl skills link --repo . --apply",
+    "npm run dev",
+    "Ask a person to sign off (agentctl spec accept --repo . --apply): the frozen CI check fails until spec/lock.json is committed"
+  ],
+  "message": "Created demo-two from local-first-app"
+}

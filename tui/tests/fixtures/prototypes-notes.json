@@ -1,0 +1,30 @@
+{
+  "status": "ok",
+  "repo": "demo-notes",
+  "folder": true,
+  "prototypes": [
+    {
+      "name": "home",
+      "file": "prototype/home.html",
+      "bytes": 392,
+      "modified": "2026-12-03T20:33:03.252Z",
+      "title": "Notes home",
+      "question": "Does the home screen make the next note obvious?"
+    }
+  ],
+  "skipped": 0,
+  "notes": [
+    {
+      "id": "nfixture01",
+      "prototype": "home",
+      "selector": "body > button",
+      "text": "New note",
+      "x": 0.12,
+      "y": 0.4,
+      "comment": "Make the button say Add a note",
+      "status": "open",
+      "created_at": "2026-12-03T12:00:00.000Z"
+    }
+  ],
+  "base": "5339962f3f9e0365fcccf624b4c7cb4a065d67e21264b2db57e7b099fb75a7fb"
+}

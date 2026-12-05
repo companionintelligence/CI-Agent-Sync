@@ -11,13 +11,24 @@ One task, one worktree, one branch. Never share a working tree with another agen
 
 ## Start
 
+Make every worktree with `agentctl worktrees add`, which runs `git worktree add` on a new branch
+and records who made it and why:
+
 ```sh
 git fetch origin
-git worktree add ../<repo>-<task> -b <owner>/<task> origin/HEAD
+agentctl worktrees add ../<repo>-<task> --branch <owner>/<task> --base origin/HEAD \
+  --agent <agent> --why "<the task, in one line>"
 ```
 
-Record who made it and why, in the PR description or the task notes:
-`worktree ../<repo>-<task> (branch <owner>/<task>) by <agent> for <task>`.
+`--agent` names you as the harness knows you (claude-code, codex, cursor, person). `--why` is one
+line a teammate can act on. A worktree made another way (by hand, or by a harness that makes its
+own) is recorded straight after with
+`agentctl worktrees record <path> --agent <agent> --why "<the task>"`.
+
+Before starting, `agentctl worktrees list` shows every worktree with its agent, reason and age,
+and marks the ones nobody recorded. The record lives in the repository's git folder
+(`.git/ci-agent-sync/worktrees.json`), shared by all its worktrees and never committed; the
+console's Worktrees section, under Setup, reads the same file.
 
 ## While working
 
@@ -33,5 +44,8 @@ or removing a worktree with uncommitted changes. Show what would be lost and ask
 
 ## Finish
 
-After the branch is merged: `git worktree list`, then `git worktree remove ../<repo>-<task>` only
-for a clean tree, then `git branch -d <owner>/<task>` (lowercase `-d` refuses unmerged work).
+After the branch is merged: `agentctl worktrees list`, then `git worktree remove ../<repo>-<task>`
+only for a clean tree, then `git branch -d <owner>/<task>` (lowercase `-d` refuses unmerged
+work), then `agentctl worktrees prune` to drop the entries whose folder is gone. `prune` and
+`agentctl worktrees forget <path>` change only the record: they never delete a worktree, a folder
+or a branch.

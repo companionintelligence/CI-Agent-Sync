@@ -46,10 +46,14 @@ zsh -n bin/agent-store
 zsh -n bin/agent-store-legacy
 zsh -n bin/agentctl
 zsh -n bin/agent-atlas
+zsh -n bin/agent-sync
 zsh -n bin/openclaw-runtime
 zsh -n scripts/bootstrap-machine.zsh
 zsh -n scripts/sync-repos.zsh
+# Store validation, with the WCAG AA contrast gate over integrations/contrast-pairs.yaml.
 quiet node --experimental-strip-types --no-warnings src/cli.ts check
+# Every relative link, anchor, backticked path, npm script, bin/ file and agentctl command in the docs exists.
+quiet node --experimental-strip-types --no-warnings src/cli.ts docs check
 # This repository's own spec registry: every non-planned entry's check, as a pre-push gate runs it.
 quiet node --experimental-strip-types --no-warnings src/cli.ts spec check --repo .
 quiet node --experimental-strip-types --no-warnings src/test.ts
@@ -150,6 +154,26 @@ fi
 
 # A credential-shaped string anywhere in the checkout fails the gate; see the script.
 scripts/scan-credentials.sh .
+
+# The terminal console (tui/) builds, tests and lints with cargo. As with pwsh, a missing
+# toolchain fails on CI and is skipped with a visible warning on a developer machine.
+zsh -n bin/agent-atlas-tui
+cargo_skipped=0
+if command -v cargo >/dev/null 2>&1; then
+  quiet cargo build --locked --manifest-path tui/Cargo.toml
+  quiet cargo test --locked --manifest-path tui/Cargo.toml
+  quiet cargo clippy --locked --manifest-path tui/Cargo.toml -- -D warnings
+elif [[ -n "${CI:-}" ]]; then
+  print -u2 -- 'verify.sh: cargo is not installed on this CI runner, so the terminal console checks cannot run'
+  exit 1
+else
+  cargo_skipped=1
+  print -u2 -- 'verify.sh: warning: cargo is not installed; the terminal console build, tests and lint were skipped on this machine'
+fi
+
+if (( cargo_skipped )); then
+  print 'terminal console checks skipped: cargo not installed'
+fi
 
 if (( powershell_skipped )); then
   print 'agent-config store verification passed (PowerShell syntax check skipped: pwsh not installed)'

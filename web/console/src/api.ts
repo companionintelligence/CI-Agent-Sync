@@ -1,5 +1,9 @@
-// The console's only door to the control plane: same-origin fetches to the loopback server.
-// Reads are plain GETs; a local action carries the page token and an explicit confirmation.
+// The console's only door to the control plane: same-origin fetches to the console server.
+// Reads are plain GETs; a local action carries the page token and an explicit confirmation. In
+// Hub mode an ended session leaves for sign-in, a request the page makes by itself is marked so,
+// and an answer the way to the console gave for it is said in words (hub.ts).
+
+import { asRequest, refusalSaid, signedOut, strayAnswer } from "./hub.ts";
 
 export type Status = "ok" | "warn" | "error" | "info" | "skipped" | "not-installed";
 
@@ -46,7 +50,7 @@ export type Catalog = {
   mcp_servers: McpServer[];
 };
 
-export type Repo = { id: string; name: string; display: string; self: boolean; specs: boolean; registry: boolean; x: boolean; lock: boolean; gen: boolean };
+export type Repo = { id: string; name: string; display: string; self: boolean; specs: boolean; registry: boolean; x: boolean; lock: boolean; gen: boolean; dot?: import("../../../src/status-contract.ts").RepoDot; dot_label?: string };
 
 export type GraphNode = { id: string; label: string; kind: "initial" | "mode" | "goal" | "rule"; ruleKey?: string };
 export type GraphEdge = { id: string; from: string; to: string; label: string; guard?: string; ruleKey: string; hasEffects: boolean; hasSender: boolean };
@@ -77,14 +81,23 @@ export type SpecsPayload = {
 export type StageOutcome = { stage: string; status: Status; reason: string };
 export type StageRun = { kind: string; status: string; repo: string; duration_ms: number; stages: StageOutcome[]; next?: { stage?: string; action: string }; message?: string };
 export type LinkOp = { kind: string; path: string; status: string; detail: string; target?: string };
-export type LinkResult = { kind: string; status: string; applied: boolean; agents: string[]; skills: string[]; ops: LinkOp[] };
+export type LinkResult = { kind: string; status: string; applied: boolean; agents: string[]; skills: string[]; ops: LinkOp[]; read_only?: string };
 export type ScaffoldResult = { kind: string; status: string; applied: boolean; target: string; files: string[]; next_steps: string[]; message: string };
 export type ToolchainCheck = { id: string; status: Status; detail: string; ring?: string; pinned?: string; minimum?: string; version?: string };
 export type PlanRow = { skill: string; harness: string; status: string; action: string };
-export type Runtime = { name: string; version: string; node: string; platform: string; started_at: string; desktop: boolean };
+export type Runtime = { name: string; version: string; node: string; platform: string; started_at: string; desktop: boolean; shell?: "desktop" | "tui" | "none"; hub?: boolean };
 export type ActionResult = { kind?: string; status: string; message?: string; data?: unknown };
+/** A live check event from /api/console/events. The repository is a scan id, never a path. */
+export type CheckEvent = { type: "check.started" | "check.finished"; run: string; repo: string; at: string; source: "cli" | "console"; tab?: string; frozen?: boolean; status?: "ok" | "error" | "stopped"; stages?: StageOutcome[]; next?: { stage?: string; action: string }; duration_ms?: number };
+export type WorktreeState = "main" | "registered" | "unregistered" | "missing" | "orphaned";
+/** A worktree by folder name and its path from the repository (null when it lies far away). */
+export type WorktreeRow = { name: string; where: string | null; branch: string; head: string; base: string; base_commit: string; agent: string; why: string; created_at: string; state: WorktreeState; current: boolean };
+export type WorktreesPayload = { status: string; repo: { id: string; name: string }; registry: { present: boolean; entries: number; ignored?: number; problem?: string }; summary: Record<WorktreeState, number>; worktrees: WorktreeRow[] };
 
-const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="agent-atlas-token"]')?.content ?? "";
+export const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="agent-atlas-token"]')?.content ?? "";
+
+/** This tab's id. It goes with each check the tab starts, so the tab knows its own runs in the live events. */
+export const TAB_ID = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -93,20 +106,22 @@ export class ApiError extends Error {
 }
 
 async function readJson<T>(response: Response): Promise<T> {
+  // Only Hub mode answers 401, and its body has no status that would make this throw.
+  if (signedOut(response)) throw new ApiError("Sign in required", response.status);
   const text = await response.text();
   let body: unknown;
   try {
     body = JSON.parse(text);
   } catch {
-    throw new ApiError(text.slice(0, 200) || response.statusText, response.status);
+    throw new ApiError(strayAnswer(response, text), response.status);
   }
   const record = body as { status?: string; message?: string };
-  if (!response.ok && record.status === "error") throw new ApiError(record.message || response.statusText, response.status);
+  if (!response.ok && record.status === "error") throw new ApiError(refusalSaid(response.status, record.message || response.statusText), response.status);
   return body as T;
 }
 
 export async function get<T>(path: string): Promise<T> {
-  const response = await fetch(path, { headers: { accept: "application/json" }, cache: "no-store" });
+  const response = await fetch(path, { headers: asRequest({ accept: "application/json" }), cache: "no-store" });
   return readJson<T>(response);
 }
 
@@ -114,10 +129,28 @@ export async function get<T>(path: string): Promise<T> {
 export async function act<T>(name: string, body: Record<string, unknown> = {}): Promise<T> {
   const response = await fetch(`/api/action/${name}`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-agent-atlas-token": TOKEN },
+    headers: asRequest({ "content-type": "application/json", "x-agent-atlas-token": TOKEN }),
     body: JSON.stringify({ ...body, confirm: true }),
   });
   return readJson<T>(response);
+}
+
+/** A read-only check's outcome, as /api/check/<kind> answers it. */
+export type CheckResult = { kind: string; status: string; data?: unknown; message?: string; exit_code?: number };
+
+/** The server answers 503 when a check found a problem; the body is still the outcome. */
+async function runCheck(kind: string): Promise<CheckResult> {
+  const response = await fetch(`/api/check/${kind}`, { headers: asRequest({ accept: "application/json" }), cache: "no-store" });
+  if (signedOut(response)) throw new ApiError("Sign in required", response.status);
+  const text = await response.text();
+  let body: CheckResult | undefined;
+  try {
+    body = JSON.parse(text) as CheckResult;
+  } catch {
+    body = undefined;
+  }
+  if (body?.kind === kind && (response.ok || response.status === 503)) return body;
+  throw new ApiError(body === undefined ? strayAnswer(response, text) : body?.message || text.slice(0, 200) || response.statusText, response.status);
 }
 
 export const api = {
@@ -127,11 +160,13 @@ export const api = {
   toolchains: () => get<{ status: string; checks: ToolchainCheck[] }>("/api/console/toolchains"),
   skillsPlan: () => get<{ status: string; rows: PlanRow[] }>("/api/console/skills-plan"),
   runtime: () => get<Runtime & { status: string }>("/api/console/runtime"),
-  check: (kind: string) => get<{ kind: string; status: string; data?: unknown; message?: string; exit_code?: number }>(`/api/check/${kind}`),
-  specCheck: (repo: string) => act<StageRun>("spec-check", { repo }),
-  specSource: (repo: string, file: string) => get<{ status: string; file: string; content: string }>(`/api/console/spec-source?repo=${encodeURIComponent(repo)}&file=${encodeURIComponent(file)}`),
+  check: runCheck,
+  specCheck: (repo: string) => act<StageRun>("spec-check", { repo, tab: TAB_ID }),
+  worktrees: (repo: string) => get<WorktreesPayload>(`/api/console/worktrees?repo=${encodeURIComponent(repo)}`),
+  specSource: (repo: string, file: string) => get<{ status: string; file: string; content: string; base: string }>(`/api/console/spec-source?repo=${encodeURIComponent(repo)}&file=${encodeURIComponent(file)}`),
   specNew: (repo: string, name: string) => act<ActionResult & { file?: string }>("spec-new", { repo, name }),
-  specSave: (repo: string, file: string, content: string) => act<ActionResult>("spec-save", { repo, file, content }),
+  /** `base` is the hash the text was loaded with; the server refuses the save (409) when the file changed since. */
+  specSave: (repo: string, file: string, content: string, base: string) => act<ActionResult & { base?: string }>("spec-save", { repo, file, content, base }),
   specAccept: (repo: string, allowUnproved = false) => act<ActionResult & { stages?: StageOutcome[] }>("spec-accept", { repo, allowUnproved }),
   linkPlan: (repo: string, agents: string[], guardrails: boolean) => get<LinkResult>(`/api/console/link-plan?repo=${encodeURIComponent(repo)}&agents=${encodeURIComponent(agents.join(","))}&guardrails=${guardrails ? "1" : "0"}`),
   link: (repo: string, agents: string[], guardrails: boolean) => act<LinkResult>("skills-link", { repo, agents, guardrails }),

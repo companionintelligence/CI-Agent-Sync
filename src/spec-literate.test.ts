@@ -10,18 +10,10 @@ import {
   parseLiterateSpec,
   scaffoldNewSpec,
 } from "./spec-literate.ts";
+import { signOff } from "./console-api.ts";
+import { acceptChecks, alwaysChecks, verifyChecks } from "./spec-kit.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
-import {
-  STAGES,
-  auditTestCitations,
-  freezeStages,
-  nextStep,
-  runSpecPipeline,
-  type StageOutcome,
-  saveCounterexample,
-  synthesizeLiterateQuintModule,
-  validateJsonlTrace,
-} from "./spec-pipeline.ts";
+import { STAGES, auditTestCitations, freezeStages, nextStep, notPassed, ruleCitations, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, validateJsonlTrace } from "./spec-pipeline.ts";
 import { STUDIO_TOKEN_HEADER, createStudioServer } from "./spec-studio.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -197,6 +189,67 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
     assert(citationBad.issues.some((i) => i.file === "test/drivers/bad.ts" && i.reason.includes("types only")), "runtime driver import not caught");
     rmSync(join(repo, "test/drivers/bad.ts"));
 
+    // A cited heading is one the cited spec has: its title, a story or a rule, quotes and all. A file alone may be cited.
+    const quoted = parseLiterateSpec(`# Quoted\n\n## Story: Words\n\n### A "draft" stays a draft\n\n\`\`\`quint\npure val lawKept: bool = true\n\`\`\`\n`, "spec/quoted.md").spec!;
+    writeRel(repo, "test/headings.test.ts", [
+      "// @spec spec/billing/index.md",
+      '// spec/billing/audit.md, "Billing Audit"',
+      '// spec/billing/audit.md, "Audit"',
+      '// spec/billing/audit.md, "Story: Audit"',
+      '// spec/billing/audit.md, "Checks paid status", as the story asks',
+      'ok(); // spec/quoted.md, "A "draft" stays a draft"',
+      "",
+    ].join("\n"));
+    const cited = auditTestCitations(repo, [...loaded.specs, quoted]);
+    assert(cited.issues.length === 0, `headings the specs have read ${JSON.stringify(cited.issues)}`);
+    writeRel(repo, "test/headings.test.ts", [
+      '// spec/billing/index.md, "Drafts become paid once authorized"',
+      '// spec/billing/index.md, "Drafts become paid once authorised"',
+      '// @spec spec/billing/audit.md, "Drafts become paid once authorized"',
+      'ok(); // spec/quoted.md, "A "sent" stays a draft"',
+      "",
+    ].join("\n"));
+    const missing = auditTestCitations(repo, [...loaded.specs, quoted]).issues.map((issue) => `${issue.file}: ${issue.reason}`);
+    assert(JSON.stringify(missing) === JSON.stringify([
+      'test/headings.test.ts: cites "Drafts become paid once authorised", a heading spec/billing/index.md does not have',
+      'test/headings.test.ts: cites "Drafts become paid once authorized", a heading spec/billing/audit.md does not have',
+      'test/headings.test.ts: cites "A "sent" stays a draft", a heading spec/quoted.md does not have',
+    ]), `headings the specs lack read ${JSON.stringify(missing)}`);
+    writeRel(repo, "test/headings.test.ts", '// spec/billing/index.md, "Drafts become paid once authorised"\n');
+    const named = (await runSpecPipeline(repo)).stages.find((s) => s.stage === "tests")!;
+    assert(named.status === "error" && named.reason.includes('cites "Drafts become paid once authorised"'), `a heading no spec has reads ${JSON.stringify(named)}`);
+    // Any heading of the file, at any level and with or without closing hashes; and each further
+    // heading quoted after the first, though not words in quotes inside a sentence, nor a quoted
+    // list that runs on into one.
+    const probe = parseLiterateSpec(`# Probe ###\n\n## Story: Count ##\n\n### Counting up ###\n\n#### Edge cases\n\n\`\`\`quint\npure val lawKept: bool = true\n\`\`\`\n\n\`\`\`text\n#### Fenced\n\`\`\`\n`, "spec/probe.md").spec!;
+    writeRel(repo, "test/headings.test.ts", [
+      '// spec/probe.md, "Probe", "Count" and "Edge cases"',
+      '// spec/probe.md, "Probe ###"',
+      '// spec/probe.md, "Counting up", "count" is the field it reads',
+      '// spec/probe.md, "Edge cases", "Counting up".',
+      '// spec/probe.md, "Counting up", "x" and "y" are the inputs',
+      '// spec/probe.md, "Counting up", "count", "total" are the fields',
+      "",
+    ].join("\n"));
+    const found = auditTestCitations(repo, [...loaded.specs, probe]);
+    assert(found.issues.length === 0, `headings of any level read ${JSON.stringify(found.issues)}`);
+    const rules = ruleCitations(repo, [probe]).cited;
+    assert([...rules].map(([rule, files]) => `${rule.heading}: ${files}`).join() === "Counting up ###: test/headings.test.ts", `a rule cited further along reads ${JSON.stringify([...rules])}`);
+    writeRel(repo, "test/headings.test.ts", [
+      '// spec/probe.md, "Fenced"',
+      '// spec/probe.md, "Counting up", "Never negativ"',
+      '// spec/probe.md, "Counting up" and "Edge case"',
+      '// spec/probe.md, "Counting up", "Edge case", "Probes"; see below',
+      '// spec/probe.md, "Counting up", "Edge one", "Counting up" (boundaries)',
+      '// spec/probe.md, "Counting up", "Edge two" \u2014 boundaries',
+      '// spec/probe.md, "Counting up", "Edge three" - boundaries',
+      '// spec/probe.md, "Counting up", "Edge four", "Left open',
+      "",
+    ].join("\n"));
+    const lacking = auditTestCitations(repo, [...loaded.specs, probe]).issues.map((issue) => issue.reason.split(", a heading")[0]);
+    assert(JSON.stringify(lacking) === JSON.stringify(['cites "Fenced"', 'cites "Never negativ"', 'cites "Edge case"', 'cites "Edge case"', 'cites "Probes"', 'cites "Edge one"', 'cites "Edge two"', 'cites "Edge three"', 'cites "Edge four"']), `headings the file lacks read ${JSON.stringify(lacking)}`);
+    rmSync(join(repo, "test/headings.test.ts"));
+
     const traceOk = validateJsonlTrace(readFileSync(join(repo, "test/traces/billing.jsonl"), "utf8"), "test/traces/billing.jsonl");
     assert(traceOk.ok && traceOk.steps === 1, "valid jsonl trace rejected");
     assert(!validateJsonlTrace('{"event":{"type":"pay"}}\n', "bad.jsonl").ok, "jsonl without initial state must fail");
@@ -207,10 +260,18 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
     // 10-stage pipeline
     const pipeline = await runSpecPipeline(repo);
     assert(pipeline.stages.length === STAGES.length, "expected all 10 stages");
-    assert(pipeline.stages.find((s) => s.stage === "model")?.status === "ok", "model stage failed");
+    // Without Quint the specs are parsed but not typechecked, and the stage says so instead of passing.
+    const modelStage = pipeline.stages.find((s) => s.stage === "model");
+    if (commandPath("quint")) assert(modelStage?.status === "ok", `the model stage reads ${JSON.stringify(modelStage)}`);
+    else assert(modelStage?.status === "skipped" && modelStage.reason.startsWith("quint is not installed"), `without Quint the model stage reads ${JSON.stringify(modelStage)}`);
     assert(pipeline.stages.find((s) => s.stage === "tests")?.status === "ok", "tests stage failed");
     assert(pipeline.stages.find((s) => s.stage === "traces")?.status === "ok", "traces stage failed");
     assert(pipeline.stages.find((s) => s.stage === "review")?.status === "ok", "review stage failed");
+    // The check runs no replay, proof, exploration or tsc, so none of them reads as passed.
+    for (const name of ["replay", "types", "proof", "explore"]) {
+      const stage = pipeline.stages.find((s) => s.stage === name);
+      assert(stage?.status === "skipped" && stage.reason.length > 0, `the ${name} stage does not report skipped: ${JSON.stringify(stage)}`);
+    }
 
     // Spec Studio loopback + CSRF security + save/check/accept
     const studio = createStudioServer(repo, { port: 0, previewUrl: "http://127.0.0.1:6006" });
@@ -376,8 +437,390 @@ pure val initial: BadState = { count: "wrong" }
     }
   });
 
+  definitionShapeChecks();
+  await signedDependencyChecks();
+  await withoutQuintChecks();
+  if (commandPath("quint")) await modelRunChecks();
+  await idleTraceChecks();
   nextStepChecks();
   await specCheckCliChecks();
+}
+
+/** A definition is read however its head is laid out: over lines, with nested brackets or comments. */
+function definitionShapeChecks(): void {
+  const quint = [
+    "type State = { n: int }",
+    "pure val initial: State = { n: 0 }",
+    "pure def sink(",
+    "  s: State",
+    "): State = { n: -100 }",
+    "pure def alwaysAfter(s: State)",
+    "  : bool = s.n >= 0",
+    "pure def alwaysNext(s: State): bool",
+    "  = s.n >= 0",
+    "pure def pick(s: State, p: (int, int)): State = { n: p._1 }",
+    "pure def bag(s: State, p: Set[(int, int)]): State = s",
+    "pure def record(s: State, p: { a: (int, int), b: str }): State = s",
+    "pure def mapN(s: State, f: (int) => int): State = { n: f(s.n) }",
+    "pure def noted(s: State /* the (current) state = now */): State = s",
+    "  pure def indented(",
+    "    s: State",
+    "  ): State = s",
+    "pure def sometimesTen(",
+    "  s: State",
+    "): bool = s.n == 10",
+    "/* pure def alwaysGone(s: State): bool = false */",
+    "pure def alwaysFlag: bool = true",
+    "pure def outer(s: State): State = {",
+    "  pure def inner(",
+    "    x: int",
+    "  ): int = x",
+    "  { n: inner(s.n) }",
+    "}",
+  ].join("\n");
+  const { spec, issues } = parseLiterateSpec(`# Shapes\n\n## Story: Count\n\n### Shapes\n\n\`\`\`quint\n${quint}\n\`\`\`\n`, "spec/shapes.md");
+  assert(spec && issues.length === 0, `the shapes spec does not load: ${JSON.stringify(issues)}`);
+  const roles = Object.fromEntries(spec.declarations.map((decl) => [decl.name, decl.role]));
+  const expected = { State: "type", initial: "initial", sink: "transition", alwaysAfter: "always", alwaysNext: "always", pick: "transition", bag: "transition", record: "transition", mapN: "transition", noted: "transition", indented: "transition", sometimesTen: "sometimes", alwaysFlag: "always", outer: "transition" };
+  assert(JSON.stringify(roles) === JSON.stringify(expected), `the definitions read ${JSON.stringify(roles)}`);
+  const params = (name: string) => spec.declarations.find((decl) => decl.name === name)!.params.map((param) => param.type);
+
+  // A truth value named like a rule states that rule; any other constant stays a definition.
+  const constants = [
+    "type Flag = bool",
+    "pure val alwaysDeclared: bool = false",
+    "pure val sometimesInferred = 1 > 2",
+    "pure val alwaysBelow: bool =",
+    "  false",
+    "pure val stepAliased: Flag = false",
+    "pure val leadsToNowhere: bool = false",
+    "pure val lawNever: bool = false",
+    "pure val refinesNothing: bool = false",
+    "pure val alwaysHasValues: bool = false",
+    "pure val stepSize: int = 2",
+    "pure val stepCount = 2",
+    "pure val lawName = \"commutes\"",
+    "pure val alwaysNames = Set(\"a\", \"b\")",
+    "pure val stepDefaults = { size: 2 }",
+    "pure val amountValues = Set(1, 2)",
+  ].join("\n");
+  const read = parseLiterateSpec(`# Constants\n\n## Story: Count\n\n### Constants\n\n\`\`\`quint\n${constants}\n\`\`\`\n`, "spec/constants.md").spec!;
+  const stated = read.declarations.map((decl) => `${decl.name}:${decl.role}`).join(" ");
+  assert(stated === "Flag:type alwaysDeclared:always sometimesInferred:sometimes alwaysBelow:always stepAliased:step leadsToNowhere:leadsTo lawNever:law refinesNothing:refines alwaysHasValues:always stepSize:helper stepCount:helper lawName:helper alwaysNames:helper stepDefaults:helper amountValues:values", `the constants read ${stated}`);
+  assert(JSON.stringify([params("pick"), params("mapN"), params("noted")]) === JSON.stringify([["State", "(int, int)"], ["State", "(int) => int"], ["State"]]), `the parameter types read ${JSON.stringify([params("pick"), params("mapN"), params("noted")])}`);
+
+  // Without a type written, only a body that can be nothing but a truth value states a rule; a
+  // function from the state typed as one states it over the state.
+  const bodies = [
+    "pure val alwaysDeclared: bool = true",
+    "pure def isOk(x: int): bool = x > 0",
+    "pure val alwaysSpread =\n  Set(1, 2)",
+    "pure val sometimesListed = [\"a\", \"b\"]",
+    "pure val alwaysNested = Set(\n  Set(1),\n)",
+    "pure val alwaysRecord = {\n  n: 0\n}",
+    "pure val alwaysSum = initial.n + 5",
+    "pure val alwaysUnion = Set(1).union(Set(2))",
+    "pure val sometimesLimit = 1 + 2",
+    "pure val alwaysPair = (1 == 1, 2)",
+    "pure val stepSum = 1 + 1",
+    "pure val alwaysByIf = if (true) 1 else 2",
+    "pure def alwaysTyped: Set[str] = Set(\"a\")",
+    "pure def lawTyped: int = 3",
+    "pure val alwaysJoined =\n  1 > 0\n    and 2 > 1",
+    "pure val sometimesAsked = Set(1).forall(x => x > 0)",
+    "pure val alwaysCalled = isOk(1)",
+    "pure val lawWrapped = ((alwaysDeclared) or false)",
+    "pure def alwaysShaped: (State) => bool = s => s.n >= 0",
+    "pure def stepShaped: (State, State) => bool = (a, b) => b.n >= a.n",
+  ].join("\n");
+  const shaped = parseLiterateSpec(`# Bodies\n\n## Story: Count\n\n### Bodies\n\n\`\`\`quint\n${bodies}\n\`\`\`\n`, "spec/bodies.md").spec!;
+  const bodyRoles = shaped.declarations.map((decl) => `${decl.name}:${decl.role}`).join(" ");
+  assert(bodyRoles === "alwaysDeclared:always isOk:helper alwaysSpread:helper sometimesListed:helper alwaysNested:helper alwaysRecord:helper alwaysSum:helper alwaysUnion:helper sometimesLimit:helper alwaysPair:helper stepSum:helper alwaysByIf:helper alwaysTyped:helper lawTyped:helper alwaysJoined:always sometimesAsked:sometimes alwaysCalled:always lawWrapped:law alwaysShaped:always stepShaped:step", `the bodies read ${bodyRoles}`);
+  const typesOf = (name: string) => shaped.declarations.find((decl) => decl.name === name)!;
+  assert(JSON.stringify([typesOf("alwaysShaped").params.map((param) => param.type), typesOf("alwaysShaped").returnType, typesOf("stepShaped").params.map((param) => param.type)]) === JSON.stringify([["State"], "bool", ["State", "State"]]), `the function types read ${JSON.stringify([typesOf("alwaysShaped"), typesOf("stepShaped")])}`);
+
+  // So is an `if` or `match` whose every branch can only be a truth value, and the name of a
+  // definition written without a type that can only be one, through others in any order. A name
+  // a parameter or a pattern binds is not that definition, and a body that opens with a
+  // definition of its own is not read.
+  const branched = [
+    "type Mode = On | Off(int)",
+    "pure val mode: Mode = On",
+    "pure val alwaysBegun = begun",
+    "pure val begun = started",
+    "pure val started = true",
+    "pure def isPositive(n) = n > 0",
+    "pure def same(started) = started",
+    "pure val alwaysChosen = if (1 > 0) false else true",
+    "pure val alwaysChained = if (true) if (false) true else false else 1 == 1",
+    "pure val alwaysCounted = if (true) 1 else 2",
+    "pure val sometimesMatched = match mode {\n  | On => true\n  | Off(n) => n > 0\n}",
+    "pure val sometimesBound = match mode { | On => true | Off(started) => started }",
+    "pure val alwaysStarted = started",
+    "pure val alwaysPositive = isPositive(3)",
+    "pure val alwaysSame = same(3)",
+    "pure val alwaysLet =\n  val limit = 1\n  limit > 0",
+  ].join("\n");
+  const chosen = parseLiterateSpec(`# Branches\n\n## Story: Count\n\n### Branches\n\n\`\`\`quint\n${branched}\n\`\`\`\n`, "spec/branches.md").spec!;
+  const branchRoles = chosen.declarations.map((decl) => `${decl.name}:${decl.role}`).join(" ");
+  assert(branchRoles === "Mode:type mode:helper alwaysBegun:always begun:helper started:helper isPositive:helper same:helper alwaysChosen:always alwaysChained:always alwaysCounted:helper sometimesMatched:sometimes sometimesBound:helper alwaysStarted:always alwaysPositive:always alwaysSame:helper alwaysLet:helper", `the branches read ${branchRoles}`);
+}
+
+/** Without Quint nothing typechecks or runs the model, so no stage of it reads as passed. */
+async function withoutQuintChecks(): Promise<void> {
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/counter.md", "# Counter\n\n## Story: Count\n\n### Counting\n\n```quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\n```\n");
+    const path = process.env.PATH;
+    process.env.PATH = join(repo, "no-tools");
+    let stages: ReadonlyArray<StageOutcome>;
+    try {
+      stages = (await runSpecPipeline(repo)).stages;
+    } finally {
+      process.env.PATH = path;
+    }
+    for (const name of ["model", "always", "sometimes", "replay"]) {
+      const stage = stages.find((s) => s.stage === name);
+      assert(stage?.status === "skipped", `without Quint the ${name} stage reads ${JSON.stringify(stage)}`);
+    }
+    // The unsigned spec waits for review, which comes first; past that, the missing tool does.
+    const next = nextStep(stages.map((stage) => (stage.stage === "review" ? { ...stage, status: "ok" as const } : stage)));
+    assert(next.stage === "model" && next.action.startsWith("Install the pinned tool to stop skipping model"), `without Quint the next step reads ${JSON.stringify(next)}`);
+  });
+}
+
+/**
+ * A dependency the lock does not list counts as signed off while the lock records the rule that
+ * defines it as it reads now; a changed definition, or a listed one that is gone, is a change.
+ */
+async function signedDependencyChecks(): Promise<void> {
+  await withTemp((repo) => {
+    const spec = (limit: number) => writeRel(repo, "spec/probe.md", `# Probe\n\n## Story: Count\n\n### Limits\n\n\`\`\`quint\npure val limit: int = ${limit}\n\`\`\`\n\n### Counting\n\n\`\`\`quint\ntype State = { count: int }\npure def below(s: State): bool = s.count < limit\n\`\`\`\n`);
+    const counting = "Story: Count / Counting";
+    const findings = () => diffAgainstLock(repo).findings.map((finding) => `${finding.kind} ${finding.key}`).join("; ");
+    const relist = (deps: Record<string, string> | undefined) => {
+      const lock = JSON.parse(readFileSync(join(repo, "spec/lock.json"), "utf8"));
+      lock.specs["spec/probe.md"][counting].deps = deps;
+      writeRel(repo, "spec/lock.json", `${JSON.stringify(lock)}\n`);
+    };
+    spec(3);
+    assert(writeLockFile(repo).ok, "the probe was not signed off");
+    const listed = readLockFile(repo)!.specs["spec/probe.md"][counting];
+    assert(typeof listed === "object" && Object.keys(listed.deps ?? {}).join() === "limit (Story: Count / Limits)", `the dependency reads ${JSON.stringify(listed)}`);
+    // As an earlier reading of the same specs signed them off, without the dependency.
+    relist(undefined);
+    assert(findings() === "", `a dependency on an unchanged rule reads as a change: ${findings()}`);
+    spec(4);
+    assert(findings() === `model-changed Story: Count / Limits; transitive-changed ${counting}`, `a changed definition reads ${findings()}`);
+    spec(3);
+    relist({ "gone (Story: Count / Limits)": "0".repeat(64) });
+    assert(findings() === `transitive-changed ${counting}`, `a listed dependency that is gone reads ${findings() || "as signed off"}`);
+  });
+}
+
+/** A trace of the initial state alone shows no behaviour, so the traces stage does not pass on it. */
+async function idleTraceChecks(): Promise<void> {
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/counter.md", "# Counter\n\n## Story: Count\n\n### Counting\n\n```quint\npure val limit: int = 1\n```\n");
+    writeRel(repo, "test/traces/counter.jsonl", '{"state":{"count":0}}\n');
+    writeRel(repo, "test/traces/stepped.jsonl", '{"state":{"count":0}}\n{"event":{"type":"bump"},"state":{"count":1}}\n');
+    const { stages } = await runSpecPipeline(repo);
+    const traces = stages.find((stage) => stage.stage === "traces");
+    assert(traces?.status === "warn" && traces.reason === "no step after the initial state in test/traces/counter.jsonl; 2 JSONL trace(s) validated (1 step(s))", `a trace with no step reads ${JSON.stringify(traces)}`);
+    assert(nextStep([traces]).action.startsWith("A trace of the initial state alone"), "a trace with no step did not get its own fix");
+  });
+}
+
+/** One spec, `probe`, with these Quint declarations, run through the pipeline. */
+async function pipelineOf(quint: string): Promise<Awaited<ReturnType<typeof runSpecPipeline>>> {
+  let result!: Awaited<ReturnType<typeof runSpecPipeline>>;
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/probe.md", `# Probe\n\n## Story: Count\n\n### Counting\n\n\`\`\`quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\n${quint}\n\`\`\`\n`);
+    result = await runSpecPipeline(repo);
+  });
+  return result;
+}
+
+/** A run counts only when it takes a step, and a goal only when a step reaches it. */
+async function modelRunChecks(): Promise<void> {
+  const stage = (result: Awaited<ReturnType<typeof runSpecPipeline>>, name: string): StageOutcome => result.stages.find((item) => item.stage === name)!;
+  const property = (result: Awaited<ReturnType<typeof runSpecPipeline>>, decl: string) => result.properties.find((item) => item.decl === decl)?.status;
+
+  const stuck = await pipelineOf("pure def canBump(s: State): bool = false\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysAtMostOne(s: State): bool = s.count <= 1\npure def sometimesBumped(s: State): bool = s.count > 0");
+  for (const name of ["always", "sometimes"]) assert(stage(stuck, name).status === "error" && stage(stuck, name).reason.startsWith("no step was taken for probe."), `a model that never steps passes ${name}: ${JSON.stringify(stage(stuck, name))}`);
+  assert(property(stuck, "alwaysAtMostOne") === "no-step" && property(stuck, "sometimesBumped") === "no-step", `a model that never steps records ${JSON.stringify(stuck.properties)}`);
+  const next = nextStep(stuck.stages);
+  assert(next.stage === "always" && next.action.startsWith("No run took a step"), `a model that never steps asks next: ${JSON.stringify(next)}`);
+
+  const atStart = await pipelineOf("pure def canBump(s: State): bool = s.count < 3\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\npure def sometimesZero(s: State): bool = s.count == 0\npure def sometimesTwo(s: State): bool = s.count == 2");
+  assert(stage(atStart, "always").status === "ok" && stage(atStart, "always").reason.endsWith("some runs stopped early, after as few as 3 step(s)"), `runs that stop early read ${JSON.stringify(stage(atStart, "always"))}`);
+  assert(stage(atStart, "sometimes").status === "warn" && stage(atStart, "sometimes").reason === "holds in the initial state: probe.sometimesZero", `a goal that holds at the start reads ${JSON.stringify(stage(atStart, "sometimes"))}`);
+  assert(property(atStart, "sometimesZero") === "at-start" && property(atStart, "sometimesTwo") === "holds", `the goals read ${JSON.stringify(atStart.properties)}`);
+
+  // An event no run takes is named: nothing was checked after it.
+  const unfired = await pipelineOf('pure val admins: Set[str] = Set("root")\npure def canPromote(s: State, by: str): bool = admins.contains(by)\npure def promote(s: State, by: str): State = { count: s.count + 2 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0');
+  assert(stage(unfired, "always").status === "warn" && stage(unfired, "always").reason.startsWith("no simulated run fired probe.promote; 1 always invariant(s) held"), `an event no run takes reads ${JSON.stringify(stage(unfired, "always"))}`);
+
+  // A module whose runs all stop at a goal is run once more to the end: events and steps are still judged.
+  const goalsOnly = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure def canReset(s: State): bool = s.count > 1000\npure def reset(s: State): State = { count: 0 }\npure def sometimesTwo(s: State): bool = s.count == 2");
+  assert(stage(goalsOnly, "sometimes").status === "warn" && stage(goalsOnly, "sometimes").reason.startsWith("no simulated run fired probe.reset; 1 sometimes witness(es) reached") && goalsOnly.checks.some((check) => check.id === "event.probe.reset"), `an event no goal run takes reads ${JSON.stringify(stage(goalsOnly, "sometimes"))}`);
+  const stuckGoals = await pipelineOf("pure def canBump(s: State): bool = false\npure def bump(s: State): State = { count: s.count + 1 }\npure def sometimesZero(s: State): bool = s.count == 0");
+  assert(stage(stuckGoals, "sometimes").status === "error" && stage(stuckGoals, "sometimes").reason.startsWith("no step was taken for probe") && stuckGoals.checks.some((check) => check.id === "sometimes.probe" && check.status === "error"), `a stuck model with a goal at its start reads ${JSON.stringify(stage(stuckGoals, "sometimes"))}`);
+  assert(unfired.checks.some((check) => check.id === "event.probe.promote" && check.status === "warn") && !unfired.checks.some((check) => check.id === "event.probe.bump"), `the events read ${JSON.stringify(unfired.checks.map((check) => check.id))}`);
+  assert(nextStep(unfired.stages.map((item) => (item.stage === "review" ? { ...item, status: "ok" as const } : item))).action.startsWith("An event no run takes"), "an event no run takes did not get its own fix");
+
+  // A head over several lines is read, so a transition and an invariant written so are run.
+  const wrapped = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure def sink(\n  s: State\n): State = { count: -100 }\npure def alwaysNotNegative(\n  s: State\n): bool = s.count >= 0");
+  assert(stage(wrapped, "always").status === "error" && property(wrapped, "alwaysNotNegative") === "broken", `definitions over several lines read ${JSON.stringify([stage(wrapped, "always"), wrapped.properties])}`);
+
+  // A definition the check does not read fails the model, never silently left out; helpers and
+  // variant constructors are not asked for.
+  const unread = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\ndef jump(s: State): State = { count: s.count + 2 }\ndef alwaysBelowTwo(s: State): bool = s.count < 2\ndef canBump(s: State): bool = true");
+  assert(stage(unread, "model").status === "error" && stage(unread, "model").reason.startsWith("the check does not read `") && stage(unread, "model").reason.endsWith("and 2 more") && !unread.typechecked, `unread definitions read ${JSON.stringify(stage(unread, "model"))}`);
+  const named = unread.checks.filter((check) => check.id.startsWith("model.spec/probe.md:")).map((check) => check.detail.split(" written")[0]).sort();
+  assert(JSON.stringify(named) === JSON.stringify(["`alwaysBelowTwo` is an invariant", "`canBump` is a guard", "`jump` is an event"]), `the unread definitions are named ${JSON.stringify(named)}`);
+  assert(stage(unread, "always").status === "skipped" && nextStep(unread.stages).action.startsWith("Declare each definition the model stage names"), `after unread definitions the stages read ${JSON.stringify([stage(unread, "always"), nextStep(unread.stages)])}`);
+  const helpers = await pipelineOf("type Op = Add(int) | Clear\ndef twice(x: int): int = x * 2\ndef same(s) = s\ndef digits(s) = { digit: s.count }\npure def bump(s: State): State = {\n  val after = s.count + 1\n  { count: after }\n}\npure def alwaysNotNegative(s: State): bool = s.count >= 0");
+  assert(stage(helpers, "model").status === "ok" && !stage(helpers, "model").reason.includes("not compared"), `helpers and constructors read ${JSON.stringify(stage(helpers, "model"))}`);
+
+  // Quint's types tell an event or a guard however its head is written, and a name nested or
+  // quoted somewhere else does not stand in for it.
+  const typed = await pipelineOf([
+    "type Next = State",
+    "pure def bump(s: State): State = {",
+    "  pure val sink = 1",
+    "  { count: s.count + sink }",
+    "}",
+    'pure val note = "see def fall for the details"',
+    "def sink(s) = { count: -100 }",
+    "def fall(s: State): State = { count: -1 }",
+    "pure def halve(s) = { count: s.count / 2 }",
+    "pure def lower(s: State): Next = { count: -2 }",
+    "pure def leap: (State) => State = s => { count: -3 }",
+    'def pay(s) = { state: { count: s.count - 1 }, out: List("paid") }',
+    "def canBump(s) = s.count < 2",
+    "pure def canHalve(s: Next): bool = true",
+    "pure def canReset(s: State): State = { count: 0 }",
+    "pure def canPayOut(s: State): { state: State, out: int } = { state: s, out: 1 }",
+  ].join("\n"));
+  const typedNames = typed.checks.filter((check) => check.id.startsWith("model.spec/probe.md:")).map((check) => check.detail.split(" written")[0].replaceAll("`", "")).sort().join("; ");
+  assert(typedNames === "canBump is a guard; canHalve is a guard; canPayOut is an event; canReset is an event; fall is an event; halve is an event; leap is an event; lower is an event; pay is an event; sink is an event", `definitions read by their types are named ${typedNames || JSON.stringify(typed.stages[0])}`);
+  assert(typed.checks.some((check) => check.detail.endsWith("declare it `pure def sink(s: State, ...): State` at the start of its line")), `an unread event is not told how to be written: ${JSON.stringify(typed.checks)}`);
+  // One that returns the state beside `out` is told the form with `out`.
+  const advice = (name: string) => typed.checks.find((check) => check.detail.startsWith(`\`${name}\` is`))?.detail.split("; ").slice(1).join("; ");
+  assert(advice("pay") === "declare it `pure def pay(s: State, ...): { state: State, out: ... }` at the start of its line", `an unread event with effects is told ${advice("pay")}`);
+  assert(advice("canPayOut")?.endsWith("taking `State` and returning `{ state: State, out: ... }`") && advice("canReset")?.endsWith("taking and returning `State`"), `events named like guards are told ${advice("canPayOut")} and ${advice("canReset")}`);
+  // One without types that another definition names is a helper, in its own spec or another, and
+  // one with a guard named for it is an event wherever it is named.
+  const helped = await pipelineOf("pure def clamp(s) = { count: if (s.count > 5) 5 else s.count }\npure def bump(s: State): State = clamp({ count: s.count + 1 })\npure def alwaysAtMostFive(s: State): bool = s.count <= 5");
+  assert(stage(helped, "model").status === "ok" && property(helped, "alwaysAtMostFive") === "holds", `a helper without types reads ${JSON.stringify([helped.stages[0], helped.checks])}`);
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/counter/index.md", "# Counter\n\n## Story: Count\n\n### Counting\n\n```quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def clamp(s) = { count: if (s.count > 5) 5 else s.count }\npure def sink(s) = { count: -100 }\npure def canSink(s: State): bool = sink(s).count > 0\n```\n");
+    writeRel(repo, "spec/counter/limits.md", '# Limits\n\n## Story: Limit\n\n### Limiting\n\n```quint\nimport counter.* from "./index"\npure def leap(s: State): State = clamp({ count: s.count + 10 })\n```\n');
+    const { checks } = await runSpecPipeline(repo);
+    const unreadHere = checks.filter((check) => check.id.startsWith("model.spec/")).map((check) => `${check.id} ${check.detail.split(" written")[0]}`);
+    assert(JSON.stringify(unreadHere) === JSON.stringify(["model.spec/counter/index.md:12 `sink` is an event"]), `a helper another spec calls and a guarded event read ${JSON.stringify(unreadHere)}`);
+  });
+  // A rule or a law that names an event without types, directly or through a helper, leaves it
+  // an event: the model stage names it, and no rule takes it out of the step.
+  for (const namer of [
+    "pure def alwaysSinkable(s: State): bool = sink(s).count < 100",
+    "pure def lawSinkLowers(s: State): bool = sink(s).count < s.count",
+    "pure def sinkable(s: State): bool = sink(s).count < 100\npure def alwaysSinkable(s: State): bool = sinkable(s)",
+  ]) {
+    const named = await pipelineOf(`pure def bump(s: State): State = { count: s.count + 1 }\npure def sink(s) = { count: s.count - 100 }\n${namer}\npure def alwaysNotNegative(s: State): bool = s.count >= 0`);
+    const said = named.checks.filter((check) => check.id.startsWith("model.spec/")).map((check) => check.detail.split(" written")[0]);
+    assert(stage(named, "model").status === "error" && JSON.stringify(said) === JSON.stringify(["`sink` is an event"]), `an event that ${namer.split("(")[0]} names reads ${JSON.stringify([stage(named, "model"), said])}`);
+  }
+
+  // Values named like rules run nothing, and a rule written as a function runs on the state. An
+  // `if`, a `match` or a name that can only be a truth value is run without its type; a body
+  // that opens with a definition of its own still asks for one.
+  const values = await pipelineOf([
+    "pure def bump(s: State): State = { count: s.count + 1 }",
+    "pure val alwaysSpread =\n  Set(1, 2)",
+    "pure val alwaysSum = initial.count + 5",
+    "pure val alwaysUnion = Set(1).union(Set(2))",
+    "pure val stepSum = 1 + 1",
+    'pure def alwaysTyped: Set[str] = Set("a")',
+    "pure val alwaysCounted = initial.count == 0",
+    "pure def alwaysShaped: (State) => bool = s => s.count >= 0",
+    "pure def sometimesShaped: (State) => bool = s => s.count == 3",
+    "type Mode = On | Off",
+    "pure val mode: Mode = On",
+    "pure val started = true",
+    "pure val alwaysChosen = if (initial.count > 0) false else true",
+    "pure val alwaysStarted = started",
+    "pure val alwaysMatched = match mode {\n  | On => true\n  | Off => false\n}",
+  ].join("\n"));
+  assert(stage(values, "model").status === "ok" && stage(values, "always").status === "ok" && ["alwaysCounted", "alwaysShaped", "sometimesShaped", "alwaysChosen", "alwaysStarted", "alwaysMatched"].every((decl) => property(values, decl) === "holds") && !values.checks.some((check) => check.id.startsWith("unrun.")), `values and function rules read ${JSON.stringify([values.stages, values.properties])}`);
+  const chosen = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure val alwaysChosen =\n  val limit = 1\n  limit > 0");
+  assert(stage(chosen, "model").status === "error" && chosen.checks.some((check) => check.detail.includes("or `pure val alwaysChosen: bool`")), `a truth value no reading can tell without its type reads ${JSON.stringify([chosen.stages[0], chosen.checks])}`);
+  // A `val` in a body written without braces belongs to that body, not to the block.
+  const shadowed = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure val level = 3\npure def sometimesHigh(s: State): bool =\n  val level = s.count\n  level > 2\npure val alwaysLevel = level");
+  assert(stage(shadowed, "model").status === "ok" && property(shadowed, "alwaysLevel") === undefined && property(shadowed, "sometimesHigh") === "holds", `a val inside a body reads ${JSON.stringify([shadowed.stages, shadowed.properties])}`);
+
+  // A guard whose result is another name for bool is applied.
+  const flagged = await pipelineOf("type Flag = bool\ntype Open = Flag\npure def canBump(s: State): Open = s.count < 1\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysAtMostOne(s: State): bool = s.count <= 1");
+  assert(stage(flagged, "model").status === "ok" && property(flagged, "alwaysAtMostOne") === "holds", `a guard returning an alias of bool reads ${JSON.stringify([flagged.stages[0], flagged.properties])}`);
+
+  // A constant that states a rule is run, or listed, and never held by definition.
+  const claims = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\npure val alwaysBroken: bool = false\npure val sometimesNever: bool = false\npure val lawNever: bool = false");
+  assert(property(claims, "alwaysBroken") === "broken" && property(claims, "alwaysNotNegative") === "holds" && property(claims, "sometimesNever") === "unreached" && claims.checks.some((check) => check.id === "unrun.probe.lawNever"), `false constants read ${JSON.stringify([claims.stages, claims.properties])}`);
+
+  // Without a machine, a rule over nothing is run alone: false fails its stage, true passes it.
+  const still = await pipelineOf("pure def double(x: int): int = x * 2\npure val alwaysDoubles: bool = double(2) == 5\npure val sometimesFour: bool = double(2) == 4\npure val sometimesFive: bool = double(2) == 5");
+  assert(stage(still, "always").status === "error" && stage(still, "always").reason === "false without a step: probe.alwaysDoubles" && stage(still, "sometimes").status === "warn" && stage(still, "sometimes").reason === "false without a step: probe.sometimesFive", `false constants without a machine read ${JSON.stringify(still.stages)}`);
+  // No transition can change it, so the fix is to its definition, not to a transition.
+  for (const name of ["always", "sometimes"] as const) assert(nextStep([stage(still, name)]).action.startsWith("A rule that takes nothing is false in every state"), `a false constant without a machine asks next: ${JSON.stringify(nextStep([stage(still, name)]))}`);
+  assert(property(still, "alwaysDoubles") === "broken" && property(still, "sometimesFour") === "holds" && property(still, "sometimesFive") === "unreached" && still.properties.every((item) => item.seed === undefined), `constants without a machine are recorded ${JSON.stringify(still.properties)}`);
+  assert(still.checks.some((check) => check.id === "always.probe.alwaysDoubles" && check.detail === "invariant alwaysDoubles is false: it takes nothing, so it breaks without a step"), `a false constant says ${JSON.stringify(still.checks)}`);
+  // A transition no run can pick blocks no constant.
+  const sure = await pipelineOf("type Op = Add(int) | Clear\npure def perform(s: State, op: Op): State = s\npure val alwaysSure: bool = 1 + 1 == 2");
+  assert(stage(sure, "always").status === "ok" && property(sure, "alwaysSure") === "holds", `a true constant beside a transition no run can pick reads ${JSON.stringify(sure.stages)}`);
+  // One that reads a `const` with no value cannot be run, so it neither passes nor fails.
+  const open = await pipelineOf("const limit: int\npure val alwaysBounded: bool = limit > 0\npure val sometimesBounded: bool = limit > 1");
+  for (const name of ["always", "sometimes"]) assert(stage(open, name).status === "warn" && stage(open, name).reason === `no value for a \`const\` read by probe.${name}Bounded`, `a rule over a const with no value reads ${JSON.stringify(stage(open, name))}`);
+  assert(open.properties.length === 2 && open.properties.every((item) => item.status === "no-value" && item.detail === "reads `limit`, a `const` with no value") && open.checks.some((check) => check.detail === "alwaysBounded reads `limit`, a `const` with no value, so it is not known whether it holds") && nextStep(open.stages.map((item) => (item.stage === "review" ? { ...item, status: "ok" as const } : item))).action.startsWith("A rule that reads a `const`"), `a rule over a const with no value is recorded ${JSON.stringify(open.properties)}`);
+
+  // Only spec check runs a literate spec: the frontmatter verbs say they ran nothing of it.
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/probe.md", "# Probe\n\n## Story: Count\n\n### Counting\n\n```quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\npure def canBump(s: State): bool = false\npure def bump(s: State): State = { count: s.count + 1 }\n```\n");
+    const verified = await verifyChecks({ repo, only: ["probe"] });
+    assert(verified.find((check) => check.id === "literate.probe")?.status === "skipped" && !verified.some((check) => check.status === "ok") && verified.filter((check) => check.detail.includes("probe")).length === 1, `spec verify of a literate spec reads ${JSON.stringify(verified)}`);
+    const run = await alwaysChecks({ repo, only: ["probe"] });
+    assert(run.length === 1 && run[0].id === "always.probe" && run[0].status === "skipped", `spec always of a literate spec reads ${JSON.stringify(run)}`);
+  });
+
+  // A sign-off names the rules no run checked, beside the stages that did not pass: a line each,
+  // and in the console's one sentence where the rest are listed.
+  await withTemp(async (workspace) => {
+    const repo = join(workspace, "probe-app");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const steps = [1, 2, 3, 4, 5].map((n) => `pure def stepNeverShrinks${n}(old: State, new: State): bool = new.count >= old.count - ${n}`).join("\n");
+    writeRel(repo, "spec/probe.md", `# Probe\n\n## Story: Count\n\n### Counting\n\n\`\`\`quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\npure def bump(s: State): State = { count: s.count + 1 }\n${steps}\n\`\`\`\n`);
+    const { checks } = await acceptChecks({ repo, apply: false });
+    const said = checks.find((check) => check.id === "accept.lock")?.detail;
+    assert(said?.includes("; rules not run: probe.stepNeverShrinks1 (step)") && said.includes(" and 1 more"), `a sign-off over step rules reads: ${said ?? JSON.stringify(checks)}`);
+    const lines = checks.filter((check) => check.id.startsWith("unrun.")).map((check) => check.id);
+    assert(lines.length === 5 && lines.includes("unrun.probe.stepNeverShrinks5"), `a sign-off lists ${JSON.stringify(lines)}`);
+    const saved = process.env.CI_ROOT;
+    process.env.CI_ROOT = workspace;
+    try {
+      const answer = await signOff("probe-app", false);
+      assert(answer.status === 200 && String(answer.body.message).endsWith("`agentctl spec check` lists every rule not run"), `the console's sign-off answers ${JSON.stringify(answer)}`);
+    } finally {
+      if (saved === undefined) delete process.env.CI_ROOT;
+      else process.env.CI_ROOT = saved;
+    }
+  });
+
+  // Nothing to run passes nothing, and the rules no run checks are named.
+  const idle = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }");
+  for (const name of ["always", "sometimes"]) assert(stage(idle, name).status === "skipped", `with nothing to run ${name} reads ${JSON.stringify(stage(idle, name))}`);
+  const unrun = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0\npure def alwaysBounded(s: State, limit: int): bool = s.count <= limit\npure def stepNeverDecreases(a: State, b: State): bool = b.count >= a.count\npure def leadsToTen(s: State): bool = s.count < 10\npure def lawAddCommutes(x: int, y: int): bool = x + y == y + x\npure def refinesCounter(s: State): int = s.count");
+  assert(stage(unrun, "always").status === "ok" && stage(unrun, "always").reason.endsWith("not run: probe.alwaysBounded (always over more than the state), probe.stepNeverDecreases (step), probe.leadsToTen (leadsTo), probe.lawAddCommutes (law) and 1 more"), `the rules not run read ${JSON.stringify(stage(unrun, "always"))}`);
+  const listed = unrun.checks.filter((check) => check.id.startsWith("unrun.")).map((check) => `${check.id} ${check.status}`);
+  assert(listed.length === 5 && listed.every((line) => line.endsWith(" skipped")) && listed.includes("unrun.probe.refinesCounter skipped"), `the check lines of rules not run read ${JSON.stringify(listed)}`);
 }
 
 /** The `next:` step names the one thing to do first, and never calls a run with skipped stages passing. */
@@ -390,15 +833,28 @@ function nextStepChecks(): void {
   const broken = set(set(green, "tests", "warn", "no citations"), "always", "error", "invariant(s) failed: m.alwaysX");
   assert(nextStep(broken).stage === "always" && nextStep(broken).action.startsWith("An invariant broke"), "an error did not come before a warning");
   assert(nextStep(set(green, "tests", "warn", "no citations")).action.startsWith("No test cites"), "a warning did not use its own fix");
-  const missing = set(green, "proof", "skipped", "lsc is not installed");
-  assert(nextStep(missing).stage === "proof" && nextStep(missing).action.includes("never counts as passed"), "a stage skipped for a missing tool was not named");
+  const missing = set(green, "always", "skipped", "quint is not installed on PATH or node_modules/.bin");
+  assert(nextStep(missing).stage === "always" && nextStep(missing).action.includes("never counts as passed"), "a stage skipped for a missing tool was not named");
+  // No install makes the check run a proof, so it asks for none.
+  const unproved = nextStep(set(green, "proof", "skipped", "this check runs no proof (lsc, dafny not installed)")).action;
+  assert(unproved.startsWith("No stage failed; 1 skipped (proof)"), `a missing proof tool was asked for, though none would run: ${unproved}`);
   const empty = all("skipped", "no literate specs in spec/");
   assert(nextStep(empty).action.startsWith("Write the first literate spec"), "a repository without specs was not asked for its first spec");
   const skipped = set(green, "explore", "skipped", "no index.html, src/index.html, or bombadil config");
   const said = nextStep(skipped).action;
   assert(said.startsWith("No stage failed; 1 skipped (explore)") && !said.includes("All ten"), `a run with a skipped stage was called passing: ${said}`);
 
+  // A broken trace is a matter of its form: no check compares a trace with the model.
+  const junk = nextStep(set(green, "traces", "error", "test/traces/a.jsonl:2: step line must contain \"event\"")).action;
+  assert(junk.startsWith("A recorded JSONL trace is not well formed") && !junk.includes("model"), `a broken trace asks: ${junk}`);
+
+  // A sign-off's answer names what its run did not pass; review is what it settles.
   const review = set(green, "review", "warn", "2 unaccepted change(s)");
+  assert(notPassed(green) === undefined && notPassed(review) === undefined, "a sign-off with every other stage passed names one");
+  const unpassed = notPassed(set(set(review, "explore", "skipped", "no targets"), "traces", "warn", "no step"));
+  assert(unpassed === "not passed in this run: skipped explore; warned traces", `a sign-off over skipped and warned stages reads: ${unpassed}`);
+  const lawful = notPassed(green, [{ module: "probe", decl: "lawKept", kind: "law" }]);
+  assert(lawful === "not passed in this run: rules not run: probe.lawKept (law)", `a sign-off over a rule no run checked reads: ${lawful}`);
   const frozen = freezeStages(review);
   assert(frozen.find((stage) => stage.stage === "review")?.status === "error" && frozen.filter((stage) => stage.status === "error").length === 1, "--frozen did not turn only the review warning into an error");
   assert(nextStep(frozen).action.startsWith("Unaccepted spec changes in a frozen check"), "a frozen review error did not get its own fix");

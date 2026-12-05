@@ -1,0 +1,59 @@
+<!doctype html>
+<!-- Does the home screen make the next note obvious? -->
+<html lang="en">
+<head><script data-agent-atlas="comment-mode">(function () {
+  "use strict";
+  var target = "http://127.0.0.1:59067";
+  var on = false;
+  function selectorOf(element) {
+    var parts = [];
+    while (element && element.nodeType === 1 && parts.length < 6) {
+      var tag = element.tagName.toLowerCase();
+      if (element.id && /^[A-Za-z][A-Za-z0-9_-]{0,40}$/.test(element.id)) { parts.unshift(tag + "#" + element.id); break; }
+      var part = tag;
+      var classes = (typeof element.className === "string" ? element.className : "").split(/\s+/).filter(function (name) { return /^[A-Za-z_][A-Za-z0-9_-]{0,40}$/.test(name); }).slice(0, 2);
+      if (classes.length) part += "." + classes.join(".");
+      var parent = element.parentElement;
+      if (parent && tag !== "html" && tag !== "body") {
+        var same = Array.prototype.filter.call(parent.children, function (child) { return child.tagName === element.tagName; });
+        if (same.length > 1) part += ":nth-of-type(" + (same.indexOf(element) + 1) + ")";
+      }
+      parts.unshift(part);
+      if (tag === "body" || tag === "html") break;
+      element = parent;
+    }
+    return parts.join(" > ").slice(0, 300);
+  }
+  function clamp(value) { return Math.max(0, Math.min(1, Math.round(value * 10000) / 10000)); }
+  window.addEventListener("message", function (event) {
+    if (event.source !== window.parent || !event.data || event.data.type !== "agent-atlas:comment-mode") return;
+    on = event.data.on === true;
+    document.documentElement.style.cursor = on ? "crosshair" : "";
+  });
+  window.addEventListener("click", function (event) {
+    if (!on || window.parent === window) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    var element = event.target && event.target.nodeType === 1 ? event.target : event.target && event.target.parentElement;
+    if (!element) return;
+    var text = String(element.innerText || element.textContent || "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+    var x = event.clientX;
+    var y = event.clientY;
+    if (event.detail === 0 || (x === 0 && y === 0)) {
+      var box = element.getBoundingClientRect();
+      x = box.left + box.width / 2;
+      y = box.top + box.height / 2;
+    }
+    window.parent.postMessage({ type: "agent-atlas:comment", selector: selectorOf(element) || element.tagName.toLowerCase(), text: text, x: clamp(x / (window.innerWidth || 1)), y: clamp(y / (window.innerHeight || 1)) }, target);
+  }, true);
+})();</script>
+<meta charset="utf-8" />
+<title>Notes home</title>
+<style>body { font-family: system-ui; margin: 2rem; } button { padding: .5rem 1rem; }</style>
+</head>
+<body>
+<h1>Your notes</h1>
+<ul><li>Groceries</li><li>Ideas for the weekend</li></ul>
+<button type="button">New note</button>
+</body>
+</html>

@@ -1,0 +1,16 @@
+:root { color-scheme: light dark; --accent: #0a6358; --surface: #f7faf9; --ink: #0b1917; --line: color-mix(in srgb, var(--ink) 14%, transparent); --control-line: color-mix(in srgb, var(--ink) 55%, transparent); font-family: system-ui, sans-serif; line-height: 1.5; }
+body { margin: 0; background: var(--surface); color: var(--ink); }
+main { max-width: 32rem; margin: 0 auto; padding: max(1.5rem, env(safe-area-inset-top)) 1.25rem 2.5rem; }
+h1 { margin: 0 0 .25rem; font-size: 1.6rem; }
+h2 { margin: 2rem 0 .5rem; font-size: 1.15rem; }
+header p, .hint { margin: 0 0 1rem; opacity: .75; }
+form { display: grid; gap: .5rem; }
+input, textarea { font: inherit; font-size: 1rem; padding: .7rem; border: 1px solid var(--control-line); border-radius: .5rem; background: transparent; color: inherit; }
+#code { font-variant-numeric: tabular-nums; letter-spacing: .3em; font-size: 1.4rem; }
+button { justify-self: start; min-height: 2.75rem; font: inherit; padding: .5rem 1rem; border: 1px solid var(--accent); border-radius: .5rem; background: var(--accent); color: #fff; cursor: pointer; }
+button.quiet { background: transparent; color: inherit; border-color: var(--control-line); }
+ul { list-style: none; margin: 1rem 0 0; padding: 0; }
+li { display: flex; gap: 1rem; align-items: start; justify-content: space-between; padding: .8rem 0; border-top: 1px solid var(--line); }
+li p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (prefers-color-scheme: dark) { :root { --accent: #3ae7ba; --surface: #0b1917; --ink: #e7f3f0; } button:not(.quiet) { color: #041620; } }

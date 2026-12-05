@@ -25,7 +25,27 @@ import { specLiterateChecks } from "./spec-literate.test.ts";
 import { storeCommandChecks } from "./store-commands.test.ts";
 import { skillLinkChecks } from "./skill-links.test.ts";
 import { phoneToolChecks } from "./phone-tools.test.ts";
+import { setupWizardChecks } from "./setup-wizard.test.ts";
+import { toolchainSetupChecks } from "./toolchain-setup.test.ts";
 import { skillsApplyChecks } from "./skills-apply.test.ts";
+import { contrastGateChecks } from "./contrast.test.ts";
+import { docsCheckChecks } from "./docs-check.test.ts";
+import { lineDiffChecks } from "./line-diff.test.ts";
+import { repoStatusChecks } from "./repo-status.test.ts";
+import { repoAccessChecks } from "./repo-access.test.ts";
+import { specRuleEditChecks } from "./spec-rule-edit.test.ts";
+import { reviewDiffChecks } from "./spec-review-diff.test.ts";
+import { prototypeChecks } from "./prototypes.test.ts";
+import { specConsoleRouteChecks } from "./spec-console-routes.test.ts";
+import { specConsoleViewChecks } from "./spec-console-views.test.ts";
+import { liveChecks } from "./live.test.ts";
+import { worktreeChecks } from "./worktrees.test.ts";
+import { specSimulateChecks } from "./spec-simulate.test.ts";
+import { managedFileChecks } from "./managed-files.test.ts";
+import { ciTemplateChecks } from "./ci-template.test.ts";
+import { blueprintChecks } from "./blueprints.test.ts";
+import { consoleShellChecks } from "./console-shell.test.ts";
+import { hubModeChecks } from "./hub-mode.test.ts";
 import { parseQuintJson, resolveQuint, sha256, type ModelIr } from "./quint-ir.ts";
 import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
 import { ITF_TEMPLATE, SPEC_GEN_VERSION, generate, itfTemplate } from "./spec-gen.ts";
@@ -1512,7 +1532,7 @@ function atlasBoundaryChecks(): void {
   const jsonTypes = ["application/json", "application/json; charset=utf-8"];
   const types = [undefined, ...jsonTypes, "text/plain", "application/x-www-form-urlencoded", "multipart/form-data", "application/jsonp"];
   const tokens = [undefined, token, `${token}x`, token.slice(1), ""];
-  const requests = [["POST", "/api/action/backup"], ["POST", "/api/action/render"], ["GET", "/api/overview"], ["GET", "/api/check/fleet"], ["OPTIONS", "/api/action/backup"], ["GET", "/"], ["GET", "/docs/agent-atlas.md"]];
+  const requests = [["POST", "/api/action/backup"], ["POST", "/api/action/render"], ["GET", "/api/overview"], ["GET", "/api/check/fleet"], ["GET", "/api/console/simulate"], ["GET", "/api/console/replay"], ["OPTIONS", "/api/action/backup"], ["GET", "/"], ["GET", "/docs/agent-atlas.md"]];
   let served = 0;
   let refused = 0;
   for (const host of [...own, ...foreign]) {
@@ -1524,7 +1544,9 @@ function atlasBoundaryChecks(): void {
         const notCrossOrigin = (kind === "absent" || originOwn) && (site === undefined || site === "same-origin" || site === "none");
         const action = method === "POST" && path.startsWith("/api/action/");
         const proof = (originOwn || site === "same-origin") && jsonTypes.includes(type ?? "") && sent === token;
-        const expected = host !== undefined && own.includes(host) && (!path.startsWith("/api/") || (notCrossOrigin && (!action || proof)));
+        // The simulator and a replay run Quint on a read, so they need the page token as an action does.
+        const tokenRead = path === "/api/console/simulate" || path === "/api/console/replay";
+        const expected = host !== undefined && own.includes(host) && (!path.startsWith("/api/") || (notCrossOrigin && (!action || proof) && (!tokenRead || sent === token)));
         const allowed = refusal(method, path, headers, loopback) === null;
         assert(allowed === expected, `the wizard ${allowed ? "serves" : "refuses"} ${method} ${path} with ${JSON.stringify(headers)}`);
         if (allowed) served += 1;
@@ -1583,7 +1605,12 @@ async function consoleRouteChecks(port: number, origin: string, token: string): 
     assert(response.status === 404, `console specs answered ${response.status} for repo ${traversal}`);
   }
   assert((await get("/api/console/nothing")).status === 404, "an unknown console payload did not 404");
-  const fromPage = { "content-type": "application/json", origin, [TOKEN_HEADER]: token };
+  // No agent ticked, or one the store does not know, links nothing instead of the defaults.
+  for (const [agents, why] of [["", "no agent named"], ["claud", "unknown agent: claud"]]) {
+    const plan = await get(`/api/console/link-plan?repo=self&agents=${agents}&guardrails=0`);
+    assert(plan.status === 400 && plan.text.includes(why), `the link plan for agents "${agents}" answered ${plan.status}: ${plan.text.slice(0, 200)}`);
+  }
+  const fromPage ={ "content-type": "application/json", origin, [TOKEN_HEADER]: token };
   const action = (name: string, headers: Record<string, string>, body: unknown) => rawRequest(port, { method: "POST", path: `/api/action/${name}`, headers, body: JSON.stringify(body) });
   for (const name of ["spec-check", "spec-new", "spec-save", "spec-accept", "skills-link", "scaffold"]) {
     assert(await action(name, { "content-type": "application/json", origin }, { repo: "self", confirm: true }) === 403, `${name} ran without the page token`);
@@ -1594,12 +1621,90 @@ async function consoleRouteChecks(port: number, origin: string, token: string): 
   assert(await action("scaffold", fromPage, { blueprint: "local-first-app", name: "../escape", confirm: true }) === 400, "scaffold accepted a path for a name");
 }
 
+/** The rules of a stylesheet (at-rule blocks skipped, the rules inside them kept): selectors and declarations. */
+function styleRules(css: string): { selectors: string[]; declarations: Map<string, string> }[] {
+  const text = css.replace(/\/\*[\s\S]*?\*\//gu, " ");
+  const rules: { selectors: string[]; declarations: Map<string, string> }[] = [];
+  const open: string[] = [];
+  let start = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === "{") {
+      open.push(text.slice(start, index).trim());
+      start = index + 1;
+    } else if (text[index] === "}") {
+      const prelude = open.pop() ?? "";
+      if (!prelude.startsWith("@")) {
+        const declarations = new Map<string, string>();
+        for (const item of text.slice(start, index).split(/;(?![^(]*\))/u)) {
+          const colon = item.indexOf(":");
+          if (colon > 0) declarations.set(item.slice(0, colon).trim(), item.slice(colon + 1).trim());
+        }
+        rules.push({ selectors: prelude.split(",").map((selector) => selector.trim().replace(/\s+/gu, " ")), declarations });
+      }
+      start = index + 1;
+    }
+  }
+  return rules;
+}
+
+/** Console CSS that the contrast gate and the bundle checks cannot see: layout, wrapping, and which rule uses which token. */
+function consoleStyleChecks(): void {
+  const rules = styleRules(readText("web/console/console.css"));
+  const declared = (selector: string, property: string) => rules.filter((rule) => rule.selectors.includes(selector)).map((rule) => rule.declarations.get(property)).filter((value) => value !== undefined);
+  // The view's one column may shrink: a wide table or command scrolls in its own box, never the page.
+  assert(declared(".view", "grid-template-columns").includes("minmax(0, 1fr)"), `.view does not give its items one column that may shrink: ${JSON.stringify(declared(".view", "grid-template-columns"))}`);
+  // A dialog's one column may shrink too, and its names and next steps wrap: a long path there
+  // never pushes the title and the buttons out of view.
+  assert(declared(".dialog", "flex-direction").includes("column"), `.dialog does not stack its title, body and buttons: ${JSON.stringify(declared(".dialog", "flex-direction"))}`);
+  assert(declared(".dialog-body", "grid-template-columns").includes("minmax(0, 1fr)"), `.dialog-body does not give its items one column that may shrink: ${JSON.stringify(declared(".dialog-body", "grid-template-columns"))}`);
+  // A long body (a sign-off with many changes) scrolls on its own: the dialog opens at its title,
+  // and the focused confirm button stays in view.
+  assert(declared(".dialog-body", "min-height").includes("0") && declared(".dialog-body", "overflow-y").includes("auto"), "a long dialog body pushes the title or the buttons out of view");
+  assert(declared(".dialog-body", "overflow-wrap").includes("anywhere"), "long names in a dialog do not wrap");
+  assert(declared(".dialog .command pre", "white-space").includes("pre-wrap") && declared(".dialog .command pre", "overflow-wrap").includes("anywhere"), "a dialog's commands do not wrap");
+  // A folder, spec or rule name with no break in it wraps, and the box around it may shrink.
+  for (const selector of [".view-head h1", ".view-head p", ".drawer-head h2", ".section-lede", ".setup-title p", ".setup-scope", ".panel-head h3", ".next-row p", ".spec-row-words strong", ".story > header h3", ".spec-intro summary", ".finding-list li.finding", ".toast"]) assert(declared(selector, "overflow-wrap").includes("anywhere"), `a long unbroken name in ${selector} does not wrap`);
+  for (const selector of [".view-head > div", ".drawer-head > div", ".setup-title > *", ".story > header h3", ".finding-list li.finding > *"]) assert(declared(selector, "min-width").includes("0"), `${selector} cannot shrink below a long name`);
+  // A diff line wraps, indentation kept, so a change at the end of a long line is in view.
+  assert(declared(".diff-line", "grid-template-columns").includes("2.6rem 2.6rem 1.2rem minmax(0, 1fr)"), `a diff line's text column grows past the box: ${JSON.stringify(declared(".diff-line", "grid-template-columns"))}`);
+  assert(declared(".diff-text", "white-space").includes("pre-wrap") && declared(".diff-text", "overflow-wrap").includes("anywhere"), "diff lines do not wrap");
+
+  // Every text field draws its edge in --field-edge: CI-Common's --border is a hairline, and the
+  // token pairs cannot see which rule uses which token. The textareas are found by their class
+  // in the console sources; selects and inputs by their tag. Focus and hover states may differ.
+  const sourceDir = join(ROOT, "web", "console", "src");
+  const sources = readdirSync(sourceDir, { recursive: true }).map(String).filter((file) => file.endsWith(".ts")).map((file) => readFileSync(join(sourceDir, file), "utf8")).join("\n");
+  const textareas = [...new Set([...sources.matchAll(/h\("textarea",\s*\{\s*class:\s*"([^"]+)"/gu)].flatMap((match) => match[1].split(/\s+/u)))];
+  for (const expected of ["source-editor", "rule-source", "proto-comment"]) assert(textareas.includes(expected), `the console sources no longer make a textarea with class ${expected}; found ${textareas.join(", ")}`);
+  const subject = (selector: string) => selector.split(" ").pop() ?? "";
+  const fieldRules = (field: (compound: string) => boolean) => rules.filter((rule) => rule.selectors.some((selector) => !selector.includes(":") && field(subject(selector))));
+  const fields: [string, (compound: string) => boolean][] = [
+    ...textareas.map((name): [string, (compound: string) => boolean] => [`textarea .${name}`, (compound) => compound.split(/(?=[.#[])/u).includes(`.${name}`)]),
+    ["select", (compound) => /^select(?![\w-])/u.test(compound)],
+    ["text input", (compound) => /^input(?![\w-])/u.test(compound) && !/type="(checkbox|radio)"/u.test(compound)],
+  ];
+  for (const [name, field] of fields) {
+    const edges = fieldRules(field).flatMap((rule) => [...rule.declarations].filter(([property]) => /^border(-(top|right|bottom|left|block|inline))?(-color)?$/u.test(property)));
+    assert(edges.some(([, value]) => value.includes("var(--field-edge)")), `no rule draws the edge of the ${name} fields in --field-edge`);
+    const other = edges.filter(([, value]) => !value.includes("var(--field-edge)") && !/^(0|none)$/u.test(value));
+    assert(other.length === 0, `the ${name} fields draw an edge in something other than --field-edge: ${other.map(([property, value]) => `${property}: ${value}`).join("; ")}`);
+  }
+}
+
 async function main(): Promise<void> {
+  // The checks the tests run log to a throwaway state folder, never the user's run log.
+  const runState = mkdtempSync(join(tmpdir(), "agent-sync-run-state-"));
+  process.env.CI_AGENT_SYNC_STATE = runState;
+  // npm test puts this store's node_modules/.bin first on PATH. Do the same when this file runs
+  // directly, as scripts/verify.sh runs it, so a check on a copied fixture finds the same Quint.
+  process.env.PATH = [join(ROOT, "node_modules", ".bin"), process.env.PATH].filter(Boolean).join(process.platform === "win32" ? ";" : ":");
   for (const file of ["web/index.html", "web/styles.css", "web/app.js", "web/console/index.html", "web/console/console.css", "web/console/console.js", "web/assets/ci-common/tokens.css", "web/assets/ci-common/logo-mark.svg"]) assert(fileExists(file), `missing asset: ${file}`);
   assert(readText("web/index.html").includes("CI Agent Sync"), "wizard name is stale");
   assert(readText("web/console/index.html").includes('<meta name="agent-atlas-token" content="" />'), "the console page lost its token placeholder");
   assert(readText("web/console/console.css").includes("--primary"), "console does not use CI-Common semantic tokens");
   assert(readText("web/styles.css").includes("--primary"), "wizard does not use CI-Common semantic tokens");
+  consoleStyleChecks();
+  await consoleShellChecks();
   const validation = runCommand("node", ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "check"], { cwd: ROOT, timeoutMs: 60_000 });
   assert(validation.exitCode === 0, `store validation failed: ${validation.stderr || validation.stdout}`);
 
@@ -1637,6 +1742,16 @@ async function main(): Promise<void> {
   redactConfigChecks();
   storeCommandChecks();
   phoneToolChecks();
+  contrastGateChecks();
+  docsCheckChecks();
+  await setupWizardChecks();
+  skipped.push(...(await liveChecks()));
+  skipped.push(...(await worktreeChecks()));
+  skipped.push(...(await toolchainSetupChecks()));
+  skipped.push(...(await managedFileChecks()));
+  skipped.push(...(await ciTemplateChecks()));
+  skipped.push(...(await blueprintChecks()));
+  skipped.push(...(await hubModeChecks()));
   assert(!safeDetail('{"apiKey":"not-for-output"}').includes("not-for-output"), "structured secret detail was not redacted");
   assert((redactSecrets({ apiKey: "not-for-output", status: "ok" }) as any).apiKey === "<redacted>", "structured payload secret was not redacted");
   const tailnet = summarizeTailscaleStatus({
@@ -1668,7 +1783,7 @@ async function main(): Promise<void> {
     const page = await fetch(`http://127.0.0.1:${port}/`);
     const token = /<meta name="agent-atlas-token" content="([A-Za-z0-9_-]{43})" \/>/.exec(await page.text())?.[1] ?? "";
     assert(token !== "", "the wizard page carries no token");
-    assert(page.headers.get("x-frame-options") === "DENY" && page.headers.get("content-security-policy") === "frame-ancestors 'none'", "another page can frame the wizard");
+    assert(page.headers.get("x-frame-options") === "DENY" && page.headers.get("content-security-policy") === "frame-ancestors 'none'; frame-src 'self'", "another page can frame the wizard, or a frame in it can leave the console's origin");
     const origin = `http://127.0.0.1:${port}`;
     const fromPage = { "content-type": "application/json", origin, [TOKEN_HEADER]: token };
     const backup = (headers: Record<string, string>, body = "{}") => rawRequest(port, { method: "POST", path: "/api/action/backup", headers, body });
@@ -1699,8 +1814,20 @@ async function main(): Promise<void> {
     child.kill("SIGTERM");
   }
   await specLiterateChecks();
+  // The repository status, and the Spec screen's rule editors, review diffs and prototype notes.
+  await lineDiffChecks();
+  skipped.push(...(await repoStatusChecks()));
+  skipped.push(...(await repoAccessChecks()));
+  await specRuleEditChecks();
+  await reviewDiffChecks();
+  await prototypeChecks();
+  await specConsoleRouteChecks();
+  await specConsoleViewChecks();
+  skipped.push(...(await specSimulateChecks()));
   if (bareBinDir !== undefined) rmSync(bareBinDir, { recursive: true, force: true });
-  for (const note of skipped) console.log(`skipped: ${note}`);
+  rmSync(runState, { recursive: true, force: true });
+  // On stderr, which verify.sh shows for a passing check (it drops a passing check's stdout).
+  for (const note of skipped) console.error(`skipped: ${note}`);
   console.log("CI Agent Sync TypeScript checks passed");
 }
 

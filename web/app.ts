@@ -157,9 +157,34 @@ function renderReadySummary() {
   summary.append(row("Profile", profile.name), row("Agents", `${state.selectedAgents.size} selected`), row("Backup", state.backup || "Not created in this run"));
 }
 
+/** The Hub mode server stamps the pages it serves. */
+const onHub = () => Boolean(document.querySelector('meta[name="agent-atlas-hub"]'));
+
+/**
+ * The JSON an answer carries. In Hub mode the way to the console can answer for it, with the CI
+ * Hub's "starting" page while the app restarts or updates or a proxy's error page: say so
+ * instead of quoting markup.
+ */
+async function answerOf(response) {
+  // On loopback every answer is the console's own.
+  if (!onHub()) return response.json();
+  const body = await response.text();
+  try {
+    return JSON.parse(body);
+  } catch (error) {
+    if (![502, 503, 504].includes(response.status) && !body.trimStart().startsWith("<")) throw error;
+    throw new Error(`The console did not answer (HTTP ${response.status}). The CI Hub may be restarting it; try again.`);
+  }
+}
+
 async function request(url, options = {}) {
   const response = await fetch(url, { headers: { Accept: "application/json", "Content-Type": "application/json" }, ...options });
-  const payload = await response.json();
+  // Only Hub mode answers 401: the session ended, so sign in again.
+  if (response.status === 401) {
+    window.location.assign("/signin");
+    throw new Error("Sign in required");
+  }
+  const payload = await answerOf(response);
   if (!response.ok) throw new Error(payload.message || `Request failed (${response.status})`);
   return payload;
 }
@@ -183,6 +208,34 @@ async function runAction(url, statusSelector, successText) {
   } finally {
     button.disabled = false;
   }
+}
+
+/**
+ * Render and Back up write under the store, so each asks before it posts `confirm: true`. The
+ * question is part of the page: the desktop app's web view shows no window.confirm and answers no.
+ */
+function askBefore(name, run) {
+  const button = $(`#${name}-button`);
+  const question = $(`#${name}-confirm`);
+  const yes = $(`#${name}-confirm-yes`);
+  const cancel = () => {
+    question.hidden = true;
+    text(`#${name}-status`, "Nothing was written.");
+    button.focus();
+  };
+  button.addEventListener("click", () => {
+    text(`#${name}-status`, "");
+    question.hidden = false;
+    yes.focus();
+  });
+  yes.addEventListener("click", () => {
+    question.hidden = true;
+    run().then(() => button.focus());
+  });
+  $(`#${name}-confirm-no`).addEventListener("click", cancel);
+  question.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") cancel();
+  });
 }
 
 async function previewBackup() {
@@ -220,9 +273,9 @@ function wireEvents() {
     updateAgentCount();
   });
   $$('[data-copy]').forEach((button) => button.addEventListener("click", () => copyText(button.dataset.copy.replaceAll("\\n", "\n"))));
-  $("#render-button").addEventListener("click", () => runAction("/api/action/render", "#render-status", "Portable artifacts generated under local/rendered."));
+  askBefore("render", () => runAction("/api/action/render", "#render-status", "Portable artifacts generated under local/rendered."));
   $("#backup-plan-button").addEventListener("click", previewBackup);
-  $("#backup-button").addEventListener("click", () => runAction("/api/action/backup", "#backup-status", "Redacted backup created."));
+  askBefore("backup", () => runAction("/api/action/backup", "#backup-status", "Redacted backup created."));
   $("#start-over").addEventListener("click", () => {
     state.step = 1;
     state.rendered = false;
@@ -233,6 +286,12 @@ function wireEvents() {
 
 initTheme();
 wireEvents();
+// Behind the Hub the console is not on this machine's loopback, so the finish step names this
+// page's address instead of the command that starts it there.
+if (onHub()) {
+  text("#place-label", "HUB");
+  text("#reopen-command", `${window.location.origin}/setup`);
+}
 request("/api/overview")
   .then((payload) => {
     state.overview = payload;

@@ -20,6 +20,8 @@ import { hideHome, resolveProbeCommand } from "./toolchains.ts";
 
 export const QUINT_PINNED = "0.34.0";
 export const IR_SCHEMA_VERSION = 1;
+/** A seed as Quint reads and prints one: `0x` and up to 16 hex digits, or up to 19 decimal digits. */
+export const SEED = /^(?:0x[0-9a-fA-F]{1,16}|\d{1,19})$/u;
 
 /** A Quint IR expression or declaration, as Quint writes it. Fields are checked where used. */
 export type QNode = { readonly id: number; readonly kind: string; readonly [field: string]: any };
@@ -317,4 +319,146 @@ export function definitionTraits(ir: ModelIr, defs: ReadonlyArray<ModelDef>): Ma
 export function resultType(def: ModelDef): QType | undefined {
   if (def.type === undefined) return undefined;
   return def.type.kind === "oper" ? def.type.res : def.type;
+}
+
+// ── what a definition does with the state ───────────────────────────────────────────
+
+/** What a definition is by its types: as written where its types are written, and else as Quint infers them. */
+export type DefinitionTypes = {
+  /** A truth value, or a function to one. */
+  readonly truth: boolean;
+  /** It takes the state first and returns `bool`. */
+  readonly asksState: boolean;
+  /** It takes the state first and returns it, alone or as the `state` beside `out`. */
+  readonly movesState: boolean;
+  /** It moves the state and returns it as the `state` beside `out`, not alone. */
+  readonly effects: boolean;
+  /** Its types are written, not inferred. */
+  readonly written: boolean;
+};
+
+/**
+ * For each of `from`, some of `ir`'s definitions, the top-level definitions of `ir`'s modules it
+ * names other than itself: in a call, or as a value passed on. Each as its module's name and its
+ * own, with a space between.
+ */
+export function definitionNames(ir: ModelIr, from: ReadonlyArray<ModelDef>): Map<string, Set<string>> {
+  const owners = new Map<number, string>(ir.modules.flatMap((module) => (module.declarations ?? []).map((decl: QNode) => [decl.id, `${module.name} ${decl.name}`] as const)));
+  const names = new Map<string, Set<string>>();
+  for (const def of from) {
+    const own = owners.get(def.id);
+    if (own === undefined) continue;
+    const named = new Set<string>();
+    walkExpr(def.node.expr, (node) => {
+      if (node.kind !== "name" && node.kind !== "app") return;
+      const target = ir.table[String(node.id)]?.id;
+      const owner = target === undefined || target === def.id ? undefined : owners.get(target);
+      if (owner !== undefined) named.add(owner);
+    });
+    names.set(own, named);
+  }
+  return names;
+}
+
+/** The fields of a record, tuple or sum row, and the variable that stands for any others. */
+function rowFields(row: any, bound: ReadonlyMap<string, QType>): { readonly fields: Map<string, QType>; readonly rest?: string } {
+  const fields = new Map<string, QType>();
+  let at = row;
+  for (;;) {
+    if (at?.kind === "row") {
+      for (const field of at.fields ?? []) fields.set(String(field.fieldName), field.fieldType);
+      at = at.other;
+    } else if (at?.kind === "var" && bound.has(`row ${at.name}`)) {
+      at = bound.get(`row ${at.name}`);
+    } else {
+      return { fields, ...(at?.kind === "var" ? { rest: String(at.name) } : {}) };
+    }
+  }
+}
+
+/**
+ * What each definition of `module` is by its types, with the state as its `initial` declares it.
+ * Without a declared state type no definition asks or moves it.
+ */
+export function definitionTypes(ir: ModelIr, module: QNode): (def: ModelDef) => DefinitionTypes {
+  const typedefs = new Map<number, QType>(ir.modules.flatMap((each) => [...(each.declarations ?? [])].filter((decl: QNode) => decl.kind === "typedef" && decl.type).map((decl: QNode) => [decl.id, decl.type as QType] as const)));
+  /** `type` followed through the names typedefs give it, with the last name met. */
+  const follow = (type: QType | undefined): { readonly type?: QType; readonly name?: string } => {
+    let at = type;
+    let name: string | undefined;
+    const seen = new Set<number>();
+    while (at?.kind === "const") {
+      const entry = ir.table[String(at.id)];
+      const next = entry === undefined || seen.has(entry.id) ? undefined : typedefs.get(entry.id);
+      if (next === undefined) return { type: at, name: String(entry?.name ?? at.name) };
+      seen.add(entry.id);
+      name = entry.name;
+      at = next;
+    }
+    return { type: at, name };
+  };
+  /** Whether `type` can be `target`, a type without variables, binding the variables of `type` in `bound`. */
+  const fits = (type: QType, target: QType, bound: Map<string, QType>): boolean => {
+    const left = follow(type).type;
+    const right = follow(target).type;
+    if (!left || !right) return false;
+    if (left.kind === "var") {
+      const was = bound.get(String(left.name));
+      if (was) return fits(was, right, bound);
+      bound.set(String(left.name), right);
+      return true;
+    }
+    if (left.kind !== right.kind) return false;
+    if (left.kind === "const") return left.name === right.name;
+    if (left.kind === "set" || left.kind === "list") return fits(left.elem, right.elem, bound);
+    if (left.kind === "fun") return fits(left.arg, right.arg, bound) && fits(left.res, right.res, bound);
+    if (left.kind !== "rec" && left.kind !== "tup" && left.kind !== "sum") return true;
+    const mine = rowFields(left.fields, bound);
+    const theirs = rowFields(right.fields, bound);
+    for (const [name, field] of mine.fields) {
+      const other = theirs.fields.get(name);
+      if (!other || !fits(field, other, bound)) return false;
+    }
+    const others = [...theirs.fields].filter(([name]) => !mine.fields.has(name));
+    if (mine.rest === undefined) return others.length === 0;
+    bound.set(`row ${mine.rest}`, { kind: "row", fields: others.map(([fieldName, fieldType]) => ({ fieldName, fieldType })), other: { kind: "empty" } });
+    return true;
+  };
+  const declared: QType | undefined = (module.declarations ?? []).find((decl: QNode) => decl.kind === "def" && decl.name === "initial")?.typeAnnotation;
+  const state = follow(declared);
+  const shape = (type: QType | undefined): string => JSON.stringify(follow(type).type, (key, value) => (key === "id" ? undefined : value));
+  /** Whether a written type names the state: by its typedef's name, or spelt out as `initial` spells it. */
+  const isState = (type: QType | undefined): boolean => declared !== undefined && type !== undefined && (state.name === undefined ? follow(type).name === undefined && shape(type) === shape(declared) : follow(type).name === state.name);
+  /** Whether a written result is the state, or `{ state, out }` over it. */
+  const returnsState = (type: QType | undefined): boolean => {
+    if (isState(type)) return true;
+    const result = follow(type).type;
+    if (result?.kind !== "rec") return false;
+    const { fields } = rowFields(result.fields, new Map());
+    return fields.has("out") && isState(fields.get("state"));
+  };
+  return (def) => {
+    const written: any = def.node.typeAnnotation;
+    const inferred: any = ir.types[String(def.id)];
+    const found = follow(written ?? inferred).type;
+    const truth = (found?.kind === "oper" ? follow(found.res).type : found)?.kind === "bool";
+    if (found?.kind !== "oper" || declared === undefined || !found.args?.length) return { truth, asksState: false, movesState: false, effects: false, written: written !== undefined };
+    const [first] = found.args;
+    if (written !== undefined) {
+      const movesState = isState(first) && returnsState(found.res);
+      return { truth, asksState: truth && isState(first), movesState, effects: movesState && !isState(found.res), written: true };
+    }
+    // Inferred: the first argument can be the state, and so can what comes back, when it is more
+    // than a variable. Only a state of its own shape tells an event from a helper over its type.
+    const target = state.type!;
+    const shaped = target.kind === "rec" || target.kind === "tup" || target.kind === "sum";
+    const moves = (result: QType | undefined): boolean => {
+      const bound = new Map<string, QType>();
+      return shaped && result !== undefined && result.kind !== "var" && fits(first, target, bound) && fits(result, target, bound);
+    };
+    const result = follow(found.res).type;
+    const beside = result?.kind === "rec" ? rowFields(result.fields, new Map()).fields : undefined;
+    const effects = !moves(found.res) && Boolean(beside?.has("out") && moves(beside.get("state")));
+    return { truth, asksState: truth && fits(first, target, new Map()), movesState: moves(found.res) || effects, effects, written: false };
+  };
 }
