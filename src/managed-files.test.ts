@@ -668,6 +668,11 @@ function upgradeSafetyChecks(): string[] {
     const typo = agentctl(ROOT, "skills", "link", "--repo", repo, "--agents", "claude", "--skills", "spec-frist", "--apply");
     assert(typo.exitCode === 2 && typo.stderr.includes("spec-frist") && !existsSync(join(repo, MANIFEST_FILE)) && !existsSync(join(repo, "CLAUDE.md")), "skills link went ahead with an unknown skill");
     assert(!planLinks(repo, { agents: [], skills: [] }).ops.some((op) => op.kind === "link" && op.status === "create"), "an empty selection planned links");
+    // A name every object answers to, such as constructor, is not an agent either.
+    assert(selectionProblem({ agents: ["constructor"] })?.includes("unknown agent: constructor") && selectionProblem({ agents: ["__proto__", "toString"] })?.includes("unknown agent: __proto__, toString"), "selectionProblem took an inherited name for an agent");
+    assert(!planLinks(repo, { agents: ["constructor", "__proto__"] }).ops.some((op) => op.kind === "link" && (op.status === "create" || op.path.startsWith("undefined"))), "planLinks planned links for an inherited name");
+    const inherited = agentctl(ROOT, "skills", "link", "--repo", repo, "--agents", "constructor", "--apply");
+    assert(inherited.exitCode === 2 && inherited.stderr.includes("constructor") && !existsSync(join(repo, "undefined")), "skills link went ahead with an inherited name for an agent");
     manifestWith({}, { skills_link: { agents: ["claude"], skills: [], guardrails: false } });
     assert(!(planUpgrade(repo).links?.ops ?? []).some((op) => op.kind === "link" && op.status === "create"), "a recorded empty selection grew to every skill");
     rmSync(join(repo, MANIFEST_FILE));

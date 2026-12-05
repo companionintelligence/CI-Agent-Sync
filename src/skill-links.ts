@@ -113,7 +113,7 @@ export function firstPartySkillIds(): string[] {
 export function selectionProblem(options: { agents?: string[]; skills?: string[] }): string | undefined {
   const targets = projectLinkTargets();
   if (options.agents !== undefined) {
-    const unknown = options.agents.filter((agent) => !targets.agents[agent]);
+    const unknown = options.agents.filter((agent) => !Object.hasOwn(targets.agents, agent));
     if (!options.agents.length || unknown.length) return `${unknown.length ? `unknown agent: ${unknown.join(", ")}` : "no agent named"}; choose from ${Object.keys(targets.agents).join(", ")}`;
   }
   if (options.skills !== undefined) {
@@ -310,7 +310,8 @@ export function planLinks(repoDir: string, options: { agents?: string[]; skills?
   const { record, problem: recordProblem } = readLinkRecord(repo);
   const problem = manifestProblem ?? recordProblem;
   const targets = projectLinkTargets();
-  const agents = unique(options.agents ?? targets.default_agents).filter((agent) => targets.agents[agent]);
+  // Own keys only: `constructor` or `__proto__` is no agent, though every object answers to it.
+  const agents = unique(options.agents ?? targets.default_agents).filter((agent) => Object.hasOwn(targets.agents, agent));
   const known = firstPartySkillIds();
   const all = options.skills === undefined || options.skills.includes("all");
   const skills = all ? known : unique(options.skills!).filter((id) => known.includes(id));
