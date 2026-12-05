@@ -263,7 +263,7 @@ nothing to fix says that it failed, and never reads as passed.
 | Command | What it does |
 | --- | --- |
 | `agentctl status [--repo DIR] [--json]` | The status of DIR, by default the current folder. It exits 0 whatever the state is, 1 when DIR is not a folder and 2 for a bad argument. `--json` prints the payload the console's `/api/console/status` route answers ([What the browser can see](agent-atlas.md#what-the-browser-can-see)). |
-| `agentctl setup [--repo DIR] [--json]` | The setup checklist: the verification tools on this machine, then your agents and the CI check in the repository, both optional. It runs version commands only and writes nothing; each open step names the command that does it. The exit codes are those of `status`. |
+| `agentctl setup [--repo DIR] [--json]` | The setup checklist: the verification tools on this machine, then your agents and the CI check in the repository, both optional. It runs version commands only and writes nothing; each open step names the command that does it. Until the repository has a registry and a spec the check can run, the CI check names those commands instead and is not counted as done. The exit codes are those of `status`. |
 | `agentctl review [--repo DIR] [--only IDS] [--json]` | `spec review`: what waits for sign-off, with literate specs, `//@` contracts and removed spec files. |
 | `agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved UNIT=REASON] [--json]` | `spec accept`. Without `--apply` it changes nothing. For literate specs and `//@` contracts it runs the check, refuses while a stage fails and names the stages it skipped or warned about and the rules it did not run; with `--apply` it records the specs and contracts in `spec/lock.json`. Each `--unproved <file>#<function>=<reason>`, or `<file>=<reason>` for every contract in the file, records an unproved exception; one that names no `//@` contract is refused. The exceptions already recorded stay, but one whose file or function is gone, which the check reports as an obsolete exception, is cleared and named. A frontmatter spec is named with `--only`. |
 | `agentctl open [--bind ADDRESS] [--port PORT]` | `atlas --open`: starts the loopback console and opens it in a browser. |
@@ -639,6 +639,11 @@ fetches CI Agent Sync at a pinned commit on `main` (the tests check it is there,
 stays fetchable) and runs `spec check --repo . --frozen`. Its
 actions are pinned to full commits, it reads no secrets, and it can only read the
 repository's contents.
+
+The check needs a registry and a spec it can run first: without a registry it fails on every
+run, and with planned entries alone it has nothing to run. Until then `ci init` says so before
+its other next steps (`waits_for` in its `--json`), and `agentctl setup` names those commands
+in place of the CI step's own and does not count that step as done.
 
 A fresh project fails the frozen check until a person has read the review
 (`agentctl spec review --repo .`), signed off with `agentctl spec accept --repo . --apply`

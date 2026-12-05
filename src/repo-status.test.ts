@@ -13,6 +13,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { TOKEN_HEADER } from "./atlas-web.ts";
 import { applyScaffold, planScaffold } from "./blueprints.ts";
+import { applyCiInit, planCiInit } from "./ci-init.ts";
 import { repoRef } from "./console-api.ts";
 import { ROOT, commandPath } from "./core.ts";
 import { cliCommands } from "./docs-check.ts";
@@ -23,7 +24,7 @@ import { MAX_RECORD_BYTES, appendRun, beginRun, fitRecord, readRuns, runLogPath,
 import { fileHashes } from "./spec-acceptance.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
 import { acceptedFiles, selectSpecs } from "./spec-kit.ts";
-import { loadLiterateSpecs } from "./spec-literate.ts";
+import { loadLiterateSpecs, scaffoldNewSpec } from "./spec-literate.ts";
 import { diffAgainstLock, writeLockFile } from "./spec-lock.ts";
 import { FALSE_ALONE_FIX, judgedDigests, nextStep, reproducingSeed, ruleCitations, runSpecPipeline, testFiles, type StageOutcome } from "./spec-pipeline.ts";
 import { replay } from "./spec-replay.ts";
@@ -475,6 +476,27 @@ async function setupChecks(ws: string): Promise<void> {
   assert(missing.state === "error" && missing.detail === "Quint is missing; Dafny 4.9.0 is not the pinned 4.11.0", `a missing tool reads ${JSON.stringify(missing)}`);
   const old = await tools([{ id: "toolchain.node", status: "warn", detail: "", version: "20.1.0", minimum: "22.6.0" }, { id: "toolchain.bombadil", status: "warn", detail: "timed out", pinned: "0.8.0" }]);
   assert(old.state === "todo" && old.detail === "Node 20.1.0 is older than 22.6.0; Bombadil printed no version", `an old tool reads ${JSON.stringify(old)}`);
+
+  // The CI step is neither recommended nor done while the check it runs cannot pass: it says
+  // what comes first, a registry and then a spec, even once the workflow is there.
+  const adopter = join(ws, "adopter");
+  mkdirSync(join(adopter, ".git"), { recursive: true });
+  const ci = async (): Promise<{ readonly step: SetupStatus["steps"][2]; readonly setup: SetupStatus }> => {
+    const answer = await setup(adopter, ref("adopter"));
+    assert(answer.done === answer.steps.filter((step) => step.state === "done").length && answer.label === `${answer.done} of 3`, `the checklist counts ${answer.label}`);
+    return { step: answer.steps[2], setup: answer };
+  };
+  const fresh = (await ci()).step;
+  assert(fresh.state === "todo" && fresh.command === undefined && fresh.detail.startsWith("Not yet: the spec check fails on every run") && fresh.detail.includes("`agentctl spec init --repo . --apply`, then `agentctl spec new --repo . --name <area> --apply`"), `before a registry, the CI step reads ${JSON.stringify(fresh)}`);
+  assert(!applyCiInit(planCiInit(adopter)).problem, "ci init did not write the workflow");
+  const early = await ci();
+  assert(early.step.state === "todo" && early.step.command === undefined && early.step.detail.startsWith("The workflow is here, but the spec check fails on every run") && early.setup.done === 1, `a workflow written before the registry reads ${JSON.stringify(early.step)}, ${early.setup.label}`);
+  assert(initRegistry(adopter, { apply: true }).checks[0].status === "ok", "spec init did not write the registry");
+  const planned = (await ci()).step;
+  assert(planned.state === "todo" && planned.command === undefined && planned.detail.includes("has nothing to run") && planned.detail.includes("`agentctl spec new --repo . --name <area> --apply`") && !planned.detail.includes("spec init"), `with planned entries alone, the CI step reads ${JSON.stringify(planned)}`);
+  assert(scaffoldNewSpec(adopter, "notes", { apply: true }).ok, "spec new did not write the spec");
+  const ready = await ci();
+  assert(ready.step.state === "done" && ready.step.command === "agentctl ci init --repo . --apply" && ready.setup.done === 2, `with a registry and a spec, the CI step reads ${JSON.stringify(ready.step)}, ${ready.setup.label}`);
 }
 
 // ── rule outcomes ───────────────────────────────────────────────────────────────────

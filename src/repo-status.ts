@@ -7,7 +7,7 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { planCiInit } from "./ci-init.ts";
+import { CI_WAITS, ciWaitsFor, planCiInit } from "./ci-init.ts";
 import { CHECK_STAGES, isRepoId, linkRefusal, readOnlyReason, repoPath, repoRef, toolchainProbe, workspaceRepos } from "./console-api.ts";
 import { ROOT, labelFor, parseArgs } from "./core.ts";
 import { isRefused, refusalOf } from "./managed-files.ts";
@@ -1032,15 +1032,25 @@ const CI_RESULTS = {
   create: { state: "todo", detail: "No spec check workflow yet." },
 } as const;
 
-function ciResult(path: string): StepResult {
+const CI_COMMAND = "agentctl ci init --repo . --apply";
+
+/**
+ * The CI step, with the command that does it. While the check the workflow runs cannot pass
+ * (no registry, or nothing to run), the step is neither recommended nor done: it says what
+ * comes first instead, whether or not the workflow is already there.
+ */
+function ciResult(path: string): StepResult & { readonly command?: string } {
   try {
     const plan = planCiInit(path);
     const [op] = plan.ops;
     // A workflow whose place cannot be used has no local edits: nothing is there to keep.
-    if (!plan.problem && isRefused(op)) return failure(refusalOf(op));
-    return plan.problem ? failure(plan.problem) : CI_RESULTS[op.status];
+    if (!plan.problem && isRefused(op)) return { ...failure(refusalOf(op)), command: CI_COMMAND };
+    if (plan.problem) return { ...failure(plan.problem), command: CI_COMMAND };
+    const waits = ciWaitsFor(path);
+    if (waits) return { state: "todo", detail: `${op.status === "create" ? "Not yet:" : "The workflow is here, but"} ${CI_WAITS[waits].why}. ${CI_WAITS[waits].first}` };
+    return { ...CI_RESULTS[op.status], command: CI_COMMAND };
   } catch (error) {
-    return failure(error);
+    return { ...failure(error), command: CI_COMMAND };
   }
 }
 
@@ -1059,7 +1069,7 @@ export async function setupStatus(path: string, ref: RepoRef, options: SetupOpti
   const setup: SetupStatus["steps"] = [
     { id: "tools", label: "Install the verification tools", optional: false, scope: "machine", ...tools, command: `${shellPath(`${store}/scripts/setup-toolchains.sh`)} install --apply`, check: "agentctl spec toolchains", route: "#/setup?section=tools" },
     { id: "agents", label: "Connect your agents", optional: true, scope: "repository", ...agentsResult(path), command: "agentctl skills link --repo . --apply", check: "agentctl skills link --repo .", route: "#/setup?section=agents" },
-    { id: "ci", label: "Add the CI check", optional: true, scope: "repository", ...ciResult(path), command: "agentctl ci init --repo . --apply", check: "agentctl ci init --repo .", route: "#/setup?section=ci" },
+    { id: "ci", label: "Add the CI check", optional: true, scope: "repository", ...ciResult(path), check: "agentctl ci init --repo .", route: "#/setup?section=ci" },
   ];
   const done = setup.filter((step) => step.state === "done").length;
   return { status: "ok", v: STATUS_VERSION, repo: ref, done, total: setup.length, label: `${done} of ${setup.length}`, steps: setup, probed_at: probe.at };

@@ -437,6 +437,34 @@ function ciInitChecks(repo: string): void {
 }
 
 /**
+ * `ci init` says first what the check needs before the workflow can pass: a registry, then a spec
+ * it can run. A repository that has both is told nothing of the kind.
+ */
+function ciWaitChecks(dir: string): void {
+  const repo = join(dir, "first-time");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  const cli = (...args: string[]) => {
+    const result = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "ci", "init", "--repo", repo, ...args], { cwd: ROOT, timeoutMs: 60_000 });
+    assert(result.exitCode === 0, `ci init ${args.join(" ")} answered ${result.exitCode}: ${result.stdout}${result.stderr}`);
+    return args.includes("--json") ? (JSON.parse(result.stdout) as { waits_for: string | null; next_steps: string[] }) : result.stdout;
+  };
+  const bare = cli("--json");
+  assert(typeof bare !== "string" && bare.waits_for === "registry" && bare.next_steps[0]?.startsWith("The spec check fails on every run until the repository has a spec registry and a spec.") && bare.next_steps[0].includes("`agentctl spec init --repo . --apply`, then `agentctl spec new --repo . --name <area> --apply`"), `ci init without a registry answered ${JSON.stringify(bare)}`);
+  const applied = String(cli("--apply"));
+  assert(applied.includes("Applied. Next:\n  - The spec check fails on every run"), `ci init --apply without a registry printed: ${applied}`);
+  // The registry spec init writes holds one planned entry, which never runs.
+  const template = readFileSync(join(ROOT, "integrations", "verification", "specs.toml.example"), "utf8");
+  mkdirSync(join(repo, ".agent-configs"), { recursive: true });
+  writeFileSync(join(repo, ".agent-configs", "specs.toml"), template);
+  const plans = cli("--json");
+  assert(typeof plans !== "string" && plans.waits_for === "spec" && plans.next_steps[0]?.startsWith("The spec check has nothing to run until the repository has a spec.") && !plans.next_steps[0].includes("spec init"), `ci init with planned entries alone answered ${JSON.stringify(plans)}`);
+  mkdirSync(join(repo, "spec", "notes"), { recursive: true });
+  writeFileSync(join(repo, "spec", "notes", "index.md"), "# Notes\n\n## Story: Add a note\n");
+  const ready = cli("--json");
+  assert(typeof ready !== "string" && ready.waits_for === null && !ready.next_steps.some((step) => step.includes("spec init") || step.includes("nothing to run")), `ci init with a registry and a spec answered ${JSON.stringify(ready)}`);
+}
+
+/**
  * `--triggers pr` runs on pushes to the repository's default branch (origin/HEAD, else main), or
  * to the one --branch names, and later runs of `ci init` and `skills upgrade` keep it.
  */
@@ -582,6 +610,7 @@ export async function ciTemplateChecks(): Promise<string[]> {
   try {
     const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir), ...storeQuintChecks(dir), ...installChecks(dir), ...quintHomeChecks(dir), ...ciBranchChecks(dir)];
     ciInitChecks(dir);
+    ciWaitChecks(dir);
     ciFailureChecks(dir);
     return [...notes, ...(await ciPlaceChecks(dir))];
   } finally {

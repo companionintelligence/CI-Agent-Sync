@@ -14,6 +14,9 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ROOT, parseArgs, runCommand } from "./core.ts";
 import { MANIFEST_FILE, STATUS_ICON, applyManaged, diffManaged, isRefused, planManaged, readManifest, refusalOf, resolveInRepo, sha256Text, writeManifest, type FileTarget, type ManagedOp, type Manifest } from "./managed-files.ts";
+import { SPEC_CONFIG_FILES, unreadable } from "./repo-paths.ts";
+import { findLiterateSpecFiles } from "./spec-literate.ts";
+import { REGISTRY_FILE, parseRegistry } from "./spec-registry.ts";
 
 export const CI_TEMPLATE = "ci-spec-check";
 /** The same template with the pull_request and push triggers the owner chose. */
@@ -137,6 +140,36 @@ export function applyCiInit(plan: CiPlan): { ops: ManagedOp[]; problem?: string 
   }
 }
 
+/** What the spec check lacks before the workflow can pass. */
+export type CiWait = "registry" | "spec";
+
+/**
+ * What the repository needs before the spec check this workflow runs can pass, or undefined
+ * when it has it: without a registry the check fails on every run, and with no literate spec
+ * and no registry entry that runs (one with a check, not planned) it has nothing to run. A
+ * registry or spec settings file that is not read, or a registry that does not decode, is left
+ * to `agentctl status` and `spec check`, which name the problem.
+ */
+export function ciWaitsFor(repo: string): CiWait | undefined {
+  if (unreadable(repo, [...SPEC_CONFIG_FILES, REGISTRY_FILE])) return undefined;
+  const file = join(repo, REGISTRY_FILE);
+  if (!existsSync(file)) return "registry";
+  try {
+    const decoded = parseRegistry(readFileSync(file, "utf8"));
+    if (!decoded.ok) return undefined;
+    if ((decoded.registry.spec ?? []).some((entry) => entry.status !== "planned" && entry.check !== undefined)) return undefined;
+    return findLiterateSpecFiles(repo).length > 0 ? undefined : "spec";
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why the workflow waits, and what comes first, as `ci init` and the setup checklist say it. */
+export const CI_WAITS: Readonly<Record<CiWait, { readonly why: string; readonly first: string }>> = {
+  registry: { why: "the spec check fails on every run until the repository has a spec registry and a spec", first: "First `agentctl spec init --repo . --apply`, then `agentctl spec new --repo . --name <area> --apply`." },
+  spec: { why: "the spec check has nothing to run until the repository has a spec", first: "First `agentctl spec new --repo . --name <area> --apply`." },
+};
+
 const BRANCH_FROM: Record<BranchSource, string> = {
   option: "as --branch names it",
   workflow: "as the workflow already has it",
@@ -144,8 +177,10 @@ const BRANCH_FROM: Record<BranchSource, string> = {
   fallback: "there is no origin/HEAD here, so main",
 };
 
-function nextSteps(triggers: CiTriggers, branch: CiBranch | undefined, changes: boolean): string[] {
+function nextSteps(triggers: CiTriggers, branch: CiBranch | undefined, changes: boolean, waits: CiWait | undefined): string[] {
+  const wait = waits ? CI_WAITS[waits] : undefined;
   return [
+    ...(wait ? [`${wait.why.charAt(0).toUpperCase()}${wait.why.slice(1)}. ${wait.first}`] : []),
     ...(changes ? [`Commit ${CI_WORKFLOW} and ${MANIFEST_FILE} together.`] : []),
     "The check is frozen: it fails until a person signs off the specs (`agentctl spec accept --repo . --apply`) and commits spec/lock.json.",
     triggers === "pr" && branch
@@ -203,13 +238,14 @@ export function ciCommand(args: string[]): number {
   // What this run wrote (the workflow, or only its record), or the plan would write.
   const changes = (apply ? ops : plan.ops).some((op) => op.record && op.status !== "kept");
   // After a failure there is nothing to commit yet, and after a run that changed nothing, nothing new.
-  const steps = failed ? [] : nextSteps(plan.triggers, plan.branch, changes);
+  const waits = ciWaitsFor(repo);
+  const steps = failed ? [] : nextSteps(plan.triggers, plan.branch, changes, waits);
   const wrote = apply && ops.some((op) => op.status === "create" || op.status === "upgrade");
   const stopped = refused ?? lost;
   const said = problem ?? (stopped ? refusalOf(stopped) : undefined);
   if (parsed.flags.has("--json")) {
     const view = ops.map((op) => ({ kind: "workflow", path: op.target.path, status: op.status, detail: op.detail, template: op.target.template, version: op.target.version }));
-    process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "ci-init", applied: apply && !failed, changed: apply && changes, repo, triggers: plan.triggers, branch: plan.branch?.branch ?? null, ...(said ? { problem: said } : {}), ops: view, next_steps: steps }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "ci-init", applied: apply && !failed, changed: apply && changes, repo, triggers: plan.triggers, branch: plan.branch?.branch ?? null, waits_for: waits ?? null, ...(said ? { problem: said } : {}), ops: view, next_steps: steps }, null, 2)}\n`);
   } else {
     if (problem) console.error(`${problem}; fix it, then run the command again`);
     for (const op of ops) console.log(`${STATUS_ICON[op.status] ?? "·"} workflow ${op.target.path}: ${op.detail}`);
