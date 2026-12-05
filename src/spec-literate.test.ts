@@ -13,7 +13,7 @@ import {
 import { signOff } from "./console-api.ts";
 import { acceptChecks, alwaysChecks, verifyChecks } from "./spec-kit.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
-import { STAGES, auditTestCitations, freezeStages, nextStep, notPassed, ruleCitations, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, validateJsonlTrace } from "./spec-pipeline.ts";
+import { STAGES, auditTestCitations, freezeStages, nextStep, notPassed, ruleCitations, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, unrunForTool, validateJsonlTrace } from "./spec-pipeline.ts";
 import { openStudio, sendRaw } from "./console-spec.test.ts";
 import { buildStudioPayload } from "./spec-payload.ts";
 
@@ -309,7 +309,9 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
       assert(check.status === 200 && check.body.status === "ok" && check.body.stages.length === 10, `console spec check failed: ${JSON.stringify(check.body).slice(0, 400)}`);
 
       const accept = await studio.post("spec-accept", {});
-      assert(accept.status === 200 && accept.body.status === "ok" && readLockFile(repo) !== undefined, `console sign-off failed: ${JSON.stringify(accept.body).slice(0, 400)}`);
+      // Without Quint nothing was typechecked or run, so there is nothing to sign off.
+      if (commandPath("quint")) assert(accept.status === 200 && accept.body.status === "ok" && readLockFile(repo) !== undefined, `console sign-off failed: ${JSON.stringify(accept.body).slice(0, 400)}`);
+      else assert(accept.status === 409 && String(accept.body.message).startsWith("Sign-off refused: model, always, sometimes did not run: quint is not installed"), `a sign-off without Quint answered ${accept.status}: ${JSON.stringify(accept.body).slice(0, 400)}`);
     } finally {
       await studio.stop();
     }
@@ -846,6 +848,18 @@ function nextStepChecks(): void {
   assert(frozen.find((stage) => stage.stage === "review")?.status === "error" && frozen.filter((stage) => stage.status === "error").length === 1, "--frozen did not turn only the review warning into an error");
   assert(nextStep(frozen).action.startsWith("Unaccepted spec changes in a frozen check"), "a frozen review error did not get its own fix");
   assert(freezeStages(set(green, "tests", "warn", "no citations")).every((stage) => stage.status !== "error"), "--frozen failed a warning other than review");
+
+  // A frozen check fails a stage skipped only because its tool is missing, and a sign-off refuses it.
+  // Stages no install would run, and stages with nothing to run, stay skipped.
+  const noQuint = set(set(set(green, "model", "skipped", "quint is not installed on PATH or node_modules/.bin (1 spec module(s), 2 rule(s) parsed, none typechecked)"), "always", "skipped", "quint is not installed on PATH or node_modules/.bin"), "sometimes", "skipped", "quint is not installed on PATH or node_modules/.bin");
+  const unrunFrozen = freezeStages(set(noQuint, "replay", "skipped", "quint is not installed on PATH or node_modules/.bin"));
+  const failedNames = unrunFrozen.filter((stage) => stage.status === "error").map((stage) => stage.stage);
+  assert(JSON.stringify(failedNames) === JSON.stringify(["model", "always", "sometimes"]) && unrunFrozen.find((stage) => stage.stage === "replay")?.status === "skipped", `--frozen without Quint fails ${JSON.stringify(failedNames)}`);
+  assert(unrunFrozen[0].reason.startsWith("frozen: not run, quint is not installed") && nextStep(unrunFrozen).action.startsWith("Install the pinned tool where this check runs"), `a frozen stage skipped for its tool reads ${JSON.stringify(unrunFrozen[0])}: ${nextStep(unrunFrozen).action}`);
+  const nothingToRun = set(set(green, "model", "skipped", "no spec has Quint to typecheck (1 spec module(s), 0 rule(s) parsed)"), "proof", "skipped", "this check runs no proof (lsc, dafny not installed)");
+  assert(freezeStages(nothingToRun).every((stage) => stage.status !== "error") && unrunForTool(nothingToRun) === undefined, "--frozen failed a stage with nothing to run, or one no install runs");
+  const refusal = unrunForTool(noQuint);
+  assert(refusal?.startsWith("model, always, sometimes did not run: quint is not installed") && refusal.includes("a sign-off records only what the check ran"), `a sign-off without Quint reads ${refusal}`);
 }
 
 /** `spec check` keeps each per-rule finding next to the stage summaries, and carries `next`. */

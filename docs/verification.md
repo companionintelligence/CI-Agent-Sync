@@ -146,7 +146,10 @@ first failing stage's fix, then the first warning's, then a toolchain to
 install, then a first spec. A run with skipped stages says so and is never
 called passing; then comes the hardening loop (`bug-review`, `make-it-secure`,
 `make-it-faster`, `make-it-better`, `make-it-complete`). With `--frozen`, for CI,
-a spec change that has not been signed off is an error instead of a warning. The
+a spec change that has not been signed off is an error instead of a warning, and
+so is a stage skipped because its tool is missing, such as model, always and
+sometimes without Quint. Replay, proof and explore, which this check never runs,
+stay skipped. The
 console's Run check button runs the same check in any checkout, shows the
 `next:` step in the Activity drawer, and asks for a first spec when a checkout
 has none.
@@ -620,10 +623,11 @@ repository's contents.
 
 A fresh project fails the frozen check until a person has read the review
 (`agentctl spec review --repo .`), signed off with `agentctl spec accept --repo . --apply`
-and committed `spec/lock.json`. Agents never sign off. A skipped stage does not
-fail the frozen check. `replay`, `proof`, and `explore` are skipped on purpose
-by `spec check`, so a green frozen run is not a proof and not a trace replay.
-Read which stages ran ([what each stage runs](#commands)).
+and committed `spec/lock.json`. Agents never sign off. A stage skipped because
+its tool is missing fails the frozen check, and a sign-off refuses to record it.
+Other skipped stages do not fail it: `replay`, `proof`, and `explore` are skipped
+on purpose by `spec check`, so a green frozen run is not a proof and not a trace
+replay. Read which stages ran ([what each stage runs](#commands)).
 
 A required `tool = "quint"` entry names `max_steps` and `seed`. `spec check`
 runs `quint typecheck`, a seeded `quint run`, and `quint verify` at that bound

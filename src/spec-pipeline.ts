@@ -1281,7 +1281,8 @@ export async function runSpecPipeline(
       }
     } else {
       const parsed = `${loaded.specs.length} spec module(s), ${loaded.specs.reduce((n, s) => n + s.rules.length, 0)} rule(s) parsed`;
-      stages.push({ stage: "model", status: "skipped", reason: quintBin ? `no spec has Quint to typecheck (${parsed})` : `quint is not installed on PATH or node_modules/.bin (${parsed}, none typechecked)` });
+      // Only a spec with Quint needs the tool: without one, nothing waits for it.
+      stages.push({ stage: "model", status: "skipped", reason: quintBin || specsWithQuint.length === 0 ? `no spec has Quint to typecheck (${parsed})` : `quint is not installed on PATH or node_modules/.bin (${parsed}, none typechecked)` });
     }
 
     // 2-4: always, sometimes, replay
@@ -1291,9 +1292,10 @@ export async function runSpecPipeline(
       stages.push({ stage: "sometimes", status: "skipped", reason: why });
       stages.push({ stage: "replay", status: "skipped", reason: why });
     } else if (!quintBin) {
-      stages.push({ stage: "always", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
-      stages.push({ stage: "sometimes", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
-      stages.push({ stage: "replay", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
+      const why = specsWithQuint.length > 0 ? "quint is not installed on PATH or node_modules/.bin" : "no spec has Quint to run";
+      stages.push({ stage: "always", status: "skipped", reason: why });
+      stages.push({ stage: "sometimes", status: "skipped", reason: why });
+      stages.push({ stage: "replay", status: "skipped", reason: why });
     } else {
       const notRun = rulesNotRun(synthesizedEntries);
       unrun.push(...notRun.always, ...notRun.sometimes);
@@ -1647,8 +1649,13 @@ const TRACES_UNREAD_FIX = "A trace is not read through a link that leads out of 
 const UNREAD_FIX = "Declare each definition the model stage names as its check line says, with `pure val` or `pure def` at the start of its line and its types written: the check runs only what it reads.";
 const TYPECHECK_FIX = "Correct the first type error the model stage names: `agentctl spec check --repo .` repeats it.";
 
+/** How a frozen check's reason starts for a stage it fails because the stage's tool is missing. */
+const FROZEN_UNRUN = "frozen: not run, ";
+const FROZEN_UNRUN_FIX = "Install the pinned tool where this check runs: `agentctl spec toolchains` lists the pins, and the workflow `agentctl ci init` writes installs them. A frozen check fails a stage it could not run, since a run that checked nothing is not a pass.";
+
 /** The fix a stage's failure or warning calls for. */
 export function stageFix(stage: StageName, status: StageOutcome["status"], reason: string): string {
+  if (status === "error" && reason.startsWith(FROZEN_UNRUN)) return FROZEN_UNRUN_FIX;
   if (status === "error" && reason.startsWith(UNREAD)) return UNREAD_FIX;
   if (status === "error" && stage === "model" && reason.startsWith(TYPECHECK_FAILED)) return TYPECHECK_FIX;
   if (status === "warn" && reason.startsWith(TRACES_UNREAD)) return TRACES_UNREAD_FIX;
@@ -1663,9 +1670,32 @@ export function stageFix(stage: StageName, status: StageOutcome["status"], reaso
   return status === "warn" ? fixes.warn ?? fixes.error : fixes.error;
 }
 
-/** In a frozen (CI) check, an unaccepted change fails the run instead of waiting for sign-off. */
+/**
+ * In a frozen (CI) check, an unaccepted change fails the run instead of waiting for sign-off,
+ * and so does a stage skipped because its tool is missing: a run that checked nothing is not a
+ * pass. A stage this check never runs a tool for stays skipped.
+ */
 export function freezeStages(stages: ReadonlyArray<StageOutcome>): StageOutcome[] {
-  return stages.map((stage) => (stage.stage === "review" && stage.status === "warn" ? { ...stage, status: "error", reason: `frozen: ${stage.reason}` } : stage));
+  return stages.map((stage) => {
+    if (stage.stage === "review" && stage.status === "warn") return { ...stage, status: "error", reason: `frozen: ${stage.reason}` };
+    if (skippedForTool(stage)) return { ...stage, status: "error", reason: `${FROZEN_UNRUN}${stage.reason}` };
+    return stage;
+  });
+}
+
+/** A stage skipped only because the tool it needs is not installed: installing it would run it. */
+function skippedForTool(stage: StageOutcome): boolean {
+  return stage.status === "skipped" && !NEVER_RUN.has(stage.stage) && /not installed|not found/u.test(stage.reason);
+}
+
+/**
+ * What a sign-off must refuse to record: the stages a run skipped because their tool is
+ * missing, which checked nothing it could sign off. Undefined when every such stage ran.
+ */
+export function unrunForTool(stages: ReadonlyArray<StageOutcome>): string | undefined {
+  const unrun = stages.filter(skippedForTool);
+  if (unrun.length === 0) return undefined;
+  return `${unrun.map((stage) => stage.stage).join(", ")} did not run: ${unrun[0].reason}. Install the pinned tool (\`agentctl spec toolchains\` lists the pins), then sign off again: a sign-off records only what the check ran`;
 }
 
 const HARDENING_LOOP = "bug-review, make-it-secure, make-it-faster, make-it-better, make-it-complete";
@@ -1694,7 +1724,7 @@ export function nextStep(stages: ReadonlyArray<StageOutcome>): { stage?: StageNa
   if (failed) return { stage: failed.stage, action: stageFix(failed.stage, "error", failed.reason) };
   const warned = stages.find((stage) => stage.status === "warn");
   if (warned) return { stage: warned.stage, action: stageFix(warned.stage, "warn", warned.reason) };
-  const missing = stages.find((stage) => stage.status === "skipped" && !NEVER_RUN.has(stage.stage) && /not installed|not found/u.test(stage.reason));
+  const missing = stages.find(skippedForTool);
   if (missing) return { stage: missing.stage, action: `Install the pinned tool to stop skipping ${missing.stage} (${missing.reason}); \`agentctl spec toolchains\` lists the pins. A skipped stage never counts as passed.` };
   const unspecified = stages.find((stage) => stage.status === "skipped" && /no literate specs/u.test(stage.reason));
   if (unspecified) return { stage: unspecified.stage, action: "Write the first literate spec with `agentctl spec new --repo . --name <area>`, then run the check again. Until a spec exists the model, invariant, witness, replay and proof stages are skipped, and a skipped stage never counts as passed." };

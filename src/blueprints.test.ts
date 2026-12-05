@@ -16,6 +16,7 @@ import { checkDocs } from "./docs-check.ts";
 import { MANIFEST_FILE, readManifest, renderManifest } from "./managed-files.ts";
 import { resolveQuint } from "./quint-ir.ts";
 import { loadLiterateSpecs } from "./spec-literate.ts";
+import { writeLockFile } from "./spec-lock.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -99,14 +100,19 @@ async function blueprintCheck(id: string, root: string, tools: Tools): Promise<v
   const review = json<{ stages: Stage[] }>(before, `${id}: spec check --frozen`).stages.find((stage) => stage.stage === "review");
   assert(before.exitCode === 1 && review?.status === "error", `${id}: spec check --frozen passed before anyone signed off: ${output(before)}`);
   const accept = await agentctl(["spec", "accept", "--repo", dir, "--apply"], dir);
-  assert(accept.exitCode === 0 && existsSync(join(dir, "spec", "lock.json")), `${id}: spec accept failed: ${output(accept)}`);
+  if (tools.quint) assert(accept.exitCode === 0 && existsSync(join(dir, "spec", "lock.json")), `${id}: spec accept failed: ${output(accept)}`);
+  else {
+    // Without Quint nothing was typechecked or run, so the sign-off is refused; the library signs off to check the rest.
+    assert(accept.exitCode === 1 && accept.stdout.includes("not signed off: model, always, sometimes did not run") && !existsSync(join(dir, "spec", "lock.json")), `${id}: spec accept signed off without Quint: ${output(accept)}`);
+    assert(writeLockFile(dir).ok, `${id}: the specs were not signed off`);
+  }
   const after = await agentctl(["spec", "check", "--repo", dir, "--frozen", "--json"], dir, 300_000);
   const stages = new Map(json<{ stages: Stage[] }>(after, `${id}: spec check --frozen`).stages.map((stage) => [stage.stage, stage]));
   const failed = [...stages.values()].filter((stage) => stage.status === "error");
-  assert(after.exitCode === 0 && failed.length === 0, `${id}: spec check --frozen fails after the sign-off: ${failed.map((stage) => `${stage.stage}: ${stage.reason}`).join("; ") || output(after)}`);
-  const required = tools.quint ? ["model", "always", "tests", "review"] : ["tests", "review"];
-  for (const name of required) assert(stages.get(name)?.status === "ok", `${id}: the ${name} stage is ${stages.get(name)?.status ?? "missing"}: ${stages.get(name)?.reason ?? ""}`);
-  if (!tools.quint) assert(stages.get("model")?.status === "skipped", `${id}: without Quint the model stage is ${stages.get("model")?.status}`);
+  // A frozen check fails the stages it could not run for want of Quint, and only those.
+  const unrun = tools.quint ? [] : ["model", "always", "sometimes"];
+  assert(after.exitCode === (unrun.length ? 1 : 0) && JSON.stringify(failed.map((stage) => stage.stage)) === JSON.stringify(unrun) && failed.every((stage) => stage.reason.startsWith("frozen: not run, quint is not installed")), `${id}: spec check --frozen after the sign-off fails ${failed.map((stage) => `${stage.stage}: ${stage.reason}`).join("; ") || output(after)}`);
+  for (const name of ["tests", "review", ...(tools.quint ? ["model", "always"] : [])]) assert(stages.get(name)?.status === "ok", `${id}: the ${name} stage is ${stages.get(name)?.status ?? "missing"}: ${stages.get(name)?.reason ?? ""}`);
   // Sampling can miss a witness, which is a warning and not a failure.
   if (tools.quint) assert(["ok", "warn"].includes(stages.get("sometimes")?.status ?? ""), `${id}: the sometimes stage is ${stages.get("sometimes")?.status}`);
 }
