@@ -982,6 +982,9 @@ const TRACES_UNREAD = "not read:";
 /** How the model stage names a definition the check does not read. */
 const UNREAD = "the check does not read";
 
+/** How the model stage names a module Quint does not typecheck. */
+const TYPECHECK_FAILED = "quint typecheck failed";
+
 /**
  * The specs that declare invariants (or goals) a run cannot check on the whole model, and why.
  * A goal reached without some transition is still reached; an invariant held without it is not.
@@ -1114,7 +1117,7 @@ export async function runSpecPipeline(
         stages.push({
           stage: "model",
           status: "error",
-          reason: `quint typecheck failed for ${typecheckFailures.map((f) => f.file).join(", ")}: ${typecheckFailures[0].detail}`,
+          reason: `${TYPECHECK_FAILED} for ${typecheckFailures.map((f) => f.file).join(", ")}: ${typecheckFailures[0].detail}`,
         });
       } else if (unread.length > 0) {
         modelValid = false;
@@ -1469,10 +1472,12 @@ const NO_RESULT_FIX = "Quint ended without saying what it checked. Compare its v
 const AT_START_FIX = "A goal that holds at the start is reached without a step, so it shows nothing about the events. Name a state that only the events reach.";
 const TRACES_UNREAD_FIX = "A trace is not read through a link that leads out of the repository, into .git or nowhere. Keep the trace file itself in test/traces/, or delete the link.";
 const UNREAD_FIX = "Declare each definition the model stage names with `pure val` or `pure def`, at the start of its line: the check runs only what it reads.";
+const TYPECHECK_FIX = "Correct the first type error the model stage names: `agentctl spec check --repo .` repeats it.";
 
 /** The fix a stage's failure or warning calls for. */
 export function stageFix(stage: StageName, status: StageOutcome["status"], reason: string): string {
   if (status === "error" && reason.startsWith(UNREAD)) return UNREAD_FIX;
+  if (status === "error" && stage === "model" && reason.startsWith(TYPECHECK_FAILED)) return TYPECHECK_FIX;
   if (status === "warn" && reason.startsWith(TRACES_UNREAD)) return TRACES_UNREAD_FIX;
   if (status === "warn" && reason.startsWith(CANNOT_STEP)) return UNSTEPPED_FIX;
   if (status === "error" && reason.startsWith(NO_STEP)) return NO_STEP_FIX;

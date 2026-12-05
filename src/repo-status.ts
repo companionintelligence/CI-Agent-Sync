@@ -501,7 +501,9 @@ function readSources(path: string): Sources {
 
 const TEST_FIX = "Fix it, then run `agentctl spec check` in a terminal: the console's check does not run the registry's checks.";
 /** The command a failing stage names; the other stages name none, and never `--unproved`. */
-const STAGE_COMMANDS: Partial<Record<StageName, string>> = { model: "agentctl spec stories --repo .", types: "npx tsc --noEmit", replay: "agentctl spec gen --repo ." };
+const STAGE_COMMANDS: Partial<Record<StageName, string>> = { model: "agentctl spec check --repo .", types: "npx tsc --noEmit", replay: "agentctl spec gen --repo ." };
+/** What a spec that cannot be read as written names: it lists each such issue without running a check. */
+const ISSUE_COMMAND = "agentctl spec stories --repo .";
 
 function issueProblems(issues: ReadonlyArray<LiterateIssue>, listed: ReadonlySet<string>, clean: Clean): Problem[] {
   return issues.map((issue) => {
@@ -515,7 +517,7 @@ function issueProblems(issues: ReadonlyArray<LiterateIssue>, listed: ReadonlySet
       title: clean(issue.message, 600),
       detail: where,
       fix: STAGE_FIXES.model.error,
-      command: STAGE_COMMANDS.model,
+      command: ISSUE_COMMAND,
       route: specRoute(spec ? { spec, tab: "problems" } : { tab: "problems" }),
       stale: false,
     };

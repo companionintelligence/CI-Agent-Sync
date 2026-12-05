@@ -370,6 +370,11 @@ function fixtureChecks(ws: string): void {
   const killed = derive(notesRepo, "dead");
   assert(killed.check.state === "stopped" && killed.state === "never-checked" && !killed.check.running, `a run whose process ended reads ${killed.check.state}`);
 
+  // A failed model stage is run again with the check: `spec stories` neither typechecks nor reads it.
+  record(state("model-failed"), notesRepo, { run: "Model0Failed", at: "2026-12-03T21:51:30.000Z", stages: stagesWith({ stage: "model", status: "error", reason: "quint typecheck failed for spec/notes/index.md: error" }, ...["always", "sometimes"].map((stage) => ({ stage, status: "skipped", reason: "model stage failed" }))), extra: { typechecked: false } });
+  const modelStage = derive(notesRepo, "model-failed").problems.find((problem) => problem.id === "stage:model");
+  assert(modelStage?.command === "agentctl spec check --repo ." && modelStage.fix.includes("agentctl spec check --repo ."), `a failed model stage names ${JSON.stringify(modelStage)}`);
+
   // A terminal check of a repository without literate specs records only the registry's results.
   record(state("registry"), self, { run: "Registry0000", at: "2026-12-03T21:52:00.000Z", stages: [], extra: { checks: [{ id: "spec.size", status: "ok", detail: "passed in 12 ms", command: "node --test" }] } });
   const registry = derive(self, "registry", STORE);
