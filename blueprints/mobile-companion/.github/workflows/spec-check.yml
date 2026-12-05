@@ -43,6 +43,7 @@ env:
   # The exact pins in CI Agent Sync's integrations/verification/toolchains.yaml.
   QUINT_VERSION: "0.34.0"
   QUINT_EVALUATOR_VERSION: "v0.8.0"
+  APALACHE_VERSION: "0.62.4"
   LEMMASCRIPT_VERSION: "0.6.14"
   BOMBADIL_VERSION: "0.8.0"
   DAFNY_VERSION: "4.11.0"
@@ -87,6 +88,13 @@ jobs:
           node-version: "22"
           package-manager-cache: false
 
+      # TLC, which checks the step and leadsTo rules, runs on Java 21 or later.
+      - name: Set up Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
       - name: Install Quint, LemmaScript and Bombadil at the pinned versions
         run: |
           set -euo pipefail
@@ -105,10 +113,11 @@ jobs:
             "@informalsystems/quint@${QUINT_VERSION}" "lemmascript@${LEMMASCRIPT_VERSION}" "@antithesishq/bombadil@${BOMBADIL_VERSION}"
           echo "$RUNNER_TEMP/spec-tools/node_modules/.bin" >> "$GITHUB_PATH"
 
-      # Quint fetches its evaluator on first use without checking a checksum; seed it from the
-      # release archive whose sha256 toolchains.yaml pins. QUINT_HOME names the folder for the
-      # later steps, since some repositories' own checks refuse to run Quint without it.
-      - name: Seed the Quint evaluator from its checksummed release
+      # Quint fetches its evaluator on first use, and Apalache, which carries TLC, on the first
+      # `quint verify`, without checking a checksum; seed both from the release archives whose
+      # sha256 toolchains.yaml pins. QUINT_HOME names the folder for the later steps, since some
+      # repositories' own checks refuse to run Quint without it.
+      - name: Seed the Quint evaluator and Apalache from their checksummed releases
         run: |
           set -euo pipefail
           home="$HOME/.quint"
@@ -120,12 +129,21 @@ jobs:
           echo "774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51  $archive" | sha256sum --check -
           tar -xzf "$archive" -C "$dir"
           test -x "$dir/quint_evaluator"
+          apalache="$home/apalache-dist-${APALACHE_VERSION}"
+          apalache_archive="$RUNNER_TEMP/apalache.tgz"
+          mkdir -p "$apalache"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output "$apalache_archive" \
+            "https://github.com/apalache-mc/apalache/releases/download/v${APALACHE_VERSION}/apalache.tgz"
+          echo "8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2  $apalache_archive" | sha256sum --check -
+          tar -xzf "$apalache_archive" -C "$apalache"
+          test -x "$apalache/apalache/bin/apalache-mc"
           echo "QUINT_HOME=$home" >> "$GITHUB_ENV"
 
       - name: Show the toolchain versions
         run: |
           set -euo pipefail
           node --version
+          java -version 2>&1 | grep -E 'version "21'
           quint --version | grep -F "$QUINT_VERSION"
           dafny --version | grep -F "$DAFNY_VERSION"
           bombadil --version 2>&1 | grep -F "$BOMBADIL_VERSION"

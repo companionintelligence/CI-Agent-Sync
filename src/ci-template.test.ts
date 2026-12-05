@@ -15,7 +15,22 @@ function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-type Toolchain = { id: string; version: string; install?: Array<{ channel: string; package?: string; integrity?: string }>; components?: Array<{ name: string; version: string; sha256?: Record<string, string> }> };
+type Toolchain = { id: string; version: string; minimum?: string; install?: Array<{ channel: string; package?: string; integrity?: string }>; components?: Array<{ name: string; version: string; url?: string; sha256?: string | Record<string, string> }> };
+
+/** The toolchains integrations/verification/toolchains.yaml pins, by id. */
+function toolchainPin(id: string): Toolchain {
+  const toolchains = (parseYaml(readFileSync(join(ROOT, "integrations", "verification", "toolchains.yaml"), "utf8")) as { toolchains: Toolchain[] }).toolchains;
+  const found = toolchains.find((item) => item.id === id);
+  assert(found, `toolchains.yaml has no ${id}`);
+  return found;
+}
+
+/** Apalache, which carries TLC, as toolchains.yaml pins it with Quint. */
+function apalachePin(): { version: string; url: string; sha256: string } {
+  const found = toolchainPin("quint").components?.find((component) => component.name === "Apalache");
+  assert(found && typeof found.url === "string" && typeof found.sha256 === "string", "toolchains.yaml pins no Apalache archive with Quint");
+  return { version: found.version, url: found.url, sha256: found.sha256 };
+}
 
 function templateChecks(): void {
   const text = readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8");
@@ -52,8 +67,7 @@ function templateChecks(): void {
       assert(/ --(frozen-lockfile|immutable)\b/u.test(line) && / --(ignore-scripts|mode=skip-build)\b/u.test(line), `an install may change its lockfile or runs package scripts: ${line.trim()}`);
     }
   }
-  const toolchains = (parseYaml(readFileSync(join(ROOT, "integrations", "verification", "toolchains.yaml"), "utf8")) as { toolchains: Toolchain[] }).toolchains;
-  const pin = (id: string) => toolchains.find((item) => item.id === id)!;
+  const pin = toolchainPin;
   const expected: Record<string, [string, string]> = { QUINT_VERSION: ["quint", "@informalsystems/quint"], LEMMASCRIPT_VERSION: ["lemmascript", "lemmascript"], BOMBADIL_VERSION: ["bombadil", "@antithesishq/bombadil"], DAFNY_VERSION: ["dafny", ""] };
   for (const [name, [id, pkg]] of Object.entries(expected)) {
     assert(env[name] === pin(id).version, `${name} is ${env[name]}, but toolchains.yaml pins ${id} ${pin(id).version}`);
@@ -65,7 +79,20 @@ function templateChecks(): void {
   const evaluator = pin("quint").components?.find((component) => component.name === "Quint Rust evaluator");
   assert(evaluator && env.QUINT_EVALUATOR_VERSION === `v${evaluator.version}`, "the Quint evaluator version differs from toolchains.yaml");
   const archive = "quint_evaluator-x86_64-unknown-linux-gnu.tar.gz";
-  assert(text.includes(`/${archive}"`) && text.includes(`echo "${evaluator.sha256?.[archive]}  $archive" | sha256sum --check -`), "the Quint evaluator is not checked against the sha256 toolchains.yaml pins");
+  const sums: Record<string, string> = typeof evaluator.sha256 === "object" ? evaluator.sha256 : {};
+  assert(text.includes(`/${archive}"`) && text.includes(`echo "${sums[archive]}  $archive" | sha256sum --check -`), "the Quint evaluator is not checked against the sha256 toolchains.yaml pins");
+  // TLC checks the step and leadsTo rules: it comes with Apalache and runs on Java.
+  const apalache = apalachePin();
+  const apalacheUrl = "https://github.com/apalache-mc/apalache/releases/download/v${APALACHE_VERSION}/apalache.tgz";
+  assert(env.APALACHE_VERSION === apalache.version && apalacheUrl.replace("${APALACHE_VERSION}", apalache.version) === apalache.url, `APALACHE_VERSION is ${env.APALACHE_VERSION}, but toolchains.yaml pins Apalache ${apalache.version} from ${apalache.url}`);
+  assert(text.includes(`"${apalacheUrl}"`) && text.includes(`echo "${apalache.sha256}  $apalache_archive" | sha256sum --check -`), "Apalache is not checked against the sha256 toolchains.yaml pins");
+  const java = steps.find((step) => String(step.uses ?? "").startsWith("actions/setup-java@"));
+  const javaVersion = pin("java").minimum;
+  assert(java?.with?.distribution === "temurin" && String(java.with["java-version"]) === javaVersion, `the workflow does not set up Temurin ${javaVersion}, the Java toolchains.yaml names for TLC`);
+  const order = [steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/setup-node@")), steps.indexOf(java), steps.findIndex((step) => String(step.run ?? "").includes("spec check --repo . --frozen"))];
+  assert(order[0] >= 0 && order[0] < order[1] && order[1] < order[2], "Java is not set up after Node and before the spec check");
+  const shown = steps.find((step) => step.name === "Show the toolchain versions");
+  assert(String(shown?.run ?? "").includes(`java -version 2>&1 | grep -E 'version "${javaVersion}'`), `the workflow does not show that Java is ${javaVersion}`);
   assert(text.includes("spec check --repo . --frozen"), "the workflow does not run the frozen spec check");
   // The header says what fails the job and what is only reported.
   const header = text.slice(0, text.indexOf("\nname:")).split("\n").map((line) => line.replace(/^# ?/u, "")).join(" ");
@@ -216,10 +243,11 @@ function storeQuintChecks(dir: string): string[] {
   assert(env.QUINT_VERSION === quint.version && env.QUINT_EVALUATOR_VERSION === `v${evaluator?.version}` && env.APALACHE_VERSION === apalache?.version, `verify.yml pins Quint ${env.QUINT_VERSION}, evaluator ${env.QUINT_EVALUATOR_VERSION} and Apalache ${env.APALACHE_VERSION}, not what toolchains.yaml pins`);
   assert(integrity !== undefined && text.includes(`pinned="${integrity}"`), "verify.yml does not check the npm integrity toolchains.yaml pins for Quint");
   for (const target of ["aarch64-apple-darwin", "x86_64-apple-darwin"]) {
-    const sha256 = evaluator?.sha256?.[`quint_evaluator-${target}.tar.gz`];
+    const sums = evaluator?.sha256;
+    const sha256 = typeof sums === "object" ? sums[`quint_evaluator-${target}.tar.gz`] : undefined;
     assert(sha256 !== undefined && text.includes(`target=${target}; evaluator_sha256=${sha256} ;;`), `verify.yml does not check the ${target} evaluator against the sha256 toolchains.yaml pins`);
   }
-  const apalacheSha = apalache?.sha256 as unknown;
+  const apalacheSha = apalache?.sha256;
   assert(typeof apalacheSha === "string" && text.includes(`/apalache.tgz" "$RUNNER_TEMP/apalache.tgz" ${apalacheSha}\n`), "verify.yml does not check Apalache against the sha256 toolchains.yaml pins");
 
   const steps = workflow.jobs.verify.steps as any[];
@@ -362,28 +390,50 @@ function installChecks(dir: string): string[] {
   return [];
 }
 
-/** QUINT_HOME is where the seed step put the evaluator, for the steps after it. */
+/**
+ * QUINT_HOME is where the seed step put the evaluator and Apalache, for the steps after it, and
+ * each archive is checked against its pinned sha256 before it is unpacked.
+ */
 function quintHomeChecks(dir: string): string[] {
   const bash = commandPath("bash");
-  if (!bash || process.platform === "win32") return ["the workflow's QUINT_HOME against a seeded evaluator (bash is not installed)"];
-  const seed = templateSteps().find((step) => step.name === "Seed the Quint evaluator from its checksummed release");
-  assert(typeof seed?.run === "string", "the workflow lost the step that seeds the Quint evaluator");
+  if (!bash || process.platform === "win32") return ["the workflow's QUINT_HOME against a seeded evaluator and Apalache (bash is not installed)"];
+  const seed = templateSteps().find((step) => step.name === "Seed the Quint evaluator and Apalache from their checksummed releases");
+  assert(typeof seed?.run === "string", "the workflow lost the step that seeds the Quint evaluator and Apalache");
   const home = join(dir, "seed-home");
   mkdirSync(home, { recursive: true });
+  const calls = join(dir, "seed", "calls.txt");
   const bin = stubTools(join(dir, "seed"), {
-    curl: "exit 0",
-    sha256sum: "cat > /dev/null",
-    tar: 'while [ "$#" -gt 0 ]; do if [ "$1" = -C ]; then : > "$2/quint_evaluator"; chmod +x "$2/quint_evaluator"; fi; shift; done',
+    curl: 'echo "curl $*" >> "$CALLS"',
+    sha256sum: 'sed "s/^/sha256sum /" >> "$CALLS"',
+    tar: [
+      'echo "tar $*" >> "$CALLS"',
+      'while [ "$#" -gt 0 ]; do case "$1" in -xzf) archive="$2"; shift ;; -C) into="$2"; shift ;; esac; shift; done',
+      'case "$archive" in',
+      '  */apalache.tgz) mkdir -p "$into/apalache/bin" && : > "$into/apalache/bin/apalache-mc" && chmod +x "$into/apalache/bin/apalache-mc" ;;',
+      '  *) : > "$into/quint_evaluator" && chmod +x "$into/quint_evaluator" ;;',
+      "esac",
+    ].join("\n"),
   });
   const env = join(dir, "seed", "github-env");
   writeFileSync(env, "");
+  writeFileSync(calls, "");
   writeFileSync(join(dir, "seed", "step.sh"), seed.run);
-  const version = (parseYaml(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8")) as any).env.QUINT_EVALUATOR_VERSION as string;
-  const result = runCommand(bash, ["--noprofile", "--norc", "-e", join(dir, "seed", "step.sh")], { cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, RUNNER_TEMP: join(dir, "seed"), GITHUB_ENV: env, QUINT_EVALUATOR_VERSION: version }, timeoutMs: 30_000 });
+  const pins = (parseYaml(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8")) as any).env as Record<string, string>;
+  const version = pins.QUINT_EVALUATOR_VERSION;
+  const result = runCommand(bash, ["--noprofile", "--norc", "-e", join(dir, "seed", "step.sh")], { cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, RUNNER_TEMP: join(dir, "seed"), GITHUB_ENV: env, CALLS: calls, QUINT_EVALUATOR_VERSION: version, APALACHE_VERSION: pins.APALACHE_VERSION }, timeoutMs: 30_000 });
   assert(result.exitCode === 0, `the seed step failed with its downloads stood in for: ${result.stdout}${result.stderr}`);
   const set = lines(readFileSync(env, "utf8")).find((line) => line.startsWith("QUINT_HOME="))?.slice("QUINT_HOME=".length);
   assert(set === join(home, ".quint"), `the seed step sets QUINT_HOME to ${set ?? "nothing"}, not ${join(home, ".quint")}`);
   assert(existsSync(join(set, `rust-evaluator-${version}`, "quint_evaluator")), `QUINT_HOME (${set}) does not hold the evaluator the step seeded, at rust-evaluator-${version}/quint_evaluator`);
+  const apalache = apalachePin();
+  const into = join(set, `apalache-dist-${apalache.version}`);
+  assert(existsSync(join(into, "apalache", "bin", "apalache-mc")), `QUINT_HOME (${set}) does not hold Apalache where Quint looks for it, at apalache-dist-${apalache.version}/apalache/bin/apalache-mc`);
+  const seen = lines(readFileSync(calls, "utf8"));
+  const archive = join(dir, "seed", "apalache.tgz");
+  const fetched = seen.findIndex((line) => line.startsWith("curl ") && line.endsWith(` --output ${archive} ${apalache.url}`));
+  const checked = seen.indexOf(`sha256sum ${apalache.sha256}  ${archive}`);
+  const unpacked = seen.indexOf(`tar -xzf ${archive} -C ${into}`);
+  assert(fetched >= 0 && fetched < checked && checked < unpacked, `the seed step does not fetch Apalache, check its sha256 and only then unpack it:\n${seen.join("\n")}`);
   return [];
 }
 
