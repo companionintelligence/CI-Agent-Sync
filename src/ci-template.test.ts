@@ -9,6 +9,7 @@ import { CI_TEMPLATE_FILE, CI_WORKFLOW, ciTemplate, ciTemplateFrom } from "./ci-
 import { ROOT, commandPath, runCommand } from "./core.ts";
 import { MANIFEST_FILE, readManifest, sha256Text } from "./managed-files.ts";
 import { setupStatus } from "./repo-status.ts";
+import { planUpgrade } from "./skills-upgrade.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -72,10 +73,12 @@ function templateChecks(): void {
     assert(header.includes(claim), `the workflow's header does not say what fails the job and what is only reported (it lacks "${claim}")`);
   }
 
-  // The pr variant is the same file with the owner's triggers.
+  // The pr variant is the same file with the owner's triggers, on pushes to the branch it is given.
   const pr = parseYaml(ciTemplate(CI_WORKFLOW, "pr").content) as any;
   assert(Object.keys(pr.on).sort().join(",") === "pull_request,push,workflow_dispatch" && JSON.stringify(pr.on.push.branches) === JSON.stringify(["main"]), "the pr variant lost its triggers");
-  assert(ciTemplate(CI_WORKFLOW, "pr").content.replace("  pull_request:\n  push:\n    branches: [main]\n", "") === text, "the pr variant changes more than the triggers");
+  assert(ciTemplate(CI_WORKFLOW, "pr").content.replace('  pull_request:\n  push:\n    branches: ["main"]\n', "") === text, "the pr variant changes more than the triggers");
+  const release = parseYaml(ciTemplate(CI_WORKFLOW, "pr", "release/2.x").content) as any;
+  assert(JSON.stringify(release.on.push.branches) === JSON.stringify(["release/2.x"]), "the pr variant does not run on pushes to the branch it is given");
 }
 
 const templatePin = (): string => String((parseYaml(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8")) as any).env.AGENT_SYNC_COMMIT);
@@ -397,7 +400,7 @@ function ciInitChecks(repo: string): void {
   const template = ciTemplate();
 
   const plan = cli("--json");
-  assert(plan.exitCode === 0 && plan.body.applied === false && plan.body.ops[0].status === "create", `ci init did not plan a create: ${plan.stderr}`);
+  assert(plan.exitCode === 0 && plan.body.applied === false && plan.body.ops[0].status === "create" && plan.body.branch === null, `ci init did not plan a create: ${plan.stderr}`);
   const created = cli("--apply", "--json");
   assert(created.exitCode === 0 && created.body.ops[0].status === "create" && readFileSync(path, "utf8") === template.content, "ci init --apply did not write the template");
   const record = readManifest(repo).manifest.managed[CI_WORKFLOW];
@@ -424,6 +427,74 @@ function ciInitChecks(repo: string): void {
   assert(pr.exitCode === 0 && pr.body.ops[0].status === "upgrade" && readFileSync(path, "utf8").includes("  pull_request:\n"), "--triggers pr did not switch the unedited workflow");
   assert(cli("--json").body.ops[0].status === "present" && readManifest(repo).manifest.managed[CI_WORKFLOW]?.template === "ci-spec-check-pr", "a later ci init dropped the owner's triggers");
   assert(cli("--triggers", "sometimes").exitCode === 2, "an unknown --triggers value was accepted");
+}
+
+/**
+ * `--triggers pr` runs on pushes to the repository's default branch (origin/HEAD, else main), or
+ * to the one --branch names, and later runs of `ci init` and `skills upgrade` keep it.
+ */
+function ciBranchChecks(dir: string): string[] {
+  if (!commandPath("git")) return ["the branch the pr workflow runs on (git is not installed)"];
+  const git = (repo: string, ...args: string[]) => {
+    const result = runCommand("git", ["-C", repo, ...args], { timeoutMs: 30_000 });
+    assert(result.exitCode === 0, `git ${args.join(" ")} failed: ${result.stderr}`);
+  };
+  const fixture = (name: string, originHead?: string) => {
+    const repo = join(dir, name);
+    mkdirSync(repo);
+    git(repo, "init", "--quiet");
+    if (originHead) git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", `refs/remotes/origin/${originHead}`);
+    return repo;
+  };
+  const cli = (repo: string, ...args: string[]) => {
+    const result = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "ci", "init", "--repo", repo, ...args], { cwd: ROOT, timeoutMs: 60_000 });
+    const said = `${result.exitCode}: ${result.stdout}${result.stderr}`;
+    return { exitCode: result.exitCode, said, body: args.includes("--json") && result.exitCode !== 2 ? JSON.parse(result.stdout) : undefined };
+  };
+  const pushes = (repo: string) => JSON.stringify((parseYaml(readFileSync(join(repo, CI_WORKFLOW), "utf8")) as any).on?.push?.branches);
+  const says = (body: any, text: string) => (body.next_steps as string[]).some((step) => step.includes(text));
+
+  // The default branch is dev.
+  const repo = fixture("default-dev", "dev");
+  const planned = cli(repo, "--triggers", "pr", "--json");
+  assert(planned.exitCode === 0 && planned.body.branch === "dev" && says(planned.body, "on pushes to dev (the default branch, from origin/HEAD)"), `--triggers pr did not plan pushes to the default branch: ${planned.said}`);
+  assert(cli(repo, "--triggers", "pr", "--apply").exitCode === 0 && pushes(repo) === '["dev"]', `--triggers pr --apply does not run on pushes to dev: ${pushes(repo)}`);
+  // The default branch moves; the workflow keeps the branch it was given, here and in skills upgrade.
+  git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+  const kept = cli(repo, "--json");
+  assert(kept.body.ops[0].status === "present" && kept.body.branch === "dev" && says(kept.body, "on pushes to dev (as the workflow already has it)"), `a later ci init moved the workflow off its branch: ${kept.said}`);
+  const upgrade = planUpgrade(repo);
+  assert(upgrade.managed.length === 1 && upgrade.managed[0].status === "present", `skills upgrade would change the workflow's branch: ${JSON.stringify(upgrade.managed.map((op) => op.detail))}`);
+  // --branch chooses another, which later runs keep as well.
+  const chosen = cli(repo, "--branch", "release/2.x", "--apply", "--json");
+  assert(chosen.exitCode === 0 && chosen.body.ops[0].status === "upgrade" && pushes(repo) === '["release/2.x"]' && says(chosen.body, "on pushes to release/2.x (as --branch names it)"), `--branch did not move the pushes: ${chosen.said}`);
+  assert(cli(repo, "--json").body.branch === "release/2.x" && planUpgrade(repo).managed[0].status === "present", "a later run dropped the branch --branch chose");
+
+  // Version 2 wrote main into every pr workflow; that was no choice, so an unedited one moves to the default branch.
+  const older = fixture("pr-version-2", "dev");
+  const v2 = ciTemplate(CI_WORKFLOW, "pr").content.replace("ci-spec-check 3\n", "ci-spec-check 2\n").replace('branches: ["main"]', "branches: [main]");
+  mkdirSync(join(older, ".github", "workflows"), { recursive: true });
+  mkdirSync(join(older, ".agent-configs"), { recursive: true });
+  writeFileSync(join(older, CI_WORKFLOW), v2);
+  writeFileSync(join(older, MANIFEST_FILE), JSON.stringify({ schema_version: 1, about: "test", managed: { [CI_WORKFLOW]: { kind: "file", template: "ci-spec-check-pr", version: 2, sha256: sha256Text(v2) } } }));
+  const moved = planUpgrade(older).managed[0];
+  assert(moved?.status === "upgrade" && moved.target.kind === "file" && moved.target.content.includes('branches: ["dev"]'), `skills upgrade keeps main from a version 2 workflow: ${moved?.status} ${moved?.detail}`);
+  const upgraded = cli(older, "--apply", "--json");
+  assert(upgraded.exitCode === 0 && upgraded.body.ops[0].status === "upgrade" && upgraded.body.branch === "dev" && pushes(older) === '["dev"]', `ci init keeps main from a version 2 workflow: ${upgraded.said}`);
+
+  // No origin/HEAD: main, and the plan says why.
+  const plain = fixture("no-origin");
+  const fallback = cli(plain, "--triggers", "pr", "--json");
+  assert(fallback.body.branch === "main" && says(fallback.body, "on pushes to main (there is no origin/HEAD here, so main)"), `without origin/HEAD the plan answered ${fallback.said}`);
+  // --branch is for the pr variant only, and takes a plain branch name.
+  const manual = cli(plain, "--branch", "dev");
+  assert(manual.exitCode === 2 && manual.said.includes("only --triggers pr adds"), `--branch for a workflow that runs by hand answered ${manual.said}`);
+  for (const name of ["feature/*", "a..b", "-x", "two words", '"quoted"', "topic.lock", "end/"]) {
+    const refused = cli(plain, "--triggers", "pr", "--branch", name);
+    assert(refused.exitCode === 2 && refused.said.includes("is not a branch name the workflow can carry"), `--branch ${name} answered ${refused.said}`);
+  }
+  assert(!existsSync(join(plain, CI_WORKFLOW)), "a refused --branch wrote the workflow");
+  return [];
 }
 
 /** A run that fails gives nothing to commit, and says whether the workflow was written. */
@@ -502,7 +573,7 @@ export async function ciTemplateChecks(): Promise<string[]> {
   storeWorkflowChecks();
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ci-template-")));
   try {
-    const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir), ...storeQuintChecks(dir), ...installChecks(dir), ...quintHomeChecks(dir)];
+    const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir), ...storeQuintChecks(dir), ...installChecks(dir), ...quintHomeChecks(dir), ...ciBranchChecks(dir)];
     ciInitChecks(dir);
     ciFailureChecks(dir);
     return [...notes, ...(await ciPlaceChecks(dir))];

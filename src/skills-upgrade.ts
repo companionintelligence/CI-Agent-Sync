@@ -9,7 +9,7 @@
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "./core.ts";
-import { CI_WORKFLOW, ciTemplate, isCiTemplate, triggersOf } from "./ci-init.ts";
+import { CI_WORKFLOW, isCiTemplate, recordedCiTemplate } from "./ci-init.ts";
 import { readLinkRecord } from "./link-record.ts";
 import { MANIFEST_FILE, STATUS_ICON, applyManaged, diffManaged, isRefused, namedOnce, planManaged, readManifest, refusalOf, writeManifest, type ManagedOp, type ManagedTarget, type Manifest } from "./managed-files.ts";
 import { applyLinks, hasFirstGuardrails, hasFirstLinksBlock, isLinkTemplate, planLinks, type LinkOp, type LinkPlan } from "./skill-links.ts";
@@ -48,11 +48,12 @@ export function planUpgrade(repoDir: string): UpgradePlan {
   // One manifest object for both parts, so applying one cannot drop the other's records.
   const manifest = links?.manifest ?? read.manifest;
   // `ci init` writes one file, so a workflow record anywhere else is never acted on, whatever
-  // the committed manifest says. A workflow keeps the trigger variant it was given.
+  // the committed manifest says. A workflow keeps the trigger variant it was given, and the
+  // branch its pushes run on.
   const workflows = records.filter(([key, record]) => key === CI_WORKFLOW && isCiTemplate(record.template) && record.kind === "file");
   let managed: ManagedOp[];
   try {
-    managed = planManaged(repo, workflows.map(([key, record]) => ciTemplate(key, triggersOf(record.template))), manifest, { hint });
+    managed = planManaged(repo, workflows.map(([key]) => recordedCiTemplate(repo, manifest, key)), manifest, { hint });
   } catch (error) {
     return { repo, links, managed: [], others: [], manifest, problem: message(error) };
   }
@@ -100,8 +101,7 @@ export function applyUpgrade(plan: UpgradePlan): { ops: LinkOp[]; problem?: stri
  * selection with the guardrails, and the workflow.
  */
 function candidateTargets(repo: string, plan: UpgradePlan): ManagedTarget[] {
-  const recorded = plan.manifest.managed[CI_WORKFLOW];
-  return [...planLinks(repo, { guardrails: true }).managed.map((op) => op.target), ciTemplate(CI_WORKFLOW, recorded && isCiTemplate(recorded.template) ? triggersOf(recorded.template) : "manual")];
+  return [...planLinks(repo, { guardrails: true }).managed.map((op) => op.target), recordedCiTemplate(repo, plan.manifest)];
 }
 
 export function upgradeCommand(args: string[]): number {

@@ -5,13 +5,15 @@
 // only while it is unedited; an edited workflow belongs to the repository and is left alone.
 //
 // The template runs by hand (workflow_dispatch). `--triggers pr` is the owner's decision to run
-// it on every pull request and on pushes to main as well; it is a recorded variant of the same
-// template, so it stays upgradable. Without the option a repository keeps the variant it has.
+// it on every pull request and on pushes to the default branch as well; it is a recorded variant
+// of the same template, so it stays upgradable. Without the option a repository keeps the
+// variant it has. The branch is the one an unedited workflow already names, else origin/HEAD's,
+// else main; `--branch NAME` chooses another.
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { ROOT, parseArgs } from "./core.ts";
-import { MANIFEST_FILE, STATUS_ICON, applyManaged, diffManaged, isRefused, planManaged, readManifest, refusalOf, writeManifest, type FileTarget, type ManagedOp, type Manifest } from "./managed-files.ts";
+import { ROOT, parseArgs, runCommand } from "./core.ts";
+import { MANIFEST_FILE, STATUS_ICON, applyManaged, diffManaged, isRefused, planManaged, readManifest, refusalOf, resolveInRepo, sha256Text, writeManifest, type FileTarget, type ManagedOp, type Manifest } from "./managed-files.ts";
 
 export const CI_TEMPLATE = "ci-spec-check";
 /** The same template with the pull_request and push triggers the owner chose. */
@@ -22,7 +24,9 @@ export const CI_DIFF_HINT = "agentctl ci init --repo . --diff";
 
 export type CiTriggers = "manual" | "pr";
 const MANUAL_ON = "\non:\n  workflow_dispatch:\n";
-const PR_ON = "\non:\n  workflow_dispatch:\n  pull_request:\n  push:\n    branches: [main]\n";
+const prOn = (branch: string) => `\non:\n  workflow_dispatch:\n  pull_request:\n  push:\n    branches: [${JSON.stringify(branch)}]\n`;
+/** The pr variant's branch, as the template writes it from version 3 on. */
+const PR_BRANCH = /\n {2}push:\n {4}branches: \["([^"\n]*)"\]\n/u;
 
 export function isCiTemplate(template: string): boolean {
   return template === CI_TEMPLATE || template === CI_TEMPLATE_PR;
@@ -32,33 +36,88 @@ export function triggersOf(template: string): CiTriggers {
   return template === CI_TEMPLATE_PR ? "pr" : "manual";
 }
 
+/**
+ * A branch name the workflow can carry as it is: letters, digits and . _ - between slashes, so
+ * neither YAML nor a branch filter's pattern characters change what it means.
+ */
+export function isBranchName(name: string): boolean {
+  return name.length <= 255 && /^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$/u.test(name) && !name.includes("..") && !name.endsWith(".") && !name.endsWith(".lock");
+}
+
+/** Where the branch of the pr variant came from. */
+export type BranchSource = "option" | "workflow" | "origin" | "fallback";
+export type CiBranch = { readonly branch: string; readonly source: BranchSource };
+
+/** The branch origin/HEAD names (the remote's default branch), read without taking Git's locks. */
+function originHead(repo: string): string | undefined {
+  const result = runCommand("git", ["-C", repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], { env: { GIT_OPTIONAL_LOCKS: "0" }, timeoutMs: 10_000 });
+  const ref = result.exitCode === 0 ? result.stdout.trim() : "";
+  const branch = ref.startsWith("origin/") ? ref.slice("origin/".length) : "";
+  return isBranchName(branch) ? branch : undefined;
+}
+
+/**
+ * The branch whose pushes the pr variant runs on: the one an unedited pr workflow already names
+ * (it was chosen before), else the repository's default branch (origin/HEAD), else main. The
+ * workflow counts only while it still matches its record, from version 3 on, the first to write
+ * a branch other than main.
+ */
+export function ciBranch(repo: string, manifest: Manifest): CiBranch {
+  const recorded = manifest.managed[CI_WORKFLOW];
+  if (recorded?.template === CI_TEMPLATE_PR && recorded.version >= 3) {
+    const path = resolveInRepo(repo, CI_WORKFLOW);
+    let text: string | null = null;
+    try {
+      text = typeof path === "string" ? readFileSync(path, "utf8").replace(/\r\n/gu, "\n") : null;
+    } catch {
+      text = null;
+    }
+    const named = text !== null && sha256Text(text) === recorded.sha256 ? PR_BRANCH.exec(text)?.[1] : undefined;
+    if (named !== undefined && isBranchName(named)) return { branch: named, source: "workflow" };
+  }
+  const origin = originHead(repo);
+  return origin ? { branch: origin, source: "origin" } : { branch: "main", source: "fallback" };
+}
+
+/** The workflow for the variant a repository has recorded (manual when none), at its branch. */
+export function recordedCiTemplate(repo: string, manifest: Manifest, path: string = CI_WORKFLOW): FileTarget {
+  const recorded = manifest.managed[CI_WORKFLOW];
+  const triggers = recorded && isCiTemplate(recorded.template) ? triggersOf(recorded.template) : "manual";
+  return ciTemplate(path, triggers, triggers === "pr" ? ciBranch(repo, manifest).branch : undefined);
+}
+
 /** The workflow template as a managed file. Its version is the number on its first line. */
-export function ciTemplate(path: string = CI_WORKFLOW, triggers: CiTriggers = "manual"): FileTarget {
-  return ciTemplateFrom(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8"), path, triggers);
+export function ciTemplate(path: string = CI_WORKFLOW, triggers: CiTriggers = "manual", branch = "main"): FileTarget {
+  return ciTemplateFrom(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8"), path, triggers, branch);
 }
 
 /**
  * The managed file for a given template text. Line endings are made LF first, so a checkout that
  * converts them (Git for Windows with core.autocrlf) writes and hashes the same bytes as any other.
  */
-export function ciTemplateFrom(raw: string, path: string = CI_WORKFLOW, triggers: CiTriggers = "manual"): FileTarget {
+export function ciTemplateFrom(raw: string, path: string = CI_WORKFLOW, triggers: CiTriggers = "manual", branch = "main"): FileTarget {
   const text = raw.replace(/\r\n/gu, "\n");
   const match = /^# agent-sync-template: ci-spec-check (\d+)\n/u.exec(text);
   if (!match) throw new Error(`${CI_TEMPLATE_FILE} must start with "# agent-sync-template: ${CI_TEMPLATE} <version>"`);
   if (text.split(MANUAL_ON).length !== 2) throw new Error(`${CI_TEMPLATE_FILE} must have exactly one "on:" block with workflow_dispatch alone`);
-  const content = triggers === "pr" ? text.replace(MANUAL_ON, PR_ON) : text;
+  if (triggers === "pr" && !isBranchName(branch)) throw new Error(`${JSON.stringify(branch)} is not a branch name the workflow can carry`);
+  const content = triggers === "pr" ? text.replace(MANUAL_ON, prOn(branch)) : text;
   return { kind: "file", path, template: triggers === "pr" ? CI_TEMPLATE_PR : CI_TEMPLATE, version: Number(match[1]), content };
 }
 
-export type CiPlan = { readonly repo: string; readonly manifest: Manifest; readonly triggers: CiTriggers; readonly ops: ManagedOp[]; readonly problem?: string };
+export type CiPlan = { readonly repo: string; readonly manifest: Manifest; readonly triggers: CiTriggers; readonly branch?: CiBranch; readonly ops: ManagedOp[]; readonly problem?: string };
 
-/** Plan the workflow for one repository. Reads only. Without triggers, the recorded variant stands. */
-export function planCiInit(repoDir: string, triggers?: CiTriggers): CiPlan {
+/**
+ * Plan the workflow for one repository. Reads only. Without triggers, the recorded variant
+ * stands; the pr variant runs on pushes to `branch`, or to the branch ciBranch finds.
+ */
+export function planCiInit(repoDir: string, triggers?: CiTriggers, branch?: string): CiPlan {
   const repo = resolve(repoDir);
   const { manifest, problem } = readManifest(repo);
   const recorded = manifest.managed[CI_WORKFLOW];
   const chosen = triggers ?? (recorded && isCiTemplate(recorded.template) ? triggersOf(recorded.template) : "manual");
-  return { repo, manifest, triggers: chosen, ops: planManaged(repo, [ciTemplate(CI_WORKFLOW, chosen)], manifest, { hint: () => CI_DIFF_HINT }), ...(problem ? { problem } : {}) };
+  const pushes = chosen === "pr" ? (branch === undefined ? ciBranch(repo, manifest) : { branch, source: "option" as const }) : undefined;
+  return { repo, manifest, triggers: chosen, ...(pushes ? { branch: pushes } : {}), ops: planManaged(repo, [ciTemplate(CI_WORKFLOW, chosen, pushes?.branch)], manifest, { hint: () => CI_DIFF_HINT }), ...(problem ? { problem } : {}) };
 }
 
 /**
@@ -78,18 +137,25 @@ export function applyCiInit(plan: CiPlan): { ops: ManagedOp[]; problem?: string 
   }
 }
 
-function nextSteps(triggers: CiTriggers): string[] {
+const BRANCH_FROM: Record<BranchSource, string> = {
+  option: "as --branch names it",
+  workflow: "as the workflow already has it",
+  origin: "the default branch, from origin/HEAD",
+  fallback: "there is no origin/HEAD here, so main",
+};
+
+function nextSteps(triggers: CiTriggers, branch: CiBranch | undefined): string[] {
   return [
     `Commit ${CI_WORKFLOW} and ${MANIFEST_FILE} together.`,
     "The check is frozen: it fails until a person signs off the specs (`agentctl spec accept --repo . --apply`) and commits spec/lock.json.",
-    triggers === "pr"
-      ? "It runs on every pull request, on pushes to main and by hand; `--triggers manual` takes the automatic triggers away again."
+    triggers === "pr" && branch
+      ? `It runs on every pull request, on pushes to ${branch.branch} (${BRANCH_FROM[branch.source]}) and by hand; \`--branch NAME\` names another branch, and \`--triggers manual\` takes the automatic triggers away again.`
       : "It runs by hand (Actions > Spec check > Run workflow). Running it on every pull request is the repository owner's decision: `--triggers pr`.",
   ];
 }
 
 export function ciCommand(args: string[]): number {
-  const usage = "usage: agentctl ci init --repo DIR [--triggers manual|pr] [--apply] [--json] [--diff]";
+  const usage = "usage: agentctl ci init --repo DIR [--triggers manual|pr] [--branch NAME] [--apply] [--json] [--diff]";
   if (args[0] !== "init") {
     console.error(usage);
     return 2;
@@ -97,8 +163,13 @@ export function ciCommand(args: string[]): number {
   const parsed = parseArgs(args.slice(1));
   const repoArg = parsed.values.get("--repo");
   const triggers = parsed.values.get("--triggers");
-  if (!repoArg || parsed.positional.length > 0 || (triggers !== undefined && triggers !== "manual" && triggers !== "pr") || parsed.flags.has("--triggers")) {
+  const branch = parsed.values.get("--branch");
+  if (!repoArg || parsed.positional.length > 0 || (triggers !== undefined && triggers !== "manual" && triggers !== "pr") || parsed.flags.has("--triggers") || parsed.flags.has("--branch")) {
     console.error(usage);
+    return 2;
+  }
+  if (branch !== undefined && !isBranchName(branch)) {
+    console.error(`--branch ${JSON.stringify(branch)} is not a branch name the workflow can carry: use letters, digits and . _ - between slashes\n${usage}`);
     return 2;
   }
   const repo = resolve(repoArg);
@@ -108,11 +179,15 @@ export function ciCommand(args: string[]): number {
   }
   let plan: CiPlan;
   try {
-    plan = planCiInit(repo, triggers as CiTriggers | undefined);
+    plan = planCiInit(repo, triggers as CiTriggers | undefined, branch);
   } catch (error) {
     // The store's template cannot be used (a damaged checkout): say so, without a stack trace.
     console.error(`${error instanceof Error ? error.message : String(error)}; nothing was changed`);
     return 1;
+  }
+  if (branch !== undefined && plan.triggers !== "pr") {
+    console.error(`--branch names the branch whose pushes run the check, which only --triggers pr adds; this workflow runs by hand\n${usage}`);
+    return 2;
   }
   if (parsed.flags.has("--diff")) {
     process.stdout.write(diffManaged(repo, plan.ops[0].target));
@@ -126,13 +201,13 @@ export function ciCommand(args: string[]): number {
   const lost = ops.find((op, index) => op.status === "kept" && plan.ops[index].status !== "kept");
   const failed = Boolean(problem) || refused !== undefined || lost !== undefined;
   // After a failure there is nothing to commit yet.
-  const steps = failed ? [] : nextSteps(plan.triggers);
+  const steps = failed ? [] : nextSteps(plan.triggers, plan.branch);
   const wrote = apply && ops.some((op) => op.status === "create" || op.status === "upgrade");
   const stopped = refused ?? lost;
   const said = problem ?? (stopped ? refusalOf(stopped) : undefined);
   if (parsed.flags.has("--json")) {
     const view = ops.map((op) => ({ kind: "workflow", path: op.target.path, status: op.status, detail: op.detail, template: op.target.template, version: op.target.version }));
-    process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "ci-init", applied: apply && !failed, repo, triggers: plan.triggers, ...(said ? { problem: said } : {}), ops: view, next_steps: steps }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "ci-init", applied: apply && !failed, repo, triggers: plan.triggers, branch: plan.branch?.branch ?? null, ...(said ? { problem: said } : {}), ops: view, next_steps: steps }, null, 2)}\n`);
   } else {
     if (problem) console.error(`${problem}; fix it, then run the command again`);
     for (const op of ops) console.log(`${STATUS_ICON[op.status] ?? "·"} workflow ${op.target.path}: ${op.detail}`);

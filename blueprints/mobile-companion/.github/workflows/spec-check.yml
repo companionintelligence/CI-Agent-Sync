@@ -17,10 +17,12 @@
 # left alone (`agentctl ci init --repo . --diff` shows what a newer template would change).
 #
 # Triggers: by hand (workflow_dispatch) unless the owner chose more. Running the check on every
-# pull request and on pushes to main spends hosted-runner minutes, so it is the repository
-# owner's decision (the cost rule in CI Agent Sync's integrations/verification/policy.yaml).
-# `agentctl ci init --repo . --triggers pr --apply` adds those triggers and `--triggers manual`
-# takes them away again; either way the file stays managed and upgradable.
+# pull request and on pushes to the default branch spends hosted-runner minutes, so it is the
+# repository owner's decision (the cost rule in CI Agent Sync's
+# integrations/verification/policy.yaml). `agentctl ci init --repo . --triggers pr --apply` adds
+# those triggers, for pushes to the branch origin/HEAD names (main without one; `--branch NAME`
+# chooses another), and `--triggers manual` takes them away again; either way the file stays
+# managed and upgradable.
 #
 # Least privilege: read-only contents, no secrets, no credentials left in the checkout, every
 # action pinned to a full commit SHA (tag in the comment), install scripts off.

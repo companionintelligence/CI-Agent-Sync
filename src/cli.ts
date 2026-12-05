@@ -46,7 +46,7 @@ Usage:
   agentctl skills plan | status [--repo DIR] [--json] | apply [--confirm] [--harness NAME] | link --repo DIR [--agents A,B] [--guardrails] [--apply]
   agentctl skills upgrade --repo DIR [--apply] [--json] [--diff [PATH]]
   agentctl mcp status [--json] | mcp apply [--apply] [--prune] [--json]
-  agentctl ci init --repo DIR [--triggers manual|pr] [--apply] [--json] [--diff]
+  agentctl ci init --repo DIR [--triggers manual|pr] [--branch NAME] [--apply] [--json] [--diff]
   agentctl spec toolchains|validate|list|check [--frozen]|init|block|schema [options]
   agentctl spec stories|gen|traces|index|model|always|sometimes|proof|verify|review|accept [options]
   agentctl worktrees list [--repo DIR] [--json]   (who made each worktree, and why)

@@ -664,7 +664,9 @@ It is not the gate for those three repositories.
 
 The workflow starts only by hand (`workflow_dispatch`), because the cost rule leaves
 automatic triggers to the owner. `ci init --triggers pr --apply` adds pull requests and
-pushes to `main`; `--triggers manual` takes them away again. Either way the file stays
+pushes to the default branch, the one `origin/HEAD` names (`main` without it; `--branch NAME`
+names another, and later runs keep the branch the workflow has); `--triggers manual` takes
+them away again. Either way the file stays
 managed: `ci init --apply` and `agentctl skills upgrade --repo . --apply` replace it with
 a newer template only while it still matches the recorded sha256. Once someone edits it,
 it is kept, and `--diff` shows what the newer template would change. Every blueprint
