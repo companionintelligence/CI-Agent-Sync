@@ -265,8 +265,8 @@ impl HomeView {
         let enter = if chosen { Line::styled("Enter", theme.key()) } else { Line::default() };
         page.laid(with_right(indent, button, enter, width));
         page.indented(indent + 2, Line::styled(text::owned(&next.detail), theme.muted()));
-        // A new spec's command is shown where the specs would be.
-        if let Some(command) = next.command.as_deref().filter(|_| wide && next.action != Some(NextAction::NewSpec)) {
+        // Without specs the command is shown once, where the specs would be.
+        if let Some(command) = next.command.as_deref().filter(|_| wide && status.state != RepoState::NoSpecs) {
             let command = Line::styled(text::owned(&in_repo(cx.store.current_repo(), command)), theme.code());
             page.laid(with_right(indent + 2, command, key_hint(theme, "y", "copy"), width));
         }

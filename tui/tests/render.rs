@@ -94,6 +94,18 @@ fn home_asks_before_a_check_and_a_new_spec() {
 }
 
 #[test]
+fn without_a_registry_home_names_it_once_and_opens_coverage() {
+    let (mut app, _rx) = app_with("status-no-registry.json");
+    shows(&mut app, 80, 24, &["▶ Start the spec registry", "No specs yet", "Or in a terminal:"]);
+    let main = main_text(&mut app, 120, 36);
+    assert!(main.contains("▶ Start the spec registry") && main.contains("Or in a terminal:"), "{main}");
+    assert_eq!(main.matches("agentctl spec init --apply").count(), 1, "{main}");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.overlay_name(), None);
+    assert_eq!((app.route().view, app.route().param("tab")), (ViewId::Spec, Some("coverage")));
+}
+
+#[test]
 fn a_running_check_offers_no_second_run() {
     let (mut app, _rx) = app_with("status-running.json");
     shows(&mut app, 80, 24, &["Checking…", "Started in a terminal."]);

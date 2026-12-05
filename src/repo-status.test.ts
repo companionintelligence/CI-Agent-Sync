@@ -29,7 +29,7 @@ import { FALSE_ALONE_FIX, judgedDigests, nextStep, reproducingSeed, ruleCitation
 import { replay } from "./spec-replay.ts";
 import { simulate, simulatorQuint } from "./spec-simulate.ts";
 import type { ReplayPayload, RepoRef, RepoStatus, RuleStatus, SetupStatus, StatusError } from "./status-contract.ts";
-import type { Check } from "./verification.ts";
+import { checkEntries, initRegistry, type Check } from "./verification.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -385,8 +385,12 @@ function fixtureChecks(ws: string): void {
   const edited = derive(later, "later");
   assert(edited.state === "stale" && edited.check.stale && edited.next.detail === "The specs changed since the last check.", `an edited spec did not make the check stale: ${edited.state}`);
 
+  // The check reads the registry first, so a folder without one starts there; a registry of
+  // planned entries alone, as spec init writes it, then waits for a spec.
   const empty = join(ws, "empty-app");
   mkdirSync(join(empty, ".git"), { recursive: true });
+  same(derive(empty, "empty", ref("empty-app")), "status-no-registry");
+  assert(initRegistry(empty, { apply: true }).checks[0].status === "ok", "spec init did not write the registry");
   same(derive(empty, "empty", ref("empty-app")), "status-no-specs");
 
   const self = storeShaped(join(ws, "store", "CI-Agent-Sync"));
@@ -425,6 +429,30 @@ function fixtureChecks(ws: string): void {
   record(state("registry"), self, { run: "Registry0001", at: "2026-12-03T21:53:00.000Z", stages: [], extra: { checks: [{ id: "spec.size", status: "ok", detail: "passed in 11 ms" }] } });
   const green = derive(self, "registry", STORE);
   assert(green.state === "all-green" && green.next.label === "No failures" && green.next.detail === "Nothing to do." && green.steps[2].detail === "Signed off", `a signed registry-only repository reads ${green.state}: ${JSON.stringify(green.next)}`);
+}
+
+/**
+ * A folder with nothing in it yet: status names the first step `spec check` names, and each
+ * command status names, run as it says, leads to the next step: the registry, a spec, a check.
+ */
+async function firstStepChecks(ws: string): Promise<void> {
+  const fresh = join(ws, "fresh-app");
+  mkdirSync(join(fresh, ".git"), { recursive: true });
+  const next = () => repoStatus(fresh, ref("fresh-app"), { stateDir: join(ws, "state", "fresh"), now: NOW }).next;
+  const run = (command: string | undefined): void => {
+    assert(command !== undefined && command.startsWith("agentctl "), `the next step names no command: ${command}`);
+    const done = agentctl(command.replace("<area>", "notes").split(" ").slice(1), fresh, {});
+    assert(done.code === 0, `${command}, as status says, failed: ${done.out}${done.err}`);
+  };
+  const registry = next();
+  const said = (await checkEntries({ repo: fresh })).checks.find((check) => check.id === "registry" && check.status === "error")?.detail.match(/run (agentctl spec \S+)/u)?.[1];
+  assert(said !== undefined && registry.command?.startsWith(`${said} `) && registry.label === "Start the spec registry" && !registry.action, `status says ${JSON.stringify(registry)}, while spec check says ${said}`);
+  run(registry.command);
+  const spec = next();
+  assert(spec.label === "Write a spec" && spec.action === "new-spec" && spec.command === "agentctl spec new --name <area> --apply", `after spec init, status says ${JSON.stringify(spec)}`);
+  run(spec.command);
+  const check = next();
+  assert(check.action === "run-check" && existsSync(join(fresh, "spec", "notes", "index.md")), `after spec new, status says ${JSON.stringify(check)}`);
 }
 
 // ── setup ───────────────────────────────────────────────────────────────────────────
@@ -1764,6 +1792,7 @@ export async function repoStatusChecks(): Promise<string[]> {
   const skipped: string[] = [];
   try {
     fixtureChecks(ws);
+    await firstStepChecks(ws);
     await setupChecks(ws);
     outcomeChecks(ws);
     recordSizeChecks(ws);

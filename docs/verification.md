@@ -233,6 +233,10 @@ Next: Review 9 changes
   cd ~/devel/ci/demo-notes && agentctl review
 ```
 
+A repository with nothing yet starts where `spec check` does, with the registry
+(`agentctl spec init --apply`), then a first spec (`agentctl spec new --name <area> --apply`).
+A registry whose entries are all planned, as `spec init` writes it, still waits for a spec.
+
 Nothing runs. The status comes from the literate specs and their review ledger,
 the run log that checks write (from a terminal or the console), the test files
 that cite the rules, the prototype notes and the registry. A rule counted "by

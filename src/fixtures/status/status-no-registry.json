@@ -1,0 +1,73 @@
+{
+  "status": "ok",
+  "v": 1,
+  "repo": {
+    "id": "empty-app",
+    "name": "empty-app",
+    "display": "~/devel/ci/empty-app"
+  },
+  "generated_at": "2026-12-03T21:58:00.000Z",
+  "config": {
+    "spec_dir": "spec",
+    "mode": "typescript"
+  },
+  "state": "no-specs",
+  "steps": [
+    {
+      "id": "write",
+      "label": "Write",
+      "state": "todo",
+      "detail": "No specs yet"
+    },
+    {
+      "id": "check",
+      "label": "Check",
+      "state": "todo",
+      "detail": "Not checked yet"
+    },
+    {
+      "id": "signoff",
+      "label": "Sign off",
+      "state": "todo",
+      "detail": "Nothing to sign off yet"
+    }
+  ],
+  "counts": {
+    "rules": {
+      "label": "No rules yet",
+      "total": 0,
+      "hold": 0,
+      "broken": 0,
+      "unchecked": 0
+    },
+    "stories": {
+      "label": "No stories yet",
+      "total": 0,
+      "tested": 0
+    },
+    "signoff": {
+      "label": "Nothing to sign off",
+      "waiting": 0,
+      "lock": false
+    },
+    "notes": {
+      "label": "No prototypes",
+      "open": 0,
+      "done": 0,
+      "prototypes": 0
+    }
+  },
+  "next": {
+    "id": "write",
+    "label": "Start the spec registry",
+    "detail": "The check reads .agent-configs/specs.toml first, and fails until it is there. A spec comes next.",
+    "route": "#/spec?tab=coverage",
+    "command": "agentctl spec init --apply"
+  },
+  "check": {
+    "state": "never",
+    "stale": false
+  },
+  "problems": [],
+  "specs": []
+}

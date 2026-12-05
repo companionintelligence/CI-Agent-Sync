@@ -618,6 +618,8 @@ type Facts = {
   readonly history: History;
   readonly stale: boolean;
   readonly noSpecs: boolean;
+  /** No registry: the check reads it first and fails without it, so it comes before a spec. */
+  readonly noRegistry: boolean;
   readonly issues: number;
   readonly specs: number;
   /** Some spec has Quint for the check to typecheck. */
@@ -673,7 +675,9 @@ function decide(facts: Facts): Row {
       state: "no-specs",
       next: facts.readOnly
         ? { id: "write", label: "New app", detail: "No spec can be written here. Start a repository of your own from a blueprint.", route: "#/new" }
-        : { id: "write", label: "Write a spec", detail: "A spec holds the stories and rules the check tests.", route: "#/home", action: "new-spec", command: "agentctl spec new --name <area> --apply" },
+        : facts.noRegistry
+          ? { id: "write", label: "Start the spec registry", detail: `The check reads ${REGISTRY_FILE} first, and fails until it is there. A spec comes next.`, route: specRoute({ tab: "coverage" }), command: "agentctl spec init --apply" }
+          : { id: "write", label: "Write a spec", detail: "A spec holds the stories and rules the check tests.", route: "#/home", action: "new-spec", command: "agentctl spec new --name <area> --apply" },
       check: { state: "todo", detail: "Not checked yet" },
     };
   }
@@ -845,12 +849,14 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     };
   });
 
-  const entries = !("missing" in registry) && (!registry.decoded.ok || (registry.decoded.registry.spec ?? []).length > 0);
+  // A planned entry never runs, so a registry of plans alone, as spec init writes it, still waits for a spec.
+  const entries = !("missing" in registry) && (!registry.decoded.ok || (registry.decoded.registry.spec ?? []).some((entry) => entry.status !== "planned"));
   const readOnly = readOnlyReason(path, loaded.config.specDir);
   const facts: Facts = {
     history,
     stale,
     noSpecs: loaded.specs.length === 0 && loaded.issues.length === 0 && findings.length === 0 && !entries,
+    noRegistry: "missing" in registry,
     issues: issues.length,
     specs: loaded.specs.length,
     typecheckable: loaded.specs.some((spec) => spec.rules.some((rule) => rule.quintBlocks.length > 0)),
