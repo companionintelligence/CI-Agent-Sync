@@ -219,13 +219,16 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
     const named = (await runSpecPipeline(repo)).stages.find((s) => s.stage === "tests")!;
     assert(named.status === "error" && named.reason.includes('cites "Drafts become paid once authorised"'), `a heading no spec has reads ${JSON.stringify(named)}`);
     // Any heading of the file, at any level and with or without closing hashes; and each further
-    // heading quoted after the first, though not words in quotes inside a sentence.
+    // heading quoted after the first, though not words in quotes inside a sentence, nor a quoted
+    // list that runs on into one.
     const probe = parseLiterateSpec(`# Probe ###\n\n## Story: Count ##\n\n### Counting up ###\n\n#### Edge cases\n\n\`\`\`quint\npure val lawKept: bool = true\n\`\`\`\n\n\`\`\`text\n#### Fenced\n\`\`\`\n`, "spec/probe.md").spec!;
     writeRel(repo, "test/headings.test.ts", [
       '// spec/probe.md, "Probe", "Count" and "Edge cases"',
       '// spec/probe.md, "Probe ###"',
       '// spec/probe.md, "Counting up", "count" is the field it reads',
       '// spec/probe.md, "Edge cases", "Counting up".',
+      '// spec/probe.md, "Counting up", "x" and "y" are the inputs',
+      '// spec/probe.md, "Counting up", "count", "total" are the fields',
       "",
     ].join("\n"));
     const found = auditTestCitations(repo, [...loaded.specs, probe]);
@@ -236,10 +239,11 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
       '// spec/probe.md, "Fenced"',
       '// spec/probe.md, "Counting up", "Never negativ"',
       '// spec/probe.md, "Counting up" and "Edge case"',
+      '// spec/probe.md, "Counting up", "Edge case", "Probes"; see below',
       "",
     ].join("\n"));
     const lacking = auditTestCitations(repo, [...loaded.specs, probe]).issues.map((issue) => issue.reason.split(", a heading")[0]);
-    assert(JSON.stringify(lacking) === JSON.stringify(['cites "Fenced"', 'cites "Never negativ"', 'cites "Edge case"']), `headings the file lacks read ${JSON.stringify(lacking)}`);
+    assert(JSON.stringify(lacking) === JSON.stringify(['cites "Fenced"', 'cites "Never negativ"', 'cites "Edge case"', 'cites "Edge case"', 'cites "Probes"']), `headings the file lacks read ${JSON.stringify(lacking)}`);
     rmSync(join(repo, "test/headings.test.ts"));
 
     const traceOk = validateJsonlTrace(readFileSync(join(repo, "test/traces/billing.jsonl"), "utf8"), "test/traces/billing.jsonl");

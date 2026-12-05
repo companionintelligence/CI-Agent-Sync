@@ -675,8 +675,8 @@ const HEADING_CITATION = /\/\/[ \t]*(?:@spec[ \t]+)?([A-Za-z0-9_@./-]+\.md)[ \t]
 const RULE_CITATION = /\/\/ ([A-Za-z0-9_@./-]+\.md), "/gu;
 /** What opens a further heading in the same citation: a comma, "and" or "&" after the last one. */
 const FURTHER_HEADING = /^[ \t]*(?:,[ \t]*(?:(?:and|&)[ \t]*)?|and[ \t]*|&[ \t]*)"/u;
-/** What may follow a further heading. Before a word, the quotes were part of a sentence. */
-const AFTER_HEADING = /^[ \t]*(?:$|[,.;:)\]]|(?:and|&)[ \t]*")/u;
+/** What may follow the last heading of a citation. Before a word, the quotes were part of a sentence. */
+const AFTER_HEADINGS = /^[ \t]*(?:$|[,.;:)\]])/u;
 
 /** A heading without markdown's closing hashes. */
 const unclosed = (heading: string): string => heading.replace(/[ \t]+#+[ \t]*$/u, "");
@@ -706,13 +706,18 @@ function citableHeadings(spec: LiterateSpec): string[] {
 
 type Cited = { readonly spec: string; readonly heading: string; readonly known: boolean };
 
-/** The headings a line's citation comments name: the one after each file, and each further one quoted after it. */
+/**
+ * The headings a line's citation comments name: the one after each file, and each further one
+ * quoted after it. A further one the spec does not have is named only where the quoted list
+ * ends as a citation does; one that runs on into a sentence quotes words, not headings.
+ */
 function citedHeadings(line: string, headings: ReadonlyMap<string, ReadonlyArray<string>>, opener: RegExp = HEADING_CITATION): Cited[] {
   return [...line.matchAll(opener)].flatMap((match) => {
     const spec = match[1];
     const known = headings.get(spec);
     if (!known) return [];
     const cited: Cited[] = [];
+    const unknown: Cited[] = [];
     let rest = line.slice(match.index + match[0].length);
     for (;;) {
       // A heading may hold quotes of its own, so each is tried as it is written.
@@ -725,19 +730,18 @@ function citedHeadings(line: string, headings: ReadonlyMap<string, ReadonlyArray
         const written = rest.trimEnd();
         const end = written.endsWith('"') && !written.includes('",') ? written.length - 1 : written.indexOf('"');
         cited.push({ spec, heading: end < 0 ? written : written.slice(0, end), known: false });
-        if (end < 0) break;
+        if (end < 0) return cited;
         after = rest.slice(end + 1);
       } else {
         const end = rest.indexOf('"');
-        if (end < 0 || !AFTER_HEADING.test(rest.slice(end + 1))) break;
-        cited.push({ spec, heading: rest.slice(0, end), known: false });
+        if (end < 0) return cited;
+        unknown.push({ spec, heading: rest.slice(0, end), known: false });
         after = rest.slice(end + 1);
       }
       const next = FURTHER_HEADING.exec(after);
-      if (!next) break;
+      if (!next) return AFTER_HEADINGS.test(after) ? [...cited, ...unknown] : cited;
       rest = after.slice(next[0].length);
     }
-    return cited;
   });
 }
 
