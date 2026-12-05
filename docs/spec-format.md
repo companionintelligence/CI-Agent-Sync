@@ -467,7 +467,10 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
   path goes through a symbolic link, or names nothing, is reported as broken.
 - `agentctl spec check` reports all 10 stages (`model`, `always`, `sometimes`, `replay`,
   `types`, `proof`, `tests`, `traces`, `explore`, `review`), validates test citations and
-  type-only `gen/` imports in `test/drivers/*.ts`, and validates `test/traces/*.jsonl`.
+  type-only `gen/` imports in `test/drivers/*.ts`, and validates `test/traces/*.jsonl`. A test
+  cites a rule by its heading after the spec file (`// spec/<area>/index.md, "<rule>"`); one
+  that names the file alone cites nothing and is a warning. A trace event's name is compared
+  with the transitions of the specs, and one that no spec has is a warning.
   It runs no trace replay, `tsc`, proof or exploration, so those four stages report
   skipped, and it lists the `step*`, `leadsTo*`, `law*` and `refines*` rules it does not
   run ([what each stage runs](verification.md#commands)).

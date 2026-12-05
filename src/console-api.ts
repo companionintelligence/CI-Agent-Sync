@@ -19,8 +19,8 @@ export const CHECK_STAGES = [
   { id: "replay", title: "Replay", tool: "ITF", detail: "Skipped: this check replays no trace against the code." },
   { id: "types", title: "Types", tool: "TypeScript", detail: "Skipped: this check does not run the TypeScript compiler." },
   { id: "proof", title: "Proof", tool: "LemmaScript + Dafny", detail: "Skipped: this check runs no proof." },
-  { id: "tests", title: "Tests", tool: "Citation audit", detail: "Tests cite the spec rule they check; drivers import `gen/` as types only." },
-  { id: "traces", title: "Traces", tool: "JSONL form", detail: "Recorded `test/traces/*.jsonl` runs are well formed, and one with no step after its initial state is a warning. They are not compared with the model." },
+  { id: "tests", title: "Tests", tool: "Citation audit", detail: "Tests cite the spec rule they check by its heading; drivers import `gen/` as types only. A test that names a spec file alone cites nothing, which is a warning." },
+  { id: "traces", title: "Traces", tool: "JSONL form", detail: "Recorded `test/traces/*.jsonl` runs are well formed, and one with no step after its initial state is a warning. Each event's name is compared with the specs' transitions, and one no spec has is a warning; their states are not compared with the model." },
   { id: "explore", title: "Explore", tool: "Bombadil", detail: "Skipped: this check runs no exploration. The reason names the web pages and Bombadil specs it found." },
   { id: "review", title: "Review", tool: "spec/lock.json", detail: "Every changed story, rule and contract has human sign-off." },
 ] as const;

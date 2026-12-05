@@ -377,6 +377,11 @@ function moduleText(name: string, allCode: string, extra: ReadonlyArray<string>)
 export const checksState = (decl: QuintDecl, stateType: string | undefined): boolean =>
   (decl.role === "always" || decl.role === "sometimes") && (decl.params.length === 0 || (decl.params.length === 1 && (stateType === undefined || decl.params[0].type === stateType)));
 
+/** The spec's state type: as it declares it, else the type of `initial` or of `parseState`. */
+function stateTypeOf(spec: LiterateSpec): string | undefined {
+  return spec.stateType ?? spec.declarations.find((d) => d.role === "initial")?.returnType ?? spec.declarations.find((d) => d.name === "parseState")?.returnType;
+}
+
 export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: SynthesisOptions = {}): SynthesizedModule {
   const blocks = spec.rules
     .flatMap((rule) => rule.quintBlocks)
@@ -387,8 +392,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
   // The module's first line opens it, and the blocks follow it one blank line apart.
   const specLines = [undefined, ...blocks.flatMap((block, index) => [...(index ? [undefined] : []), ...block.text.split(/\r?\n/u).map((_, offset) => block.line + offset)])];
   const initialDecl = spec.declarations.find((d) => d.role === "initial");
-  const parseStateDecl = spec.declarations.find((d) => d.name === "parseState");
-  const stateType = spec.stateType ?? initialDecl?.returnType ?? parseStateDecl?.returnType;
+  const stateType = stateTypeOf(spec);
 
   const transitions = spec.declarations.filter((decl) => isStepTransition(decl, stateType));
   const guardsByTarget = new Map<string, QuintDecl>();
@@ -753,12 +757,32 @@ function missingHeadings(text: string, headings: ReadonlyMap<string, ReadonlyArr
   return text.split(/\r?\n/u).flatMap((line) => citedHeadings(line, headings).filter((cited) => !cited.known));
 }
 
-/** Audit test files and drivers for spec/story citations and type-only `gen/` imports in drivers. */
+/** A test file whose comments name a spec file but cite no rule or heading of it. */
+export type FileOnlyCitation = { readonly file: string; readonly spec: string };
+
+/** The spec files a test's comments name: after `//` or `/*`, or on a line a block comment goes on through. */
+function namedInComments(text: string, specFiles: ReadonlySet<string>): string[] {
+  const named = new Set<string>();
+  for (const line of text.split(/\r?\n/u)) {
+    for (const found of line.matchAll(/spec\/[A-Za-z0-9_/-]+\.md/gu)) {
+      // A `//` in a URL follows a colon, and opens no comment.
+      if (specFiles.has(found[0]) && /(?:^|[^:])\/\/|\/\*|^\s*\*/u.test(line.slice(0, found.index))) named.add(found[0]);
+    }
+  }
+  return [...named];
+}
+
+/**
+ * Audit test files and drivers for spec/story citations and type-only `gen/` imports in drivers.
+ * A file cites a spec when a comment names one of its rules or headings after its file; one that
+ * names the file alone cites nothing, and is listed in `fileOnly`.
+ */
 export function auditTestCitations(
   repo: string,
   specs: ReadonlyArray<LiterateSpec>,
-): { checkedFiles: number; citedFiles: number; issues: CitationIssue[] } {
+): { checkedFiles: number; citedFiles: number; fileOnly: FileOnlyCitation[]; issues: CitationIssue[] } {
   const issues: CitationIssue[] = [];
+  const fileOnly: FileOnlyCitation[] = [];
   const validSpecFiles = new Set(specs.map((s) => s.file));
   // A literate spec is cited by its headings.
   const headings = new Map(specs.map((spec) => [spec.file, citableHeadings(spec)]));
@@ -780,21 +804,22 @@ export function auditTestCitations(
     }
 
     checkedFiles += 1;
-    // Check for citation comments like `// spec/foo.md, "Rule"` or `// @spec spec/foo.md`
-    const specRefs = citationsIn(content).specs;
-    if (specRefs.length > 0) {
-      citedFiles += 1;
-      for (const ref of specRefs) {
-        if (!validSpecFiles.has(ref) && !existsSync(join(repo, ref))) {
-          issues.push({ file: rel, reason: `cites missing spec "${ref}"` });
-        }
+    for (const ref of citationsIn(content).specs) {
+      if (!validSpecFiles.has(ref) && !existsSync(join(repo, ref))) {
+        issues.push({ file: rel, reason: `cites missing spec "${ref}"` });
       }
     }
-    for (const cited of missingHeadings(content, headings)) {
-      issues.push({ file: rel, reason: `cites "${cited.heading}", a heading ${cited.spec} does not have` });
+    // A citation names a rule or heading after the file, as `// spec/foo.md, "Rule"`.
+    const cited = content.split(/\r?\n/u).flatMap((line) => citedHeadings(line, headings));
+    if (cited.some((item) => item.known)) citedFiles += 1;
+    for (const spec of namedInComments(content, validSpecFiles)) {
+      if (!cited.some((item) => item.spec === spec)) fileOnly.push({ file: rel, spec });
+    }
+    for (const missing of missingHeadings(content, headings)) {
+      issues.push({ file: rel, reason: `cites "${missing.heading}", a heading ${missing.spec} does not have` });
     }
   }
-  return { checkedFiles, citedFiles, issues };
+  return { checkedFiles, citedFiles, fileOnly, issues };
 }
 
 // Bounds on reading test files for a rule's citations: the status asks on every request.
@@ -878,44 +903,52 @@ function detectExploreTargets(repo: string): string[] {
   return candidates.filter((rel) => !misplaced(repo, rel) && existsSync(join(repo, rel)));
 }
 
+/** A step of a trace: its line, and the event it names, as `"event": "<name>"` or `"event": { "type": "<name>", ... }`. */
+export type TraceEvent = { readonly line: number; readonly name?: string };
+
 /** Validate a `.jsonl` trace file (must have an initial `{state}` and valid step lines). */
 export function validateJsonlTrace(
   traceText: string,
   file: string,
-): { ok: boolean; steps: number; statesObserved: number; error?: string } {
-  const lines = traceText.split(/\r?\n/u).map((l) => l.trim()).filter(Boolean);
-  if (lines.length === 0) return { ok: false, steps: 0, statesObserved: 0, error: `${file}: trace is empty` };
+): { ok: boolean; steps: number; statesObserved: number; events: TraceEvent[]; error?: string } {
+  const lines = traceText.split(/\r?\n/u).map((l, index) => ({ text: l.trim(), line: index + 1 })).filter((l) => l.text);
+  const events: TraceEvent[] = [];
+  if (lines.length === 0) return { ok: false, steps: 0, statesObserved: 0, events, error: `${file}: trace is empty` };
   let statesObserved = 0;
   let steps = 0;
   for (let i = 0; i < lines.length; i += 1) {
     let parsed: Record<string, unknown>;
     try {
-      parsed = JSON.parse(lines[i]) as Record<string, unknown>;
+      parsed = JSON.parse(lines[i].text) as Record<string, unknown>;
     } catch (error) {
       return {
         ok: false,
         steps,
         statesObserved,
+        events,
         error: `${file}:${i + 1}: invalid JSON (${error instanceof Error ? error.message : String(error)})`,
       };
     }
     if (i === 0) {
       if (!("state" in parsed)) {
-        return { ok: false, steps, statesObserved, error: `${file}:1: initial trace line must contain "state"` };
+        return { ok: false, steps, statesObserved, events, error: `${file}:1: initial trace line must contain "state"` };
       }
       statesObserved += 1;
     } else {
       if (!("event" in parsed)) {
-        return { ok: false, steps, statesObserved, error: `${file}:${i + 1}: step line must contain "event"` };
+        return { ok: false, steps, statesObserved, events, error: `${file}:${i + 1}: step line must contain "event"` };
       }
       steps += 1;
       if ("state" in parsed) statesObserved += 1;
+      const event = parsed.event as unknown;
+      const name = typeof event === "string" ? event : event !== null && typeof event === "object" && typeof (event as { type?: unknown }).type === "string" ? (event as { type: string }).type : undefined;
+      events.push({ line: lines[i].line, ...(name === undefined ? {} : { name }) });
     }
   }
   if (statesObserved < 1) {
-    return { ok: false, steps, statesObserved, error: `${file}: at least one state must be observed` };
+    return { ok: false, steps, statesObserved, events, error: `${file}: at least one state must be observed` };
   }
-  return { ok: true, steps, statesObserved };
+  return { ok: true, steps, statesObserved, events };
 }
 
 const COUNTEREXAMPLES_DIR = "test/counterexamples";
@@ -1087,6 +1120,12 @@ const PICKABLE = "give each of its parameters a type the step can pick: int, boo
 
 /** How the traces stage names the traces it did not read. */
 const TRACES_UNREAD = "not read:";
+
+/** How the traces stage names the events that are no transition of a spec. */
+const UNKNOWN_EVENTS = "events no spec has as a transition:";
+
+/** How the tests stage names the tests that name a spec file and none of its rules. */
+const FILE_ONLY = "a spec named without a rule in";
 
 /** How the model stage names a definition the check does not read. */
 const UNREAD = "the check does not read";
@@ -1557,6 +1596,12 @@ export async function runSpecPipeline(
     stages.push({ stage: "tests", status: "skipped", reason: "model stage failed" });
   } else {
     const audit = auditTestCitations(repo, loaded.specs);
+    for (const item of audit.fileOnly) {
+      checks.push({ id: `tests.${item.file}`, status: "warn", detail: `names ${item.spec} but no rule or heading in it, so it cites nothing; write the heading of the rule it checks after the file, as \`// ${item.spec}, "<rule heading>"\`` });
+    }
+    const fileOnly = audit.fileOnly.length > 0
+      ? `${FILE_ONLY} ${audit.fileOnly.slice(0, 4).map((item) => `${item.file} (${item.spec})`).join(", ")}${audit.fileOnly.length > 4 ? ` and ${audit.fileOnly.length - 4} more` : ""}`
+      : undefined;
     if (audit.issues.length > 0) {
       stages.push({
         stage: "tests",
@@ -1569,14 +1614,11 @@ export async function runSpecPipeline(
       stages.push({
         stage: "tests",
         status: "warn",
-        reason: `0 of ${audit.checkedFiles} test file(s) cite any spec rule`,
+        reason: [fileOnly, `0 of ${audit.checkedFiles} test file(s) cite any spec rule`].filter(Boolean).join("; "),
       });
     } else {
-      stages.push({
-        stage: "tests",
-        status: "ok",
-        reason: `${audit.checkedFiles} test file(s) audited (${audit.citedFiles} citing specs)`,
-      });
+      const audited = `${audit.checkedFiles} test file(s) audited (${audit.citedFiles} citing a spec rule)`;
+      stages.push(fileOnly ? { stage: "tests", status: "warn", reason: `${fileOnly}; ${audited}` } : { stage: "tests", status: "ok", reason: audited });
     }
   }
 
@@ -1605,6 +1647,11 @@ export async function runSpecPipeline(
       let traceError: string | undefined;
       /** Traces of the initial state alone, which show no behaviour. */
       const idle: string[] = [];
+      /** Events that name no transition of the specs, and events that name nothing. */
+      const unknown: string[] = [];
+      const unnamed: string[] = [];
+      // An event is compared by name with the transitions of the specs; its state is not compared.
+      const transitions = new Set(loaded.specs.flatMap((spec) => spec.declarations.filter((decl) => isStepTransition(decl, stateTypeOf(spec))).map((decl) => decl.name)));
       for (const file of readable) {
         const res = validateJsonlTrace(readFileSync(join(tracesDir, file), "utf8"), `test/traces/${file}`);
         if (!res.ok) {
@@ -1613,15 +1660,26 @@ export async function runSpecPipeline(
         }
         if (res.steps === 0) idle.push(`test/traces/${file}`);
         totalSteps += res.steps;
+        const strange = res.events.filter((event) => event.name !== undefined && !transitions.has(event.name));
+        if (loaded.specs.length > 0 && strange.length > 0) {
+          checks.push({ id: `traces.test/traces/${file}`, status: "warn", detail: `${UNKNOWN_EVENTS} ${strange.slice(0, 8).map((event) => `${event.name} (line ${event.line})`).join(", ")}${strange.length > 8 ? ` and ${strange.length - 8} more` : ""}` });
+          unknown.push(...strange.map((event) => `${event.name} (test/traces/${file}:${event.line})`));
+        }
+        unnamed.push(...res.events.filter((event) => event.name === undefined).map((event) => `test/traces/${file}:${event.line}`));
       }
       const validated = `${readable.length} JSONL trace(s) validated (${totalSteps} step(s))`;
       const stepless = idle.length ? `no step after the initial state in ${idle.slice(0, 4).join(", ")}${idle.length > 4 ? ` and ${idle.length - 4} more` : ""}` : undefined;
+      const strangers = unknown.length ? `${UNKNOWN_EVENTS} ${unknown.slice(0, 4).join(", ")}${unknown.length > 4 ? ` and ${unknown.length - 4} more` : ""}` : undefined;
+      const uncompared = totalSteps === 0 ? undefined
+        : loaded.specs.length === 0 ? "events not compared: no literate spec names a transition"
+        : unnamed.length ? `${unnamed.length} event(s) not compared: no "type" names them, as at ${unnamed[0]}`
+        : undefined;
       stages.push(
         traceError
           ? { stage: "traces", status: "error", reason: traceError }
-          : notRead || stepless
-            ? { stage: "traces", status: "warn", reason: [notRead, stepless, validated].filter(Boolean).join("; ") }
-            : { stage: "traces", status: "ok", reason: validated },
+          : notRead || strangers || stepless
+            ? { stage: "traces", status: "warn", reason: [notRead, strangers, stepless, validated, uncompared].filter(Boolean).join("; ") }
+            : { stage: "traces", status: "ok", reason: [validated, uncompared].filter(Boolean).join("; ") },
       );
     }
   }
@@ -1684,6 +1742,8 @@ const NO_VALUE_FIX = "A rule that reads a `const` cannot run while the constant 
 /** The fix for a rule over nothing that is false, which no transition can change. */
 export const FALSE_ALONE_FIX = "A rule that takes nothing is false in every state, so no step can make it true. Correct its definition, or the definitions and values it reads.";
 const TRACES_UNREAD_FIX = "A trace is not read through a link that leads out of the repository, into .git or nowhere. Keep the trace file itself in test/traces/, or delete the link.";
+const UNKNOWN_EVENTS_FIX = "A trace records an event that no spec has as a transition, so the trace shows behaviour the model does not have. Name each event by the transition it takes, as `\"event\": { \"type\": \"<transition>\", ... }`, add the transition to the spec, or delete the trace.";
+const FILE_ONLY_FIX = "A test that names a spec file but none of its rules cites nothing the check can follow. Write the heading of the rule it checks after the file, as `// spec/<area>/index.md, \"<rule heading>\"`.";
 const UNREAD_FIX = "Declare each definition the model stage names as its check line says, with `pure val` or `pure def` at the start of its line and its types written: the check runs only what it reads.";
 const TYPECHECK_FIX = "Correct the first type error the model stage names: `agentctl spec check --repo .` repeats it.";
 
@@ -1697,6 +1757,8 @@ export function stageFix(stage: StageName, status: StageOutcome["status"], reaso
   if (status === "error" && reason.startsWith(UNREAD)) return UNREAD_FIX;
   if (status === "error" && stage === "model" && reason.startsWith(TYPECHECK_FAILED)) return TYPECHECK_FIX;
   if (status === "warn" && reason.startsWith(TRACES_UNREAD)) return TRACES_UNREAD_FIX;
+  if (status === "warn" && reason.startsWith(UNKNOWN_EVENTS)) return UNKNOWN_EVENTS_FIX;
+  if (status === "warn" && reason.startsWith(FILE_ONLY)) return FILE_ONLY_FIX;
   if (status === "warn" && reason.startsWith(CANNOT_STEP)) return UNSTEPPED_FIX;
   if (status === "error" && reason.startsWith(NO_STEP)) return NO_STEP_FIX;
   if (status === "warn" && reason.startsWith(NEVER_FIRED)) return NEVER_FIRED_FIX;

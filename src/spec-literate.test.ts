@@ -191,7 +191,8 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
     assert(citationBad.issues.some((i) => i.file === "test/drivers/bad.ts" && i.reason.includes("types only")), "runtime driver import not caught");
     rmSync(join(repo, "test/drivers/bad.ts"));
 
-    // A cited heading is one the cited spec has: its title, a story or a rule, quotes and all. A file alone may be cited.
+    // A cited heading is one the cited spec has: its title, a story or a rule, quotes and all. A
+    // file named alone is no error, but cites nothing.
     const quoted = parseLiterateSpec(`# Quoted\n\n## Story: Words\n\n### A "draft" stays a draft\n\n\`\`\`quint\npure val lawKept: bool = true\n\`\`\`\n`, "spec/quoted.md").spec!;
     writeRel(repo, "test/headings.test.ts", [
       "// @spec spec/billing/index.md",
@@ -204,6 +205,7 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
     ].join("\n"));
     const cited = auditTestCitations(repo, [...loaded.specs, quoted]);
     assert(cited.issues.length === 0, `headings the specs have read ${JSON.stringify(cited.issues)}`);
+    assert(JSON.stringify(cited.fileOnly) === JSON.stringify([{ file: "test/headings.test.ts", spec: "spec/billing/index.md" }]), `a spec file named alone reads ${JSON.stringify(cited.fileOnly)}`);
     writeRel(repo, "test/headings.test.ts", [
       '// spec/billing/index.md, "Drafts become paid once authorized"',
       '// spec/billing/index.md, "Drafts become paid once authorised"',
@@ -433,6 +435,7 @@ pure val initial: BadState = { count: "wrong" }
   await withoutQuintChecks();
   if (commandPath("quint")) await modelRunChecks();
   await idleTraceChecks();
+  await citedRuleAndEventChecks();
   nextStepChecks();
   await specCheckCliChecks();
 }
@@ -635,16 +638,67 @@ async function signedDependencyChecks(): Promise<void> {
   });
 }
 
+/** A counter with one transition, `bump`, and one rule, "Counting". */
+const COUNTER_SPEC = "# Counter\n\n## Story: Count\n\n### Counting\n\n```quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\npure def bump(s: State): State = { count: s.count + 1 }\n```\n";
+
 /** A trace of the initial state alone shows no behaviour, so the traces stage does not pass on it. */
 async function idleTraceChecks(): Promise<void> {
   await withTemp(async (repo) => {
-    writeRel(repo, "spec/counter.md", "# Counter\n\n## Story: Count\n\n### Counting\n\n```quint\npure val limit: int = 1\n```\n");
+    writeRel(repo, "spec/counter.md", COUNTER_SPEC);
     writeRel(repo, "test/traces/counter.jsonl", '{"state":{"count":0}}\n');
     writeRel(repo, "test/traces/stepped.jsonl", '{"state":{"count":0}}\n{"event":{"type":"bump"},"state":{"count":1}}\n');
     const { stages } = await runSpecPipeline(repo);
     const traces = stages.find((stage) => stage.stage === "traces");
     assert(traces?.status === "warn" && traces.reason === "no step after the initial state in test/traces/counter.jsonl; 2 JSONL trace(s) validated (1 step(s))", `a trace with no step reads ${JSON.stringify(traces)}`);
     assert(nextStep([traces]).action.startsWith("A trace of the initial state alone"), "a trace with no step did not get its own fix");
+  });
+}
+
+/**
+ * A test cites a spec only by a rule or heading after its file; one that names the file alone
+ * cites nothing and is named. A trace's events are compared by name with the transitions of
+ * the specs, and the traces stage says when they could not be.
+ */
+async function citedRuleAndEventChecks(): Promise<void> {
+  const stageOf = (result: Awaited<ReturnType<typeof runSpecPipeline>>, name: string) => result.stages.find((stage) => stage.stage === name)!;
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/counter.md", COUNTER_SPEC);
+    writeRel(repo, "test/a.test.ts", "// The counter's behaviour: see spec/counter.md\nexport const a = 1;\n");
+    // A path in code or in a link is not a citation, and does not count as one.
+    writeRel(repo, "test/b.test.ts", 'export const read = "spec/counter.md";\nexport const link = "https://example.com/spec/counter.md";\n');
+    const alone = await runSpecPipeline(repo);
+    assert(stageOf(alone, "tests").status === "warn" && stageOf(alone, "tests").reason === "a spec named without a rule in test/a.test.ts (spec/counter.md); 0 of 2 test file(s) cite any spec rule", `a spec file named alone reads ${JSON.stringify(stageOf(alone, "tests"))}`);
+    const named = alone.checks.filter((check) => check.id.startsWith("tests."));
+    assert(named.length === 1 && named[0].id === "tests.test/a.test.ts" && named[0].status === "warn" && named[0].detail.endsWith('as `// spec/counter.md, "<rule heading>"`'), `the test that names a spec file alone reads ${JSON.stringify(named)}`);
+    assert(nextStep([stageOf(alone, "tests")]).action.startsWith("A test that names a spec file but none of its rules"), "a spec file named alone did not get its own fix");
+    writeRel(repo, "test/c.test.ts", '// spec/counter.md, "Counting"\nexport const c = 1;\n');
+    const mixed = stageOf(await runSpecPipeline(repo), "tests");
+    assert(mixed.status === "warn" && mixed.reason === "a spec named without a rule in test/a.test.ts (spec/counter.md); 3 test file(s) audited (1 citing a spec rule)", `a test that cites a rule beside one that names the file reads ${JSON.stringify(mixed)}`);
+    writeRel(repo, "test/a.test.ts", '// spec/counter.md, "Count"\nexport const a = 1;\n');
+    const cited = stageOf(await runSpecPipeline(repo), "tests");
+    assert(cited.status === "ok" && cited.reason === "3 test file(s) audited (2 citing a spec rule)", `tests that cite a rule and a story read ${JSON.stringify(cited)}`);
+
+    // An event is a transition of the specs, by name, as a string or as the "type" of an object.
+    writeRel(repo, "test/traces/known.jsonl", '{"state":{"count":0}}\n{"event":{"type":"bump"},"state":{"count":1}}\n{"event":"bump"}\n');
+    const known = stageOf(await runSpecPipeline(repo), "traces");
+    assert(known.status === "ok" && known.reason === "1 JSONL trace(s) validated (2 step(s))", `a trace of the spec's events reads ${JSON.stringify(known)}`);
+    writeRel(repo, "test/traces/bogus.jsonl", '{"state":{"count":0}}\n\n{"event":{"type":"teleport"}}\n{"event":"bump"}\n{"event":{"type":"selfDestruct","at":1}}\n');
+    const bogus = await runSpecPipeline(repo);
+    assert(stageOf(bogus, "traces").status === "warn" && stageOf(bogus, "traces").reason === "events no spec has as a transition: teleport (test/traces/bogus.jsonl:3), selfDestruct (test/traces/bogus.jsonl:5); 2 JSONL trace(s) validated (5 step(s))", `events no spec has read ${JSON.stringify(stageOf(bogus, "traces"))}`);
+    const strange = bogus.checks.find((check) => check.id === "traces.test/traces/bogus.jsonl");
+    assert(strange?.status === "warn" && strange.detail === "events no spec has as a transition: teleport (line 3), selfDestruct (line 5)", `the trace with events no spec has reads ${JSON.stringify(strange)}`);
+    assert(nextStep([stageOf(bogus, "traces")]).action.startsWith("A trace records an event that no spec has as a transition"), "events no spec has did not get their own fix");
+    rmSync(join(repo, "test/traces/bogus.jsonl"));
+    // An event that names nothing cannot be compared, and the stage says so.
+    writeRel(repo, "test/traces/unnamed.jsonl", '{"state":{"count":0}}\n{"event":{"kind":"bump"}}\n');
+    const unnamed = stageOf(await runSpecPipeline(repo), "traces");
+    assert(unnamed.status === "ok" && unnamed.reason === '2 JSONL trace(s) validated (3 step(s)); 1 event(s) not compared: no "type" names them, as at test/traces/unnamed.jsonl:2', `an event with no name reads ${JSON.stringify(unnamed)}`);
+  });
+  // With no literate spec, no event is compared.
+  await withTemp(async (repo) => {
+    writeRel(repo, "test/traces/known.jsonl", '{"state":{"count":0}}\n{"event":"bump"}\n');
+    const traces = (await runSpecPipeline(repo)).stages.find((stage) => stage.stage === "traces")!;
+    assert(traces.status === "ok" && traces.reason === "1 JSONL trace(s) validated (1 step(s)); events not compared: no literate spec names a transition", `a trace without a spec reads ${JSON.stringify(traces)}`);
   });
 }
 

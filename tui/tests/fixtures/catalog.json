@@ -60,13 +60,13 @@
       "id": "tests",
       "title": "Tests",
       "tool": "Citation audit",
-      "detail": "Tests cite the spec rule they check; drivers import `gen/` as types only."
+      "detail": "Tests cite the spec rule they check by its heading; drivers import `gen/` as types only. A test that names a spec file alone cites nothing, which is a warning."
     },
     {
       "id": "traces",
       "title": "Traces",
       "tool": "JSONL form",
-      "detail": "Recorded `test/traces/*.jsonl` runs are well formed, and one with no step after its initial state is a warning. They are not compared with the model."
+      "detail": "Recorded `test/traces/*.jsonl` runs are well formed, and one with no step after its initial state is a warning. Each event's name is compared with the specs' transitions, and one no spec has is a warning; their states are not compared with the model."
     },
     {
       "id": "explore",
