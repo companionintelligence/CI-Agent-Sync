@@ -251,13 +251,42 @@ export function openRepo(dir: string): string {
 }
 
 /**
+ * A folder as the repository list shows it, never as an absolute path of this machine: `~/…`
+ * under the home folder; elsewhere this store as `<store>` and the workspace root as
+ * `<workspace>`, each with the rest of the path after it; any other folder by its name alone,
+ * as `…/NAME`.
+ */
+export function listedFolder(path: string, root: string): string {
+  return folderLister(root)(path);
+}
+
+function folderLister(root: string): (path: string) => string {
+  const bases: Array<readonly [string, string]> = [];
+  for (const [base, label] of [[ROOT, "<store>"], [root, "<workspace>"]] as const) {
+    for (const variant of new Set([base, realOrSame(base)])) bases.push([variant, label]);
+  }
+  // The longest first, so a store inside the workspace reads as the store.
+  bases.sort((a, b) => b[0].length - a[0].length);
+  return (path) => {
+    const home = displayHome(path);
+    if (home !== path) return home;
+    for (const [base, label] of bases) {
+      if (path === base) return label;
+      if (path.startsWith(`${base}${sep}`)) return `${label}/${path.slice(base.length + sep.length).split(sep).join("/")}`;
+    }
+    return `…/${basename(path)}`;
+  };
+}
+
+/**
  * This store first, then a folder named on the command line, then every git checkout
  * directly under the workspace root. A request picks a repository from this list by id
- * and never sends a path.
+ * and never sends a path; `display` and `root` are what listedFolder shows of a folder.
  */
 export function workspaceRepos(root = workspaceRoot()): { root: string; repos: (WorkspaceRepo & { path: string })[] } {
-  const repos: (WorkspaceRepo & { path: string })[] = [{ id: "self", name: "CI-Agent-Sync (this store)", display: displayHome(ROOT), path: ROOT, self: true, ...signals(ROOT) }];
-  if (openedRepo !== undefined) repos.push({ id: openedRepoId(openedRepo), name: basename(openedRepo), display: displayHome(openedRepo), path: openedRepo, self: false, ...signals(openedRepo) });
+  const listed = folderLister(root);
+  const repos: (WorkspaceRepo & { path: string })[] = [{ id: "self", name: "CI-Agent-Sync (this store)", display: listed(ROOT), path: ROOT, self: true, ...signals(ROOT) }];
+  if (openedRepo !== undefined) repos.push({ id: openedRepoId(openedRepo), name: basename(openedRepo), display: listed(openedRepo), path: openedRepo, self: false, ...signals(openedRepo) });
   let names: string[] = [];
   try {
     names = readdirSync(root).filter((name) => !name.startsWith(".")).sort((a, b) => a.localeCompare(b));
@@ -273,9 +302,9 @@ export function workspaceRepos(root = workspaceRoot()): { root: string; repos: (
       continue;
     }
     if (resolve(path) === resolve(ROOT)) continue;
-    repos.push({ id: name, name, display: displayHome(path), path, self: false, ...signals(path) });
+    repos.push({ id: name, name, display: listed(path), path, self: false, ...signals(path) });
   }
-  return { root: displayHome(root), repos };
+  return { root: listed(root), repos };
 }
 
 function realOrSame(path: string): string {

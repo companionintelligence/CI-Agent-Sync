@@ -401,7 +401,8 @@ pub struct Catalog {
 
 // ---- payloads: the workspace ---------------------------------------------------------------
 
-/// A workspace checkout, by scan id and name; `display` is its path from the workspace root.
+/// A workspace checkout, by scan id and name. `display` is its folder as the server shows it,
+/// never an absolute path: `~/…` under the home folder, else `<workspace>/…`, `<store>` or `…/NAME`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Repo {

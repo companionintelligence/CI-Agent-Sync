@@ -363,7 +363,7 @@ arbitrary shell command.
 | `/` | The console | No |
 | `/setup` | Mobile-first setup wizard | No |
 | `/api/console/catalog` | Stages, phases, skills, toolchains, workflows, blueprints, harnesses, bundles and MCP servers | No |
-| `/api/console/repos` | Workspace checkouts by name, without paths, each with the dot of its status | No |
+| `/api/console/repos` | Workspace checkouts by name, each with the dot of its status and its folder as `~/…` under the home folder, else as `<workspace>/NAME` or `<store>` (a folder opened from elsewhere as `…/NAME`): never an absolute path | No |
 | `/api/console/status?repo=NAME` | One checkout's status: the Write, Check and Sign off steps, the counts, problems, specs, last check and next step, as `agentctl status --json` prints them | No |
 | `/api/console/setup?repo=NAME` | The setup checklist: this machine's verification tools (version commands only, kept for 30 s unless `fresh=1`), the checkout's agent links and its CI check | No |
 | `/api/console/replay?repo=NAME&spec=MODULE&property=NAME&seed=SEED` | The run that broke an `always` rule, run again from the seed the check recorded, as a history the simulator takes. Needs the page token | No (Quint runs in a temporary folder) |
