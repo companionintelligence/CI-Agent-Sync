@@ -1746,7 +1746,7 @@ async function main(): Promise<void> {
   skipped.push(...(await liveChecks()));
   skipped.push(...(await worktreeChecks()));
   skipped.push(...(await toolchainSetupChecks()));
-  skipped.push(...managedFileChecks());
+  skipped.push(...(await managedFileChecks()));
   skipped.push(...(await ciTemplateChecks()));
   skipped.push(...(await blueprintChecks()));
   skipped.push(...(await hubModeChecks()));

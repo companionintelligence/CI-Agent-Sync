@@ -1,7 +1,7 @@
 // Managed files: the manifest that lets `skills upgrade` and `ci init` replace only what CI
 // Agent Sync wrote and nobody has edited since. Every check runs in a fresh temporary folder.
 
-import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { CI_WORKFLOW, applyCiInit, planCiInit } from "./ci-init.ts";
@@ -10,6 +10,7 @@ import { LINK_RECORD_FILE, readLinkRecord } from "./link-record.ts";
 import { MANIFEST_FILE, applyManaged, diffManaged, emptyManifest, planManaged, readManifest, renderManifest, resolveInRepo, sha256Text, unifiedDiff, writeManifest, type BlockTarget, type FileTarget, type Manifest } from "./managed-files.ts";
 import { GUARDRAILS, IMPORTS_BEGIN, LINKS_BEGIN, LINKS_END, applyLinks, firstPartySkillIds, planLinks, selectionProblem } from "./skill-links.ts";
 import { applyUpgrade, planUpgrade } from "./skills-upgrade.ts";
+import { setupStatus } from "./repo-status.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -466,6 +467,11 @@ function refusedUpgradeChecks(): void {
     }
     const json = agentctl(ROOT, "skills", "upgrade", "--repo", repo, "--apply", "--json");
     assert(json.exitCode === 1 && (JSON.parse(json.stdout) as { problem?: string }).problem?.startsWith("CLAUDE.md is not a regular file") === true, `skills upgrade --json did not name the refused file: ${json.stdout}`);
+    // A manifest that cannot be read still gets an answer in JSON.
+    writeFileSync(join(repo, MANIFEST_FILE), "not json\n");
+    const damaged = agentctl(ROOT, "skills", "upgrade", "--repo", repo, "--json");
+    const said = JSON.parse(damaged.stdout || "{}") as { applied?: boolean; problem?: string; ops?: unknown[] };
+    assert(damaged.exitCode === 1 && said.applied === false && said.problem?.includes("nothing is planned until it is fixed") === true && said.ops?.length === 0, `skills upgrade --json with a damaged manifest answered ${damaged.exitCode}: ${damaged.stdout}${damaged.stderr}`);
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
@@ -524,6 +530,108 @@ function lostWriteUpgradeChecks(uid: number | undefined = process.getuid?.()): s
     assert(run.exitCode === 1 && !said.applied && said.problem?.startsWith(".claude/settings.json: not written") === true, `a write that failed read as applied: ${run.stdout}${run.stderr}`);
   } finally {
     chmodSync(claude, 0o755);
+    rmSync(repo, { recursive: true, force: true });
+  }
+  // A record that cannot be saved is named once in the answer.
+  const locked = tempDir("managed-lost-record-");
+  const configs = join(locked, ".agent-configs");
+  try {
+    mkdirSync(join(locked, ".claude"));
+    writeFileSync(join(locked, ".claude", "settings.json"), firstGuardrails());
+    mkdirSync(configs);
+    chmodSync(configs, 0o555);
+    const run = agentctl(ROOT, "skills", "upgrade", "--repo", locked, "--apply", "--json");
+    const said = JSON.parse(run.stdout) as { applied: boolean; problem?: string };
+    assert(run.exitCode === 1 && !said.applied && said.problem?.includes("could not be written (EACCES)") === true && !/^(\S+): \1 /u.test(said.problem), `a record that could not be saved was named: ${run.stdout}${run.stderr}`);
+  } finally {
+    chmodSync(configs, 0o755);
+    rmSync(locked, { recursive: true, force: true });
+  }
+  return [];
+}
+
+/** `skills link` fails, as `skills upgrade` does, when a file of its own has no place to go or is not written. */
+function linkWriteFailureChecks(uid: number | undefined = process.getuid?.()): string[] {
+  const skill = firstPartySkillIds()[0];
+  const placed = tempDir("managed-link-place-");
+  try {
+    writeFileSync(join(placed, "AGENTS.md"), "# Agents\n");
+    mkdirSync(join(placed, ".claude", "settings.json"), { recursive: true });
+    for (const args of [[], ["--apply"]]) {
+      const run = agentctl(ROOT, "skills", "link", "--repo", placed, "--agents", "codex", "--skills", skill, "--guardrails", ...args);
+      assert(run.exitCode === 1 && run.stdout.includes(".claude/settings.json is not a regular file") && !run.stdout.includes("To merge by hand") && !run.stdout.includes("Applied for"), `skills link ${args.join(" ")} with a folder for the guardrails answered ${run.exitCode}: ${run.stdout}${run.stderr}`);
+    }
+  } finally {
+    rmSync(placed, { recursive: true, force: true });
+  }
+  if (process.platform === "win32" || uid === 0) return ["skills link after a write that fails (root and Windows can write there)"];
+  const repo = tempDir("managed-link-lost-");
+  const claude = join(repo, ".claude");
+  try {
+    writeFileSync(join(repo, "AGENTS.md"), "# Agents\n");
+    mkdirSync(claude);
+    chmodSync(claude, 0o555);
+    const run = agentctl(ROOT, "skills", "link", "--repo", repo, "--agents", "codex", "--skills", skill, "--guardrails", "--apply");
+    assert(run.exitCode === 1 && run.stdout.includes("guardrails .claude/settings.json: not written") && run.stdout.includes("Not everything was applied for codex") && !run.stdout.includes("Applied for"), `skills link claimed a write that failed: ${run.exitCode} ${run.stdout}${run.stderr}`);
+    const json = agentctl(ROOT, "skills", "link", "--repo", repo, "--agents", "codex", "--skills", skill, "--guardrails", "--apply", "--json");
+    assert(json.exitCode === 1 && (JSON.parse(json.stdout) as { applied: boolean }).applied === false, `skills link --json claimed a write that failed: ${json.stdout}`);
+  } finally {
+    chmodSync(claude, 0o755);
+    rmSync(repo, { recursive: true, force: true });
+  }
+  return [];
+}
+
+const exists = (path: string): boolean => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Git does not read a symlinked .gitignore, so it keeps no link out of Git: no link is made, no
+ * run says it applied, and Setup says the skills are not linked, even when the file it points at
+ * lists the links. A links block someone edited blocks a new link the same way.
+ */
+async function blockedLinkChecks(): Promise<string[]> {
+  const skill = firstPartySkillIds()[0];
+  const ref = { id: "r", name: "r", display: "~/r" };
+  const agentsStep = async (repo: string) => (await setupStatus(repo, ref, { probe: () => Promise.resolve([]) })).steps.find((step) => step.id === "agents")!;
+  const edited = tempDir("managed-edited-block-");
+  try {
+    writeFileSync(join(edited, "AGENTS.md"), "# Agents\n");
+    writeFileSync(join(edited, "CLAUDE.md"), "@AGENTS.md\n");
+    writeFileSync(join(edited, ".gitignore"), `${LINKS_BEGIN}\n# Kept by hand.\n${LINKS_END}\n`);
+    const step = await agentsStep(edited);
+    assert(step.state === "todo" && step.detail.includes("not linked for") && !step.detail.includes("Skills are linked"), `Setup with every link blocked by an edited block says: ${JSON.stringify(step)}`);
+  } finally {
+    rmSync(edited, { recursive: true, force: true });
+  }
+  if (process.platform === "win32") return ["a symlinked .gitignore (Windows needs a privilege to make one)"];
+  const repo = tempDir("managed-gitignore-link-");
+  const link = join(repo, ".claude", "skills", skill);
+  try {
+    writeFileSync(join(repo, "AGENTS.md"), "# Agents\n");
+    applyLinks(planLinks(repo, { agents: ["claude"], skills: [skill] }));
+    mkdirSync(join(repo, "shared"));
+    renameSync(join(repo, ".gitignore"), join(repo, "shared", "gitignore"));
+    symlinkSync(join("shared", "gitignore"), join(repo, ".gitignore"));
+    rmSync(link);
+    // The file .gitignore points at still lists the link and the link record.
+    for (const args of [["upgrade"], ["link", "--agents", "claude", "--skills", skill]]) {
+      const run = agentctl(ROOT, "skills", ...args, "--repo", repo, "--apply");
+      assert(run.exitCode === 1 && run.stdout.includes("Git does not read") && !run.stdout.includes("Applied.") && !run.stdout.includes("Applied for") && !exists(link), `skills ${args[0]} --apply through a symlinked .gitignore answered ${run.exitCode}: ${run.stdout}${run.stderr}`);
+    }
+    const json = agentctl(ROOT, "skills", "upgrade", "--repo", repo, "--apply", "--json");
+    const said = JSON.parse(json.stdout) as { applied: boolean; problem?: string };
+    assert(json.exitCode === 1 && !said.applied && said.problem?.startsWith(".gitignore is a symlink") === true, `skills upgrade --json through a symlinked .gitignore: ${json.stdout}`);
+    const step = await agentsStep(repo);
+    assert(step.state === "todo" && step.detail.includes("not linked for"), `Setup with a symlinked .gitignore says: ${JSON.stringify(step)}`);
+    assert(readlinkSync(join(repo, ".gitignore")) === join("shared", "gitignore"), "the .gitignore symlink changed");
+  } finally {
     rmSync(repo, { recursive: true, force: true });
   }
   return [];
@@ -697,7 +805,7 @@ function withoutCommands<T>(body: () => T): T {
 }
 
 /** Returns notes for what it could not run on this machine. */
-export function managedFileChecks(): string[] {
+export async function managedFileChecks(): Promise<string[]> {
   const repo = tempDir("managed-files-");
   try {
     mkdirSync(join(repo, "conf"));
@@ -720,5 +828,5 @@ export function managedFileChecks(): string[] {
   refusedUpgradeChecks();
   ownLinkUpgradeChecks();
   noAgentNoteChecks();
-  return [...upgradeSafetyChecks(), ...storeChangeChecks(), ...lostWriteUpgradeChecks()];
+  return [...upgradeSafetyChecks(), ...storeChangeChecks(), ...lostWriteUpgradeChecks(), ...linkWriteFailureChecks(), ...(await blockedLinkChecks())];
 }

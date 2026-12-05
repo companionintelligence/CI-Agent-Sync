@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { HOME, directoryExists, parseArgs, readYaml } from "./core.ts";
 import { childWithin } from "./path-containment.ts";
-import { STATUS_ICON } from "./managed-files.ts";
+import { STATUS_ICON, isRefused } from "./managed-files.ts";
 import { applyLinks, planLinks, selectionProblem } from "./skill-links.ts";
 import { upgradeCommand } from "./skills-upgrade.ts";
 
@@ -81,9 +81,13 @@ function linkCommand(args: string[]): number {
   const plan = planLinks(repo, { ...selection, guardrails: parsed.flags.has("--guardrails") });
   const apply = parsed.flags.has("--apply");
   const ops = apply ? applyLinks(plan) : plan.ops;
-  // A link that could not be made (something else is in its place) or a manifest that cannot
-  // be read or saved fails the run; a managed file kept because it was edited does not.
-  const failed = ops.some((op) => op.status === "kept" && (op.kind === "link" || op.kind === "managed"));
+  // A link that could not be made (something else is in its place), a place a managed file
+  // cannot go, a planned write that did not happen, and a manifest that cannot be read or saved
+  // fail the run, as in `skills upgrade`; a managed file kept because it was edited does not, and
+  // neither does a symlink of the person's own.
+  const wasKept = new Set(plan.ops.filter((op) => op.status === "kept").map((op) => `${op.kind} ${op.path}`));
+  const failed = plan.managed.some((op) => isRefused(op) && !op.ownLink)
+    || ops.some((op) => op.status === "kept" && (op.kind === "link" || op.kind === "managed" || !wasKept.has(`${op.kind} ${op.path}`)));
   if (parsed.flags.has("--json")) process.stdout.write(`${JSON.stringify({ schema_version: 1, applied: apply && !failed, repo: plan.repo, agents: plan.agents, skills: plan.skills, ops }, null, 2)}\n`);
   else {
     for (const op of ops) console.log(`${STATUS_ICON[op.status] ?? "·"} ${op.kind} ${op.path}: ${op.detail}`);

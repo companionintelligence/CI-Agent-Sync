@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "./core.ts";
 import { CI_WORKFLOW, ciTemplate, isCiTemplate, triggersOf } from "./ci-init.ts";
 import { readLinkRecord } from "./link-record.ts";
-import { MANIFEST_FILE, STATUS_ICON, applyManaged, diffManaged, isRefused, planManaged, readManifest, refusalOf, writeManifest, type ManagedOp, type ManagedTarget, type Manifest } from "./managed-files.ts";
+import { MANIFEST_FILE, STATUS_ICON, applyManaged, diffManaged, isRefused, namedOnce, planManaged, readManifest, refusalOf, writeManifest, type ManagedOp, type ManagedTarget, type Manifest } from "./managed-files.ts";
 import { applyLinks, hasFirstGuardrails, hasFirstLinksBlock, isLinkTemplate, planLinks, type LinkOp, type LinkPlan } from "./skill-links.ts";
 
 export type UpgradePlan = {
@@ -129,7 +129,9 @@ export function upgradeCommand(args: string[]): number {
 function upgrade(repo: string, parsed: ReturnType<typeof parseArgs>): number {
   const plan = planUpgrade(repo);
   if (plan.problem) {
-    console.error(`${plan.problem}; nothing is planned until it is fixed`);
+    const said = `${plan.problem}; nothing is planned until it is fixed`;
+    if (parsed.flags.has("--json")) process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "skills-upgrade", applied: false, repo: plan.repo, selection: null, problem: said, ops: [] }, null, 2)}\n`);
+    else console.error(said);
     return 1;
   }
   const planned = upgradeOps(plan);
@@ -159,7 +161,7 @@ function upgrade(repo: string, parsed: ReturnType<typeof parseArgs>): number {
   const lost = result.ops.find((op) => op.status === "kept" && !wasKept.has(`${op.kind} ${op.path}`));
   const failed = Boolean(result.problem) || refused !== undefined || lost !== undefined;
   if (parsed.flags.has("--json")) {
-    const said = result.problem ?? (refused ? refusalOf(refused) : lost ? `${lost.path}: ${lost.detail}` : undefined);
+    const said = result.problem ?? (refused ? refusalOf(refused) : lost ? namedOnce(lost.path, lost.detail) : undefined);
     process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "skills-upgrade", applied: apply && !failed, repo: plan.repo, selection: plan.manifest.skills_link ?? null, ...(said ? { problem: said } : {}), ops: result.ops }, null, 2)}\n`);
     return failed ? 1 : 0;
   }

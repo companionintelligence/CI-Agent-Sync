@@ -314,6 +314,15 @@ async function ciPlaceChecks(dir: string): Promise<string[]> {
   assert(!existsSync(join(repo, MANIFEST_FILE)), "a refused ci init created a manifest");
   const step = (await setupStatus(repo, { id: "r", name: "r", display: "~/r" }, { probe: () => Promise.resolve([]) })).steps.find((item) => item.label === "Add the CI check")!;
   assert(step.state === "error" && step.detail.includes("leads into .git"), `the setup says of the workflow: ${JSON.stringify(step)}`);
+  // A symlink at the workflow's own place is not written through, and nothing calls it kept on purpose.
+  const linked = join(dir, "linked-workflow");
+  mkdirSync(join(linked, ".github", "workflows"), { recursive: true });
+  writeFileSync(join(linked, "shared.yml"), "name: shared\n");
+  symlinkSync(join("..", "..", "shared.yml"), join(linked, CI_WORKFLOW));
+  const symlinked = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "ci", "init", "--repo", linked, "--apply"], { cwd: ROOT, timeoutMs: 60_000 });
+  assert(symlinked.exitCode === 1 && symlinked.stdout.includes(`${CI_WORKFLOW} is a symlink; it is never written through; nothing written`) && !symlinked.stdout.includes("left as it is") && readFileSync(join(linked, "shared.yml"), "utf8") === "name: shared\n", `ci init --apply onto a symlinked workflow answered ${symlinked.exitCode}: ${symlinked.stdout}${symlinked.stderr}`);
+  const ci = (await setupStatus(linked, { id: "l", name: "l", display: "~/l" }, { probe: () => Promise.resolve([]) })).steps.find((item) => item.label === "Add the CI check")!;
+  assert(ci.state === "error" && ci.detail.includes("is a symlink") && !ci.detail.includes("left as it is"), `the setup says of a symlinked workflow: ${JSON.stringify(ci)}`);
   return [];
 }
 

@@ -37,6 +37,12 @@ export type ManagedStatus = "create" | "present" | "upgrade" | "kept";
 export const STATUS_ICON: Record<string, string> = { create: "+", upgrade: "~", present: "✓", kept: "!", skip: "-" };
 
 type TargetBase = {
+  /**
+   * A symlink at the path is the person's own (CLAUDE.md linked to AGENTS.md, a shared settings
+   * file): kept as it is and never written through, and not a failure. Without this, a symlink
+   * there is a place the file cannot go.
+   */
+  readonly ownSymlink?: boolean;
   /** Repository-relative, with forward slashes. */
   readonly path: string;
   readonly template: string;
@@ -73,15 +79,18 @@ export type ManagedOp = {
   readonly observed: string | null;
   /** Record the target in the manifest when applied: a create, an upgrade, or content that already matches. */
   readonly record: boolean;
-  /** Kept because the path is a symlink, the person's own: never written through, and not a failure of `skills link` or `skills upgrade`. */
+  /** Kept because the path is a symlink of the person's own (the target allows one): never written through, and not a failure of `skills link` or `skills upgrade`. */
   readonly ownLink?: boolean;
 };
 
 /** Kept because its place cannot be read or written at all, whatever is in it. */
 export const isRefused = (op: ManagedOp): boolean => op.status === "kept" && op.observed === null;
 
+/** A reason that names its file once: as it is when it starts with the path, else after it. */
+export const namedOnce = (path: string, detail: string): string => (detail.startsWith(`${path} `) ? detail : `${path}: ${detail}`);
+
 /** The reason for a refused operation, naming its file once. */
-export const refusalOf = (op: ManagedOp): string => (op.detail.startsWith(`${op.target.path} `) ? op.detail : `${op.target.path}: ${op.detail}`);
+export const refusalOf = (op: ManagedOp): string => namedOnce(op.target.path, op.detail);
 
 export function sha256Text(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -373,8 +382,8 @@ function planOne(repo: string, target: ManagedTarget, manifest: Manifest, option
   const recorded = manifest.managed[key];
   const op = (status: ManagedStatus, detail: string, observed: string | null, record: boolean): ManagedOp => ({ key, target, status, detail, observed, record });
   const path = resolveInRepo(repo, target.path);
-  // A symlink at the path is the person's own (CLAUDE.md linked to AGENTS.md, a shared settings file).
-  if (typeof path !== "string") return path.link ? { ...op("kept", `${path.problem}, so it is left as it is`, null, false), ownLink: true } : op("kept", `${path.problem}; nothing written`, null, false);
+  // A symlink where the target allows one is the person's own (CLAUDE.md linked to AGENTS.md).
+  if (typeof path !== "string") return path.link && target.ownSymlink ? { ...op("kept", `${path.problem}, so it is left as it is`, null, false), ownLink: true } : op("kept", `${path.problem}; nothing written`, null, false);
   let text: string | null;
   try {
     text = readIfPresent(path);

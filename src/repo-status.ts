@@ -967,6 +967,11 @@ function agentsResult(path: string): StepResult {
       const refused = linkRefusal(path, unreadable(path, SPEC_CONFIG_FILES) ? UNREAD_SETTINGS.specDir : loadXConfig(path).config.specDir);
       return { state: "todo", detail: refused ? `${words}, but ${refused.step}` : words };
     }
+    // A link nothing would keep out of Git is not made: the skills are not linked.
+    if (plan.blocked.length) {
+      const skills = new Set(plan.blocked.map((rel) => basename(rel))).size;
+      return { state: "todo", detail: `${plural(skills, "skill")} not linked for ${names}: .gitignore would not keep ${skills === 1 ? "its link" : "their links"} out of Git` };
+    }
     // Your own file or link at a path stays: that is never an error.
     const keptPaths = plan.ops.filter((op) => op.status === "kept").length;
     return { state: "done", detail: `Skills are linked for ${names}${keptPaths ? `; ${keptPaths === 1 ? "1 path kept as it is" : `${keptPaths} paths kept as they are`}` : ""}` };
