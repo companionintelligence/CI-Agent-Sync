@@ -2292,14 +2292,16 @@ ${href2}`;
     const counts = status?.counts;
     const issues = status?.problems.some((problem) => problem.kind === "issue");
     const signoff = counts?.signoff;
+    const signed = Boolean(signoff?.lock || signoff?.accepted);
+    const pending3 = Boolean(signoff?.waiting || signoff?.unaccepted);
     return {
       idea: counts?.stories.total ? "done" : "todo",
       spec: issues ? "error" : counts?.rules.total ? "done" : "todo",
       verify: ofStages("model", "always", "sometimes", "replay"),
       generate: generated ? "done" : "todo",
       build: ofStages("types", "tests", "traces"),
-      review: signoff?.lock ? signoff.waiting ? "warn" : "done" : "todo",
-      accept: signoff?.lock && !signoff.waiting ? "done" : "todo",
+      review: signed ? pending3 ? "warn" : "done" : "todo",
+      accept: signed && !pending3 ? "done" : "todo",
       ship: "todo"
     };
   }

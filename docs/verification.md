@@ -137,6 +137,10 @@ The spec kit adds `stories`, `gen`, `traces`, `index`, `model`, `always`, `somet
 `proof`, `verify`, `review` and `accept`; [spec-format.md](spec-format.md) describes
 them. `check` also reports an acceptance (`.agent-configs/acceptance/<id>.json`) whose
 files changed since it was recorded: an error for a required entry, a warning otherwise.
+With `--frozen` a stale acceptance is an error whatever the gate, and so is a frontmatter
+spec that was never accepted (a `planned` one has nothing to accept). `status` and both
+consoles count such specs under Sign off as "not accepted" and ask for their acceptance,
+which only a terminal records: `agentctl spec accept --only ID --apply`.
 
 When the repository has literate specs (`spec/**/*.md`), `check` also reports
 ten stages (model, always, sometimes, replay, types, proof, tests, traces,
@@ -232,7 +236,8 @@ A stage the last check failed or warned on is a problem unless a rule's problem
 already says it, so a warning alone reads as Failing in `status` and both
 consoles although the check exited 0; review's changes wait under Sign off and a
 tests warning shows as untested stories instead. Changes waiting for sign-off
-come before untested stories, because the frozen check CI runs fails on them.
+come before untested stories, because the frozen check CI runs fails on them, and so
+do frontmatter specs no acceptance covers.
 An advisory registry entry that failed or did not run is a problem as well,
 though it did not fail the check. A skipped stage is not a pass:
 with one skipped, the best a repository shows is "No failures", never "All
@@ -623,9 +628,11 @@ repository's contents.
 
 A fresh project fails the frozen check until a person has read the review
 (`agentctl spec review --repo .`), signed off with `agentctl spec accept --repo . --apply`
-and committed `spec/lock.json`. Agents never sign off. A stage skipped because
-its tool is missing fails the frozen check, and a sign-off refuses to record it.
-Other skipped stages do not fail it: `replay`, `proof`, and `explore` are skipped
+and committed `spec/lock.json`. Each frontmatter spec needs its own acceptance,
+`agentctl spec accept --repo . --only ID --apply`, committed the same way: one never
+accepted, or changed since, fails the frozen check too. Agents never sign off. A stage
+skipped because its tool is missing fails the frozen check, and a sign-off refuses to
+record it. Other skipped stages do not fail it: `replay`, `proof`, and `explore` are skipped
 on purpose by `spec check`, so a green frozen run is not a proof and not a trace
 replay. Read which stages ran ([what each stage runs](#commands)).
 

@@ -19,7 +19,9 @@ import { QUINT_PINNED, quintVersion } from "./quint-ir.ts";
 import { repoStatus, setupStatus, setupText, statusText } from "./repo-status.ts";
 import { eventPayload } from "./run-events.ts";
 import { MAX_RECORD_BYTES, appendRun, beginRun, fitRecord, readRuns, runLogPath, type RunCheck, type RunRecord, type RunRule } from "./run-log.ts";
+import { fileHashes } from "./spec-acceptance.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
+import { acceptedFiles, selectSpecs } from "./spec-kit.ts";
 import { loadLiterateSpecs } from "./spec-literate.ts";
 import { diffAgainstLock, writeLockFile } from "./spec-lock.ts";
 import { FALSE_ALONE_FIX, judgedDigests, nextStep, reproducingSeed, ruleCitations, runSpecPipeline, testFiles, type StageOutcome } from "./spec-pipeline.ts";
@@ -180,6 +182,9 @@ function storeShaped(dir: string): string {
 
 const ref = (name: string): RepoRef => ({ id: name, name, display: `~/devel/ci/${name}` });
 const STORE: RepoRef = { id: "self", name: "CI-Agent-Sync", display: "~/devel/ci/CI-Agent-Sync" };
+
+/** The spec kit's worked example: frontmatter specs with their models and generated files. */
+const KIT = join(ROOT, "src", "fixtures", "spec-kit");
 
 // ── run records ─────────────────────────────────────────────────────────────────────
 
@@ -343,6 +348,31 @@ function fixtureChecks(ws: string): void {
   same(derive(signed, "signed"), "status-notes-open");
   notes(signed, ["done", "done"]);
   same(derive(signed, "signed"), "status-all-green");
+
+  // A frontmatter spec no acceptance covers keeps a signed-off repository from reading as signed
+  // off, as the frozen check CI runs fails on it. Only a terminal accepts one.
+  const accepting = copy("accepting");
+  assert(writeLockFile(accepting).ok, "the demo spec was not signed off");
+  notes(accepting, ["done", "done"]);
+  for (const file of ["spec/door.md", "spec/door.qnt"]) cpSync(join(KIT, file), join(accepting, file));
+  const recheck = (run: string): RepoStatus => {
+    record(state(run), accepting, { run, at: "2026-12-03T22:06:00.000Z", duration_ms: 2310, stages: stagesWith(REVIEW_OK), next: { action: SIGNED_NEXT }, extra: { checks: testsPassed(231) } });
+    return derive(accepting, run);
+  };
+  const signoffOf = (status: RepoStatus) => status.steps.find((item) => item.id === "signoff");
+  const never = recheck("Accept0Run01");
+  assert(never.state === "changes-waiting" && never.next.label === "Accept 1 spec" && never.next.command === "agentctl spec review --only door" && never.next.detail === "Spec door was never accepted. Review it, then accept it in a terminal: `agentctl spec accept --only door --apply`.", `a spec never accepted reads ${never.state}: ${JSON.stringify(never.next)}`);
+  assert(never.counts.signoff.label === "1 spec not accepted" && never.counts.signoff.unaccepted === 1 && signoffOf(never)?.state === "current" && signoffOf(never)?.detail === "1 spec not accepted", `a spec never accepted counts as ${JSON.stringify([never.counts.signoff, signoffOf(never)])}`);
+  // The record spec accept writes, with the hash of every file it covers: signed off.
+  const [door] = selectSpecs(accepting, ["door"]).specs;
+  const doorFiles = acceptedFiles(accepting, door);
+  for (const file of doorFiles) if (!existsSync(join(accepting, file))) write(join(accepting, file), `// ${file}\n`);
+  write(join(accepting, ".agent-configs", "acceptance", "door.json"), JSON.stringify({ schema_version: 1, id: "door", spec: door.file, files: fileHashes(accepting, doorFiles), commit: "0".repeat(40), checks: [], accepted_by: "Test Person", accepted_at: "2026-12-03T22:05:30.000Z" }));
+  const accepted = recheck("Accept0Run02");
+  assert(accepted.state === "all-green" && accepted.counts.signoff.label === "Signed off" && accepted.counts.signoff.accepted === 1 && accepted.counts.signoff.unaccepted === undefined && signoffOf(accepted)?.state === "done", `an accepted spec reads ${accepted.state}: ${JSON.stringify(accepted.counts.signoff)}`);
+  edit(join(accepting, "spec", "door.md"), "- **S2** As a resident, I can close an open door.", "- **S2** As a resident, I can close an open door quietly.");
+  const changed = recheck("Accept0Run03");
+  assert(changed.next.label === "Accept 1 spec" && changed.next.detail.startsWith("Spec door changed since its acceptance (changed: spec/door.md)."), `a spec changed since its acceptance reads ${JSON.stringify(changed.next)}`);
 
   // Signing off writes no record, so the step that asked for it is taken again.
   const later = copy("later");
@@ -1271,7 +1301,7 @@ function advisoryChecks(ws: string): string[] {
 
   const failing = check(true);
   assert(failing.code === 0, `an advisory entry that failed failed the check: exit ${failing.code} ${failing.out.slice(-600)}${failing.err}`);
-  assert(/^next: spec\.notes failed: failed with exit 1\. Its gate is advisory, so the check does not fail, but the entry has not passed/mu.test(failing.out), `the check did not name the advisory entry that failed: ${failing.out.slice(-600)}`);
+  assert(/^next: spec\.notes: failed with exit 1\. Its gate is advisory, so the check does not fail, but the entry has not passed/mu.test(failing.out), `the check did not name the advisory entry that failed: ${failing.out.slice(-600)}`);
   const status = read();
   const problem = status.problems.find((item) => item.id === "test:spec.notes");
   assert(status.state === "failing" && status.next.label === "Fix 1 problem" && status.next.detail === "spec.notes failed (advisory)", `a failed advisory entry reads ${status.state}: ${JSON.stringify(status.next)}`);
@@ -1284,7 +1314,7 @@ function advisoryChecks(ws: string): string[] {
   assert(payload?.status === "ok" && payload.advisory_failed === 1, `the live event of a run with a failed advisory entry is ${JSON.stringify(payload)}`);
 
   const json = JSON.parse(check(true, true).out);
-  assert(typeof json.next?.action === "string" && json.next.action.startsWith("spec.notes failed"), `the JSON report has no next step for the advisory entry: ${JSON.stringify(json.next)}`);
+  assert(typeof json.next?.action === "string" && json.next.action.startsWith("spec.notes: failed with exit 1."), `the JSON report has no next step for the advisory entry: ${JSON.stringify(json.next)}`);
 
   const passing = check(false);
   const cleared = read();
@@ -1304,6 +1334,47 @@ function advisoryChecks(ws: string): string[] {
   beginRun(repo, { source: "cli", dir: full }).finish({ status: "ok", checks: many });
   const kept = readRuns(runLogPath(full)).at(-1)?.checks ?? [];
   assert(kept[0]?.id === "spec.late" && kept[0].detail === "failed with exit 2" && kept[0].gate === "advisory" && kept.some((item) => item.status === "ok" && item.detail === ""), `a full record did not keep the advisory failure first with its words: ${JSON.stringify(kept.slice(0, 2))}`);
+  return [];
+}
+
+// ── frontmatter specs ───────────────────────────────────────────────────────────────
+
+/** A frontmatter spec nobody accepted, or changed since its acceptance, fails the frozen check CI runs. */
+function frozenAcceptanceChecks(ws: string): string[] {
+  const home = join(ws, "frozen-acceptance");
+  const repo = join(home, "kit");
+  cpSync(KIT, repo, { recursive: true });
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  // One spec, with no step rule and no proof: its check needs Quint alone, so no Java is probed.
+  rmSync(join(repo, "spec", "door.md"));
+  rmSync(join(repo, "spec", "door.qnt"));
+  edit(join(repo, "spec", "jobs.md"), "- **step** `doneOnlyByFinishOrReset`: Each step only adds to the finished set or only removes from it.\n", "");
+  edit(join(repo, "spec", "jobs.md"), "\n---\n", `\ncheck: [${JSON.stringify(process.execPath)}, -e, "process.exit(0)"]\n---\n`);
+  const env = { CI_ROOT: home, CI_AGENT_SYNC_STATE: join(ws, "state", "frozen-acceptance") };
+  const run = (...args: string[]): Ran => agentctl(args, repo, env);
+  const lines = (done: Ran): Check[] => JSON.parse(done.out).checks;
+  const acceptance = (done: Ran): Check | undefined => lines(done).find((check) => check.id === "acceptance.jobs");
+  assert(run("spec", "index", "--apply").code === 0, "the kit's registry was not indexed");
+
+  const never = run("spec", "check", "--frozen", "--json");
+  assert(never.code === 1 && acceptance(never)?.status === "error" && acceptance(never)?.detail === "frozen: spec jobs (spec/jobs.md) was never accepted; run `agentctl spec review --only jobs`, then `agentctl spec accept --only jobs --apply`", `a frozen check passed a spec never accepted: exit ${never.code} ${never.out.slice(-800)}${never.err}`);
+  const plain = run("spec", "check", "--json");
+  assert(plain.code === 0 && acceptance(plain) === undefined, `a check that is not frozen failed on a spec never accepted: exit ${plain.code} ${plain.out.slice(-800)}`);
+  const unnamed = run("spec", "accept");
+  assert(unnamed.code === 1 && unnamed.out.includes("name the spec to accept with --only ID; not accepted: jobs"), `accept without --only did not name the spec to accept: ${unnamed.out}${unnamed.err}`);
+
+  // The record spec accept writes: the frozen check passes.
+  const [jobs] = selectSpecs(repo, ["jobs"]).specs;
+  write(join(repo, ".agent-configs", "acceptance", "jobs.json"), JSON.stringify({ schema_version: 1, id: "jobs", spec: jobs.file, files: fileHashes(repo, acceptedFiles(repo, jobs)), commit: "0".repeat(40), checks: [], accepted_by: "Test Person", accepted_at: "2026-12-03T22:05:30.000Z" }));
+  const accepted = run("spec", "check", "--frozen", "--json");
+  assert(accepted.code === 0 && acceptance(accepted)?.status === "ok", `a frozen check failed an accepted spec: exit ${accepted.code} ${accepted.out.slice(-800)}`);
+
+  // Changed since: the warning of an advisory entry fails a frozen check.
+  edit(join(repo, "spec", "jobs.md"), "- **J3** As anyone, I can reset a finished job to idle.", "- **J3** As anyone, I can reset a finished job to idle again.");
+  const changed = run("spec", "check", "--frozen", "--json");
+  assert(changed.code === 1 && acceptance(changed)?.status === "error" && acceptance(changed)?.detail.startsWith("frozen: stale: accepted at 000000000000 by Test Person, since then changed: spec/jobs.md"), `a frozen check passed a spec changed since its acceptance: exit ${changed.code} ${JSON.stringify(acceptance(changed))}`);
+  const warned = run("spec", "check", "--json");
+  assert(warned.code === 0 && acceptance(warned)?.status === "warn", `a check that is not frozen failed an advisory spec changed since its acceptance: exit ${warned.code} ${JSON.stringify(acceptance(warned))}`);
   return [];
 }
 
@@ -1702,6 +1773,7 @@ export async function repoStatusChecks(): Promise<string[]> {
     skipped.push(...unjudgedChecks(ws));
     skipped.push(...filteredChecks(ws));
     skipped.push(...advisoryChecks(ws));
+    skipped.push(...frozenAcceptanceChecks(ws));
     skipped.push(...(await unsteppedChecks(ws)));
     skipped.push(...constantChecks(ws));
     skipped.push(...(await readOnlyChecks(ws)));

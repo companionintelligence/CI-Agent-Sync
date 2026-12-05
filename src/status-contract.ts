@@ -86,7 +86,8 @@ export type Counts = {
   /** `broken` counts broken and unreached rules. */
   readonly rules: Count & { readonly total: number; readonly hold: number; readonly broken: number; readonly unchecked: number };
   readonly stories: Count & { readonly total: number; readonly tested: number };
-  readonly signoff: Count & { readonly waiting: number; readonly lock: boolean };
+  /** `accepted` and `unaccepted`, when there are any: frontmatter specs an acceptance covers as they are, and those none does. */
+  readonly signoff: Count & { readonly waiting: number; readonly lock: boolean; readonly accepted?: number; readonly unaccepted?: number };
   readonly notes: Count & { readonly open: number; readonly done: number; readonly prototypes: number };
 };
 

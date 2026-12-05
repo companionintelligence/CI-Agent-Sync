@@ -612,6 +612,25 @@ function recordedChecks(repo: string, checks: ReadonlyArray<Check>): Array<{ id:
 }
 
 /**
+ * A frozen (CI) check's acceptances, as an unaccepted literate change fails it: a stale
+ * acceptance fails whatever the entry's gate, and so does a frontmatter spec that no
+ * acceptance covers as it is. The spec's own files decide, the traces manifest included,
+ * which its registry entry's artefacts leave out.
+ */
+async function freezeAcceptances(repo: string, checks: Check[]): Promise<void> {
+  for (const check of checks) {
+    if (check.id.startsWith("acceptance.") && check.status === "warn") Object.assign(check, { status: "error", detail: `frozen: ${check.detail}` });
+  }
+  const { specAcceptance } = await import("./spec-kit.ts");
+  for (const spec of specAcceptance(repo).unaccepted) {
+    const line = { id: `acceptance.${spec.id}`, status: "error" as const, detail: `frozen: spec ${spec.id} (${spec.file}) ${spec.detail}; run \`agentctl spec review --only ${spec.id}\`, then \`agentctl spec accept --only ${spec.id} --apply\`` };
+    const known = checks.find((check) => check.id === line.id);
+    if (known === undefined) checks.push(line);
+    else if (known.status !== "error") Object.assign(known, line);
+  }
+}
+
+/**
  * The step for registry entries whose check failed or did not run without failing the check,
  * as an advisory gate's does: such a result is never a pass.
  */
@@ -619,10 +638,10 @@ function advisoryNext(checks: ReadonlyArray<Check>): { action: string } | undefi
   const unpassed = checks.filter((check) => check.status === "warn" && typeof check.entry === "string" && check.id === `spec.${check.entry}`);
   const first = unpassed[0];
   if (!first) return undefined;
-  const detail = String(first.detail ?? "");
-  const what = detail.startsWith("not run:") ? "did not run" : "failed";
+  const line = String(first.detail ?? "").split("\n")[0];
+  const said = line.startsWith("not run:") ? `${first.id} did not run: ${line.slice("not run:".length).trimStart()}` : `${first.id}: ${line}`;
   const more = unpassed.length > 1 ? ` ${unpassed.length - 1} more ${unpassed.length === 2 ? "entry" : "entries"} did not pass either.` : "";
-  return { action: `${first.id} ${what}: ${detail.split("\n")[0]}. Its gate is advisory, so the check does not fail, but the entry has not passed: fix it, then run \`agentctl spec check\` again.${more}` };
+  return { action: `${said}. Its gate is advisory, so the check does not fail, but the entry has not passed: fix it, then run \`agentctl spec check\` again.${more}` };
 }
 
 // ── init ────────────────────────────────────────────────────────────────────────────
@@ -908,10 +927,12 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
         runQuint: true,
         saveCounterexample: args.flags.has("--save-counterexample"),
       });
+      const whole = only.length === 0 && tools.length === 0 && changedFrom === undefined;
+      if (args.flags.has("--frozen") && whole) await freezeAcceptances(repo, checks);
       // Only a check of the whole registry says how every entry stands. A filtered one says how
       // those it ran stand, until a whole one runs again.
       const results = recordedChecks(repo, checks);
-      const registry = only.length === 0 && tools.length === 0 && changedFrom === undefined ? { checks: results } : { partial: results };
+      const registry = whole ? { checks: results } : { partial: results };
       const { loadLiterateSpecs } = await import("./spec-literate.ts");
       const lit = loadLiterateSpecs(repo);
       if (lit.specs.length > 0 || lit.issues.length > 0) {

@@ -91,8 +91,8 @@ function isLiterateFile(repo: string, file: string, hasXOrLock: boolean): boolea
   }
 }
 
-/** Load and select v1 frontmatter specs, filtering out v2 literate specs and `spec.exclude`. */
-export function selectSpecs(repo: string, only: ReadonlyArray<string> = []): { specs: SpecDocument[]; checks: Check[] } {
+/** The frontmatter (v1) specs: every spec file that is neither literate nor excluded. */
+function frontmatterSpecs(repo: string): ReturnType<typeof loadSpecs> {
   const { config } = loadXConfig(repo);
   const hasXOrLock = config.source !== "default" || existsSync(join(repo, "spec/lock.json"));
   const allFiles = findSpecFiles(repo).filter((file) => {
@@ -100,7 +100,12 @@ export function selectSpecs(repo: string, only: ReadonlyArray<string> = []): { s
     if (!under.startsWith("..") && config.exclude.some((ex) => under === ex || under.startsWith(`${ex}/`))) return false;
     return !isLiterateFile(repo, file, hasXOrLock);
   });
-  const loaded = loadSpecs(repo, allFiles);
+  return loadSpecs(repo, allFiles);
+}
+
+/** Load and select v1 frontmatter specs, filtering out v2 literate specs and `spec.exclude`. */
+export function selectSpecs(repo: string, only: ReadonlyArray<string> = []): { specs: SpecDocument[]; checks: Check[] } {
+  const loaded = frontmatterSpecs(repo);
   const lit = loadLiterateSpecs(repo);
   const checks = loaded.issues.map(issueCheck);
   if (loaded.files.length === 0 && lit.specs.length === 0) checks.push({ id: "specs", status: "info", detail: "no spec/**/*.md files" });
@@ -1216,6 +1221,38 @@ function acceptedRuns(dir: string, id: string): Array<Record<string, unknown>> |
   return reports === 0 ? undefined : [...runs.values()];
 }
 
+/** A frontmatter spec that no acceptance covers as it is now. */
+export type UnacceptedSpec = { readonly id: string; readonly file: string; readonly detail: string };
+
+/**
+ * The frontmatter specs an acceptance covers as they are, and those none does: never accepted,
+ * with a record that cannot be read, or with files changed since. A planned spec has nothing
+ * to accept, so it is in neither.
+ */
+export function specAcceptance(repo: string): { readonly accepted: number; readonly unaccepted: ReadonlyArray<UnacceptedSpec> } {
+  let accepted = 0;
+  const unaccepted = frontmatterSpecs(repo).specs.flatMap((spec): UnacceptedSpec[] => {
+    if (spec.frontmatter.status === "planned") return [];
+    const read = readAcceptance(repo, spec.id);
+    if (read === undefined) return [{ id: spec.id, file: spec.file, detail: "was never accepted" }];
+    if ("error" in read) return [{ id: spec.id, file: spec.file, detail: `has an acceptance that cannot be read: ${read.error}` }];
+    const found = staleness(repo, read.record, acceptedFiles(repo, spec));
+    if (isStale(found)) return [{ id: spec.id, file: spec.file, detail: `changed since its acceptance (${describeStaleness(found)})` }];
+    accepted += 1;
+    return [];
+  });
+  return { accepted, unaccepted };
+}
+
+/** A line for each frontmatter spec the lock leaves out, which only `accept --only ID` records. */
+function unacceptedLines(repo: string): Check[] {
+  return specAcceptance(repo).unaccepted.map((spec) => ({
+    id: `accept.${spec.id}`,
+    status: "warn",
+    detail: `spec ${spec.id} (${spec.file}) ${spec.detail}, and spec/lock.json does not cover it: run \`agentctl spec review --only ${spec.id}\`, then \`agentctl spec accept --only ${spec.id} --apply\``,
+  }));
+}
+
 export type ReviewResult = { readonly checks: Check[]; readonly diffs: ReadonlyArray<{ readonly id: string; readonly file: string; readonly diff: string }> };
 
 /** `agentctl spec review`: what changed in each spec's files since its last acceptance. */
@@ -1314,7 +1351,7 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
     if (!options.apply) {
       const diff = diffAgainstLock(options.repo);
       return {
-        checks: [...notRun, { id: "accept.lock", status: "info", detail: `would record ${recorded} into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write${also}` }],
+        checks: [...notRun, { id: "accept.lock", status: "info", detail: `would record ${recorded} into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write${also}` }, ...unacceptedLines(options.repo)],
         records,
       };
     }
@@ -1324,11 +1361,15 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
     }
     if (saved.lock) records.push(saved.lock as unknown as Record<string, unknown>);
     return {
-      checks: [...notRun, { id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${recorded}${also}` }],
+      checks: [...notRun, { id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${recorded}${also}` }, ...unacceptedLines(options.repo)],
       records,
     };
   }
-  if (only.length === 0) return { checks: [{ id: "accept", status: "error", detail: "name the spec to accept with --only ID" }], records };
+  if (only.length === 0) {
+    const left = specAcceptance(options.repo).unaccepted.map((spec) => spec.id);
+    const named = left.length === 0 ? "" : `; not accepted: ${left.join(", ")}`;
+    return { checks: [{ id: "accept", status: "error", detail: `name the spec to accept with --only ID${named}` }], records };
+  }
   const { specs, checks } = selectSpecs(options.repo, only);
   if (checks.some((check) => check.status === "error")) return { checks: [...checks, { id: "accept", status: "error", detail: "fix the spec files first; nothing was accepted" }], records };
   const head = git(options.repo, ["rev-parse", "HEAD"]);

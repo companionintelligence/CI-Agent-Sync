@@ -377,7 +377,10 @@ holds the sha256 of every trace. `agentctl spec always --only door --seed <seed>
 user.name`; a name that looks like an email address is refused. Commit the file. From
 then on `agentctl spec check` and `agentctl spec review` compare the hashes with the
 files as they are: when any differs, the acceptance is stale, an error for an entry with
-`gate: required` and a warning otherwise.
+`gate: required` and a warning otherwise. `agentctl spec check --frozen`, which CI runs,
+fails on a stale acceptance whatever the gate, and on a spec that was never accepted,
+unless it is `planned`. A sign-off of literate specs (`spec accept` without `--only`)
+does not accept frontmatter specs; it lists those still to accept.
 
 ### A package.json pattern
 

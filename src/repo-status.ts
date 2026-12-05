@@ -19,6 +19,7 @@ import { MAX_RECORD_BYTES, canonicalRepo, processAlive, runLogPath, stateDir, ty
 import { planLinks } from "./skill-links.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
 import { findLiterateSpecFiles, loadLiterateSpecs, loadXConfig, type LiterateIssue, type LiterateRule, type LiterateSpec, type LoadedLiterateSpecs, type QuintRole, type XConfig } from "./spec-literate.ts";
+import { specAcceptance, type UnacceptedSpec } from "./spec-kit.ts";
 import { diffAgainstLock, lockFilePath, type ReviewFinding } from "./spec-lock.ts";
 import { CHECK_SAMPLES, CHECK_STEPS, FALSE_ALONE_FIX, STAGES, STAGE_FIXES, analyzeAndSynthesizeQuintModule, checksState, isConstantRule, judgedDigests, namedUnstepped, nextStep, ruleCitations, stageFix, type StageName, type StageOutcome } from "./spec-pipeline.ts";
 import { REGISTRY_FILE } from "./spec-registry.ts";
@@ -479,9 +480,15 @@ function storyCounts(stories: ReadonlyArray<StoryStatus>, cut?: number): Counts[
   return { label: total === 0 ? "No stories yet" : `${tested} of ${total} tested`, ...(sub ? { sub } : {}), total, tested };
 }
 
-function signoffCounts(waiting: number, lock: boolean): Counts["signoff"] {
-  const label = waiting ? `${plural(waiting, "change")} waiting` : lock ? "Signed off" : "Nothing to sign off";
-  return { label, ...(waiting && !lock ? { sub: "Never signed off" } : {}), waiting, lock };
+/**
+ * The literate specs' sign-off, and the frontmatter specs' acceptances: a spec none covers as
+ * it is keeps the repository from reading as signed off.
+ */
+function signoffCounts(waiting: number, lock: boolean, accepted = 0, unaccepted = 0): Counts["signoff"] {
+  const specs = `${plural(unaccepted, "spec")} not accepted`;
+  const label = waiting ? `${plural(waiting, "change")} waiting` : unaccepted ? specs : lock || accepted ? "Signed off" : "Nothing to sign off";
+  const sub = waiting && !lock ? "Never signed off" : waiting && unaccepted ? specs : undefined;
+  return { label, ...(sub ? { sub } : {}), waiting, lock, ...(accepted ? { accepted } : {}), ...(unaccepted ? { unaccepted } : {}) };
 }
 
 /** The notes on the prototypes the console lists, and the first prototype with an open one. */
@@ -630,6 +637,8 @@ type Facts = {
   readonly openPrototype?: string;
   /** The checkout takes no writes, its spec folder included (readOnlyReason). */
   readonly readOnly: boolean;
+  /** Frontmatter specs no acceptance covers as they are, which the frozen check fails on. */
+  readonly unaccepted: ReadonlyArray<UnacceptedSpec>;
 };
 
 type Row = { readonly state: RepoState; readonly next: NextStep; readonly check: { readonly state: StepState; readonly detail: string } };
@@ -699,6 +708,15 @@ function decide(facts: Facts): Row {
       check: testing ?? done,
     };
   }
+  // The console signs off literate specs only: a frontmatter spec is accepted in a terminal.
+  const [unaccepted] = facts.unaccepted;
+  if (unaccepted && !facts.readOnly) {
+    return {
+      state: "changes-waiting",
+      next: { id: "review", label: `Accept ${plural(facts.unaccepted.length, "spec")}`, detail: `Spec ${unaccepted.id} ${unaccepted.detail}. Review it, then accept it in a terminal: \`agentctl spec accept --only ${unaccepted.id} --apply\`.`, route: CHECK_ROUTE, command: `agentctl spec review --only ${unaccepted.id}` },
+      check: testing ?? done,
+    };
+  }
   // A story that reads as untested may be cited in a file the scan did not read.
   if (testing) {
     return {
@@ -718,7 +736,11 @@ function decide(facts: Facts): Row {
   const allPassed = facts.stageLines.length === STAGES.length && facts.stageLines.every((line) => line.status === "ok");
   const skipped = recordedStages(history.last).length === 0 ? 0 : facts.stageLines.filter((line) => line.status === "skipped").length;
   const unread = untested > 0 && facts.cut !== undefined ? ` ${sentence(firstFilesRead(facts.cut))}` : "";
-  const held = [counts.signoff.waiting ? `${plural(counts.signoff.waiting, "change")} cannot be signed off` : "", counts.notes.open ? `${plural(counts.notes.open, "note")} cannot be resolved` : ""].filter(Boolean);
+  const held = [
+    counts.signoff.waiting ? `${plural(counts.signoff.waiting, "change")} cannot be signed off` : "",
+    counts.signoff.unaccepted ? `${plural(counts.signoff.unaccepted, "spec")} cannot be accepted` : "",
+    counts.notes.open ? `${plural(counts.notes.open, "note")} cannot be resolved` : "",
+  ].filter(Boolean);
   const lead = facts.readOnly && held.length ? `Read-only here: ${listOf(held)}.` : "Nothing to do.";
   return {
     state: "all-green",
@@ -728,11 +750,11 @@ function decide(facts: Facts): Row {
 }
 
 function signoffStep(counts: Counts["signoff"], readOnly: boolean): Pick<Step, "state" | "detail"> {
-  if (counts.waiting) {
-    const waiting = `${plural(counts.waiting, "change")} waiting`;
+  if (counts.waiting || counts.unaccepted) {
+    const waiting = counts.waiting ? `${plural(counts.waiting, "change")} waiting` : `${plural(counts.unaccepted ?? 0, "spec")} not accepted`;
     return readOnly ? { state: "todo", detail: `${waiting} · read-only here` } : { state: "current", detail: waiting };
   }
-  if (counts.lock) return { state: "done", detail: "Signed off" };
+  if (counts.lock || counts.accepted) return { state: "done", detail: "Signed off" };
   return { state: "todo", detail: readOnly ? "Read-only here" : "Nothing to sign off yet" };
 }
 
@@ -790,11 +812,12 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
   ]);
 
   const notes = noteCounts(path, ref.id);
+  const acceptance = specAcceptance(path);
   const checked = last !== undefined;
   const counts: Counts = {
     rules: ruleCounts(rules.map((item) => item.rule), checked),
     stories: storyCounts(judged.flatMap((item) => item.stories), cut),
-    signoff: ledgerRead ? signoffCounts(findings.length, ledger.lockPresent) : { label: "Not read", waiting: 0, lock: false },
+    signoff: ledgerRead ? signoffCounts(findings.length, ledger.lockPresent, acceptance.accepted, acceptance.unaccepted.length) : { label: "Not read", waiting: 0, lock: false },
     notes: notes.counts,
   };
 
@@ -842,6 +865,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     firstSpec: loaded.specs[0]?.file,
     openPrototype: notes.first,
     readOnly: readOnly !== undefined,
+    unaccepted: acceptance.unaccepted,
   };
   const row = decide(facts);
 
