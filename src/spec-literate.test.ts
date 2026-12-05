@@ -709,7 +709,18 @@ async function unprovedExceptionChecks(): Promise<void> {
     const kept = JSON.stringify({ "src/pay.ts#refund": reason });
     const exceptions = () => JSON.stringify(readLockFile(repo)?.unproved ?? {});
     const line = (checks: ReadonlyArray<{ id: string; status: string; detail: string }>, id: string) => checks.find((check) => check.id === id);
+    // On the command line the flag takes UNIT=REASON.
+    const cli = (...flags: string[]) => runCommand("node", ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "spec", "accept", "--repo", repo, ...flags], { cwd: ROOT, timeoutMs: 120_000 });
+    const bare = cli("--unproved");
+    assert(bare.exitCode === 2 && bare.stderr.includes("--unproved needs a value"), `--unproved without a value exits ${bare.exitCode}: ${bare.stderr}`);
+    const unitOnly = cli("--unproved", "src/pay.ts");
+    assert(unitOnly.exitCode === 2 && unitOnly.stderr.includes("--unproved src/pay.ts is not UNIT=REASON"), `--unproved without a reason exits ${unitOnly.exitCode}: ${unitOnly.stderr}`);
     let run = await acceptChecks({ repo, apply: true, unproved: { "src/pay.ts#refund": reason } });
+    // Without Quint the model did not run, so nothing is signed off, an exception included.
+    if (!commandPath("quint")) {
+      assert(line(run.checks, "accept.lock")?.detail.startsWith("not signed off: model, always, sometimes did not run: quint is not installed") && exceptions() === "{}", `a sign-off without Quint reads ${JSON.stringify(run.checks)} and left ${exceptions()}`);
+      return;
+    }
     assert(line(run.checks, "accept.unproved.src/pay.ts#refund")?.detail === `recorded an unproved exception: ${reason}` && exceptions() === kept, `an exception was not recorded: ${exceptions()} ${JSON.stringify(run.checks)}`);
     // A sign-off without the flag keeps it.
     run = await acceptChecks({ repo, apply: true });
@@ -743,12 +754,6 @@ async function unprovedExceptionChecks(): Promise<void> {
       if (saved === undefined) delete process.env.CI_ROOT;
       else process.env.CI_ROOT = saved;
     }
-    // On the command line the flag takes UNIT=REASON.
-    const cli = (...flags: string[]) => runCommand("node", ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "spec", "accept", "--repo", repo, ...flags], { cwd: ROOT, timeoutMs: 120_000 });
-    const bare = cli("--unproved");
-    assert(bare.exitCode === 2 && bare.stderr.includes("--unproved needs a value"), `--unproved without a value exits ${bare.exitCode}: ${bare.stderr}`);
-    const unitOnly = cli("--unproved", "src/pay.ts");
-    assert(unitOnly.exitCode === 2 && unitOnly.stderr.includes("--unproved src/pay.ts is not UNIT=REASON"), `--unproved without a reason exits ${unitOnly.exitCode}: ${unitOnly.stderr}`);
   });
 }
 
