@@ -533,6 +533,19 @@ function specCliChecks(): void {
     const again = cli("new", "--repo", repo, "--name", "billing");
     assert(again.exitCode !== 0 && again.stdout.includes("already exists"), `spec new planned a spec over a written one: ${again.stdout}${again.stderr}`);
   });
+  // spec accept with nothing to sign off says so, and what comes first: the registry, then a spec.
+  withTempDirSync("spec-accept-empty", (repo) => {
+    const accept = (...args: string[]) => {
+      const run = cli("accept", "--repo", repo, "--json", ...args);
+      const detail: string = JSON.parse(run.stdout || "{}").checks?.find((check: { id: string }) => check.id === "accept")?.detail ?? "";
+      return { exitCode: run.exitCode, detail, commands: [...detail.matchAll(/`agentctl ([^`]+)`/gu)].map((match) => match[1]).join(" | "), said: `${run.exitCode}: ${run.stdout}${run.stderr}` };
+    };
+    const empty = accept();
+    assert(empty.exitCode === 1 && empty.detail.startsWith("nothing to sign off yet") && empty.commands === "spec init --repo . --apply | spec new --repo . --name <area> --apply | spec check --repo .", `spec accept in an empty repository said ${empty.said}`);
+    assert(cli("init", "--repo", repo, "--apply").exitCode === 0, "spec init --apply failed in an empty repository");
+    const registered = accept("--apply");
+    assert(registered.exitCode === 1 && registered.detail.startsWith("nothing to sign off yet") && registered.commands === "spec new --repo . --name <area> --apply | spec check --repo .", `spec accept --apply with a registry and no spec said ${registered.said}`);
+  });
 }
 
 // Fake credential values, built at run time in every format the redactors know, in the

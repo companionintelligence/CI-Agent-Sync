@@ -1391,6 +1391,12 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
     };
   }
   if (only.length === 0) {
+    // No spec of either kind, and nothing in the ledger (ledgerOnly said so): there is nothing to name.
+    const frontmatter = selectSpecs(options.repo);
+    if (frontmatter.specs.length === 0 && !frontmatter.checks.some((check) => check.status === "error")) {
+      const first = existsSync(join(options.repo, REGISTRY_FILE)) ? "Write a spec with" : "Start the registry with `agentctl spec init --repo . --apply`, then write a spec with";
+      return { checks: [{ id: "accept", status: "error", detail: `nothing to sign off yet: there is no spec file and no change waiting. ${first} \`agentctl spec new --repo . --name <area> --apply\`, and check it with \`agentctl spec check --repo .\` before you sign it off` }], records };
+    }
     const left = specAcceptance(options.repo).unaccepted.map((spec) => spec.id);
     const named = left.length === 0 ? "" : `; not accepted: ${left.join(", ")}`;
     return { checks: [{ id: "accept", status: "error", detail: `name the spec to accept with --only ID${named}` }], records };
