@@ -267,6 +267,10 @@ arguments prints its usage, as before.
   for a required entry and a warning for an advisory one.
 - A skipped check is not a pass. `check` never reports a planned, filtered or
   unrun entry as ok.
+- A warning does not fail the command, and it is not a pass either. When no
+  stage failed, `check` names the first advisory entry that failed or did not
+  run as its `next:` step. The run log keeps each entry's gate. `agentctl
+  status` and both consoles list each such entry as a problem until it passes.
 - A timeout, an output over 8 MB, or a program that cannot start counts as a
   failure.
 - A check runs with stdin closed, so it cannot wait for input. A tool that asks

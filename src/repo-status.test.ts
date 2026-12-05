@@ -17,7 +17,8 @@ import { ROOT, commandPath } from "./core.ts";
 import { cliCommands } from "./docs-check.ts";
 import { QUINT_PINNED, quintVersion } from "./quint-ir.ts";
 import { repoStatus, setupStatus, setupText, statusText } from "./repo-status.ts";
-import { MAX_RECORD_BYTES, appendRun, beginRun, fitRecord, runLogPath, type RunCheck, type RunRecord, type RunRule } from "./run-log.ts";
+import { eventPayload } from "./run-events.ts";
+import { MAX_RECORD_BYTES, appendRun, beginRun, fitRecord, readRuns, runLogPath, type RunCheck, type RunRecord, type RunRule } from "./run-log.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
 import { loadLiterateSpecs } from "./spec-literate.ts";
 import { diffAgainstLock, writeLockFile } from "./spec-lock.ts";
@@ -1244,6 +1245,59 @@ function filteredChecks(ws: string): string[] {
   return [];
 }
 
+// ── advisory entries ────────────────────────────────────────────────────────────────
+
+/** FLAKY_REGISTRY with advisory gates: `notes` fails while FAILME is set, and the check still exits 0. */
+const ADVISORY_REGISTRY = FLAKY_REGISTRY.replaceAll('gate = "required"', 'gate = "advisory"').replace('repo = "flaky"', 'repo = "advisory"');
+
+/** An advisory entry that fails or does not run never fails the check, and never reads as passed. */
+function advisoryChecks(ws: string): string[] {
+  const home = join(ws, "advisory");
+  const repo = storeShaped(join(home, "advisory"));
+  write(join(repo, ".agent-configs", "specs.toml"), ADVISORY_REGISTRY);
+  write(join(repo, "src", "notes.ts"), "export const notes = [];\n");
+  const log = join(ws, "state", "advisory");
+  const check = (fail: boolean, json = false): Ran => agentctl(["spec", "check", ...(json ? ["--json"] : [])], repo, { CI_ROOT: home, CI_AGENT_SYNC_STATE: log, FAILME: fail ? "1" : "" });
+  const read = (): RepoStatus => repoStatus(repo, ref("advisory"), { stateDir: log });
+
+  const failing = check(true);
+  assert(failing.code === 0, `an advisory entry that failed failed the check: exit ${failing.code} ${failing.out.slice(-600)}${failing.err}`);
+  assert(/^next: spec\.notes failed: failed with exit 1\. Its gate is advisory, so the check does not fail, but the entry has not passed/mu.test(failing.out), `the check did not name the advisory entry that failed: ${failing.out.slice(-600)}`);
+  const status = read();
+  const problem = status.problems.find((item) => item.id === "test:spec.notes");
+  assert(status.state === "failing" && status.next.label === "Fix 1 problem" && status.next.detail === "spec.notes failed (advisory)", `a failed advisory entry reads ${status.state}: ${JSON.stringify(status.next)}`);
+  assert(problem?.kind === "test" && problem.fix.startsWith("Its gate is advisory, so it does not fail the check or CI, and it has not passed."), `the advisory problem says ${JSON.stringify(problem)}`);
+  assert(status.check.last?.summary === "1 passed · 1 not passed (advisory)", `the run sums up as ${status.check.last?.summary}`);
+  const lines = status.check.tests?.lines ?? [];
+  assert(lines.find((line) => line.id === "spec.notes")?.gate === "advisory" && lines.find((line) => line.id === "spec.other")?.status === "ok", `the registry lines lost their gates: ${JSON.stringify(lines)}`);
+  const run = readRuns(runLogPath(log)).at(-1);
+  const payload = run ? (eventPayload(run, () => "advisory") as Record<string, unknown> | null) : null;
+  assert(payload?.status === "ok" && payload.advisory_failed === 1, `the live event of a run with a failed advisory entry is ${JSON.stringify(payload)}`);
+
+  const json = JSON.parse(check(true, true).out);
+  assert(typeof json.next?.action === "string" && json.next.action.startsWith("spec.notes failed"), `the JSON report has no next step for the advisory entry: ${JSON.stringify(json.next)}`);
+
+  const passing = check(false);
+  const cleared = read();
+  assert(passing.code === 0 && !/^next:/mu.test(passing.out) && cleared.problems.length === 0 && cleared.state !== "failing", `a passing advisory entry still reads ${cleared.state}: ${JSON.stringify(cleared.problems)}`);
+  const quiet = readRuns(runLogPath(log)).at(-1);
+  assert(quiet && !("advisory_failed" in (eventPayload(quiet, () => "advisory") ?? {})), "a run whose entries all passed counts advisory failures");
+
+  // An entry that did not run, as one whose toolchain is missing, says so.
+  const unrun = join(ws, "state", "advisory-unrun");
+  record(unrun, repo, { run: "Unrun0000001", at: "2026-12-03T21:00:00.000Z", stages: [], extra: { checks: [{ id: "spec.notes", status: "warn", detail: "not run: missing toolchain node (not found)", command: "node -e 0", gate: "advisory" }] } });
+  const missing = repoStatus(repo, ref("advisory"), { stateDir: unrun, now: NOW });
+  assert(missing.problems[0]?.title === "spec.notes did not run (advisory)" && missing.state === "failing", `an advisory entry that did not run reads ${JSON.stringify(missing.problems)}`);
+
+  // A run log line too long to keep every detail keeps those of the entries that did not pass.
+  const many: RunCheck[] = [...Array.from({ length: 400 }, (_, index) => ({ id: `spec.ok${index}`, status: "ok", detail: "passed in 5 ms ".repeat(10), command: "npm test", gate: "advisory" })), { id: "spec.late", status: "warn", detail: "failed with exit 2", command: "npm test", gate: "advisory" }];
+  const full = join(ws, "state", "advisory-full");
+  beginRun(repo, { source: "cli", dir: full }).finish({ status: "ok", checks: many });
+  const kept = readRuns(runLogPath(full)).at(-1)?.checks ?? [];
+  assert(kept[0]?.id === "spec.late" && kept[0].detail === "failed with exit 2" && kept[0].gate === "advisory" && kept.some((item) => item.status === "ok" && item.detail === ""), `a full record did not keep the advisory failure first with its words: ${JSON.stringify(kept.slice(0, 2))}`);
+  return [];
+}
+
 // ── models no run can step ──────────────────────────────────────────────────────────
 
 const counterSpec = (rules: ReadonlyArray<readonly [string, string]>): string =>
@@ -1638,6 +1692,7 @@ export async function repoStatusChecks(): Promise<string[]> {
     skipped.push(...outsideChecks(ws));
     skipped.push(...unjudgedChecks(ws));
     skipped.push(...filteredChecks(ws));
+    skipped.push(...advisoryChecks(ws));
     skipped.push(...(await unsteppedChecks(ws)));
     skipped.push(...constantChecks(ws));
     skipped.push(...(await readOnlyChecks(ws)));

@@ -315,6 +315,18 @@ export function scrubber(repo: string): (text: unknown, limit: number) => string
 }
 
 /**
+ * How many registry results of a finished record did not pass without failing the check: the
+ * entries whose advisory gate let them fail or go unrun (`warn`), counted from the totals when
+ * the log kept only some of them.
+ */
+function advisoryFailures(record: RunRecord): number {
+  const totals = record.check_totals;
+  if (totals && typeof totals === "object") return typeof totals.warn === "number" && Number.isFinite(totals.warn) ? Math.max(0, Math.round(totals.warn)) : 0;
+  const checks = Array.isArray(record.checks) ? record.checks : Array.isArray(record.partial) ? record.partial : [];
+  return checks.filter((check) => check?.status === "warn").length;
+}
+
+/**
  * The browser's copy of a record: the repository's scan id instead of its path, and only
  * the fields the console reads, each bounded. Null when the scan does not list the folder.
  */
@@ -333,12 +345,14 @@ export function eventPayload(record: RunRecord, repoId: (path: string) => string
   };
   if (record.type === "check.started") return base;
   const stages = Array.isArray(record.stages) ? record.stages.slice(0, 20) : [];
+  const advisory = advisoryFailures(record);
   return {
     ...base,
     status: record.status === "ok" || record.status === "stopped" ? record.status : "error",
     stages: stages.map((stage) => ({ stage: clean(stage?.stage, 40), status: clean(stage?.status, 20), reason: clean(stage?.reason, 600) })),
     ...(record.next && typeof record.next.action === "string" ? { next: { ...(record.next.stage ? { stage: clean(record.next.stage, 40) } : {}), action: clean(record.next.action, 2_000) } } : {}),
     duration_ms: typeof record.duration_ms === "number" && Number.isFinite(record.duration_ms) ? Math.max(0, Math.round(record.duration_ms)) : 0,
+    ...(advisory > 0 ? { advisory_failed: advisory } : {}),
   };
 }
 

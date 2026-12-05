@@ -46,20 +46,30 @@ function where(event: CheckEvent): string {
 /** The stages `agentctl spec check` runs on literate specs. */
 const ALL_STAGES = 10;
 
+/** Registry entries that failed or did not run without failing the run, as an advisory gate lets them. */
+function advisoryFailed(event: Pick<CheckEvent, "advisory_failed">): number {
+  const count = event.advisory_failed;
+  return typeof count === "number" && Number.isFinite(count) && count > 0 ? Math.round(count) : 0;
+}
+
 /** A finished run's verdict, as its toast says it: only ten passing stages are all green. */
-function headline(event: Pick<CheckEvent, "status" | "stages" | "source">): string {
+function headline(event: Pick<CheckEvent, "status" | "stages" | "source" | "advisory_failed">): string {
   const stages = event.stages ?? [];
+  const advisory = advisoryFailed(event);
+  const unpassed = `${advisory} advisory ${advisory === 1 ? "check" : "checks"} did not pass`;
   if (event.status === "stopped") return "stopped before it finished";
   if (stages.length === 0) {
     if (event.source === "console") return "it could not run";
     // A registry run can skip a check, so it never reads as passed.
-    return event.status === "ok" ? "no registry check failed" : "a registry check failed";
+    if (event.status !== "ok") return "a registry check failed";
+    return advisory ? unpassed : "no registry check failed";
   }
   const count = (status: string) => stages.filter((stage) => stage.status === status).length;
   const skipped = stages.filter((stage) => !["ok", "warn", "error"].includes(stage.status)).length;
   if (count("error")) return `${count("error")} failing`;
   // The run failed outside its stages, as when a registry check of a terminal run failed.
   if (event.status === "error") return "a check failed";
+  if (advisory) return unpassed;
   if (count("warn")) return `${count("warn")} to review`;
   if (skipped) return `No failures · ${skipped} skipped`;
   return count("ok") === ALL_STAGES ? "All green" : "No failures";
@@ -113,12 +123,14 @@ function finished(event: CheckEvent): void {
   else if (event.status === "stopped") return;
   const job = known?.job ?? addJob(`Check in ${where(event)}`, event.repo, event.at);
   const verdict = headline(event);
-  job.status = event.status === "ok" ? "ok" : event.status === "stopped" ? "warn" : "error";
+  // A run that passed with advisory entries that did not pass is not all good.
+  const tone = event.status === "ok" ? (advisoryFailed(event) ? "warn" : "ok") : event.status === "stopped" ? "warn" : "error";
+  job.status = tone;
   job.message = event.status === "stopped" ? "Stopped before it finished" : event.next?.action ?? verdict;
   job.finished = event.at;
   toast(
     event.status === "stopped" ? `Check stopped in ${where(event)} before it finished: ${repoName(event.repo)}` : `Check finished in ${where(event)}: ${repoName(event.repo)} - ${verdict}`,
-    event.status === "ok" ? "ok" : event.status === "stopped" ? "warn" : "error",
+    tone,
   );
   changed(event.repo, true);
 }

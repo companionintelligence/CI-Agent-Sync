@@ -170,13 +170,16 @@ function stageLines(record: RunRecord, clean: Clean): StageLine[] {
 
 /** An entry that did not run (planned, or its tool missing) reads as skipped. */
 const testStatus = (value: unknown): StageStatus => (value === "ok" || value === "warn" || value === "error" ? value : "skipped");
+/** A registry result that did not pass: a failure, or an advisory entry that failed or did not run. */
+const unpassedTest = (status: StageStatus): boolean => status === "error" || status === "warn";
 
 /** A record's registry results, of a whole check or of a filtered one. */
 function testLines(record: RunRecord, clean: Clean): TestLine[] {
   const checks = Array.isArray(record.checks) ? record.checks : Array.isArray(record.partial) ? record.partial : [];
   return checks.flatMap((check) => {
     if (!check || typeof check.id !== "string") return [];
-    return [{ id: clean(check.id, 120), status: testStatus(check.status), detail: clean(check.detail, 200), ...(typeof check.command === "string" && check.command ? { command: clean(check.command, 200) } : {}) }];
+    const gate = check.gate === "advisory" || check.gate === "required" ? { gate: check.gate as "advisory" | "required" } : {};
+    return [{ id: clean(check.id, 120), status: testStatus(check.status), detail: clean(check.detail, 200), ...(typeof check.command === "string" && check.command ? { command: clean(check.command, 200) } : {}), ...gate }];
   });
 }
 
@@ -187,9 +190,13 @@ function testCount(record: RunRecord, lines: ReadonlyArray<TestLine>, status: St
   return Object.entries(totals).reduce((sum, [raw, count]) => sum + (testStatus(raw) === status && typeof count === "number" ? count : 0), 0);
 }
 
-/** What counted, then what failed when nothing counted says so: a failed run never sums up as passed. */
-function summaryOf(count: (status: StageStatus) => number, unsaid?: "command" | "check"): string {
-  const tallies = [[count("ok"), "passed"], [count("error"), "failed"], [count("warn"), count("warn") === 1 ? "warning" : "warnings"], [count("skipped"), "skipped"]] as const;
+/**
+ * What counted, then what failed when nothing counted says so: a failed run never sums up as
+ * passed. A registry result that warned is an advisory entry that did not pass.
+ */
+function summaryOf(count: (status: StageStatus) => number, unsaid?: "command" | "check", registry = false): string {
+  const warned = registry ? "not passed (advisory)" : count("warn") === 1 ? "warning" : "warnings";
+  const tallies = [[count("ok"), "passed"], [count("error"), "failed"], [count("warn"), warned], [count("skipped"), "skipped"]] as const;
   const parts = tallies.filter(([n]) => n > 0).map(([n, words]) => `${n} ${words}`);
   if (unsaid) parts.push(unsaid === "command" ? "the command failed" : "a check failed");
   const words = parts.join(" · ") || "Nothing ran";
@@ -228,7 +235,7 @@ function standingTests(reports: ReadonlyArray<RunRecord>, changed: (record: RunR
     // An entry that ran again replaces its result and its acceptance.
     const replaced = new Set(lines.flatMap((line) => (line.id.startsWith("spec.") ? [line.id, `acceptance.${line.id.slice("spec.".length)}`] : [line.id])));
     results = [...results.filter((result) => !replaced.has(result.line.id) && !REGISTRY_LINE.test(result.line.id)), ...lines.map((line) => ({ line, record }))];
-    if (!changed(record)) unlisted += Math.max(0, testCount(record, lines, "error") - lines.filter((line) => line.status === "error").length);
+    if (!changed(record)) unlisted += Math.max(0, testCount(record, lines, "error") + testCount(record, lines, "warn") - lines.filter((line) => unpassedTest(line.status)).length);
   }
   // Dated by the newest check that still shows, or by the whole one when nothing does.
   const newest = reports.filter((record, index) => (index === 0 && Array.isArray(record.checks)) || results.some((result) => result.record === record)).at(-1);
@@ -525,6 +532,8 @@ function readSources(path: string): Sources {
 // ── problems ────────────────────────────────────────────────────────────────────────
 
 const TEST_FIX = "Fix it, then run `agentctl spec check` in a terminal: the console's check does not run the registry's checks.";
+/** An advisory entry's result never fails the check, so nothing else would say it did not pass. */
+const ADVISORY_FIX = "Its gate is advisory, so it does not fail the check or CI, and it has not passed. Fix it, then run `agentctl spec check` in a terminal: the console's check does not run the registry's checks.";
 /** The command a failing stage names; the other stages name none, and never `--unproved`. */
 const STAGE_COMMANDS: Partial<Record<StageName, string>> = { model: "agentctl spec check --repo .", types: "npx tsc --noEmit", replay: "agentctl spec gen --repo ." };
 /** What a spec that cannot be read as written names: it lists each such issue without running a check. */
@@ -579,7 +588,11 @@ function stageProblems(lines: ReadonlyArray<StageLine>, covered: ReadonlySet<str
 }
 
 function testProblems(lines: ReadonlyArray<TestLine>): Problem[] {
-  return lines.filter((line) => line.status === "error").map((line) => ({ id: `test:${line.id}`, kind: "test" as const, title: `${line.id} failed`, detail: line.detail.split("\n")[0], fix: TEST_FIX, command: "agentctl spec check", route: CHECK_ROUTE, stale: false }));
+  return lines.filter((line) => unpassedTest(line.status)).map((line) => {
+    const advisory = line.status === "warn";
+    const what = line.detail.startsWith("not run:") ? "did not run" : "failed";
+    return { id: `test:${line.id}`, kind: "test" as const, title: `${line.id} ${what}${advisory ? " (advisory)" : ""}`, detail: line.detail.split("\n")[0], fix: advisory ? ADVISORY_FIX : TEST_FIX, command: "agentctl spec check", route: CHECK_ROUTE, stale: false };
+  });
 }
 
 /** Ids stay unique when two problems share a line or a rule heading. */
@@ -874,7 +887,7 @@ function checkInfo(history: History, stale: boolean, lines: ReadonlyArray<StageL
       status: last.status === "ok" ? "ok" : "error",
       duration_ms: typeof last.duration_ms === "number" && Number.isFinite(last.duration_ms) ? Math.max(0, Math.round(last.duration_ms)) : 0,
       stages: lines,
-      summary: summaryOf((status) => (staged ? lines.filter((line) => line.status === status).length : testCount(last, registry, status)), unsaid),
+      summary: summaryOf((status) => (staged ? lines.filter((line) => line.status === status).length : testCount(last, registry, status)), unsaid, !staged),
       skipped: staged ? lines.filter((line) => line.status === "skipped").map((line) => line.title) : [],
       ...(next ? { agent_next: next } : {}),
     };

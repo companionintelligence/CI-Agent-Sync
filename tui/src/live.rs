@@ -64,6 +64,9 @@ pub struct CheckEvent {
     pub stages: Option<Vec<StageOutcome>>,
     pub next: Option<NextStep>,
     pub duration_ms: Option<u64>,
+    /// Registry entries that failed or did not run without failing the run, as an advisory
+    /// gate lets them, on `check.finished`.
+    pub advisory_failed: Option<u64>,
 }
 
 /// What the live thread tells the app.
@@ -283,8 +286,9 @@ fn read_events(mut body: Box<dyn BufRead + Send>, send: &dyn Fn(LiveEvent) -> bo
 const ALL_STAGES: usize = 10;
 
 /// The verdict a finished run gets, as the web console's `headline`: only ten passing stages
-/// are all green.
-pub fn headline(status: Option<&str>, stages: &[StageOutcome], source: &str) -> String {
+/// are all green, and an advisory registry entry that did not pass is named.
+pub fn headline(status: Option<&str>, stages: &[StageOutcome], source: &str, advisory: u64) -> String {
+    let unpassed = || format!("{advisory} advisory {} did not pass", if advisory == 1 { "check" } else { "checks" });
     if status == Some("stopped") {
         return "stopped before it finished".into();
     }
@@ -293,7 +297,13 @@ pub fn headline(status: Option<&str>, stages: &[StageOutcome], source: &str) -> 
             return "it could not run".into();
         }
         // A registry run can skip a check, so it never reads as passed.
-        return if status == Some("ok") { "no registry check failed".into() } else { "a registry check failed".into() };
+        return if status != Some("ok") {
+            "a registry check failed".into()
+        } else if advisory > 0 {
+            unpassed()
+        } else {
+            "no registry check failed".into()
+        };
     }
     let count = |status: &str| stages.iter().filter(|stage| stage.status == status).count();
     let skipped = stages.iter().filter(|stage| !matches!(stage.status.as_str(), "ok" | "warn" | "error")).count();
@@ -302,6 +312,8 @@ pub fn headline(status: Option<&str>, stages: &[StageOutcome], source: &str) -> 
     } else if status == Some("error") {
         // The run failed outside its stages, as when a registry check of a terminal run failed.
         "a check failed".into()
+    } else if advisory > 0 {
+        unpassed()
     } else if count("warn") > 0 {
         format!("{} to review", count("warn"))
     } else if skipped > 0 {
@@ -363,16 +375,20 @@ mod tests {
     #[test]
     fn gives_a_run_the_web_console_verdict() {
         let stage = |status: &str| StageOutcome { stage: "s".into(), status: status.into(), reason: String::new() };
-        assert_eq!(headline(Some("stopped"), &[], "cli"), "stopped before it finished");
-        assert_eq!(headline(Some("error"), &[], "console"), "it could not run");
-        assert_eq!(headline(Some("ok"), &[], "cli"), "no registry check failed");
-        assert_eq!(headline(Some("error"), &[], "cli"), "a registry check failed");
-        assert_eq!(headline(Some("error"), &[stage("ok"), stage("error"), stage("warn")], "cli"), "1 failing");
-        assert_eq!(headline(Some("error"), &[stage("ok"), stage("warn"), stage("skipped")], "cli"), "a check failed");
-        assert_eq!(headline(Some("ok"), &[stage("ok"), stage("warn")], "cli"), "1 to review");
-        assert_eq!(headline(Some("ok"), &[stage("ok"), stage("skipped")], "cli"), "No failures · 1 skipped");
-        assert_eq!(headline(Some("ok"), &[stage("ok")], "cli"), "No failures");
+        assert_eq!(headline(Some("stopped"), &[], "cli", 0), "stopped before it finished");
+        assert_eq!(headline(Some("error"), &[], "console", 0), "it could not run");
+        assert_eq!(headline(Some("ok"), &[], "cli", 0), "no registry check failed");
+        assert_eq!(headline(Some("ok"), &[], "cli", 1), "1 advisory check did not pass");
+        assert_eq!(headline(Some("error"), &[], "cli", 2), "a registry check failed");
+        assert_eq!(headline(Some("error"), &[stage("ok"), stage("error"), stage("warn")], "cli", 0), "1 failing");
+        assert_eq!(headline(Some("error"), &[stage("ok"), stage("warn"), stage("skipped")], "cli", 0), "a check failed");
+        assert_eq!(headline(Some("ok"), &[stage("ok"), stage("warn")], "cli", 0), "1 to review");
+        assert_eq!(headline(Some("ok"), &[stage("ok"), stage("warn")], "cli", 3), "3 advisory checks did not pass");
+        assert_eq!(headline(Some("ok"), &[stage("ok"), stage("skipped")], "cli", 0), "No failures · 1 skipped");
+        assert_eq!(headline(Some("ok"), &[stage("ok"), stage("skipped")], "cli", 1), "1 advisory check did not pass");
+        assert_eq!(headline(Some("ok"), &[stage("ok")], "cli", 0), "No failures");
         let ten: Vec<StageOutcome> = (0..10).map(|_| stage("ok")).collect();
-        assert_eq!(headline(Some("ok"), &ten, "cli"), "All green");
+        assert_eq!(headline(Some("ok"), &ten, "cli", 0), "All green");
+        assert_eq!(headline(Some("ok"), &ten, "cli", 1), "1 advisory check did not pass");
     }
 }

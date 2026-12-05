@@ -148,9 +148,10 @@ export type StageStatus = "ok" | "warn" | "error" | "skipped";
 export type StageLine = { readonly stage: string; readonly title: string; readonly status: StageStatus; readonly reason: string };
 /**
  * A registry result recorded by `agentctl spec check` in a terminal: an entry's `spec.<id>`,
- * or any other registry, toolchain or acceptance line that failed.
+ * or any other registry, toolchain or acceptance line that failed. An entry's result names its
+ * gate when the run recorded it; `warn` is an advisory entry that failed or did not run.
  */
-export type TestLine = { readonly id: string; readonly status: StageStatus; readonly detail: string; readonly command?: string };
+export type TestLine = { readonly id: string; readonly status: StageStatus; readonly detail: string; readonly command?: string; readonly gate?: "advisory" | "required" };
 
 export type CheckInfo = {
   /** never: nothing on record. stopped: the newest run stopped (or threw) before it finished. */

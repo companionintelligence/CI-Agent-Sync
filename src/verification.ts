@@ -607,8 +607,22 @@ function recordedChecks(repo: string, checks: ReadonlyArray<Check>): Array<{ id:
     const entry = typeof check.entry === "string" && check.id === `spec.${check.entry}` ? entries.find((item) => item.id === check.entry) : undefined;
     const failure = check.status === "error" && /^(?:registry|acceptance|toolchains)(?:\.|$)/u.test(check.id);
     if (!entry && !failure) return [];
-    return [{ id: check.id, status: check.status, detail: check.detail, ...(entry?.check ? { command: entry.check.join(" ") } : {}) }];
+    return [{ id: check.id, status: check.status, detail: check.detail, ...(entry?.check ? { command: entry.check.join(" ") } : {}), ...(entry ? { gate: entryGate(entry) } : {}) }];
   });
+}
+
+/**
+ * The step for registry entries whose check failed or did not run without failing the check,
+ * as an advisory gate's does: such a result is never a pass.
+ */
+function advisoryNext(checks: ReadonlyArray<Check>): { action: string } | undefined {
+  const unpassed = checks.filter((check) => check.status === "warn" && typeof check.entry === "string" && check.id === `spec.${check.entry}`);
+  const first = unpassed[0];
+  if (!first) return undefined;
+  const detail = String(first.detail ?? "");
+  const what = detail.startsWith("not run:") ? "did not run" : "failed";
+  const more = unpassed.length > 1 ? ` ${unpassed.length - 1} more ${unpassed.length === 2 ? "entry" : "entries"} did not pass either.` : "";
+  return { action: `${first.id} ${what}: ${detail.split("\n")[0]}. Its gate is advisory, so the check does not fail, but the entry has not passed: fix it, then run \`agentctl spec check\` again.${more}` };
 }
 
 // ── init ────────────────────────────────────────────────────────────────────────────
@@ -908,16 +922,20 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
         // Keep the per-rule findings (model.*, always.*, sometimes.*); only the stage summaries follow the frozen outcome.
         const findings = pipeline.checks.filter((check) => !check.id.startsWith("stage."));
         const stageChecks: Check[] = [...findings, ...stages.map((stage) => ({ id: `stage.${stage.stage}`, status: stage.status, detail: stage.reason }))];
-        // A registry problem comes before any stage: nothing is gated until it decodes.
+        // A registry problem comes before any stage: nothing is gated until it decodes. An entry
+        // that did not pass comes after a failed stage and before a stage that only warns.
         const blocking = checks.find((check) => check.status === "error");
-        const next = blocking ? { action: blocking.detail } : nextStep(stages);
+        const unpassed = stages.some((stage) => stage.status === "error") ? undefined : advisoryNext(checks);
+        const next = blocking ? { action: blocking.detail } : unpassed ?? nextStep(stages);
         const code = report([...checks, ...stageChecks], { json, title: "Spec checks", extra: { selection, stages, next, frozen: args.flags.has("--frozen") } });
         if (!json) console.log(`next: ${next.action}`);
         run.finish({ status: code === 0 ? "ok" : "error", stages, next, rules: pipeline.properties, typechecked: pipeline.typechecked, fingerprint, modules: pipeline.modules, samples: CHECK_SAMPLES, steps: CHECK_STEPS, ...registry });
         return code;
       }
-      const code = report(checks, { json, title: "Spec checks", extra: { selection } });
-      run.finish({ status: code === 0 ? "ok" : "error", fingerprint, ...registry });
+      const unpassed = checks.some((check) => check.status === "error") ? undefined : advisoryNext(checks);
+      const code = report(checks, { json, title: "Spec checks", extra: { selection, ...(unpassed ? { next: unpassed } : {}) } });
+      if (!json && unpassed) console.log(`next: ${unpassed.action}`);
+      run.finish({ status: code === 0 ? "ok" : "error", fingerprint, ...(unpassed ? { next: unpassed } : {}), ...registry });
       return code;
     }
     case "new": {

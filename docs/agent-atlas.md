@@ -202,7 +202,9 @@ line after it, and the server streams those lines to the page as server-sent
 events on `/api/console/events`. While a check runs, its checkout's dot says
 Checking and Home's button reads Checking…; when it ends, the dots and the
 Activity drawer update, and a toast says where it ran, such as "Check finished
-in a terminal: CI-Server - 2 failing". The chip at the foot of the left column
+in a terminal: CI-Server - 2 failing". A check that passed while advisory
+registry entries failed or did not run says "2 advisory checks did not pass",
+as a warning. The chip at the foot of the left column
 says Live, Connecting or Offline. An offline tab retries with a growing delay,
 and on reconnecting it drops the runs that ended while it was away.
 

@@ -1370,16 +1370,19 @@ impl App {
             None => self.add_job(format!("Check in {}", where_from(&event)), &event.repo),
         };
         let stages = event.stages.clone().unwrap_or_default();
-        let verdict = live::headline(event.status.as_deref(), &stages, &event.source);
+        let advisory = event.advisory_failed.unwrap_or(0);
+        let verdict = live::headline(event.status.as_deref(), &stages, &event.source, advisory);
         let ok = event.status.as_deref() == Some("ok");
-        let status = if ok { JobStatus::Ok } else if stopped { JobStatus::Warn } else { JobStatus::Error };
+        // A run that passed with advisory entries that did not pass is not all good.
+        let status = if ok && advisory == 0 { JobStatus::Ok } else if ok || stopped { JobStatus::Warn } else { JobStatus::Error };
         let message = if stopped { "Stopped before it finished".to_string() } else { event.next.as_ref().map(|next| next.action.clone()).unwrap_or_else(|| verdict.clone()) };
         self.finish_job(job, status, message);
         let name = self.store.repo_name(&event.repo).to_string();
         if stopped {
             self.toast(Tone::Warn, format!("Check stopped in {} before it finished: {name}", where_from(&event)));
         } else {
-            self.toast(if ok { Tone::Ok } else { Tone::Error }, format!("Check finished in {}: {name} - {verdict}", where_from(&event)));
+            let tone = if !ok { Tone::Error } else if advisory > 0 { Tone::Warn } else { Tone::Ok };
+            self.toast(tone, format!("Check finished in {}: {name} - {verdict}", where_from(&event)));
         }
         self.after_run(&event.repo);
     }
