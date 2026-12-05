@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { CI_TEMPLATE_FILE, CI_WORKFLOW, ciTemplate, ciTemplateFrom } from "./ci-init.ts";
+import { CI_TEMPLATE_FILE, CI_WORKFLOW, ciTemplate, ciTemplateFrom, planCiInit } from "./ci-init.ts";
 import { ROOT, commandPath, runCommand } from "./core.ts";
 import { MANIFEST_FILE, readManifest, sha256Text } from "./managed-files.ts";
 import { setupStatus } from "./repo-status.ts";
@@ -391,6 +391,103 @@ function installChecks(dir: string): string[] {
 }
 
 /**
+ * The GitHub Packages variant: read access to packages as well, and the job's own token for the
+ * install step alone, through an npm user config outside the checkout that names the variable,
+ * not its value. `ci init` chooses it from the registry settings a repository keeps, follows no
+ * link out of the repository to read them, and says when Yarn or Bun would get no token.
+ */
+function githubPackagesChecks(dir: string): string[] {
+  for (const triggers of ["manual", "pr"] as const) {
+    const base = ciTemplate(CI_WORKFLOW, triggers);
+    const variant = ciTemplate(CI_WORKFLOW, triggers, "main", true);
+    const workflow = parseYaml(variant.content) as any;
+    assert(JSON.stringify(workflow.permissions) === JSON.stringify({ contents: "read", packages: "read" }), `the ${triggers} GitHub Packages variant asks for ${JSON.stringify(workflow.permissions)}`);
+    const steps = (Object.values(workflow.jobs) as any[]).flatMap((job) => job.steps as any[]);
+    const tokened = steps.filter((step) => /NODE_AUTH_TOKEN|github\.token/u.test(JSON.stringify(step)));
+    assert(tokened.length === 1 && tokened[0].name === "Install the repository's dependencies" && tokened[0].env?.NODE_AUTH_TOKEN === "${{ github.token }}", `the job's token reaches ${tokened.map((step) => step.name).join(", ") || "no step"}, not the install step alone`);
+    assert(!/secrets\./u.test(variant.content) && variant.template === base.template && variant.version === base.version, `the ${triggers} GitHub Packages variant reads a secret, or is recorded as another template`);
+    // Besides its comments, it adds the permission, the token and the user config, and changes nothing else.
+    const plain = base.content.split("\n");
+    const added: string[] = [];
+    let at = 0;
+    for (const line of variant.content.split("\n")) {
+      if (at < plain.length && line === plain[at]) at += 1;
+      else added.push(line);
+    }
+    const kept = added.filter((line) => !line.trimStart().startsWith("#"));
+    const expected = ["  packages: read", "          NODE_AUTH_TOKEN: ${{ github.token }}", `          printf '%s\\n' '//npm.pkg.github.com/:_authToken=\${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/github-packages.npmrc"`, '          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/github-packages.npmrc"'];
+    assert(at === plain.length && JSON.stringify(kept) === JSON.stringify(expected), `the ${triggers} GitHub Packages variant changes more than the permission and the install step's token: ${JSON.stringify(kept)}`);
+  }
+
+  const notes: string[] = [];
+  const bash = commandPath("bash");
+  if (!bash || process.platform === "win32") notes.push("the GitHub Packages install step against an npm fixture (bash is not installed)");
+  else {
+    const steps = (Object.values((parseYaml(ciTemplate(CI_WORKFLOW, "manual", "main", true).content) as any).jobs) as any[]).flatMap((job) => job.steps as any[]);
+    const install = steps.find((step) => step.name === "Install the repository's dependencies");
+    const base = join(dir, "github-packages");
+    const temp = join(base, "runner-temp");
+    const repo = join(base, "repo");
+    mkdirSync(temp, { recursive: true });
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(repo, "package.json"), "{}");
+    writeFileSync(join(repo, "package-lock.json"), "{}");
+    const seen = join(base, "seen.txt");
+    writeFileSync(seen, "");
+    const bin = stubTools(base, { npm: 'echo "npm $* token=$NODE_AUTH_TOKEN" >> "$SEEN"\ncat "$NPM_CONFIG_USERCONFIG" >> "$SEEN"' });
+    writeFileSync(join(base, "step.sh"), install.run);
+    const ran = runCommand(bash, ["--noprofile", "--norc", "-e", join(base, "step.sh")], { cwd: repo, env: { PATH: `${bin}:/usr/bin:/bin`, SEEN: seen, JS_MANAGER: "npm", RUNNER_TEMP: temp, NODE_AUTH_TOKEN: "the-job-token" }, timeoutMs: 30_000 });
+    const said = `exit ${ran.exitCode}: ${readFileSync(seen, "utf8")}${ran.stdout}${ran.stderr}`;
+    assert(ran.exitCode === 0 && JSON.stringify(lines(readFileSync(seen, "utf8"))) === JSON.stringify(["npm ci --ignore-scripts --no-audit --no-fund token=the-job-token", "//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}"]), `the GitHub Packages install step did not hand npm the token through its user config (${said})`);
+    assert(!readFileSync(join(temp, "github-packages.npmrc"), "utf8").includes("the-job-token") && readdirSync(repo).sort().join(",") === "package-lock.json,package.json", `the GitHub Packages install step wrote the token down, or wrote into the checkout (${said})`);
+  }
+
+  const fixture = (name: string, files: Record<string, string>) => {
+    const repo = join(dir, "github-packages-repos", name.replace(/\W+/gu, "-"));
+    mkdirSync(repo, { recursive: true });
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(repo, file), text);
+    return repo;
+  };
+  const yarnScope = (token: boolean) => `npmScopes:\n  companionintelligence:\n    npmRegistryServer: "https://npm.pkg.github.com"\n${token ? '    npmAuthToken: "${NODE_AUTH_TOKEN:-}"\n' : ""}`;
+  const cases: Array<{ name: string; files: Record<string, string>; named: string[]; tokenless: string[] }> = [
+    { name: "a Yarn scope", files: { ".yarnrc.yml": yarnScope(true) }, named: [".yarnrc.yml"], tokenless: [] },
+    { name: "an npm scope", files: { ".npmrc": "@companionintelligence:registry=https://npm.pkg.github.com\n" }, named: [".npmrc"], tokenless: [] },
+    { name: "a Yarn scope without the token", files: { ".yarnrc.yml": yarnScope(false) }, named: [".yarnrc.yml"], tokenless: [".yarnrc.yml"] },
+    { name: "a Bun scope without the token", files: { "bunfig.toml": '[install.scopes]\n"@companionintelligence" = "https://npm.pkg.github.com/"\n' }, named: ["bunfig.toml"], tokenless: ["bunfig.toml"] },
+    { name: "Yarn 1 and npm both", files: { ".npmrc": "@x:registry=https://npm.pkg.github.com\n", ".yarnrc": '"@x:registry" "https://npm.pkg.github.com"\n' }, named: [".npmrc", ".yarnrc"], tokenless: [] },
+    { name: "the npm registry alone", files: { ".npmrc": "registry=https://registry.npmjs.org/\n" }, named: [], tokenless: [] },
+    { name: "no registry settings", files: {}, named: [], tokenless: [] },
+  ];
+  for (const item of cases) {
+    const plan = planCiInit(fixture(item.name, item.files));
+    const target = plan.ops[0].target;
+    assert(JSON.stringify(plan.packages) === JSON.stringify({ named: item.named, tokenless: item.tokenless }) && target.kind === "file" && target.content === ciTemplate(CI_WORKFLOW, "manual", "main", item.named.length > 0).content, `ci init reads GitHub Packages wrongly for ${item.name}: ${JSON.stringify(plan.packages)}`);
+  }
+  // Registry settings behind a link that leads out of the repository are not read.
+  const outside = join(dir, "github-packages-outside.npmrc");
+  writeFileSync(outside, "@x:registry=https://npm.pkg.github.com\n");
+  const linked = fixture("linked", {});
+  symlinkSync(outside, join(linked, ".npmrc"));
+  assert(planCiInit(linked).packages.named.length === 0, "ci init read registry settings through a link that leads out of the repository");
+
+  // ci init writes the variant and says what Yarn still needs; skills upgrade keeps it; a repository
+  // that stops installing from GitHub Packages gets the plain template back.
+  const adopter = fixture("adopter", { ".yarnrc.yml": yarnScope(false) });
+  const cli = (...args: string[]) => {
+    const result = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "ci", "init", "--repo", adopter, ...args], { cwd: ROOT, timeoutMs: 60_000 });
+    return { exitCode: result.exitCode, said: `${result.exitCode}: ${result.stdout}${result.stderr}`, body: JSON.parse(result.stdout) };
+  };
+  const applied = cli("--apply", "--json");
+  const steps = applied.body.next_steps as string[];
+  assert(applied.exitCode === 0 && JSON.stringify(applied.body.github_packages) === '[".yarnrc.yml"]' && readFileSync(join(adopter, CI_WORKFLOW), "utf8") === ciTemplate(CI_WORKFLOW, "manual", "main", true).content && steps.some((step) => step.includes("`packages: read`")) && steps.some((step) => step.includes('npmAuthToken: "${NODE_AUTH_TOKEN:-}"')), `ci init --apply did not write the GitHub Packages variant, or say what Yarn still needs: ${applied.said}`);
+  assert(planUpgrade(adopter).managed[0]?.status === "present", "skills upgrade would take GitHub Packages away from the workflow ci init wrote");
+  writeFileSync(join(adopter, ".yarnrc.yml"), "nodeLinker: pnp\n");
+  const dropped = cli("--apply", "--json");
+  assert(dropped.exitCode === 0 && dropped.body.ops[0].status === "upgrade" && readFileSync(join(adopter, CI_WORKFLOW), "utf8") === ciTemplate().content && (dropped.body.github_packages as string[]).length === 0, `ci init kept GitHub Packages after the settings dropped them: ${dropped.said}`);
+  return notes;
+}
+
+/**
  * QUINT_HOME is where the seed step put the evaluator and Apalache, for the steps after it, and
  * each archive is checked against its pinned sha256 before it is unpacked.
  */
@@ -669,7 +766,7 @@ export async function ciTemplateChecks(): Promise<string[]> {
   storeWorkflowChecks();
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ci-template-")));
   try {
-    const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir), ...storeQuintChecks(dir), ...installChecks(dir), ...quintHomeChecks(dir), ...ciBranchChecks(dir)];
+    const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir), ...storeQuintChecks(dir), ...installChecks(dir), ...githubPackagesChecks(dir), ...quintHomeChecks(dir), ...ciBranchChecks(dir)];
     ciInitChecks(dir);
     ciWaitChecks(dir);
     ciFailureChecks(dir);

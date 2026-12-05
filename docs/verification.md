@@ -642,6 +642,16 @@ stays fetchable) and runs `spec check --repo . --frozen`. Its
 actions are pinned to full commits, it reads no secrets, and it can only read the
 repository's contents.
 
+The one exception is a repository that installs from GitHub Packages: one whose `.npmrc`,
+`.yarnrc.yml`, `.yarnrc` or `bunfig.toml` names `npm.pkg.github.com`. Its workflow asks for
+`packages: read` as well, and its install step alone gets the job's own token as
+`NODE_AUTH_TOKEN`. npm, pnpm and Yarn 1 read that token through a user config the step writes
+outside the checkout, as `actions/setup-node` does, which names the variable rather than its
+value. Yarn 2 and later, and Bun, read it only where `.yarnrc.yml` or `bunfig.toml` names
+`NODE_AUTH_TOKEN`, and `ci init` says when one of them does not. `ci init` reads those files each
+time it plans, so the workflow follows them, and `github_packages` in its `--json` lists the
+files that name the registry.
+
 The check needs a registry and a spec it can run first: without a registry it fails on every
 run, and with planned entries alone it has nothing to run. Until then `ci init` says so before
 its other next steps (`waits_for` in its `--json`), and `agentctl setup` names those commands

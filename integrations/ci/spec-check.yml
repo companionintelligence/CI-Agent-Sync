@@ -27,7 +27,10 @@
 # managed and upgradable.
 #
 # Least privilege: read-only contents, no secrets, no credentials left in the checkout, every
-# action pinned to a full commit SHA (tag in the comment), install scripts off.
+# action pinned to a full commit SHA (tag in the comment), install scripts off. A repository
+# whose .npmrc, .yarnrc.yml, .yarnrc or bunfig.toml names npm.pkg.github.com installs from
+# GitHub Packages: `agentctl ci init` reads those files and then adds `packages: read`, and
+# gives the install step alone the job's own token as NODE_AUTH_TOKEN.
 
 name: Spec check
 
