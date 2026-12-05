@@ -90,6 +90,36 @@ export async function recommendationChecks(): Promise<void> {
       },
     });
     assert(ok.every((check) => check.status === "ok") && calls.length === 3 && calls[1].includes("--max-steps") && calls[1].includes("10") && calls[1].includes("--seed"), `quint gate did not run the three commands: ${JSON.stringify(ok)}`);
+    // quint typecheck prints nothing when it passes; quint run and quint verify still need [ok].
+    const silent = await quintGate({
+      repo: specRepo,
+      entries: [quintEntry],
+      quint: "quint",
+      run: async (args) => ({ exitCode: 0, stdout: args[0] === "typecheck" ? "" : "[ok] No violation found\n", stderr: "" }),
+    });
+    assert(silent.length === 3 && silent.every((check) => check.status === "ok"), `a typecheck that printed nothing did not pass: ${JSON.stringify(silent)}`);
+    const quiet = await quintGate({ repo: specRepo, entries: [quintEntry], quint: "quint", run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) });
+    assert(quiet.some((check) => check.id === "quint.ledger.run" && check.status === "error"), `a run that did not print [ok] passed: ${JSON.stringify(quiet)}`);
+    // An advisory entry gets the typecheck and the seeded run; verify, which needs Java, runs for a required entry only.
+    const advisoryCalls: string[][] = [];
+    const light = await quintGate({
+      repo: specRepo,
+      entries: [{ ...quintEntry, gate: "advisory" }],
+      quint: "quint",
+      run: async (args) => {
+        advisoryCalls.push([...args]);
+        return { exitCode: 0, stdout: "[ok]\n", stderr: "" };
+      },
+    });
+    assert(advisoryCalls.map((args) => args[0]).join() === "typecheck,run" && light.find((check) => check.id === "quint.ledger.verify")?.status === "skipped", `an advisory entry ran ${advisoryCalls.map((args) => args[0]).join()}: ${JSON.stringify(light)}`);
+    // An advisory entry's failure is reported as a warning, so it does not fail the check.
+    const advisory = await quintGate({
+      repo: specRepo,
+      entries: [{ ...quintEntry, gate: "advisory" }],
+      quint: "quint",
+      run: async (args) => (args[0] === "run" ? { exitCode: 1, stdout: "violation\n", stderr: "" } : { exitCode: 0, stdout: "[ok]\n", stderr: "" }),
+    });
+    assert(advisory.some((check) => check.id === "quint.ledger.run" && check.status === "warn") && !advisory.some((check) => check.status === "error"), `an advisory entry's failing run failed the check: ${JSON.stringify(advisory)}`);
     const failed = await quintGate({
       repo: specRepo,
       entries: [quintEntry],

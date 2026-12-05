@@ -63,7 +63,7 @@
     "detail": "A spec holds the stories and rules the check tests.",
     "route": "#/home",
     "action": "new-spec",
-    "command": "agentctl spec new --name <area>"
+    "command": "agentctl spec new --name <area> --apply"
   },
   "check": {
     "state": "never",

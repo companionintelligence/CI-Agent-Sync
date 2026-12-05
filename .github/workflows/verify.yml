@@ -4,6 +4,12 @@ on:
   push:
   pull_request:
 
+# The versions integrations/verification/toolchains.yaml pins, with their checksums below.
+env:
+  QUINT_VERSION: "0.34.0"
+  QUINT_EVALUATOR_VERSION: "v0.8.0"
+  APALACHE_VERSION: "0.62.4"
+
 jobs:
   verify:
     runs-on: macos-latest
@@ -26,6 +32,47 @@ jobs:
       # verify.sh builds, tests and lints the terminal console (tui/) with cargo.
       - name: Install the pinned Rust toolchain
         run: .github/scripts/install-rust.sh
+      # The tests skip what Quint runs (the model, the simulator, TLC) where Quint is
+      # missing, so CI installs it: Java 21 for TLC, Quint from npm at the pinned integrity,
+      # outside the checkout so package.json and the lockfile stay as they are.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install the pinned Quint
+        run: |
+          set -euo pipefail
+          integrity="$(npm view "@informalsystems/quint@${QUINT_VERSION}" dist.integrity)"
+          pinned="sha512-+lErYsupIixqctj52iu1ddw+0zQ5P9JUff66XjgNvxCVGht+SXT9OFuHVRbW5Wv25jYSe/A+w/lEar+Tu3SJbg=="
+          if [ "$integrity" != "$pinned" ]; then echo "::error::Quint ${QUINT_VERSION} has integrity $integrity, not the pinned $pinned"; exit 1; fi
+          npm install --prefix "$RUNNER_TEMP/quint" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund "@informalsystems/quint@${QUINT_VERSION}"
+          echo "$RUNNER_TEMP/quint/node_modules/.bin" >> "$GITHUB_PATH"
+      # Quint fetches its evaluator, and Apalache for TLC, on first use without checking a
+      # checksum: seed both from the release archives whose sha256 toolchains.yaml pins.
+      - name: Seed the Quint evaluator and Apalache from their checksummed releases
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            arm64) target=aarch64-apple-darwin; evaluator_sha256=cc016a73031f8717f7c7b9f2a54eb21b15d58b2a1f1ee7f1750a225e00a76672 ;;
+            x86_64) target=x86_64-apple-darwin; evaluator_sha256=7d0bf5d2955ec1644025c9ff0fa97f4b50c158bf3167c55d0a882a3dee51efbb ;;
+            *) echo "::error::no pinned Quint evaluator for $(uname -m)"; exit 1 ;;
+          esac
+          fetch() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output "$2" "$1"
+            echo "$3  $2" | shasum -a 256 --check -
+          }
+          evaluator="$HOME/.quint/rust-evaluator-${QUINT_EVALUATOR_VERSION}"
+          mkdir -p "$evaluator"
+          fetch "https://github.com/quint-co/quint/releases/download/evaluator/${QUINT_EVALUATOR_VERSION}/quint_evaluator-${target}.tar.gz" "$RUNNER_TEMP/quint-evaluator.tar.gz" "$evaluator_sha256"
+          tar -xzf "$RUNNER_TEMP/quint-evaluator.tar.gz" -C "$evaluator"
+          test -x "$evaluator/quint_evaluator"
+          apalache="$HOME/.quint/apalache-dist-${APALACHE_VERSION}"
+          mkdir -p "$apalache"
+          fetch "https://github.com/apalache-mc/apalache/releases/download/v${APALACHE_VERSION}/apalache.tgz" "$RUNNER_TEMP/apalache.tgz" 8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2
+          tar -xzf "$RUNNER_TEMP/apalache.tgz" -C "$apalache"
+          test -x "$apalache/apalache/bin/apalache-mc"
+          quint --version | grep -F "$QUINT_VERSION"
+          java -version 2>&1 | grep -E 'version "21'
       - name: Build TypeScript control plane and browser bundle
         run: npm run build
       - name: Verify scripts and secret hygiene

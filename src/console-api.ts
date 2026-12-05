@@ -19,8 +19,8 @@ export const CHECK_STAGES = [
   { id: "replay", title: "Replay", tool: "ITF", detail: "Skipped: this check replays no trace against the code." },
   { id: "types", title: "Types", tool: "TypeScript", detail: "Skipped: this check does not run the TypeScript compiler." },
   { id: "proof", title: "Proof", tool: "LemmaScript + Dafny", detail: "Skipped: this check runs no proof." },
-  { id: "tests", title: "Tests", tool: "Citation audit", detail: "Tests cite the spec rule they check; drivers import `gen/` as types only." },
-  { id: "traces", title: "Traces", tool: "JSONL form", detail: "Recorded `test/traces/*.jsonl` runs are well formed, and one with no step after its initial state is a warning. They are not compared with the model." },
+  { id: "tests", title: "Tests", tool: "Citation audit", detail: "Tests cite the spec rule they check by its heading; drivers import `gen/` as types only. A test that names a spec file alone cites nothing, which is a warning." },
+  { id: "traces", title: "Traces", tool: "JSONL form", detail: "Recorded `test/traces/*.jsonl` runs are well formed, and one with no step after its initial state is a warning. Each event's name is compared with the specs' transitions, and one no spec has is a warning; their states are not compared with the model." },
   { id: "explore", title: "Explore", tool: "Bombadil", detail: "Skipped: this check runs no exploration. The reason names the web pages and Bombadil specs it found." },
   { id: "review", title: "Review", tool: "spec/lock.json", detail: "Every changed story, rule and contract has human sign-off." },
 ] as const;
@@ -31,7 +31,7 @@ export const CHECK_STAGES = [
  * show one pipeline whether a team arrives from a template-first stack or a spec-first one.
  */
 export const DELIVERY_PHASES = [
-  { id: "idea", title: "Idea", command: "agentctl spec new --repo . --name <name>", gate: "A story names the user and the outcome", output: "spec/<name>.md with stories", skills: ["spec-first"] },
+  { id: "idea", title: "Idea", command: "agentctl spec new --repo . --name <name> --apply", gate: "A story names the user and the outcome", output: "spec/<name>.md with stories", skills: ["spec-first"] },
   { id: "spec", title: "Spec", command: "agentctl spec stories --repo .", gate: "Every rule is checked against its Quint model", output: "Stories, rules and a Quint model", skills: ["spec-first", "quint-spec", "sync"] },
   { id: "verify", title: "Verify", command: "agentctl spec check --repo .", gate: "No stage fails; a skipped stage never counts as passed", output: "10-stage evidence", skills: ["sync", "quint-spec", "bombadil-property"] },
   { id: "generate", title: "Generate", command: "agentctl spec gen --repo .", gate: "`--check` finds no drift from the model", output: "gen/ core, Effect adapter, React hook, replay", skills: ["sync", "shell"] },
@@ -251,13 +251,42 @@ export function openRepo(dir: string): string {
 }
 
 /**
+ * A folder as the repository list shows it, never as an absolute path of this machine: `~/…`
+ * under the home folder; elsewhere this store as `<store>` and the workspace root as
+ * `<workspace>`, each with the rest of the path after it; any other folder by its name alone,
+ * as `…/NAME`.
+ */
+export function listedFolder(path: string, root: string): string {
+  return folderLister(root)(path);
+}
+
+function folderLister(root: string): (path: string) => string {
+  const bases: Array<readonly [string, string]> = [];
+  for (const [base, label] of [[ROOT, "<store>"], [root, "<workspace>"]] as const) {
+    for (const variant of new Set([base, realOrSame(base)])) bases.push([variant, label]);
+  }
+  // The longest first, so a store inside the workspace reads as the store.
+  bases.sort((a, b) => b[0].length - a[0].length);
+  return (path) => {
+    const home = displayHome(path);
+    if (home !== path) return home;
+    for (const [base, label] of bases) {
+      if (path === base) return label;
+      if (path.startsWith(`${base}${sep}`)) return `${label}/${path.slice(base.length + sep.length).split(sep).join("/")}`;
+    }
+    return `…/${basename(path)}`;
+  };
+}
+
+/**
  * This store first, then a folder named on the command line, then every git checkout
  * directly under the workspace root. A request picks a repository from this list by id
- * and never sends a path.
+ * and never sends a path; `display` and `root` are what listedFolder shows of a folder.
  */
 export function workspaceRepos(root = workspaceRoot()): { root: string; repos: (WorkspaceRepo & { path: string })[] } {
-  const repos: (WorkspaceRepo & { path: string })[] = [{ id: "self", name: "CI-Agent-Sync (this store)", display: displayHome(ROOT), path: ROOT, self: true, ...signals(ROOT) }];
-  if (openedRepo !== undefined) repos.push({ id: openedRepoId(openedRepo), name: basename(openedRepo), display: displayHome(openedRepo), path: openedRepo, self: false, ...signals(openedRepo) });
+  const listed = folderLister(root);
+  const repos: (WorkspaceRepo & { path: string })[] = [{ id: "self", name: "CI-Agent-Sync (this store)", display: listed(ROOT), path: ROOT, self: true, ...signals(ROOT) }];
+  if (openedRepo !== undefined) repos.push({ id: openedRepoId(openedRepo), name: basename(openedRepo), display: listed(openedRepo), path: openedRepo, self: false, ...signals(openedRepo) });
   let names: string[] = [];
   try {
     names = readdirSync(root).filter((name) => !name.startsWith(".")).sort((a, b) => a.localeCompare(b));
@@ -273,9 +302,9 @@ export function workspaceRepos(root = workspaceRoot()): { root: string; repos: (
       continue;
     }
     if (resolve(path) === resolve(ROOT)) continue;
-    repos.push({ id: name, name, display: displayHome(path), path, self: false, ...signals(path) });
+    repos.push({ id: name, name, display: listed(path), path, self: false, ...signals(path) });
   }
-  return { root: displayHome(root), repos };
+  return { root: listed(root), repos };
 }
 
 function realOrSame(path: string): string {
@@ -463,7 +492,8 @@ export async function newSpec(id: string | null, name: unknown): Promise<{ statu
   const { loadXConfig, scaffoldNewSpec } = await import("./spec-literate.ts");
   const refused = readOnlyRefusal("spec-new", path, loadXConfig(path).config.specDir);
   if (refused) return refused;
-  const created = scaffoldNewSpec(path, name);
+  // The console asked before it called: its Create spec is the write.
+  const created = scaffoldNewSpec(path, name, { apply: true });
   return { status: created.ok ? 200 : 409, body: { kind: "spec-new", status: created.ok ? "ok" : "error", message: created.message, file: created.file } };
 }
 
@@ -523,19 +553,23 @@ export async function specSource(id: string | null, file: string | null): Promis
  * Human sign-off: rerun every stage, refuse while one fails, then record spec/lock.json. The
  * console asks the person first; an agent never calls this on their behalf.
  */
-export async function signOff(id: string | null, allowUnproved: boolean): Promise<{ status: number; body: Yaml }> {
+export async function signOff(id: string | null): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return NO_REPO;
-  const [{ NAMED_NOT_RUN, notPassed, runSpecPipeline }, { writeLockFile }, { loadXConfig }] = await Promise.all([import("./spec-pipeline.ts"), import("./spec-lock.ts"), import("./spec-literate.ts")]);
+  const [{ NAMED_NOT_RUN, notPassed, runSpecPipeline, unrunForTool }, { writeLockFile }, { loadXConfig }] = await Promise.all([import("./spec-pipeline.ts"), import("./spec-lock.ts"), import("./spec-literate.ts")]);
   const refused = readOnlyRefusal("spec-accept", path, loadXConfig(path).config.specDir);
   if (refused) return refused;
   const pipeline = await runSpecPipeline(path);
   if (pipeline.stages.some((stage) => stage.status === "error")) {
     return { status: 409, body: { kind: "spec-accept", status: "error", message: "Sign-off refused: a check stage fails", stages: pipeline.stages } };
   }
-  const saved = writeLockFile(path, { allowUnproved });
+  const unrun = unrunForTool(pipeline.stages);
+  if (unrun) return { status: 409, body: { kind: "spec-accept", status: "error", message: `Sign-off refused: ${unrun}.`, stages: pipeline.stages } };
+  // The unproved exceptions recorded with `agentctl spec accept --unproved` stay, but for those that have ended.
+  const saved = writeLockFile(path);
   const rest = pipeline.unrun.length > NAMED_NOT_RUN ? "`agentctl spec check` lists every rule not run" : undefined;
-  const signed = ["Signed off: spec/lock.json records the reviewed specs", notPassed(pipeline.stages, pipeline.unrun), rest].filter(Boolean).join("; ");
+  const cleared = saved.cleared?.length ? `cleared ${saved.cleared.length} unproved exception(s) that no longer apply: ${saved.cleared.map((item) => item.unit).join(", ")}` : undefined;
+  const signed = ["Signed off: spec/lock.json records the reviewed specs", cleared, notPassed(pipeline.stages, pipeline.unrun), rest].filter(Boolean).join("; ");
   return { status: saved.ok ? 200 : 400, body: { kind: "spec-accept", status: saved.ok ? "ok" : "error", message: saved.ok ? signed : saved.error ?? "spec/lock.json was not written" } };
 }
 

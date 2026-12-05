@@ -1,3 +1,4 @@
+import "./run-state.test.ts";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,9 +12,9 @@ import {
   scaffoldNewSpec,
 } from "./spec-literate.ts";
 import { signOff } from "./console-api.ts";
-import { acceptChecks, alwaysChecks, verifyChecks } from "./spec-kit.ts";
+import { acceptChecks, alwaysChecks, reviewChecks, verifyChecks } from "./spec-kit.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
-import { STAGES, auditTestCitations, freezeStages, nextStep, notPassed, ruleCitations, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, validateJsonlTrace } from "./spec-pipeline.ts";
+import { STAGES, analyzeAndSynthesizeQuintModule, auditTestCitations, freezeStages, nextStep, notPassed, ruleCitations, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, unrunForTool, validateJsonlTrace } from "./spec-pipeline.ts";
 import { openStudio, sendRaw } from "./console-spec.test.ts";
 import { buildStudioPayload } from "./spec-payload.ts";
 
@@ -157,10 +158,12 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
     assert(loaded.issues.length === 0 && loaded.specs.length === 3, `loadLiterateSpecs failed: ${loaded.issues.map((i) => i.message).join("; ")}`);
     assert(loaded.specs.find((s) => s.moduleName === "billing")?.owner === "apps/billing", "owner resolution failed");
 
-    // scaffoldNewSpec refuses non-empty spec/index.md and writes empty new nested spec
-    const refuseNew = scaffoldNewSpec(repo);
-    assert(!refuseNew.ok, "spec new must not overwrite non-empty spec/index.md");
-    const okNew = scaffoldNewSpec(repo, "billing/refunds");
+    // scaffoldNewSpec refuses non-empty spec/index.md, plans without apply, and writes empty new nested spec
+    const refuseNew = scaffoldNewSpec(repo, undefined, { apply: true });
+    assert(!refuseNew.ok && !scaffoldNewSpec(repo, undefined, { apply: false }).ok, "spec new must not overwrite non-empty spec/index.md, nor plan to");
+    const planNew = scaffoldNewSpec(repo, "billing/refunds", { apply: false });
+    assert(planNew.ok && planNew.file === "spec/billing/refunds/index.md" && planNew.message.includes("pass --apply") && !existsSync(join(repo, "spec/billing/refunds")), `spec new without apply wrote or failed: ${JSON.stringify(planNew)}`);
+    const okNew = scaffoldNewSpec(repo, "billing/refunds", { apply: true });
     assert(okNew.ok && existsSync(join(repo, "spec/billing/refunds/index.md")), "spec new failed for nested area");
     rmSync(join(repo, "spec/billing/refunds"), { recursive: true, force: true });
 
@@ -190,7 +193,8 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
     assert(citationBad.issues.some((i) => i.file === "test/drivers/bad.ts" && i.reason.includes("types only")), "runtime driver import not caught");
     rmSync(join(repo, "test/drivers/bad.ts"));
 
-    // A cited heading is one the cited spec has: its title, a story or a rule, quotes and all. A file alone may be cited.
+    // A cited heading is one the cited spec has: its title, a story or a rule, quotes and all. A
+    // file named alone is no error, but cites nothing.
     const quoted = parseLiterateSpec(`# Quoted\n\n## Story: Words\n\n### A "draft" stays a draft\n\n\`\`\`quint\npure val lawKept: bool = true\n\`\`\`\n`, "spec/quoted.md").spec!;
     writeRel(repo, "test/headings.test.ts", [
       "// @spec spec/billing/index.md",
@@ -203,6 +207,7 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
     ].join("\n"));
     const cited = auditTestCitations(repo, [...loaded.specs, quoted]);
     assert(cited.issues.length === 0, `headings the specs have read ${JSON.stringify(cited.issues)}`);
+    assert(JSON.stringify(cited.fileOnly) === JSON.stringify([{ file: "test/headings.test.ts", spec: "spec/billing/index.md" }]), `a spec file named alone reads ${JSON.stringify(cited.fileOnly)}`);
     writeRel(repo, "test/headings.test.ts", [
       '// spec/billing/index.md, "Drafts become paid once authorized"',
       '// spec/billing/index.md, "Drafts become paid once authorised"',
@@ -309,7 +314,9 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
       assert(check.status === 200 && check.body.status === "ok" && check.body.stages.length === 10, `console spec check failed: ${JSON.stringify(check.body).slice(0, 400)}`);
 
       const accept = await studio.post("spec-accept", {});
-      assert(accept.status === 200 && accept.body.status === "ok" && readLockFile(repo) !== undefined, `console sign-off failed: ${JSON.stringify(accept.body).slice(0, 400)}`);
+      // Without Quint nothing was typechecked or run, so there is nothing to sign off.
+      if (commandPath("quint")) assert(accept.status === 200 && accept.body.status === "ok" && readLockFile(repo) !== undefined, `console sign-off failed: ${JSON.stringify(accept.body).slice(0, 400)}`);
+      else assert(accept.status === 409 && String(accept.body.message).startsWith("Sign-off refused: model, always, sometimes did not run: quint is not installed"), `a sign-off without Quint answered ${accept.status}: ${JSON.stringify(accept.body).slice(0, 400)}`);
     } finally {
       await studio.stop();
     }
@@ -425,15 +432,46 @@ pure val initial: BadState = { count: "wrong" }
   });
 
   definitionShapeChecks();
+  stepDomainChecks();
   await signedDependencyChecks();
+  await importedDependencyChecks();
+  await unprovedExceptionChecks();
   await withoutQuintChecks();
   if (commandPath("quint")) await modelRunChecks();
   await idleTraceChecks();
+  await citedRuleAndEventChecks();
   nextStepChecks();
   await specCheckCliChecks();
 }
 
 /** A definition is read however its head is laid out: over lines, with nested brackets or comments. */
+/**
+ * The strings the step picks a `str` from are "a", "b" and those the spec writes, compared ones
+ * first, but not those of a comment or an import; a transition it cannot take is named, with why.
+ */
+function stepDomainChecks(): void {
+  const synth = (quint: string) => {
+    const parsed = parseLiterateSpec(`# Probe\n\n## Story: Count\n\n### Counting\n\n\`\`\`quint\n${quint}\n\`\`\`\n`, "spec/probe/index.md");
+    assert(parsed.ok && parsed.spec, `the probe spec did not parse: ${JSON.stringify(parsed.issues)}`);
+    return analyzeAndSynthesizeQuintModule(parsed.spec);
+  };
+  const invited = synth([
+    'import other.* from "./other"',
+    "type State = { count: int, who: str }",
+    'pure val initial: State = { count: 0, who: "nobody" } // "commented"',
+    'pure val INVITED: Set[str] = Set("alice", "bob")',
+    "pure def canJoin(s: State, name: str): bool = INVITED.contains(name) and name != \"carol\"",
+    "pure def join(s: State, name: str): State = { count: s.count + 1, who: name }",
+    "pure val NOTE = \"a back\\\\slash\"",
+  ].join("\n"));
+  assert(JSON.stringify(invited.strDomain) === JSON.stringify(["a", "b", "carol", "nobody", "alice", "bob"]), `the step picks a str from ${JSON.stringify(invited.strDomain)}`);
+  assert(invited.code.includes('nondet __p1 = oneOf(Set("a", "b", "carol", "nobody", "alice", "bob"))') && invited.leftOut.length === 0, `the step of join reads ${invited.code}`);
+  const many = synth(["type State = { n: int }", "pure val initial: State = { n: 0 }", `pure val NAMES = Set(${Array.from({ length: 14 }, (_, i) => `"n${i}"`).join(", ")})`].join("\n"));
+  assert(many.strDomain.length === 12 && many.strDomain.at(-1) === "n9", `a spec with many strings gives the step ${JSON.stringify(many.strDomain)}`);
+  const commands = synth(["type State = { n: int }", "type Cmd = Add(int) | Clear", "pure val initial: State = { n: 0 }", "pure def execute(s: State, c: Cmd): State = s", "pure def bump(s: State): State = { n: s.n + 1 }"].join("\n"));
+  assert(JSON.stringify(commands.leftOut) === JSON.stringify([{ name: "execute", why: "the step cannot pick its parameter `c: Cmd`" }]) && commands.events.map((event) => event.name).join() === "bump", `the left-out events read ${JSON.stringify(commands.leftOut)}`);
+}
+
 function definitionShapeChecks(): void {
   const quint = [
     "type State = { n: int }",
@@ -604,16 +642,181 @@ async function signedDependencyChecks(): Promise<void> {
   });
 }
 
+/** A counter with one transition, `bump`, and one rule, "Counting". */
+const COUNTER_SPEC = "# Counter\n\n## Story: Count\n\n### Counting\n\n```quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\npure def bump(s: State): State = { count: s.count + 1 }\n```\n";
+
+/**
+ * A name a rule uses stands for its own module's definition, else for the one its module's
+ * imports bring in, directly or passed on with `export`, and a dependency's own names are read
+ * where it is defined: a definition of the same name in a spec the module does not import is
+ * none of the rule's. A name two imports bring in is counted from both, and named.
+ */
+async function importedDependencyChecks(): Promise<void> {
+  await withTemp(async (repo) => {
+    const block = (quint: string) => `\`\`\`quint\n${quint}\n\`\`\``;
+    writeRel(repo, "spec/alpha.md", `# Alpha\n\n## Story: Alpha\n\n### Alpha cash\n\n${block("type Cents = str\ntype Money = { cents: Cents }")}\n`);
+    const money = (cents: string) => writeRel(repo, "spec/money.md", `# Money\n\n## Story: Money\n\n### Cents\n\n${block(`type Cents = ${cents}`)}\n\n### Money holds cents\n\n${block("type Money = { amount: Cents }")}\n`);
+    money("int");
+    writeRel(repo, "spec/shop.md", `# Shop\n\n## Story: Shop\n\n### The till\n\n${block('import money.* from "./money"\ntype Shop = { till: Money }')}\n`);
+    writeRel(repo, "spec/kiosk.md", `# Kiosk\n\n## Story: Kiosk\n\n### The drawer\n\n${block('import money as M from "./money"\ntype Drawer = { cash: M::Money }')}\n`);
+    // A module passes on what it imports with `export`.
+    writeRel(repo, "spec/relay.md", `# Relay\n\n## Story: Relay\n\n### Passing money on\n\n${block('import money.* from "./money"\nexport money.*')}\n`);
+    writeRel(repo, "spec/stall.md", `# Stall\n\n## Story: Stall\n\n### The stall\n\n${block('import relay.* from "./relay"\ntype Stall = { cash: Money }')}\n`);
+    assert(writeLockFile(repo).ok, "the shop was not signed off");
+    const deps = (file: string, key: string) => {
+      const entry = readLockFile(repo)!.specs[file][key];
+      return typeof entry === "object" ? Object.keys(entry.deps ?? {}).join("; ") : "";
+    };
+    const fromMoney = "Cents (spec/money.md: Story: Money / Cents); Money (spec/money.md: Story: Money / Money holds cents)";
+    assert(deps("spec/shop.md", "Story: Shop / The till") === fromMoney, `a rule that imports money depends on ${deps("spec/shop.md", "Story: Shop / The till")}`);
+    assert(deps("spec/kiosk.md", "Story: Kiosk / The drawer") === fromMoney, `a rule that names money's Money through an alias depends on ${deps("spec/kiosk.md", "Story: Kiosk / The drawer")}`);
+    assert(deps("spec/stall.md", "Story: Stall / The stall") === fromMoney, `a rule that imports a module that passes money on depends on ${deps("spec/stall.md", "Story: Stall / The stall")}`);
+    const findings = () => diffAgainstLock(repo).findings.map((finding) => `${finding.kind} ${finding.specFile}: ${finding.key}`).sort().join("; ");
+    // As an earlier reading signed the till off, with the same names found in the first spec that has them.
+    const lock = JSON.parse(readFileSync(join(repo, "spec/lock.json"), "utf8"));
+    const alpha = lock.specs["spec/alpha.md"]["Story: Alpha / Alpha cash"].quint;
+    lock.specs["spec/shop.md"]["Story: Shop / The till"].deps = { "Cents (spec/alpha.md: Story: Alpha / Alpha cash)": alpha, "Money (spec/alpha.md: Story: Alpha / Alpha cash)": alpha };
+    writeRel(repo, "spec/lock.json", `${JSON.stringify(lock)}\n`);
+    assert(findings() === "", `a dependency an earlier reading found in a spec the rule does not import reads as a change: ${findings()}`);
+    // A change to the imported type is a change to the rules that use it.
+    money("bool");
+    assert(findings() === "model-changed spec/money.md: Story: Money / Cents; transitive-changed spec/kiosk.md: Story: Kiosk / The drawer; transitive-changed spec/money.md: Story: Money / Money holds cents; transitive-changed spec/shop.md: Story: Shop / The till; transitive-changed spec/stall.md: Story: Stall / The stall", `a changed imported type reads ${findings()}`);
+    money("int");
+    // A name two imports bring in is counted from both, and named: Quint reads it as a clash.
+    writeRel(repo, "spec/both.md", `# Both\n\n## Story: Both\n\n### Either till\n\n${block('import alpha.* from "./alpha"\nimport money.* from "./money"\ntype Till = { till: Money }')}\n`);
+    assert(writeLockFile(repo).ok, "the specs were not signed off again");
+    assert(deps("spec/both.md", "Story: Both / Either till") === "Cents (spec/alpha.md: Story: Alpha / Alpha cash); Cents (spec/money.md: Story: Money / Cents); Money (spec/alpha.md: Story: Alpha / Alpha cash); Money (spec/money.md: Story: Money / Money holds cents)", `a name two imports bring in is counted as ${deps("spec/both.md", "Story: Both / Either till")}`);
+    const unclear = diffAgainstLock(repo).ambiguous ?? [];
+    assert(unclear.length === 1 && unclear[0].specFile === "spec/both.md" && unclear[0].symbol === "Money" && unclear[0].definedIn.join() === 'spec/alpha.md ("Story: Alpha / Alpha cash"),spec/money.md ("Story: Money / Money holds cents")', `the ambiguous name reads ${JSON.stringify(unclear)}`);
+    const said = (await runSpecPipeline(repo)).checks.filter((check) => check.id.startsWith("review.ambiguous"));
+    assert(said.length === 1 && said[0].status === "warn" && said[0].detail.startsWith("spec/both.md: `Money` could be the definition in spec/alpha.md") && said[0].detail.endsWith("import only the module that should define it"), `the check says of the ambiguous name ${JSON.stringify(said)}`);
+    const reviewed = reviewChecks({ repo }).checks.filter((check) => check.id === "review.lock.ambiguous");
+    assert(reviewed.length === 1 && reviewed[0].status === "warn", `spec review says of the ambiguous name ${JSON.stringify(reviewed)}`);
+  });
+}
+
+/**
+ * A sign-off keeps the unproved exceptions recorded, from the command line or the console.
+ * `--unproved UNIT=REASON` records one only for a `//@` contract the repository has, and one
+ * whose function is gone is an obsolete exception that the next sign-off clears and names.
+ */
+async function unprovedExceptionChecks(): Promise<void> {
+  await withTemp(async (workspace) => {
+    const repo = join(workspace, "pay-app");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    writeRel(repo, "spec/counter.md", COUNTER_SPEC);
+    const contract = (name: string) => writeRel(repo, "src/pay.ts", `//@ ensures \\result >= 0\nexport function ${name}(total: number): number {\n  return Math.max(0, total);\n}\n`);
+    contract("refund");
+    const reason = "the total is checked where it is read";
+    const kept = JSON.stringify({ "src/pay.ts#refund": reason });
+    const exceptions = () => JSON.stringify(readLockFile(repo)?.unproved ?? {});
+    const line = (checks: ReadonlyArray<{ id: string; status: string; detail: string }>, id: string) => checks.find((check) => check.id === id);
+    // On the command line the flag takes UNIT=REASON.
+    const cli = (...flags: string[]) => runCommand("node", ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "spec", "accept", "--repo", repo, ...flags], { cwd: ROOT, timeoutMs: 120_000 });
+    const bare = cli("--unproved");
+    assert(bare.exitCode === 2 && bare.stderr.includes("--unproved needs a value"), `--unproved without a value exits ${bare.exitCode}: ${bare.stderr}`);
+    const unitOnly = cli("--unproved", "src/pay.ts");
+    assert(unitOnly.exitCode === 2 && unitOnly.stderr.includes("--unproved src/pay.ts is not UNIT=REASON"), `--unproved without a reason exits ${unitOnly.exitCode}: ${unitOnly.stderr}`);
+    let run = await acceptChecks({ repo, apply: true, unproved: { "src/pay.ts#refund": reason } });
+    // Without Quint the model did not run, so nothing is signed off, an exception included.
+    if (!commandPath("quint")) {
+      assert(line(run.checks, "accept.lock")?.detail.startsWith("not signed off: model, always, sometimes did not run: quint is not installed") && exceptions() === "{}", `a sign-off without Quint reads ${JSON.stringify(run.checks)} and left ${exceptions()}`);
+      return;
+    }
+    assert(line(run.checks, "accept.unproved.src/pay.ts#refund")?.detail === `recorded an unproved exception: ${reason}` && exceptions() === kept, `an exception was not recorded: ${exceptions()} ${JSON.stringify(run.checks)}`);
+    // A sign-off without the flag keeps it.
+    run = await acceptChecks({ repo, apply: true });
+    assert(line(run.checks, "accept.lock")?.status === "ok" && exceptions() === kept, `a sign-off without --unproved left ${exceptions()}`);
+    // One that names no contract covers nothing, and nothing is written.
+    for (const [unit, says] of [["src/pay.ts#payout", "names payout, which src/pay.ts does not have"], ["src/gone.ts", "names src/gone.ts, which does not exist or holds no `//@` contract"]]) {
+      run = await acceptChecks({ repo, apply: true, unproved: { [unit]: reason } });
+      const refused = line(run.checks, "accept.unproved");
+      assert(refused?.status === "error" && refused.detail.startsWith(`the unproved exception "${unit}" ${says}, so it would cover nothing`) && refused.detail.endsWith("; nothing was written") && exceptions() === kept, `an exception for ${unit} reads ${JSON.stringify(run.checks)}`);
+    }
+    // A function that is gone leaves an obsolete exception: the check names it, and the next sign-off clears it.
+    contract("payout");
+    const obsolete = diffAgainstLock(repo).findings.filter((finding) => finding.kind === "obsolete-exception").map((finding) => finding.detail);
+    assert(obsolete.join() === 'unproved exception "src/pay.ts#refund" names refund, which src/pay.ts does not have; accept clears it', `the obsolete exception reads ${JSON.stringify(obsolete)}`);
+    const dry = await acceptChecks({ repo, apply: false });
+    assert(line(dry.checks, "accept.unproved.src/pay.ts#refund")?.detail === "would clear the unproved exception: it names refund, which src/pay.ts does not have" && exceptions() === kept, `the dry run reads ${JSON.stringify(dry.checks)}`);
+    run = await acceptChecks({ repo, apply: true });
+    assert(line(run.checks, "accept.unproved.src/pay.ts#refund")?.detail === "cleared the unproved exception: it names refund, which src/pay.ts does not have" && exceptions() === "{}", `the sign-off of an obsolete exception reads ${JSON.stringify(run.checks)} and left ${exceptions()}`);
+    // The console's sign-off keeps an exception that applies, and clears one that does not.
+    contract("refund");
+    assert((await acceptChecks({ repo, apply: true, unproved: { "src/pay.ts#refund": reason } })).checks.some((check) => check.id === "accept.lock" && check.status === "ok"), "the exception was not recorded again");
+    const saved = process.env.CI_ROOT;
+    process.env.CI_ROOT = workspace;
+    try {
+      const signed = await signOff("pay-app");
+      assert(signed.status === 200 && exceptions() === kept, `the console's sign-off left ${exceptions()}: ${JSON.stringify(signed)}`);
+      contract("payout");
+      const cleared = await signOff("pay-app");
+      assert(cleared.status === 200 && String(cleared.body.message).includes("; cleared 1 unproved exception(s) that no longer apply: src/pay.ts#refund") && exceptions() === "{}", `the console's sign-off of an obsolete exception answers ${JSON.stringify(cleared)} and left ${exceptions()}`);
+    } finally {
+      if (saved === undefined) delete process.env.CI_ROOT;
+      else process.env.CI_ROOT = saved;
+    }
+  });
+}
+
 /** A trace of the initial state alone shows no behaviour, so the traces stage does not pass on it. */
 async function idleTraceChecks(): Promise<void> {
   await withTemp(async (repo) => {
-    writeRel(repo, "spec/counter.md", "# Counter\n\n## Story: Count\n\n### Counting\n\n```quint\npure val limit: int = 1\n```\n");
+    writeRel(repo, "spec/counter.md", COUNTER_SPEC);
     writeRel(repo, "test/traces/counter.jsonl", '{"state":{"count":0}}\n');
     writeRel(repo, "test/traces/stepped.jsonl", '{"state":{"count":0}}\n{"event":{"type":"bump"},"state":{"count":1}}\n');
     const { stages } = await runSpecPipeline(repo);
     const traces = stages.find((stage) => stage.stage === "traces");
     assert(traces?.status === "warn" && traces.reason === "no step after the initial state in test/traces/counter.jsonl; 2 JSONL trace(s) validated (1 step(s))", `a trace with no step reads ${JSON.stringify(traces)}`);
     assert(nextStep([traces]).action.startsWith("A trace of the initial state alone"), "a trace with no step did not get its own fix");
+  });
+}
+
+/**
+ * A test cites a spec only by a rule or heading after its file; one that names the file alone
+ * cites nothing and is named. A trace's events are compared by name with the transitions of
+ * the specs, and the traces stage says when they could not be.
+ */
+async function citedRuleAndEventChecks(): Promise<void> {
+  const stageOf = (result: Awaited<ReturnType<typeof runSpecPipeline>>, name: string) => result.stages.find((stage) => stage.stage === name)!;
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/counter.md", COUNTER_SPEC);
+    writeRel(repo, "test/a.test.ts", "// The counter's behaviour: see spec/counter.md\nexport const a = 1;\n");
+    // A path in code or in a link is not a citation, and does not count as one.
+    writeRel(repo, "test/b.test.ts", 'export const read = "spec/counter.md";\nexport const link = "https://example.com/spec/counter.md";\n');
+    const alone = await runSpecPipeline(repo);
+    assert(stageOf(alone, "tests").status === "warn" && stageOf(alone, "tests").reason === "a spec named without a rule in test/a.test.ts (spec/counter.md); 0 of 2 test file(s) cite any spec rule", `a spec file named alone reads ${JSON.stringify(stageOf(alone, "tests"))}`);
+    const named = alone.checks.filter((check) => check.id.startsWith("tests."));
+    assert(named.length === 1 && named[0].id === "tests.test/a.test.ts" && named[0].status === "warn" && named[0].detail.endsWith('as `// spec/counter.md, "<rule heading>"`'), `the test that names a spec file alone reads ${JSON.stringify(named)}`);
+    assert(nextStep([stageOf(alone, "tests")]).action.startsWith("A test that names a spec file but none of its rules"), "a spec file named alone did not get its own fix");
+    writeRel(repo, "test/c.test.ts", '// spec/counter.md, "Counting"\nexport const c = 1;\n');
+    const mixed = stageOf(await runSpecPipeline(repo), "tests");
+    assert(mixed.status === "warn" && mixed.reason === "a spec named without a rule in test/a.test.ts (spec/counter.md); 3 test file(s) audited (1 citing a spec rule)", `a test that cites a rule beside one that names the file reads ${JSON.stringify(mixed)}`);
+    writeRel(repo, "test/a.test.ts", '// spec/counter.md, "Count"\nexport const a = 1;\n');
+    const cited = stageOf(await runSpecPipeline(repo), "tests");
+    assert(cited.status === "ok" && cited.reason === "3 test file(s) audited (2 citing a spec rule)", `tests that cite a rule and a story read ${JSON.stringify(cited)}`);
+
+    // An event is a transition of the specs, by name, as a string or as the "type" of an object.
+    writeRel(repo, "test/traces/known.jsonl", '{"state":{"count":0}}\n{"event":{"type":"bump"},"state":{"count":1}}\n{"event":"bump"}\n');
+    const known = stageOf(await runSpecPipeline(repo), "traces");
+    assert(known.status === "ok" && known.reason === "1 JSONL trace(s) validated (2 step(s))", `a trace of the spec's events reads ${JSON.stringify(known)}`);
+    writeRel(repo, "test/traces/bogus.jsonl", '{"state":{"count":0}}\n\n{"event":{"type":"teleport"}}\n{"event":"bump"}\n{"event":{"type":"selfDestruct","at":1}}\n');
+    const bogus = await runSpecPipeline(repo);
+    assert(stageOf(bogus, "traces").status === "warn" && stageOf(bogus, "traces").reason === "events no spec has as a transition: teleport (test/traces/bogus.jsonl:3), selfDestruct (test/traces/bogus.jsonl:5); 2 JSONL trace(s) validated (5 step(s))", `events no spec has read ${JSON.stringify(stageOf(bogus, "traces"))}`);
+    const strange = bogus.checks.find((check) => check.id === "traces.test/traces/bogus.jsonl");
+    assert(strange?.status === "warn" && strange.detail === "events no spec has as a transition: teleport (line 3), selfDestruct (line 5)", `the trace with events no spec has reads ${JSON.stringify(strange)}`);
+    assert(nextStep([stageOf(bogus, "traces")]).action.startsWith("A trace records an event that no spec has as a transition"), "events no spec has did not get their own fix");
+    rmSync(join(repo, "test/traces/bogus.jsonl"));
+    // An event that names nothing cannot be compared, and the stage says so.
+    writeRel(repo, "test/traces/unnamed.jsonl", '{"state":{"count":0}}\n{"event":{"kind":"bump"}}\n');
+    const unnamed = stageOf(await runSpecPipeline(repo), "traces");
+    assert(unnamed.status === "ok" && unnamed.reason === '2 JSONL trace(s) validated (3 step(s)); 1 event(s) not compared: no "type" names them, as at test/traces/unnamed.jsonl:2', `an event with no name reads ${JSON.stringify(unnamed)}`);
+  });
+  // With no literate spec, no event is compared.
+  await withTemp(async (repo) => {
+    writeRel(repo, "test/traces/known.jsonl", '{"state":{"count":0}}\n{"event":"bump"}\n');
+    const traces = (await runSpecPipeline(repo)).stages.find((stage) => stage.stage === "traces")!;
+    assert(traces.status === "ok" && traces.reason === "1 JSONL trace(s) validated (1 step(s)); events not compared: no literate spec names a transition", `a trace without a spec reads ${JSON.stringify(traces)}`);
   });
 }
 
@@ -644,8 +847,22 @@ async function modelRunChecks(): Promise<void> {
   assert(property(atStart, "sometimesZero") === "at-start" && property(atStart, "sometimesTwo") === "holds", `the goals read ${JSON.stringify(atStart.properties)}`);
 
   // An event no run takes is named: nothing was checked after it.
-  const unfired = await pipelineOf('pure val admins: Set[str] = Set("root")\npure def canPromote(s: State, by: str): bool = admins.contains(by)\npure def promote(s: State, by: str): State = { count: s.count + 2 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0');
+  const unfired = await pipelineOf("pure def canPromote(s: State, by: int): bool = by > 100\npure def promote(s: State, by: int): State = { count: s.count + 2 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0");
   assert(stage(unfired, "always").status === "warn" && stage(unfired, "always").reason.startsWith("no simulated run fired probe.promote; 1 always invariant(s) held"), `an event no run takes reads ${JSON.stringify(stage(unfired, "always"))}`);
+
+  // A guard that asks for a member of a set of names passes: the step picks the strings the spec writes.
+  const invited = await pipelineOf('pure val INVITED: Set[str] = Set("alice", "bob")\npure def canJoin(s: State, name: str): bool = INVITED.contains(name)\npure def join(s: State, name: str): State = { count: s.count + 1 }\npure def alwaysNotNegative(s: State): bool = s.count >= 0');
+  assert(stage(invited, "always").status === "ok" && !invited.checks.some((check) => check.id === "event.probe.join"), `an event guarded by a set of names reads ${JSON.stringify([stage(invited, "always"), invited.checks.filter((check) => check.id.startsWith("event."))])}`);
+
+  // An event the step cannot take is named, with the parameter it cannot pick, whatever rules the spec has.
+  const commands = "type Cmd = Add(int) | Clear\npure def execute(s: State, c: Cmd): State = match c {\n  | Add(k) => { count: s.count + k }\n  | Clear => { count: 0 }\n}\npure def bump(s: State): State = { count: s.count + 1 }";
+  const leftOut = (result: Awaited<ReturnType<typeof runSpecPipeline>>) => result.checks.find((check) => check.id === "event.probe.execute");
+  const goalsLeftOut = await pipelineOf(`${commands}\npure def sometimesTwo(s: State): bool = s.count == 2`);
+  assert(stage(goalsLeftOut, "sometimes").status === "warn" && stage(goalsLeftOut, "sometimes").reason.startsWith("left out of every run: probe.execute; 1 sometimes witness(es) reached"), `an event left out of a spec with goals alone reads ${JSON.stringify(stage(goalsLeftOut, "sometimes"))}`);
+  assert(leftOut(goalsLeftOut)?.status === "warn" && leftOut(goalsLeftOut)!.detail.startsWith("left out of every run: the step cannot pick its parameter `c: Cmd`, so no run takes execute"), `the left-out event reads ${JSON.stringify(leftOut(goalsLeftOut))}`);
+  assert(nextStep(goalsLeftOut.stages.map((item) => (item.stage === "review" ? { ...item, status: "ok" as const } : item))).action.startsWith("An event the step leaves out"), "an event the step leaves out did not get its own fix");
+  const invariantsLeftOut = await pipelineOf(`${commands}\npure def alwaysNotNegative(s: State): bool = s.count >= -100`);
+  assert(stage(invariantsLeftOut, "always").status === "warn" && stage(invariantsLeftOut, "always").reason.startsWith("cannot step the model of spec/probe.md: the step cannot pick `c: Cmd` of `execute`") && leftOut(invariantsLeftOut)?.status === "warn", `an event left out of a spec with invariants reads ${JSON.stringify([stage(invariantsLeftOut, "always"), leftOut(invariantsLeftOut)])}`);
 
   // A module whose runs all stop at a goal is run once more to the end: events and steps are still judged.
   const goalsOnly = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure def canReset(s: State): bool = s.count > 1000\npure def reset(s: State): State = { count: 0 }\npure def sometimesTwo(s: State): bool = s.count == 2");
@@ -761,9 +978,10 @@ async function modelRunChecks(): Promise<void> {
   for (const name of ["always", "sometimes"] as const) assert(nextStep([stage(still, name)]).action.startsWith("A rule that takes nothing is false in every state"), `a false constant without a machine asks next: ${JSON.stringify(nextStep([stage(still, name)]))}`);
   assert(property(still, "alwaysDoubles") === "broken" && property(still, "sometimesFour") === "holds" && property(still, "sometimesFive") === "unreached" && still.properties.every((item) => item.seed === undefined), `constants without a machine are recorded ${JSON.stringify(still.properties)}`);
   assert(still.checks.some((check) => check.id === "always.probe.alwaysDoubles" && check.detail === "invariant alwaysDoubles is false: it takes nothing, so it breaks without a step"), `a false constant says ${JSON.stringify(still.checks)}`);
-  // A transition no run can pick blocks no constant.
+  // A transition no run can pick blocks no constant, and is named all the same.
   const sure = await pipelineOf("type Op = Add(int) | Clear\npure def perform(s: State, op: Op): State = s\npure val alwaysSure: bool = 1 + 1 == 2");
   assert(stage(sure, "always").status === "ok" && property(sure, "alwaysSure") === "holds", `a true constant beside a transition no run can pick reads ${JSON.stringify(sure.stages)}`);
+  assert(sure.checks.some((check) => check.id === "event.probe.perform" && check.status === "warn" && check.detail.includes("`op: Op`")), `a transition no run can pick is not named: ${JSON.stringify(sure.checks)}`);
   // One that reads a `const` with no value cannot be run, so it neither passes nor fails.
   const open = await pipelineOf("const limit: int\npure val alwaysBounded: bool = limit > 0\npure val sometimesBounded: bool = limit > 1");
   for (const name of ["always", "sometimes"]) assert(stage(open, name).status === "warn" && stage(open, name).reason === `no value for a \`const\` read by probe.${name}Bounded`, `a rule over a const with no value reads ${JSON.stringify(stage(open, name))}`);
@@ -793,7 +1011,7 @@ async function modelRunChecks(): Promise<void> {
     const saved = process.env.CI_ROOT;
     process.env.CI_ROOT = workspace;
     try {
-      const answer = await signOff("probe-app", false);
+      const answer = await signOff("probe-app");
       assert(answer.status === 200 && String(answer.body.message).endsWith("`agentctl spec check` lists every rule not run"), `the console's sign-off answers ${JSON.stringify(answer)}`);
     } finally {
       if (saved === undefined) delete process.env.CI_ROOT;
@@ -846,6 +1064,18 @@ function nextStepChecks(): void {
   assert(frozen.find((stage) => stage.stage === "review")?.status === "error" && frozen.filter((stage) => stage.status === "error").length === 1, "--frozen did not turn only the review warning into an error");
   assert(nextStep(frozen).action.startsWith("Unaccepted spec changes in a frozen check"), "a frozen review error did not get its own fix");
   assert(freezeStages(set(green, "tests", "warn", "no citations")).every((stage) => stage.status !== "error"), "--frozen failed a warning other than review");
+
+  // A frozen check fails a stage skipped only because its tool is missing, and a sign-off refuses it.
+  // Stages no install would run, and stages with nothing to run, stay skipped.
+  const noQuint = set(set(set(green, "model", "skipped", "quint is not installed on PATH or node_modules/.bin (1 spec module(s), 2 rule(s) parsed, none typechecked)"), "always", "skipped", "quint is not installed on PATH or node_modules/.bin"), "sometimes", "skipped", "quint is not installed on PATH or node_modules/.bin");
+  const unrunFrozen = freezeStages(set(noQuint, "replay", "skipped", "quint is not installed on PATH or node_modules/.bin"));
+  const failedNames = unrunFrozen.filter((stage) => stage.status === "error").map((stage) => stage.stage);
+  assert(JSON.stringify(failedNames) === JSON.stringify(["model", "always", "sometimes"]) && unrunFrozen.find((stage) => stage.stage === "replay")?.status === "skipped", `--frozen without Quint fails ${JSON.stringify(failedNames)}`);
+  assert(unrunFrozen[0].reason.startsWith("frozen: not run, quint is not installed") && nextStep(unrunFrozen).action.startsWith("Install the pinned tool where this check runs"), `a frozen stage skipped for its tool reads ${JSON.stringify(unrunFrozen[0])}: ${nextStep(unrunFrozen).action}`);
+  const nothingToRun = set(set(green, "model", "skipped", "no spec has Quint to typecheck (1 spec module(s), 0 rule(s) parsed)"), "proof", "skipped", "this check runs no proof (lsc, dafny not installed)");
+  assert(freezeStages(nothingToRun).every((stage) => stage.status !== "error") && unrunForTool(nothingToRun) === undefined, "--frozen failed a stage with nothing to run, or one no install runs");
+  const refusal = unrunForTool(noQuint);
+  assert(refusal?.startsWith("model, always, sometimes did not run: quint is not installed") && refusal.includes("a sign-off records only what the check ran"), `a sign-off without Quint reads ${refusal}`);
 }
 
 /** `spec check` keeps each per-rule finding next to the stage summaries, and carries `next`. */

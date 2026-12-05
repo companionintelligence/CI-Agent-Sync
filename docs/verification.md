@@ -137,6 +137,10 @@ The spec kit adds `stories`, `gen`, `traces`, `index`, `model`, `always`, `somet
 `proof`, `verify`, `review` and `accept`; [spec-format.md](spec-format.md) describes
 them. `check` also reports an acceptance (`.agent-configs/acceptance/<id>.json`) whose
 files changed since it was recorded: an error for a required entry, a warning otherwise.
+With `--frozen` a stale acceptance is an error whatever the gate, and so is a frontmatter
+spec that was never accepted (a `planned` one has nothing to accept). `status` and both
+consoles count such specs under Sign off as "not accepted" and ask for their acceptance,
+which only a terminal records: `agentctl spec accept --only ID --apply`.
 
 When the repository has literate specs (`spec/**/*.md`), `check` also reports
 ten stages (model, always, sometimes, replay, types, proof, tests, traces,
@@ -146,7 +150,10 @@ first failing stage's fix, then the first warning's, then a toolchain to
 install, then a first spec. A run with skipped stages says so and is never
 called passing; then comes the hardening loop (`bug-review`, `make-it-secure`,
 `make-it-faster`, `make-it-better`, `make-it-complete`). With `--frozen`, for CI,
-a spec change that has not been signed off is an error instead of a warning. The
+a spec change that has not been signed off is an error instead of a warning, and
+so is a stage skipped because its tool is missing, such as model, always and
+sometimes without Quint. Replay, proof and explore, which this check never runs,
+stay skipped. The
 console's Run check button runs the same check in any checkout, shows the
 `next:` step in the Activity drawer, and asks for a first spec when a checkout
 has none.
@@ -156,15 +163,20 @@ A stage passes only on what it ran:
 | Stage | What runs |
 | --- | --- |
 | model | Quint typechecks each spec's module and reads each definition's types. An invariant, goal, event, guard or `initial` they show and the check does not read, such as one declared with a plain `def`, is an error. Types left out show an event only over a record, tuple or sum state, where no event, guard, `initial` or other helper names it (a rule, a law or a helper only they use does not count) or a guard `can<Event>` is written for it; any other is read as a helper ([spec-format.md](spec-format.md)). Skipped without Quint, or when no spec has Quint. |
-| always, sometimes | Quint simulates each `always*` invariant and `sometimes*` goal on the whole model, 200 samples of up to 10 steps. The step picks each `int` from -1, 0, 1 and 5, and each `str` from `"a"`, `"b"` and up to six strings the spec compares with `==` or `!=`. Skipped when there is none to run. A broken invariant or a run that takes no step is an error. A goal that no run reaches or that holds in the initial state, a run whose result Quint does not state, and an event no run fires are warnings; the rule of a goal that holds in the initial state reads unchecked. A module whose runs all stop at a goal is run once more to the end, so its events are counted and one that takes no step is still an error. When Quint prints no witness counts, the reason says events were not counted. `step*`, `leadsTo*`, `law*` and `refines*` rules, and invariants or goals over more than the state, are listed and not run. |
-| tests | The citations in the test files: one of a spec file that does not exist, or of a heading its spec does not have at any `#` level, is an error; each further heading quoted after the first, after a comma or "and", is checked too, unless the quoted list runs on into a sentence, as in `"x" and "y" are the inputs`; an aside after it, in brackets or after a dash, does not count as one. No test is run. |
-| traces | Each `test/traces/*.jsonl` file is well formed; one with no step after its initial state is a warning. No trace is compared with the model. A trace reached through a link that leads out of the repository, into `.git` or nowhere is not read, which is a warning. |
-| review | The specs against `spec/lock.json`. |
+| always, sometimes | Quint simulates each `always*` invariant and `sometimes*` goal on the whole model, 200 samples of up to 10 steps. The step picks each `int` from -1, 0, 1 and 5, and each `str` from `"a"`, `"b"` and up to ten other strings the spec writes, those it compares with `==` or `!=` first, so a guard that asks for a member of a set of names can pass. Skipped when there is none to run. A broken invariant or a run that takes no step is an error. A goal that no run reaches or that holds in the initial state, a run whose result Quint does not state, and an event no run fires are warnings; the rule of a goal that holds in the initial state reads unchecked. A module whose runs all stop at a goal is run once more to the end, so its events are counted and one that takes no step is still an error. When Quint prints no witness counts, the reason says events were not counted. `step*`, `leadsTo*`, `law*` and `refines*` rules, and invariants or goals over more than the state, are listed and not run. |
+| tests | The citations in the test files: one of a spec file that does not exist, or of a heading its spec does not have at any `#` level, is an error; each further heading quoted after the first, after a comma or "and", is checked too, unless the quoted list runs on into a sentence, as in `"x" and "y" are the inputs`; an aside after it, in brackets or after a dash, does not count as one. A test cites a spec only by a rule or heading after its file, as `// spec/<area>/index.md, "<rule>"`; a comment that names the file alone, as in `see spec/<area>/index.md`, cites nothing and is a warning (`tests.<file>`) that says what to write. No test is run. |
+| traces | Each `test/traces/*.jsonl` file is well formed; one with no step after its initial state is a warning. Each event is compared by name, `"event": "<name>"` or the `"type"` of `"event": { "type": "<name>", ... }`, with the transitions of the specs: one that no spec has is a warning (`traces.<file>`). An event with no name, or a trace in a repository with no literate spec, is not compared, and the reason says so. No state is compared with the model. A trace reached through a link that leads out of the repository, into `.git` or nowhere is not read, which is a warning. |
+| review | The specs against `spec/lock.json`, each rule with the definitions its names stand for: its own module's, else those its module imports. A name two definitions could stand for counts both and is a warning (`review.ambiguous.<file>.<name>`). |
 | replay, types, proof, explore | Nothing: each is skipped with its reason. The check replays no trace against the code, and runs no `tsc`, proof or exploration. |
 
 A spec whose `always*` or `sometimes*` rules over the state cannot run on its
 whole model, with no `pure val initial`, no transition or a transition
 parameter the step cannot pick, warns on that stage and names what is missing.
+Each transition the step leaves out for a parameter it cannot pick is also an
+`event.*` warning that names the parameter, whatever rules its spec has. When
+the model still steps without it and the always stage does not name the spec,
+as in a spec with goals and no invariants, the sometimes stage warns that the
+event is left out of every run.
 A rule that takes nothing needs no step, so a spec without a state machine runs
 it by itself, beside any rules over the state it cannot run: a true one holds, a
 false invariant is an error and a false goal is not reached. Both are named
@@ -221,6 +233,10 @@ Next: Review 9 changes
   cd ~/devel/ci/demo-notes && agentctl review
 ```
 
+A repository with nothing yet starts where `spec check` does, with the registry
+(`agentctl spec init --apply`), then a first spec (`agentctl spec new --name <area> --apply`).
+A registry whose entries are all planned, as `spec init` writes it, still waits for a spec.
+
 Nothing runs. The status comes from the literate specs and their review ledger,
 the run log that checks write (from a terminal or the console), the test files
 that cite the rules, the prototype notes and the registry. A rule counted "by
@@ -228,7 +244,11 @@ definition" holds because its model typechecks, not because a run found it true.
 A stage the last check failed or warned on is a problem unless a rule's problem
 already says it, so a warning alone reads as Failing in `status` and both
 consoles although the check exited 0; review's changes wait under Sign off and a
-tests warning shows as untested stories instead. A skipped stage is not a pass:
+tests warning shows as untested stories instead. Changes waiting for sign-off
+come before untested stories, because the frozen check CI runs fails on them, and so
+do frontmatter specs no acceptance covers.
+An advisory registry entry that failed or did not run is a problem as well,
+though it did not fail the check. A skipped stage is not a pass:
 with one skipped, the best a repository shows is "No failures", never "All
 green". For citations it reads at most 20,000 test files, those under `test/`
 and `tests/` first; when some are left unread it says how many it read and asks
@@ -243,9 +263,9 @@ nothing to fix says that it failed, and never reads as passed.
 | Command | What it does |
 | --- | --- |
 | `agentctl status [--repo DIR] [--json]` | The status of DIR, by default the current folder. It exits 0 whatever the state is, 1 when DIR is not a folder and 2 for a bad argument. `--json` prints the payload the console's `/api/console/status` route answers ([What the browser can see](agent-atlas.md#what-the-browser-can-see)). |
-| `agentctl setup [--repo DIR] [--json]` | The setup checklist: the verification tools on this machine, then your agents and the CI check in the repository, both optional. It runs version commands only and writes nothing; each open step names the command that does it. The exit codes are those of `status`. |
+| `agentctl setup [--repo DIR] [--json]` | The setup checklist: the verification tools on this machine, then your agents and the CI check in the repository, both optional. It runs version commands only and writes nothing; each open step names the command that does it. Until the repository has a registry and a spec the check can run, the CI check names those commands instead and is not counted as done. The exit codes are those of `status`. |
 | `agentctl review [--repo DIR] [--only IDS] [--json]` | `spec review`: what waits for sign-off, with literate specs, `//@` contracts and removed spec files. |
-| `agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]` | `spec accept`. Without `--apply` it changes nothing. For literate specs and `//@` contracts it runs the check, refuses while a stage fails and names the stages it skipped or warned about and the rules it did not run; with `--apply` it records the specs and contracts in `spec/lock.json`. A frontmatter spec is named with `--only`. |
+| `agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved UNIT=REASON] [--json]` | `spec accept`. Without `--apply` it changes nothing. For literate specs and `//@` contracts it runs the check, refuses while a stage fails and names the stages it skipped or warned about and the rules it did not run; with `--apply` it records the specs and contracts in `spec/lock.json`. Each `--unproved <file>#<function>=<reason>`, or `<file>=<reason>` for every contract in the file, records an unproved exception; one that names no `//@` contract is refused. The exceptions already recorded stay, but one whose file or function is gone, which the check reports as an obsolete exception, is cleared and named. A frontmatter spec is named with `--only`. With no spec file and no change waiting, it says there is nothing to sign off yet and names what comes first: the registry when there is none, then a spec. |
 | `agentctl open [--bind ADDRESS] [--port PORT]` | `atlas --open`: starts the loopback console and opens it in a browser. |
 
 The package's `agent-sync` command is `agentctl` under another name, except
@@ -267,6 +287,10 @@ arguments prints its usage, as before.
   for a required entry and a warning for an advisory one.
 - A skipped check is not a pass. `check` never reports a planned, filtered or
   unrun entry as ok.
+- A warning does not fail the command, and it is not a pass either. When no
+  stage failed, `check` names the first advisory entry that failed or did not
+  run as its `next:` step. The run log keeps each entry's gate. `agentctl
+  status` and both consoles list each such entry as a problem until it passes.
 - A timeout, an output over 8 MB, or a program that cannot start counts as a
   failure.
 - A check runs with stdin closed, so it cannot wait for input. A tool that asks
@@ -604,23 +628,40 @@ This repository keeps its own registry in `.agent-configs/specs.toml`.
 `./bin/agentctl ci init --repo ../Some-Repo` plans `../Some-Repo/.github/workflows/spec-check.yml`
 from `integrations/ci/spec-check.yml`; `--apply` writes it and records its sha256 in
 `../Some-Repo/.agent-configs/managed.json`. Commit the two together. The workflow installs Quint,
-its evaluator, LemmaScript, Bombadil and Dafny at the versions `toolchains.yaml` pins
-(checking the npm integrity and the evaluator's sha256, with install scripts off),
+its evaluator, Apalache, LemmaScript, Bombadil and Dafny at the versions `toolchains.yaml` pins
+(checking the npm integrity and the sha256 of the evaluator and of Apalache, with install
+scripts off), and Java 21 (Temurin), so TLC checks the `step` and `leadsTo` rules there too. It
+sets `QUINT_HOME` to the folder it seeded the evaluator and Apalache in. It installs what the
+repository locks, each lockfile frozen and install scripts off: npm, pnpm, Yarn or Bun (the
+`packageManager` field in `package.json` chooses when there are lockfiles for more than one,
+and stops the job unless it reads `<name>@<version>`; pnpm and Yarn come through corepack, Bun
+through its pinned setup action, the latest Bun when there is no `packageManager` field), the
+crates in `Cargo.lock`, and `spec/package-lock.json` when the specs keep their own tools. It then
 fetches CI Agent Sync at a pinned commit on `main` (the tests check it is there, so it
 stays fetchable) and runs `spec check --repo . --frozen`. Its
 actions are pinned to full commits, it reads no secrets, and it can only read the
 repository's contents.
 
+The check needs a registry and a spec it can run first: without a registry it fails on every
+run, and with planned entries alone it has nothing to run. Until then `ci init` says so before
+its other next steps (`waits_for` in its `--json`), and `agentctl setup` names those commands
+in place of the CI step's own and does not count that step as done.
+
 A fresh project fails the frozen check until a person has read the review
 (`agentctl spec review --repo .`), signed off with `agentctl spec accept --repo . --apply`
-and committed `spec/lock.json`. Agents never sign off. A skipped stage does not
-fail the frozen check. `replay`, `proof`, and `explore` are skipped on purpose
-by `spec check`, so a green frozen run is not a proof and not a trace replay.
-Read which stages ran ([what each stage runs](#commands)).
+and committed `spec/lock.json`. Each frontmatter spec needs its own acceptance,
+`agentctl spec accept --repo . --only ID --apply`, committed the same way: one never
+accepted, or changed since, fails the frozen check too. Agents never sign off. A stage
+skipped because its tool is missing fails the frozen check, and a sign-off refuses to
+record it. Other skipped stages do not fail it: `replay`, `proof`, and `explore` are skipped
+on purpose by `spec check`, so a green frozen run is not a proof and not a trace
+replay. Read which stages ran ([what each stage runs](#commands)).
 
 A required `tool = "quint"` entry names `max_steps` and `seed`. `spec check`
 runs `quint typecheck`, a seeded `quint run`, and `quint verify` at that bound
-when the entry has a `.qnt` artefact. `--save-counterexample` writes a failing
+when the entry has a `.qnt` artefact. Any other entry gets the typecheck and the
+seeded run, reported as warnings when they fail; `quint verify`, which needs Java 21
+and can take minutes, runs for a required entry only. `--save-counterexample` writes a failing
 run to `test/traces/<id>/`; the next check fails if that file is removed. The
 files are written as spec files are, never through a symbolic link, and a
 record that resolves outside the repository is not read.
@@ -636,7 +677,9 @@ It is not the gate for those three repositories.
 
 The workflow starts only by hand (`workflow_dispatch`), because the cost rule leaves
 automatic triggers to the owner. `ci init --triggers pr --apply` adds pull requests and
-pushes to `main`; `--triggers manual` takes them away again. Either way the file stays
+pushes to the default branch, the one `origin/HEAD` names (`main` without it; `--branch NAME`
+names another, and later runs keep the branch the workflow has); `--triggers manual` takes
+them away again. Either way the file stays
 managed: `ci init --apply` and `agentctl skills upgrade --repo . --apply` replace it with
 a newer template only while it still matches the recorded sha256. Once someone edits it,
 it is kept, and `--diff` shows what the newer template would change. Every blueprint

@@ -2,6 +2,7 @@
 // (src/run-log.ts), the follower that reads it, and GET /api/console/events, which streams it
 // to console tabs (src/run-events.ts).
 
+import "./run-state.test.ts";
 import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingHttpHeaders } from "node:http";
@@ -164,7 +165,7 @@ function cli(args: string[], env: Record<string, string> = {}, cwd = ROOT): Spaw
 function specRepo(path: string): void {
   const init = runCommand("git", ["init", "-q", path]);
   assert(init.exitCode === 0, `git init failed: ${init.stderr}`);
-  const made = cli(["spec", "new", "--repo", path, "--name", "notes"]);
+  const made = cli(["spec", "new", "--repo", path, "--name", "notes", "--apply"]);
   assert(made.status === 0, `spec new failed: ${made.stderr || made.stdout}`);
   const registry = cli(["spec", "init", "--repo", path, "--apply"]);
   assert(registry.status === 0, `spec init failed: ${registry.stderr || registry.stdout}`);

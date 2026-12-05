@@ -9,12 +9,28 @@ import { CI_TEMPLATE_FILE, CI_WORKFLOW, ciTemplate, ciTemplateFrom } from "./ci-
 import { ROOT, commandPath, runCommand } from "./core.ts";
 import { MANIFEST_FILE, readManifest, sha256Text } from "./managed-files.ts";
 import { setupStatus } from "./repo-status.ts";
+import { planUpgrade } from "./skills-upgrade.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-type Toolchain = { id: string; version: string; install?: Array<{ channel: string; package?: string; integrity?: string }>; components?: Array<{ name: string; version: string; sha256?: Record<string, string> }> };
+type Toolchain = { id: string; version: string; minimum?: string; install?: Array<{ channel: string; package?: string; integrity?: string }>; components?: Array<{ name: string; version: string; url?: string; sha256?: string | Record<string, string> }> };
+
+/** The toolchains integrations/verification/toolchains.yaml pins, by id. */
+function toolchainPin(id: string): Toolchain {
+  const toolchains = (parseYaml(readFileSync(join(ROOT, "integrations", "verification", "toolchains.yaml"), "utf8")) as { toolchains: Toolchain[] }).toolchains;
+  const found = toolchains.find((item) => item.id === id);
+  assert(found, `toolchains.yaml has no ${id}`);
+  return found;
+}
+
+/** Apalache, which carries TLC, as toolchains.yaml pins it with Quint. */
+function apalachePin(): { version: string; url: string; sha256: string } {
+  const found = toolchainPin("quint").components?.find((component) => component.name === "Apalache");
+  assert(found && typeof found.url === "string" && typeof found.sha256 === "string", "toolchains.yaml pins no Apalache archive with Quint");
+  return { version: found.version, url: found.url, sha256: found.sha256 };
+}
 
 function templateChecks(): void {
   const text = readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8");
@@ -42,13 +58,16 @@ function templateChecks(): void {
   const env = workflow.env as Record<string, string>;
   assert(/^[0-9a-f]{40}$/u.test(env.AGENT_SYNC_COMMIT) && env.AGENT_SYNC_REPOSITORY.startsWith("https://github.com/"), "CI Agent Sync is not fetched at a full commit");
 
-  // Installs: npm scripts off; the exact versions, integrity and checksum toolchains.yaml pins.
+  // Installs: scripts off, and every lockfile frozen; the exact versions, integrity and checksum
+  // toolchains.yaml pins.
   for (const step of steps.filter((item) => typeof item.run === "string")) {
-    const installs = (step.run as string).split("\n").filter((item) => !item.trim().startsWith("#") && /\bnpm (install|ci)\b/u.test(item));
-    for (const line of installs) assert(line.includes("--ignore-scripts"), `an npm install runs package scripts: ${line.trim()}`);
+    const lines = (step.run as string).split("\n").filter((item) => !item.trim().startsWith("#"));
+    for (const line of lines.filter((item) => /\bnpm (install|ci)\b/u.test(item))) assert(line.includes("--ignore-scripts"), `an npm install runs package scripts: ${line.trim()}`);
+    for (const line of lines.filter((item) => /\b(pnpm|yarn|bun) install\b/u.test(item))) {
+      assert(/ --(frozen-lockfile|immutable)\b/u.test(line) && / --(ignore-scripts|mode=skip-build)\b/u.test(line), `an install may change its lockfile or runs package scripts: ${line.trim()}`);
+    }
   }
-  const toolchains = (parseYaml(readFileSync(join(ROOT, "integrations", "verification", "toolchains.yaml"), "utf8")) as { toolchains: Toolchain[] }).toolchains;
-  const pin = (id: string) => toolchains.find((item) => item.id === id)!;
+  const pin = toolchainPin;
   const expected: Record<string, [string, string]> = { QUINT_VERSION: ["quint", "@informalsystems/quint"], LEMMASCRIPT_VERSION: ["lemmascript", "lemmascript"], BOMBADIL_VERSION: ["bombadil", "@antithesishq/bombadil"], DAFNY_VERSION: ["dafny", ""] };
   for (const [name, [id, pkg]] of Object.entries(expected)) {
     assert(env[name] === pin(id).version, `${name} is ${env[name]}, but toolchains.yaml pins ${id} ${pin(id).version}`);
@@ -60,13 +79,33 @@ function templateChecks(): void {
   const evaluator = pin("quint").components?.find((component) => component.name === "Quint Rust evaluator");
   assert(evaluator && env.QUINT_EVALUATOR_VERSION === `v${evaluator.version}`, "the Quint evaluator version differs from toolchains.yaml");
   const archive = "quint_evaluator-x86_64-unknown-linux-gnu.tar.gz";
-  assert(text.includes(`/${archive}"`) && text.includes(`echo "${evaluator.sha256?.[archive]}  $archive" | sha256sum --check -`), "the Quint evaluator is not checked against the sha256 toolchains.yaml pins");
+  const sums: Record<string, string> = typeof evaluator.sha256 === "object" ? evaluator.sha256 : {};
+  assert(text.includes(`/${archive}"`) && text.includes(`echo "${sums[archive]}  $archive" | sha256sum --check -`), "the Quint evaluator is not checked against the sha256 toolchains.yaml pins");
+  // TLC checks the step and leadsTo rules: it comes with Apalache and runs on Java.
+  const apalache = apalachePin();
+  const apalacheUrl = "https://github.com/apalache-mc/apalache/releases/download/v${APALACHE_VERSION}/apalache.tgz";
+  assert(env.APALACHE_VERSION === apalache.version && apalacheUrl.replace("${APALACHE_VERSION}", apalache.version) === apalache.url, `APALACHE_VERSION is ${env.APALACHE_VERSION}, but toolchains.yaml pins Apalache ${apalache.version} from ${apalache.url}`);
+  assert(text.includes(`"${apalacheUrl}"`) && text.includes(`echo "${apalache.sha256}  $apalache_archive" | sha256sum --check -`), "Apalache is not checked against the sha256 toolchains.yaml pins");
+  const java = steps.find((step) => String(step.uses ?? "").startsWith("actions/setup-java@"));
+  const javaVersion = pin("java").minimum;
+  assert(java?.with?.distribution === "temurin" && String(java.with["java-version"]) === javaVersion, `the workflow does not set up Temurin ${javaVersion}, the Java toolchains.yaml names for TLC`);
+  const order = [steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/setup-node@")), steps.indexOf(java), steps.findIndex((step) => String(step.run ?? "").includes("spec check --repo . --frozen"))];
+  assert(order[0] >= 0 && order[0] < order[1] && order[1] < order[2], "Java is not set up after Node and before the spec check");
+  const shown = steps.find((step) => step.name === "Show the toolchain versions");
+  assert(String(shown?.run ?? "").includes(`java -version 2>&1 | grep -E 'version "${javaVersion}'`), `the workflow does not show that Java is ${javaVersion}`);
   assert(text.includes("spec check --repo . --frozen"), "the workflow does not run the frozen spec check");
+  // The header says what fails the job and what is only reported.
+  const header = text.slice(0, text.indexOf("\nname:")).split("\n").map((line) => line.replace(/^# ?/u, "")).join(" ");
+  for (const claim of ["missing or does not decode", 'gate = "required" fails or cannot run', "skipped because Quint is missing", "replay, proof and explore", "has not been signed off", "only reported", '"advisory"']) {
+    assert(header.includes(claim), `the workflow's header does not say what fails the job and what is only reported (it lacks "${claim}")`);
+  }
 
-  // The pr variant is the same file with the owner's triggers.
+  // The pr variant is the same file with the owner's triggers, on pushes to the branch it is given.
   const pr = parseYaml(ciTemplate(CI_WORKFLOW, "pr").content) as any;
   assert(Object.keys(pr.on).sort().join(",") === "pull_request,push,workflow_dispatch" && JSON.stringify(pr.on.push.branches) === JSON.stringify(["main"]), "the pr variant lost its triggers");
-  assert(ciTemplate(CI_WORKFLOW, "pr").content.replace("  pull_request:\n  push:\n    branches: [main]\n", "") === text, "the pr variant changes more than the triggers");
+  assert(ciTemplate(CI_WORKFLOW, "pr").content.replace('  pull_request:\n  push:\n    branches: ["main"]\n', "") === text, "the pr variant changes more than the triggers");
+  const release = parseYaml(ciTemplate(CI_WORKFLOW, "pr", "release/2.x").content) as any;
+  assert(JSON.stringify(release.on.push.branches) === JSON.stringify(["release/2.x"]), "the pr variant does not run on pushes to the branch it is given");
 }
 
 const templatePin = (): string => String((parseYaml(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8")) as any).env.AGENT_SYNC_COMMIT);
@@ -186,6 +225,52 @@ function storeWorkflowChecks(): void {
   assert(/^readonly version=\d+\.\d+\.\d+$/mu.test(rust) && rust.includes('rustup default "$version"'), ".github/scripts/install-rust.sh does not pin one Rust release");
 }
 
+/**
+ * The store's verify workflow runs the tests that need Quint: it installs the Quint, Java and
+ * evaluator toolchains.yaml pins, seeds Apalache for TLC from its checksummed archive, and does
+ * so before verify.sh, with npm scripts off.
+ */
+function storeQuintChecks(dir: string): string[] {
+  const text = readFileSync(join(ROOT, ".github", "workflows", "verify.yml"), "utf8");
+  const workflow = parseYaml(text) as any;
+  const env = workflow.env as Record<string, string>;
+  const toolchains = (parseYaml(readFileSync(join(ROOT, "integrations", "verification", "toolchains.yaml"), "utf8")) as { toolchains: Toolchain[] }).toolchains;
+  const quint = toolchains.find((item) => item.id === "quint")!;
+  const component = (name: string) => quint.components?.find((item) => item.name === name);
+  const evaluator = component("Quint Rust evaluator");
+  const apalache = component("Apalache");
+  const integrity = quint.install?.find((channel) => channel.channel === "npm")?.integrity;
+  assert(env.QUINT_VERSION === quint.version && env.QUINT_EVALUATOR_VERSION === `v${evaluator?.version}` && env.APALACHE_VERSION === apalache?.version, `verify.yml pins Quint ${env.QUINT_VERSION}, evaluator ${env.QUINT_EVALUATOR_VERSION} and Apalache ${env.APALACHE_VERSION}, not what toolchains.yaml pins`);
+  assert(integrity !== undefined && text.includes(`pinned="${integrity}"`), "verify.yml does not check the npm integrity toolchains.yaml pins for Quint");
+  for (const target of ["aarch64-apple-darwin", "x86_64-apple-darwin"]) {
+    const sums = evaluator?.sha256;
+    const sha256 = typeof sums === "object" ? sums[`quint_evaluator-${target}.tar.gz`] : undefined;
+    assert(sha256 !== undefined && text.includes(`target=${target}; evaluator_sha256=${sha256} ;;`), `verify.yml does not check the ${target} evaluator against the sha256 toolchains.yaml pins`);
+  }
+  const apalacheSha = apalache?.sha256;
+  assert(typeof apalacheSha === "string" && text.includes(`/apalache.tgz" "$RUNNER_TEMP/apalache.tgz" ${apalacheSha}\n`), "verify.yml does not check Apalache against the sha256 toolchains.yaml pins");
+
+  const steps = workflow.jobs.verify.steps as any[];
+  const at = (find: (step: any) => boolean): number => steps.findIndex(find);
+  const java = steps[at((step) => String(step.uses ?? "").startsWith("actions/setup-java@"))];
+  assert(/^actions\/setup-java@[0-9a-f]{40}$/u.test(String(java?.uses)) && java.with?.distribution === "temurin" && String(java.with?.["java-version"]) === "21", "verify.yml does not set up Temurin 21 from a pinned actions/setup-java");
+  assert(text.includes(`uses: ${java.uses} # v`), "verify.yml's actions/setup-java lost the tag beside its commit");
+  const verify = at((step) => /(^|[\s/])scripts\/verify\.sh\b/u.test(String(step.run ?? "")));
+  const install = at((step) => String(step.run ?? "").includes("@informalsystems/quint@${QUINT_VERSION}"));
+  const seed = at((step) => String(step.run ?? "").includes("apalache.tgz"));
+  assert(install >= 0 && seed > install && verify > seed && at((step) => step === java) < install, "verify.yml does not install Java, Quint and the seeds before verify.sh");
+  assert(/npm install [^\n]*--ignore-scripts[^\n]*"@informalsystems\/quint@\$\{QUINT_VERSION\}"/u.test(String(steps[install].run)), "verify.yml installs Quint with npm scripts on");
+
+  if (!commandPath("shellcheck")) return ["verify.yml's Quint steps against shellcheck (shellcheck is not installed)"];
+  for (const step of [steps[install], steps[seed]]) {
+    const file = join(dir, "verify-quint.sh");
+    writeFileSync(file, `#!/usr/bin/env bash\n${step.run}`);
+    const result = runCommand("shellcheck", ["--shell=bash", "--severity=style", file], { timeoutMs: 30_000 });
+    assert(result.exitCode === 0, `shellcheck found problems in verify.yml's "${step.name}":\n${result.stdout}${result.stderr}`);
+  }
+  return [];
+}
+
 /** A checkout that converts line endings must give the same template, and Git keeps them LF. */
 function lineEndingChecks(): string[] {
   const text = readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8");
@@ -199,6 +284,156 @@ function lineEndingChecks(): string[] {
   const files = [CI_TEMPLATE_FILE, ...readdirSync(join(ROOT, "blueprints")).filter((id) => existsSync(join(ROOT, "blueprints", id, CI_WORKFLOW))).flatMap((id) => [`blueprints/${id}/${CI_WORKFLOW}`, `blueprints/${id}/${MANIFEST_FILE}`])];
   const attributes = runCommand("git", ["-C", ROOT, "check-attr", "eol", "--", ...files], { timeoutMs: 30_000 });
   for (const file of files) assert(attributes.stdout.includes(`${file}: eol: lf\n`), `.gitattributes does not keep ${file} at LF line endings: ${attributes.stdout}${attributes.stderr}`);
+  return [];
+}
+
+/** The steps of the workflow template, in order. */
+function templateSteps(): any[] {
+  const workflow = parseYaml(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8")) as any;
+  return (Object.values(workflow.jobs) as any[]).flatMap((job) => job.steps as any[]);
+}
+
+/** A folder of stand-ins that record how they were called, and the real node. */
+function stubTools(dir: string, tools: Record<string, string>): string {
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  for (const [tool, body] of Object.entries(tools)) writeFileSync(join(bin, tool), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  symlinkSync(process.execPath, join(bin, "node"));
+  return bin;
+}
+
+const lines = (text: string): string[] => text.split("\n").filter(Boolean);
+
+/**
+ * The steps that install the repository's dependencies, run by bash in folders with one kind of
+ * lockfile each. Every package manager is a stand-in that records its arguments, so nothing is
+ * downloaded or installed.
+ */
+function installChecks(dir: string): string[] {
+  const bash = commandPath("bash");
+  if (!bash || process.platform === "win32") return ["the workflow's install steps against lockfile fixtures (bash is not installed)"];
+  const steps = templateSteps();
+  const at = (name: string) => steps.findIndex((step) => step.name === name);
+  const [node, locks, bun, install] = ["Set up Node 22", "Find the repository's lockfiles", "Set up Bun", "Install the repository's dependencies"].map(at);
+  assert(node >= 0 && node < locks && locks < bun && bun < install && steps[locks].id === "locks", "the lockfile step must follow Node's set-up, and Bun's set-up come before the install");
+  assert(steps[bun].if === "steps.locks.outputs.js == 'bun'" && steps[bun].with?.["bun-version"] === "${{ steps.locks.outputs.bun_version }}", "Bun is not set up at the version package.json names, or not only when Bun installs");
+  assert(steps[install].env?.JS_MANAGER === "${{ steps.locks.outputs.js }}", "the install step does not get the package manager the lockfile step chose");
+  const calls = join(dir, "calls.txt");
+  const record = (tool: string) => `echo "${tool} $*" >> "$CALLS"`;
+  const bin = stubTools(join(dir, "installs"), {
+    npm: record("npm"),
+    corepack: record("corepack"),
+    pnpm: record("pnpm"),
+    yarn: `if [ "$1" = --version ]; then echo "$YARN_VERSION"; exit 0; fi\n${record("yarn")}`,
+    bun: record("bun"),
+    cargo: record("cargo"),
+  });
+  const run = (name: string, files: Record<string, string>, yarnVersion = "1.22.22") => {
+    const repo = join(dir, "installs", name.replace(/\W+/gu, "-"));
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(repo, file)), { recursive: true });
+      writeFileSync(join(repo, file), text);
+    }
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(calls, "");
+    const output = join(dir, "installs", "github-output");
+    writeFileSync(output, "");
+    const env = { PATH: `${bin}:/usr/bin:/bin`, CALLS: calls, YARN_VERSION: yarnVersion, GITHUB_OUTPUT: output, JS_MANAGER: "" };
+    const script = (step: any) => {
+      writeFileSync(join(dir, "installs", "step.sh"), step.run);
+      return runCommand(bash, ["--noprofile", "--norc", "-e", join(dir, "installs", "step.sh")], { cwd: repo, env, timeoutMs: 30_000 });
+    };
+    const found = script(steps[locks]);
+    const outputs = Object.fromEntries(lines(readFileSync(output, "utf8")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+    if (found.exitCode !== 0) return { exitCode: found.exitCode, said: found.stdout + found.stderr, outputs, calls: lines(readFileSync(calls, "utf8")) };
+    env.JS_MANAGER = outputs.js ?? "";
+    const installed = script(steps[install]);
+    return { exitCode: installed.exitCode, said: found.stdout + installed.stdout + installed.stderr, outputs, calls: lines(readFileSync(calls, "utf8")) };
+  };
+  const named = (packageManager: string) => JSON.stringify({ name: "fixture", packageManager });
+  const npmCi = "npm ci --ignore-scripts --no-audit --no-fund";
+  const pnpm = ["corepack enable pnpm", "pnpm install --frozen-lockfile --ignore-scripts"];
+  const cases: Array<{ name: string; files: Record<string, string>; yarn?: string; calls: string[]; bun?: string; fails?: string; says?: string; hides?: string }> = [
+    { name: "npm", files: { "package.json": "{}", "package-lock.json": "{}" }, calls: [npmCi] },
+    { name: "pnpm 11 named by packageManager", files: { "package.json": named("pnpm@11.5.1+sha512.0123"), "pnpm-lock.yaml": "" }, calls: pnpm },
+    { name: "Yarn 4", files: { "package.json": named("yarn@4.9.1"), "yarn.lock": "" }, yarn: "4.9.1", calls: ["corepack enable yarn", "yarn install --immutable --mode=skip-build"] },
+    { name: "Yarn 1", files: { "package.json": "{}", "yarn.lock": "" }, calls: ["corepack enable yarn", "yarn install --frozen-lockfile --ignore-scripts --non-interactive"] },
+    { name: "Bun named by packageManager", files: { "package.json": named("bun@1.3.11"), "bun.lock": "" }, bun: "1.3.11", calls: ["bun install --frozen-lockfile --ignore-scripts"] },
+    { name: "Bun's binary lockfile", files: { "bun.lockb": "" }, bun: "latest", calls: ["bun install --frozen-lockfile --ignore-scripts"] },
+    { name: "Cargo", files: { "Cargo.toml": "", "Cargo.lock": "" }, calls: ["cargo fetch --locked"] },
+    { name: "spec tools of their own", files: { "package.json": "{}", "package-lock.json": "{}", "spec/package-lock.json": "{}" }, calls: [npmCi, "npm ci --prefix spec --ignore-scripts --no-audit --no-fund"] },
+    { name: "packageManager chooses between lockfiles", files: { "package.json": named("pnpm@10.32.1"), "package-lock.json": "{}", "pnpm-lock.yaml": "" }, calls: pnpm },
+    { name: "two lockfiles and no packageManager", files: { "package-lock.json": "{}", "yarn.lock": "" }, calls: [], fails: "::error::There are lockfiles for npm yarn, and no packageManager field in package.json says which one to install." },
+    { name: "packageManager without its lockfile", files: { "package.json": named("yarn@4.9.1"), "package-lock.json": "{}" }, calls: [], fails: "::error::package.json names yarn@4.9.1 (packageManager), but the lockfile here is for npm." },
+    { name: "packageManager and no lockfile", files: { "package.json": named("pnpm@11.5.1") }, calls: [], says: "package.json names pnpm@11.5.1, but there is no lockfile for it; nothing to install." },
+    // Only a plain <name>@<version> reaches the log and the step's outputs: a line of its own
+    // there would be a workflow command or another output.
+    { name: "a packageManager with a workflow command on a line of its own", files: { "package.json": named("bun@1.3.11\n::error::injected"), "bun.lock": "" }, calls: [], fails: "::error::package.json's packageManager is not <name>@<version>.", hides: "injected" },
+    { name: "a packageManager that adds a step output", files: { "package.json": named("bun@1.3.11\njs=npm"), "bun.lock": "" }, calls: [], fails: "::error::package.json's packageManager is not <name>@<version>.", hides: "js=npm" },
+    { name: "a packageManager that is not text", files: { "package.json": JSON.stringify({ packageManager: { pnpm: "11.5.1" } }), "pnpm-lock.yaml": "" }, calls: [], fails: "::error::package.json's packageManager is not <name>@<version>." },
+    { name: "a package.json that is not JSON", files: { "package.json": "x\n::error::injected\n", "package-lock.json": "{}" }, calls: [], fails: "::error::package.json cannot be read as JSON.", hides: "injected" },
+    { name: "no lockfile", files: { "README.md": "x\n" }, calls: [], says: "No JavaScript lockfile to install from." },
+  ];
+  for (const item of cases) {
+    const result = run(item.name, item.files, item.yarn);
+    const seen = `exit ${result.exitCode}, calls ${JSON.stringify(result.calls)}, outputs ${JSON.stringify(result.outputs)}: ${result.said}`;
+    assert(JSON.stringify(result.calls) === JSON.stringify(item.calls), `the install steps for ${item.name} ran the wrong commands (${seen})`);
+    if (item.fails) {
+      assert(result.exitCode === 1 && result.said.includes(item.fails), `the install steps for ${item.name} did not stop with an error (${seen})`);
+      assert(Object.keys(result.outputs).length === 0, `the install steps for ${item.name} stopped, but set outputs (${seen})`);
+    } else {
+      assert(result.exitCode === 0 && (!item.says || result.said.includes(item.says)), `the install steps for ${item.name} failed or did not say why nothing was installed (${seen})`);
+      assert((result.outputs.bun_version ?? "") === (item.bun ?? ""), `the install steps for ${item.name} set up Bun ${result.outputs.bun_version || "not at all"} (${seen})`);
+    }
+    if (item.hides) assert(!seen.includes(item.hides), `the install steps for ${item.name} repeated what package.json holds (${seen})`);
+  }
+  return [];
+}
+
+/**
+ * QUINT_HOME is where the seed step put the evaluator and Apalache, for the steps after it, and
+ * each archive is checked against its pinned sha256 before it is unpacked.
+ */
+function quintHomeChecks(dir: string): string[] {
+  const bash = commandPath("bash");
+  if (!bash || process.platform === "win32") return ["the workflow's QUINT_HOME against a seeded evaluator and Apalache (bash is not installed)"];
+  const seed = templateSteps().find((step) => step.name === "Seed the Quint evaluator and Apalache from their checksummed releases");
+  assert(typeof seed?.run === "string", "the workflow lost the step that seeds the Quint evaluator and Apalache");
+  const home = join(dir, "seed-home");
+  mkdirSync(home, { recursive: true });
+  const calls = join(dir, "seed", "calls.txt");
+  const bin = stubTools(join(dir, "seed"), {
+    curl: 'echo "curl $*" >> "$CALLS"',
+    sha256sum: 'sed "s/^/sha256sum /" >> "$CALLS"',
+    tar: [
+      'echo "tar $*" >> "$CALLS"',
+      'while [ "$#" -gt 0 ]; do case "$1" in -xzf) archive="$2"; shift ;; -C) into="$2"; shift ;; esac; shift; done',
+      'case "$archive" in',
+      '  */apalache.tgz) mkdir -p "$into/apalache/bin" && : > "$into/apalache/bin/apalache-mc" && chmod +x "$into/apalache/bin/apalache-mc" ;;',
+      '  *) : > "$into/quint_evaluator" && chmod +x "$into/quint_evaluator" ;;',
+      "esac",
+    ].join("\n"),
+  });
+  const env = join(dir, "seed", "github-env");
+  writeFileSync(env, "");
+  writeFileSync(calls, "");
+  writeFileSync(join(dir, "seed", "step.sh"), seed.run);
+  const pins = (parseYaml(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8")) as any).env as Record<string, string>;
+  const version = pins.QUINT_EVALUATOR_VERSION;
+  const result = runCommand(bash, ["--noprofile", "--norc", "-e", join(dir, "seed", "step.sh")], { cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, RUNNER_TEMP: join(dir, "seed"), GITHUB_ENV: env, CALLS: calls, QUINT_EVALUATOR_VERSION: version, APALACHE_VERSION: pins.APALACHE_VERSION }, timeoutMs: 30_000 });
+  assert(result.exitCode === 0, `the seed step failed with its downloads stood in for: ${result.stdout}${result.stderr}`);
+  const set = lines(readFileSync(env, "utf8")).find((line) => line.startsWith("QUINT_HOME="))?.slice("QUINT_HOME=".length);
+  assert(set === join(home, ".quint"), `the seed step sets QUINT_HOME to ${set ?? "nothing"}, not ${join(home, ".quint")}`);
+  assert(existsSync(join(set, `rust-evaluator-${version}`, "quint_evaluator")), `QUINT_HOME (${set}) does not hold the evaluator the step seeded, at rust-evaluator-${version}/quint_evaluator`);
+  const apalache = apalachePin();
+  const into = join(set, `apalache-dist-${apalache.version}`);
+  assert(existsSync(join(into, "apalache", "bin", "apalache-mc")), `QUINT_HOME (${set}) does not hold Apalache where Quint looks for it, at apalache-dist-${apalache.version}/apalache/bin/apalache-mc`);
+  const seen = lines(readFileSync(calls, "utf8"));
+  const archive = join(dir, "seed", "apalache.tgz");
+  const fetched = seen.findIndex((line) => line.startsWith("curl ") && line.endsWith(` --output ${archive} ${apalache.url}`));
+  const checked = seen.indexOf(`sha256sum ${apalache.sha256}  ${archive}`);
+  const unpacked = seen.indexOf(`tar -xzf ${archive} -C ${into}`);
+  assert(fetched >= 0 && fetched < checked && checked < unpacked, `the seed step does not fetch Apalache, check its sha256 and only then unpack it:\n${seen.join("\n")}`);
   return [];
 }
 
@@ -226,17 +461,24 @@ function ciInitChecks(repo: string): void {
   const template = ciTemplate();
 
   const plan = cli("--json");
-  assert(plan.exitCode === 0 && plan.body.applied === false && plan.body.ops[0].status === "create", `ci init did not plan a create: ${plan.stderr}`);
+  assert(plan.exitCode === 0 && plan.body.applied === false && plan.body.ops[0].status === "create" && plan.body.branch === null, `ci init did not plan a create: ${plan.stderr}`);
   const created = cli("--apply", "--json");
-  assert(created.exitCode === 0 && created.body.ops[0].status === "create" && readFileSync(path, "utf8") === template.content, "ci init --apply did not write the template");
+  assert(created.exitCode === 0 && created.body.ops[0].status === "create" && created.body.changed === true && readFileSync(path, "utf8") === template.content, "ci init --apply did not write the template");
   const record = readManifest(repo).manifest.managed[CI_WORKFLOW];
   assert(record?.template === "ci-spec-check" && record.version === template.version && record.sha256 === sha256Text(template.content), "ci init did not record the workflow it wrote");
   assert(cli("--json").body.ops[0].status === "present", "an installed workflow was not reported present");
+  // Applied again, it changes nothing and says so, with nothing new to commit.
+  const again = cli("--apply");
+  assert(again.exitCode === 0 && String(again.body).includes("Nothing changed: the workflow and its record are up to date. Next:") && !String(again.body).includes("Applied") && !String(again.body).includes("Commit "), `ci init --apply over an up-to-date workflow printed: ${again.body}`);
+  const againJson = cli("--apply", "--json");
+  assert(againJson.body.applied === true && againJson.body.changed === false && !againJson.body.next_steps.some((step: string) => step.startsWith("Commit ")), `ci init --apply --json over an up-to-date workflow answered ${JSON.stringify(againJson.body)}`);
+  assert(String(cli().body).includes("Nothing to change: the workflow and its record are up to date.") && !String(cli().body).includes("pass --apply"), "the plan for an up-to-date workflow offers to write it");
 
   // An edit is the repository's: kept, and --diff shows it.
   writeFileSync(path, `${template.content}# our own step\n`);
   const kept = cli("--apply", "--json");
-  assert(kept.exitCode === 0 && kept.body.ops[0].status === "kept" && readFileSync(path, "utf8").endsWith("# our own step\n"), "ci init overwrote an edited workflow");
+  assert(kept.exitCode === 0 && kept.body.ops[0].status === "kept" && kept.body.changed === false && readFileSync(path, "utf8").endsWith("# our own step\n"), "ci init overwrote an edited workflow");
+  assert(String(cli("--apply").body).includes("Nothing changed: your edited workflow stays as it is."), "ci init --apply over an edited workflow does not say it changed nothing");
   assert(String(cli("--diff").body).includes("-# our own step"), "ci init --diff does not show the edit");
 
   // Unedited since an older template wrote it: upgraded.
@@ -253,6 +495,102 @@ function ciInitChecks(repo: string): void {
   assert(pr.exitCode === 0 && pr.body.ops[0].status === "upgrade" && readFileSync(path, "utf8").includes("  pull_request:\n"), "--triggers pr did not switch the unedited workflow");
   assert(cli("--json").body.ops[0].status === "present" && readManifest(repo).manifest.managed[CI_WORKFLOW]?.template === "ci-spec-check-pr", "a later ci init dropped the owner's triggers");
   assert(cli("--triggers", "sometimes").exitCode === 2, "an unknown --triggers value was accepted");
+}
+
+/**
+ * `ci init` says first what the check needs before the workflow can pass: a registry, then a spec
+ * it can run. A repository that has both is told nothing of the kind.
+ */
+function ciWaitChecks(dir: string): void {
+  const repo = join(dir, "first-time");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  const cli = (...args: string[]) => {
+    const result = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "ci", "init", "--repo", repo, ...args], { cwd: ROOT, timeoutMs: 60_000 });
+    assert(result.exitCode === 0, `ci init ${args.join(" ")} answered ${result.exitCode}: ${result.stdout}${result.stderr}`);
+    return args.includes("--json") ? (JSON.parse(result.stdout) as { waits_for: string | null; next_steps: string[] }) : result.stdout;
+  };
+  const bare = cli("--json");
+  assert(typeof bare !== "string" && bare.waits_for === "registry" && bare.next_steps[0]?.startsWith("The spec check fails on every run until the repository has a spec registry and a spec.") && bare.next_steps[0].includes("`agentctl spec init --repo . --apply`, then `agentctl spec new --repo . --name <area> --apply`"), `ci init without a registry answered ${JSON.stringify(bare)}`);
+  const applied = String(cli("--apply"));
+  assert(applied.includes("Applied. Next:\n  - The spec check fails on every run"), `ci init --apply without a registry printed: ${applied}`);
+  // The registry spec init writes holds one planned entry, which never runs.
+  const template = readFileSync(join(ROOT, "integrations", "verification", "specs.toml.example"), "utf8");
+  mkdirSync(join(repo, ".agent-configs"), { recursive: true });
+  writeFileSync(join(repo, ".agent-configs", "specs.toml"), template);
+  const plans = cli("--json");
+  assert(typeof plans !== "string" && plans.waits_for === "spec" && plans.next_steps[0]?.startsWith("The spec check has nothing to run until the repository has a spec.") && !plans.next_steps[0].includes("spec init"), `ci init with planned entries alone answered ${JSON.stringify(plans)}`);
+  mkdirSync(join(repo, "spec", "notes"), { recursive: true });
+  writeFileSync(join(repo, "spec", "notes", "index.md"), "# Notes\n\n## Story: Add a note\n");
+  const ready = cli("--json");
+  assert(typeof ready !== "string" && ready.waits_for === null && !ready.next_steps.some((step) => step.includes("spec init") || step.includes("nothing to run")), `ci init with a registry and a spec answered ${JSON.stringify(ready)}`);
+}
+
+/**
+ * `--triggers pr` runs on pushes to the repository's default branch (origin/HEAD, else main), or
+ * to the one --branch names, and later runs of `ci init` and `skills upgrade` keep it.
+ */
+function ciBranchChecks(dir: string): string[] {
+  if (!commandPath("git")) return ["the branch the pr workflow runs on (git is not installed)"];
+  const git = (repo: string, ...args: string[]) => {
+    const result = runCommand("git", ["-C", repo, ...args], { timeoutMs: 30_000 });
+    assert(result.exitCode === 0, `git ${args.join(" ")} failed: ${result.stderr}`);
+  };
+  const fixture = (name: string, originHead?: string) => {
+    const repo = join(dir, name);
+    mkdirSync(repo);
+    git(repo, "init", "--quiet");
+    if (originHead) git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", `refs/remotes/origin/${originHead}`);
+    return repo;
+  };
+  const cli = (repo: string, ...args: string[]) => {
+    const result = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "ci", "init", "--repo", repo, ...args], { cwd: ROOT, timeoutMs: 60_000 });
+    const said = `${result.exitCode}: ${result.stdout}${result.stderr}`;
+    return { exitCode: result.exitCode, said, body: args.includes("--json") && result.exitCode !== 2 ? JSON.parse(result.stdout) : undefined };
+  };
+  const pushes = (repo: string) => JSON.stringify((parseYaml(readFileSync(join(repo, CI_WORKFLOW), "utf8")) as any).on?.push?.branches);
+  const says = (body: any, text: string) => (body.next_steps as string[]).some((step) => step.includes(text));
+
+  // The default branch is dev.
+  const repo = fixture("default-dev", "dev");
+  const planned = cli(repo, "--triggers", "pr", "--json");
+  assert(planned.exitCode === 0 && planned.body.branch === "dev" && says(planned.body, "on pushes to dev (the default branch, from origin/HEAD)"), `--triggers pr did not plan pushes to the default branch: ${planned.said}`);
+  assert(cli(repo, "--triggers", "pr", "--apply").exitCode === 0 && pushes(repo) === '["dev"]', `--triggers pr --apply does not run on pushes to dev: ${pushes(repo)}`);
+  // The default branch moves; the workflow keeps the branch it was given, here and in skills upgrade.
+  git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+  const kept = cli(repo, "--json");
+  assert(kept.body.ops[0].status === "present" && kept.body.branch === "dev" && says(kept.body, "on pushes to dev (as the workflow already has it)"), `a later ci init moved the workflow off its branch: ${kept.said}`);
+  const upgrade = planUpgrade(repo);
+  assert(upgrade.managed.length === 1 && upgrade.managed[0].status === "present", `skills upgrade would change the workflow's branch: ${JSON.stringify(upgrade.managed.map((op) => op.detail))}`);
+  // --branch chooses another, which later runs keep as well.
+  const chosen = cli(repo, "--branch", "release/2.x", "--apply", "--json");
+  assert(chosen.exitCode === 0 && chosen.body.ops[0].status === "upgrade" && pushes(repo) === '["release/2.x"]' && says(chosen.body, "on pushes to release/2.x (as --branch names it)"), `--branch did not move the pushes: ${chosen.said}`);
+  assert(cli(repo, "--json").body.branch === "release/2.x" && planUpgrade(repo).managed[0].status === "present", "a later run dropped the branch --branch chose");
+
+  // Version 2 wrote main into every pr workflow; that was no choice, so an unedited one moves to the default branch.
+  const older = fixture("pr-version-2", "dev");
+  const v2 = ciTemplate(CI_WORKFLOW, "pr").content.replace("ci-spec-check 3\n", "ci-spec-check 2\n").replace('branches: ["main"]', "branches: [main]");
+  mkdirSync(join(older, ".github", "workflows"), { recursive: true });
+  mkdirSync(join(older, ".agent-configs"), { recursive: true });
+  writeFileSync(join(older, CI_WORKFLOW), v2);
+  writeFileSync(join(older, MANIFEST_FILE), JSON.stringify({ schema_version: 1, about: "test", managed: { [CI_WORKFLOW]: { kind: "file", template: "ci-spec-check-pr", version: 2, sha256: sha256Text(v2) } } }));
+  const moved = planUpgrade(older).managed[0];
+  assert(moved?.status === "upgrade" && moved.target.kind === "file" && moved.target.content.includes('branches: ["dev"]'), `skills upgrade keeps main from a version 2 workflow: ${moved?.status} ${moved?.detail}`);
+  const upgraded = cli(older, "--apply", "--json");
+  assert(upgraded.exitCode === 0 && upgraded.body.ops[0].status === "upgrade" && upgraded.body.branch === "dev" && pushes(older) === '["dev"]', `ci init keeps main from a version 2 workflow: ${upgraded.said}`);
+
+  // No origin/HEAD: main, and the plan says why.
+  const plain = fixture("no-origin");
+  const fallback = cli(plain, "--triggers", "pr", "--json");
+  assert(fallback.body.branch === "main" && says(fallback.body, "on pushes to main (there is no origin/HEAD here, so main)"), `without origin/HEAD the plan answered ${fallback.said}`);
+  // --branch is for the pr variant only, and takes a plain branch name.
+  const manual = cli(plain, "--branch", "dev");
+  assert(manual.exitCode === 2 && manual.said.includes("only --triggers pr adds"), `--branch for a workflow that runs by hand answered ${manual.said}`);
+  for (const name of ["feature/*", "a..b", "-x", "two words", '"quoted"', "topic.lock", "end/"]) {
+    const refused = cli(plain, "--triggers", "pr", "--branch", name);
+    assert(refused.exitCode === 2 && refused.said.includes("is not a branch name the workflow can carry"), `--branch ${name} answered ${refused.said}`);
+  }
+  assert(!existsSync(join(plain, CI_WORKFLOW)), "a refused --branch wrote the workflow");
+  return [];
 }
 
 /** A run that fails gives nothing to commit, and says whether the workflow was written. */
@@ -331,8 +669,9 @@ export async function ciTemplateChecks(): Promise<string[]> {
   storeWorkflowChecks();
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ci-template-")));
   try {
-    const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir)];
+    const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir), ...storeQuintChecks(dir), ...installChecks(dir), ...quintHomeChecks(dir), ...ciBranchChecks(dir)];
     ciInitChecks(dir);
+    ciWaitChecks(dir);
     ciFailureChecks(dir);
     return [...notes, ...(await ciPlaceChecks(dir))];
   } finally {

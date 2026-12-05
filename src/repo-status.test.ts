@@ -3,6 +3,7 @@
 // rule, what a check writes to the run log, the routes that serve it, and the CLI: what
 // `agentctl status` and `agentctl setup` print and the other commands the redesign added.
 
+import "./run-state.test.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -12,20 +13,24 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { TOKEN_HEADER } from "./atlas-web.ts";
 import { applyScaffold, planScaffold } from "./blueprints.ts";
+import { applyCiInit, planCiInit } from "./ci-init.ts";
 import { repoRef } from "./console-api.ts";
 import { ROOT, commandPath } from "./core.ts";
 import { cliCommands } from "./docs-check.ts";
 import { QUINT_PINNED, quintVersion } from "./quint-ir.ts";
 import { repoStatus, setupStatus, setupText, statusText } from "./repo-status.ts";
-import { MAX_RECORD_BYTES, appendRun, beginRun, fitRecord, runLogPath, type RunCheck, type RunRecord, type RunRule } from "./run-log.ts";
+import { eventPayload } from "./run-events.ts";
+import { MAX_RECORD_BYTES, appendRun, beginRun, fitRecord, readRuns, runLogPath, type RunCheck, type RunRecord, type RunRule } from "./run-log.ts";
+import { fileHashes } from "./spec-acceptance.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
-import { loadLiterateSpecs } from "./spec-literate.ts";
+import { acceptedFiles, selectSpecs } from "./spec-kit.ts";
+import { loadLiterateSpecs, scaffoldNewSpec } from "./spec-literate.ts";
 import { diffAgainstLock, writeLockFile } from "./spec-lock.ts";
 import { FALSE_ALONE_FIX, judgedDigests, nextStep, reproducingSeed, ruleCitations, runSpecPipeline, testFiles, type StageOutcome } from "./spec-pipeline.ts";
 import { replay } from "./spec-replay.ts";
 import { simulate, simulatorQuint } from "./spec-simulate.ts";
 import type { ReplayPayload, RepoRef, RepoStatus, RuleStatus, SetupStatus, StatusError } from "./status-contract.ts";
-import type { Check } from "./verification.ts";
+import { checkEntries, initRegistry, type Check } from "./verification.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -180,6 +185,9 @@ function storeShaped(dir: string): string {
 const ref = (name: string): RepoRef => ({ id: name, name, display: `~/devel/ci/${name}` });
 const STORE: RepoRef = { id: "self", name: "CI-Agent-Sync", display: "~/devel/ci/CI-Agent-Sync" };
 
+/** The spec kit's worked example: frontmatter specs with their models and generated files. */
+const KIT = join(ROOT, "src", "fixtures", "spec-kit");
+
 // ── run records ─────────────────────────────────────────────────────────────────────
 
 type Line = { readonly stage: string; readonly status: string; readonly reason: string };
@@ -299,7 +307,16 @@ function fixtureChecks(ws: string): void {
   record(state("stale"), notesRepo, { ...DEMO_CHECK, extra: { ...DEMO_CHECK.extra, fingerprint: "0000000000000000" } });
   same(derive(notesRepo, "stale"), "status-stale");
 
+  // Changes waiting for sign-off come before stories still to test: the frozen check CI runs fails on them.
+  const both = copy("both");
+  record(state("both"), both, DEMO_CHECK);
+  edit(join(both, "test", "notes.test.ts"), `// spec/notes/index.md, "Some run archives a note"\n`, "");
+  const waitingFirst = derive(both, "both");
+  const checkStep = waitingFirst.steps.find((step) => step.id === "check");
+  assert(waitingFirst.state === "changes-waiting" && waitingFirst.next.label === "Review 9 changes" && checkStep?.state === "current" && checkStep.detail === "1 of 2 stories tested", `untested stories came before waiting changes: ${waitingFirst.state} ${JSON.stringify(checkStep)}`);
+
   const untested = copy("untested");
+  assert(writeLockFile(untested).ok, "the untested demo spec was not signed off");
   record(state("untested"), untested, DEMO_CHECK);
   edit(join(untested, "test", "notes.test.ts"), `// spec/notes/index.md, "Some run archives a note"\n`, "");
   same(derive(untested, "untested"), "status-untested");
@@ -334,6 +351,31 @@ function fixtureChecks(ws: string): void {
   notes(signed, ["done", "done"]);
   same(derive(signed, "signed"), "status-all-green");
 
+  // A frontmatter spec no acceptance covers keeps a signed-off repository from reading as signed
+  // off, as the frozen check CI runs fails on it. Only a terminal accepts one.
+  const accepting = copy("accepting");
+  assert(writeLockFile(accepting).ok, "the demo spec was not signed off");
+  notes(accepting, ["done", "done"]);
+  for (const file of ["spec/door.md", "spec/door.qnt"]) cpSync(join(KIT, file), join(accepting, file));
+  const recheck = (run: string): RepoStatus => {
+    record(state(run), accepting, { run, at: "2026-12-03T22:06:00.000Z", duration_ms: 2310, stages: stagesWith(REVIEW_OK), next: { action: SIGNED_NEXT }, extra: { checks: testsPassed(231) } });
+    return derive(accepting, run);
+  };
+  const signoffOf = (status: RepoStatus) => status.steps.find((item) => item.id === "signoff");
+  const never = recheck("Accept0Run01");
+  assert(never.state === "changes-waiting" && never.next.label === "Accept 1 spec" && never.next.command === "agentctl spec review --only door" && never.next.detail === "Spec door was never accepted. Review it, then accept it in a terminal: `agentctl spec accept --only door --apply`.", `a spec never accepted reads ${never.state}: ${JSON.stringify(never.next)}`);
+  assert(never.counts.signoff.label === "1 spec not accepted" && never.counts.signoff.unaccepted === 1 && signoffOf(never)?.state === "current" && signoffOf(never)?.detail === "1 spec not accepted", `a spec never accepted counts as ${JSON.stringify([never.counts.signoff, signoffOf(never)])}`);
+  // The record spec accept writes, with the hash of every file it covers: signed off.
+  const [door] = selectSpecs(accepting, ["door"]).specs;
+  const doorFiles = acceptedFiles(accepting, door);
+  for (const file of doorFiles) if (!existsSync(join(accepting, file))) write(join(accepting, file), `// ${file}\n`);
+  write(join(accepting, ".agent-configs", "acceptance", "door.json"), JSON.stringify({ schema_version: 1, id: "door", spec: door.file, files: fileHashes(accepting, doorFiles), commit: "0".repeat(40), checks: [], accepted_by: "Test Person", accepted_at: "2026-12-03T22:05:30.000Z" }));
+  const accepted = recheck("Accept0Run02");
+  assert(accepted.state === "all-green" && accepted.counts.signoff.label === "Signed off" && accepted.counts.signoff.accepted === 1 && accepted.counts.signoff.unaccepted === undefined && signoffOf(accepted)?.state === "done", `an accepted spec reads ${accepted.state}: ${JSON.stringify(accepted.counts.signoff)}`);
+  edit(join(accepting, "spec", "door.md"), "- **S2** As a resident, I can close an open door.", "- **S2** As a resident, I can close an open door quietly.");
+  const changed = recheck("Accept0Run03");
+  assert(changed.next.label === "Accept 1 spec" && changed.next.detail.startsWith("Spec door changed since its acceptance (changed: spec/door.md)."), `a spec changed since its acceptance reads ${JSON.stringify(changed.next)}`);
+
   // Signing off writes no record, so the step that asked for it is taken again.
   const later = copy("later");
   record(state("later"), later, DEMO_CHECK);
@@ -344,8 +386,12 @@ function fixtureChecks(ws: string): void {
   const edited = derive(later, "later");
   assert(edited.state === "stale" && edited.check.stale && edited.next.detail === "The specs changed since the last check.", `an edited spec did not make the check stale: ${edited.state}`);
 
+  // The check reads the registry first, so a folder without one starts there; a registry of
+  // planned entries alone, as spec init writes it, then waits for a spec.
   const empty = join(ws, "empty-app");
   mkdirSync(join(empty, ".git"), { recursive: true });
+  same(derive(empty, "empty", ref("empty-app")), "status-no-registry");
+  assert(initRegistry(empty, { apply: true }).checks[0].status === "ok", "spec init did not write the registry");
   same(derive(empty, "empty", ref("empty-app")), "status-no-specs");
 
   const self = storeShaped(join(ws, "store", "CI-Agent-Sync"));
@@ -386,6 +432,30 @@ function fixtureChecks(ws: string): void {
   assert(green.state === "all-green" && green.next.label === "No failures" && green.next.detail === "Nothing to do." && green.steps[2].detail === "Signed off", `a signed registry-only repository reads ${green.state}: ${JSON.stringify(green.next)}`);
 }
 
+/**
+ * A folder with nothing in it yet: status names the first step `spec check` names, and each
+ * command status names, run as it says, leads to the next step: the registry, a spec, a check.
+ */
+async function firstStepChecks(ws: string): Promise<void> {
+  const fresh = join(ws, "fresh-app");
+  mkdirSync(join(fresh, ".git"), { recursive: true });
+  const next = () => repoStatus(fresh, ref("fresh-app"), { stateDir: join(ws, "state", "fresh"), now: NOW }).next;
+  const run = (command: string | undefined): void => {
+    assert(command !== undefined && command.startsWith("agentctl "), `the next step names no command: ${command}`);
+    const done = agentctl(command.replace("<area>", "notes").split(" ").slice(1), fresh, {});
+    assert(done.code === 0, `${command}, as status says, failed: ${done.out}${done.err}`);
+  };
+  const registry = next();
+  const said = (await checkEntries({ repo: fresh })).checks.find((check) => check.id === "registry" && check.status === "error")?.detail.match(/run (agentctl spec \S+)/u)?.[1];
+  assert(said !== undefined && registry.command?.startsWith(`${said} `) && registry.label === "Start the spec registry" && !registry.action, `status says ${JSON.stringify(registry)}, while spec check says ${said}`);
+  run(registry.command);
+  const spec = next();
+  assert(spec.label === "Write a spec" && spec.action === "new-spec" && spec.command === "agentctl spec new --name <area> --apply", `after spec init, status says ${JSON.stringify(spec)}`);
+  run(spec.command);
+  const check = next();
+  assert(check.action === "run-check" && existsSync(join(fresh, "spec", "notes", "index.md")), `after spec new, status says ${JSON.stringify(check)}`);
+}
+
 // ── setup ───────────────────────────────────────────────────────────────────────────
 
 const PROBED: ReadonlyArray<Check> = [
@@ -406,6 +476,27 @@ async function setupChecks(ws: string): Promise<void> {
   assert(missing.state === "error" && missing.detail === "Quint is missing; Dafny 4.9.0 is not the pinned 4.11.0", `a missing tool reads ${JSON.stringify(missing)}`);
   const old = await tools([{ id: "toolchain.node", status: "warn", detail: "", version: "20.1.0", minimum: "22.6.0" }, { id: "toolchain.bombadil", status: "warn", detail: "timed out", pinned: "0.8.0" }]);
   assert(old.state === "todo" && old.detail === "Node 20.1.0 is older than 22.6.0; Bombadil printed no version", `an old tool reads ${JSON.stringify(old)}`);
+
+  // The CI step is neither recommended nor done while the check it runs cannot pass: it says
+  // what comes first, a registry and then a spec, even once the workflow is there.
+  const adopter = join(ws, "adopter");
+  mkdirSync(join(adopter, ".git"), { recursive: true });
+  const ci = async (): Promise<{ readonly step: SetupStatus["steps"][2]; readonly setup: SetupStatus }> => {
+    const answer = await setup(adopter, ref("adopter"));
+    assert(answer.done === answer.steps.filter((step) => step.state === "done").length && answer.label === `${answer.done} of 3`, `the checklist counts ${answer.label}`);
+    return { step: answer.steps[2], setup: answer };
+  };
+  const fresh = (await ci()).step;
+  assert(fresh.state === "todo" && fresh.command === undefined && fresh.detail.startsWith("Not yet: the spec check fails on every run") && fresh.detail.includes("`agentctl spec init --repo . --apply`, then `agentctl spec new --repo . --name <area> --apply`"), `before a registry, the CI step reads ${JSON.stringify(fresh)}`);
+  assert(!applyCiInit(planCiInit(adopter)).problem, "ci init did not write the workflow");
+  const early = await ci();
+  assert(early.step.state === "todo" && early.step.command === undefined && early.step.detail.startsWith("The workflow is here, but the spec check fails on every run") && early.setup.done === 1, `a workflow written before the registry reads ${JSON.stringify(early.step)}, ${early.setup.label}`);
+  assert(initRegistry(adopter, { apply: true }).checks[0].status === "ok", "spec init did not write the registry");
+  const planned = (await ci()).step;
+  assert(planned.state === "todo" && planned.command === undefined && planned.detail.includes("has nothing to run") && planned.detail.includes("`agentctl spec new --repo . --name <area> --apply`") && !planned.detail.includes("spec init"), `with planned entries alone, the CI step reads ${JSON.stringify(planned)}`);
+  assert(scaffoldNewSpec(adopter, "notes", { apply: true }).ok, "spec new did not write the spec");
+  const ready = await ci();
+  assert(ready.step.state === "done" && ready.step.command === "agentctl ci init --repo . --apply" && ready.setup.done === 2, `with a registry and a spec, the CI step reads ${JSON.stringify(ready.step)}, ${ready.setup.label}`);
 }
 
 // ── rule outcomes ───────────────────────────────────────────────────────────────────
@@ -834,7 +925,7 @@ const EMPTY_TEXT = `empty-app  ~/devel/ci/empty-app
 
 Next: Write a spec
   A spec holds the stories and rules the check tests.
-  agentctl spec new --name <area>
+  agentctl spec new --name <area> --apply
 `;
 
 const SETUP_TEXT = `Setup for demo-notes: 2 of 3 done
@@ -921,7 +1012,7 @@ const USAGE = `Usage:
   agentctl status [--repo DIR] [--json]           where the repository stands, and the next step
   agentctl setup [--repo DIR] [--json]            the setup checklist (read-only)
   agentctl review [--repo DIR] [--only IDS] [--json]
-  agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]
+  agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved UNIT=REASON] [--json]
   agentctl open [--bind ADDRESS] [--port PORT]    the console in a browser
 `;
 
@@ -1241,6 +1332,105 @@ function filteredChecks(ws: string): string[] {
   record(unkept, literate, { run: "Old0Fail0001", at: "2026-12-03T21:00:00.000Z", status: "error", extra: { modules: judgedDigests(loadLiterateSpecs(literate).specs) } });
   const seen = repoStatus(literate, ref("demo-notes"), { stateDir: unkept, now: NOW });
   assert(seen.state === "never-checked" && seen.check.last?.summary === "4 passed · 1 warning · 5 skipped · a check failed", `a failed literate run with no results reads ${seen.state}: ${seen.check.last?.summary}`);
+  return [];
+}
+
+// ── advisory entries ────────────────────────────────────────────────────────────────
+
+/** FLAKY_REGISTRY with advisory gates: `notes` fails while FAILME is set, and the check still exits 0. */
+const ADVISORY_REGISTRY = FLAKY_REGISTRY.replaceAll('gate = "required"', 'gate = "advisory"').replace('repo = "flaky"', 'repo = "advisory"');
+
+/** An advisory entry that fails or does not run never fails the check, and never reads as passed. */
+function advisoryChecks(ws: string): string[] {
+  const home = join(ws, "advisory");
+  const repo = storeShaped(join(home, "advisory"));
+  write(join(repo, ".agent-configs", "specs.toml"), ADVISORY_REGISTRY);
+  write(join(repo, "src", "notes.ts"), "export const notes = [];\n");
+  const log = join(ws, "state", "advisory");
+  const check = (fail: boolean, json = false): Ran => agentctl(["spec", "check", ...(json ? ["--json"] : [])], repo, { CI_ROOT: home, CI_AGENT_SYNC_STATE: log, FAILME: fail ? "1" : "" });
+  const read = (): RepoStatus => repoStatus(repo, ref("advisory"), { stateDir: log });
+
+  const failing = check(true);
+  assert(failing.code === 0, `an advisory entry that failed failed the check: exit ${failing.code} ${failing.out.slice(-600)}${failing.err}`);
+  assert(/^next: spec\.notes: failed with exit 1\. Its gate is advisory, so the check does not fail, but the entry has not passed/mu.test(failing.out), `the check did not name the advisory entry that failed: ${failing.out.slice(-600)}`);
+  const status = read();
+  const problem = status.problems.find((item) => item.id === "test:spec.notes");
+  assert(status.state === "failing" && status.next.label === "Fix 1 problem" && status.next.detail === "spec.notes failed (advisory)", `a failed advisory entry reads ${status.state}: ${JSON.stringify(status.next)}`);
+  assert(problem?.kind === "test" && problem.fix.startsWith("Its gate is advisory, so it does not fail the check or CI, and it has not passed."), `the advisory problem says ${JSON.stringify(problem)}`);
+  assert(status.check.last?.summary === "1 passed · 1 not passed (advisory)", `the run sums up as ${status.check.last?.summary}`);
+  const lines = status.check.tests?.lines ?? [];
+  assert(lines.find((line) => line.id === "spec.notes")?.gate === "advisory" && lines.find((line) => line.id === "spec.other")?.status === "ok", `the registry lines lost their gates: ${JSON.stringify(lines)}`);
+  const run = readRuns(runLogPath(log)).at(-1);
+  const payload = run ? (eventPayload(run, () => "advisory") as Record<string, unknown> | null) : null;
+  assert(payload?.status === "ok" && payload.advisory_failed === 1, `the live event of a run with a failed advisory entry is ${JSON.stringify(payload)}`);
+
+  const json = JSON.parse(check(true, true).out);
+  assert(typeof json.next?.action === "string" && json.next.action.startsWith("spec.notes: failed with exit 1."), `the JSON report has no next step for the advisory entry: ${JSON.stringify(json.next)}`);
+
+  const passing = check(false);
+  const cleared = read();
+  assert(passing.code === 0 && !/^next:/mu.test(passing.out) && cleared.problems.length === 0 && cleared.state !== "failing", `a passing advisory entry still reads ${cleared.state}: ${JSON.stringify(cleared.problems)}`);
+  const quiet = readRuns(runLogPath(log)).at(-1);
+  assert(quiet && !("advisory_failed" in (eventPayload(quiet, () => "advisory") ?? {})), "a run whose entries all passed counts advisory failures");
+
+  // An entry that did not run, as one whose toolchain is missing, says so.
+  const unrun = join(ws, "state", "advisory-unrun");
+  record(unrun, repo, { run: "Unrun0000001", at: "2026-12-03T21:00:00.000Z", stages: [], extra: { checks: [{ id: "spec.notes", status: "warn", detail: "not run: missing toolchain node (not found)", command: "node -e 0", gate: "advisory" }] } });
+  const missing = repoStatus(repo, ref("advisory"), { stateDir: unrun, now: NOW });
+  assert(missing.problems[0]?.title === "spec.notes did not run (advisory)" && missing.state === "failing", `an advisory entry that did not run reads ${JSON.stringify(missing.problems)}`);
+
+  // A run log line too long to keep every detail keeps those of the entries that did not pass.
+  const many: RunCheck[] = [...Array.from({ length: 400 }, (_, index) => ({ id: `spec.ok${index}`, status: "ok", detail: "passed in 5 ms ".repeat(10), command: "npm test", gate: "advisory" })), { id: "spec.late", status: "warn", detail: "failed with exit 2", command: "npm test", gate: "advisory" }];
+  const full = join(ws, "state", "advisory-full");
+  beginRun(repo, { source: "cli", dir: full }).finish({ status: "ok", checks: many });
+  const kept = readRuns(runLogPath(full)).at(-1)?.checks ?? [];
+  assert(kept[0]?.id === "spec.late" && kept[0].detail === "failed with exit 2" && kept[0].gate === "advisory" && kept.some((item) => item.status === "ok" && item.detail === ""), `a full record did not keep the advisory failure first with its words: ${JSON.stringify(kept.slice(0, 2))}`);
+  return [];
+}
+
+// ── frontmatter specs ───────────────────────────────────────────────────────────────
+
+/** A frontmatter spec nobody accepted, or changed since its acceptance, fails the frozen check CI runs. */
+function frozenAcceptanceChecks(ws: string): string[] {
+  const home = join(ws, "frozen-acceptance");
+  const repo = join(home, "kit");
+  cpSync(KIT, repo, { recursive: true });
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  // One spec, with no step rule and no proof: its check needs Quint alone, so no Java is probed.
+  rmSync(join(repo, "spec", "door.md"));
+  rmSync(join(repo, "spec", "door.qnt"));
+  edit(join(repo, "spec", "jobs.md"), "- **step** `doneOnlyByFinishOrReset`: Each step only adds to the finished set or only removes from it.\n", "");
+  edit(join(repo, "spec", "jobs.md"), "\n---\n", `\ncheck: [${JSON.stringify(process.execPath)}, -e, "process.exit(0)"]\n---\n`);
+  const env = { CI_ROOT: home, CI_AGENT_SYNC_STATE: join(ws, "state", "frozen-acceptance") };
+  const run = (...args: string[]): Ran => agentctl(args, repo, env);
+  const lines = (done: Ran): Check[] => JSON.parse(done.out).checks;
+  const acceptance = (done: Ran): Check | undefined => lines(done).find((check) => check.id === "acceptance.jobs");
+  assert(run("spec", "index", "--apply").code === 0, "the kit's registry was not indexed");
+
+  const never = run("spec", "check", "--frozen", "--json");
+  assert(never.code === 1 && acceptance(never)?.status === "error" && acceptance(never)?.detail === "frozen: spec jobs (spec/jobs.md) was never accepted; run `agentctl spec review --only jobs`, then `agentctl spec accept --only jobs --apply`", `a frozen check passed a spec never accepted: exit ${never.code} ${never.out.slice(-800)}${never.err}`);
+  const plain = run("spec", "check", "--json");
+  assert(plain.code === 0 && acceptance(plain) === undefined, `a check that is not frozen failed on a spec never accepted: exit ${plain.code} ${plain.out.slice(-800)}`);
+  const unnamed = run("spec", "accept");
+  assert(unnamed.code === 1 && unnamed.out.includes("name the spec to accept with --only ID; not accepted: jobs"), `accept without --only did not name the spec to accept: ${unnamed.out}${unnamed.err}`);
+  // spec/lock.json keeps unproved exceptions, and accept writes none here: neither run sends the person to the other.
+  for (const args of [["--unproved", "spec/jobs.md=checked by hand"], ["--only", "jobs", "--unproved", "spec/jobs.md=checked by hand"]]) {
+    const exception = run("spec", "accept", ...args);
+    assert(exception.code === 1 && exception.out.includes("accept writes no spec/lock.json in a repository whose specs have frontmatter; accept each of them with --only ID, without --unproved"), `accept ${args.join(" ")} in a repository of frontmatter specs said: exit ${exception.code} ${exception.out}${exception.err}`);
+  }
+
+  // The record spec accept writes: the frozen check passes.
+  const [jobs] = selectSpecs(repo, ["jobs"]).specs;
+  write(join(repo, ".agent-configs", "acceptance", "jobs.json"), JSON.stringify({ schema_version: 1, id: "jobs", spec: jobs.file, files: fileHashes(repo, acceptedFiles(repo, jobs)), commit: "0".repeat(40), checks: [], accepted_by: "Test Person", accepted_at: "2026-12-03T22:05:30.000Z" }));
+  const accepted = run("spec", "check", "--frozen", "--json");
+  assert(accepted.code === 0 && acceptance(accepted)?.status === "ok", `a frozen check failed an accepted spec: exit ${accepted.code} ${accepted.out.slice(-800)}`);
+
+  // Changed since: the warning of an advisory entry fails a frozen check.
+  edit(join(repo, "spec", "jobs.md"), "- **J3** As anyone, I can reset a finished job to idle.", "- **J3** As anyone, I can reset a finished job to idle again.");
+  const changed = run("spec", "check", "--frozen", "--json");
+  assert(changed.code === 1 && acceptance(changed)?.status === "error" && acceptance(changed)?.detail.startsWith("frozen: stale: accepted at 000000000000 by Test Person, since then changed: spec/jobs.md"), `a frozen check passed a spec changed since its acceptance: exit ${changed.code} ${JSON.stringify(acceptance(changed))}`);
+  const warned = run("spec", "check", "--json");
+  assert(warned.code === 0 && acceptance(warned)?.status === "warn", `a check that is not frozen failed an advisory spec changed since its acceptance: exit ${warned.code} ${JSON.stringify(acceptance(warned))}`);
   return [];
 }
 
@@ -1624,6 +1814,7 @@ export async function repoStatusChecks(): Promise<string[]> {
   const skipped: string[] = [];
   try {
     fixtureChecks(ws);
+    await firstStepChecks(ws);
     await setupChecks(ws);
     outcomeChecks(ws);
     recordSizeChecks(ws);
@@ -1638,6 +1829,8 @@ export async function repoStatusChecks(): Promise<string[]> {
     skipped.push(...outsideChecks(ws));
     skipped.push(...unjudgedChecks(ws));
     skipped.push(...filteredChecks(ws));
+    skipped.push(...advisoryChecks(ws));
+    skipped.push(...frozenAcceptanceChecks(ws));
     skipped.push(...(await unsteppedChecks(ws)));
     skipped.push(...constantChecks(ws));
     skipped.push(...(await readOnlyChecks(ws)));

@@ -2,6 +2,7 @@
 // folder, and reading, checking, saving and sign-off go through it. These checks drive
 // that server as a page would.
 
+import "./run-state.test.ts";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";

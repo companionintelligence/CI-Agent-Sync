@@ -66,8 +66,8 @@ export function report(checks: ReadonlyArray<Check>, options: { json: boolean; t
 
 // ── arguments ───────────────────────────────────────────────────────────────────────
 
-const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write", "--vibe", "--unproved", "--frozen", "--fail-uncovered", "--save-counterexample", "--open"]);
-const VALUE_FLAGS = new Set(["--repo", "--only", "--tool", "--changed-from", "--timeout", "--name", "--id", "--n", "--steps", "--seed", "--samples", "--port", "--preview-url"]);
+const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write", "--vibe", "--frozen", "--fail-uncovered", "--save-counterexample", "--open"]);
+const VALUE_FLAGS = new Set(["--repo", "--only", "--tool", "--changed-from", "--timeout", "--name", "--id", "--n", "--steps", "--seed", "--samples", "--port", "--preview-url", "--unproved"]);
 
 export type SpecArgs = { flags: Set<string>; values: Map<string, string[]>; positional: string[]; problems: string[] };
 
@@ -607,8 +607,41 @@ function recordedChecks(repo: string, checks: ReadonlyArray<Check>): Array<{ id:
     const entry = typeof check.entry === "string" && check.id === `spec.${check.entry}` ? entries.find((item) => item.id === check.entry) : undefined;
     const failure = check.status === "error" && /^(?:registry|acceptance|toolchains)(?:\.|$)/u.test(check.id);
     if (!entry && !failure) return [];
-    return [{ id: check.id, status: check.status, detail: check.detail, ...(entry?.check ? { command: entry.check.join(" ") } : {}) }];
+    return [{ id: check.id, status: check.status, detail: check.detail, ...(entry?.check ? { command: entry.check.join(" ") } : {}), ...(entry ? { gate: entryGate(entry) } : {}) }];
   });
+}
+
+/**
+ * A frozen (CI) check's acceptances, as an unaccepted literate change fails it: a stale
+ * acceptance fails whatever the entry's gate, and so does a frontmatter spec that no
+ * acceptance covers as it is. The spec's own files decide, the traces manifest included,
+ * which its registry entry's artefacts leave out.
+ */
+async function freezeAcceptances(repo: string, checks: Check[]): Promise<void> {
+  for (const check of checks) {
+    if (check.id.startsWith("acceptance.") && check.status === "warn") Object.assign(check, { status: "error", detail: `frozen: ${check.detail}` });
+  }
+  const { specAcceptance } = await import("./spec-kit.ts");
+  for (const spec of specAcceptance(repo).unaccepted) {
+    const line = { id: `acceptance.${spec.id}`, status: "error" as const, detail: `frozen: spec ${spec.id} (${spec.file}) ${spec.detail}; run \`agentctl spec review --only ${spec.id}\`, then \`agentctl spec accept --only ${spec.id} --apply\`` };
+    const known = checks.find((check) => check.id === line.id);
+    if (known === undefined) checks.push(line);
+    else if (known.status !== "error") Object.assign(known, line);
+  }
+}
+
+/**
+ * The step for registry entries whose check failed or did not run without failing the check,
+ * as an advisory gate's does: such a result is never a pass.
+ */
+function advisoryNext(checks: ReadonlyArray<Check>): { action: string } | undefined {
+  const unpassed = checks.filter((check) => check.status === "warn" && typeof check.entry === "string" && check.id === `spec.${check.entry}`);
+  const first = unpassed[0];
+  if (!first) return undefined;
+  const line = String(first.detail ?? "").split("\n")[0];
+  const said = line.startsWith("not run:") ? `${first.id} did not run: ${line.slice("not run:".length).trimStart()}` : `${first.id}: ${line}`;
+  const more = unpassed.length > 1 ? ` ${unpassed.length - 1} more ${unpassed.length === 2 ? "entry" : "entries"} did not pass either.` : "";
+  return { action: `${said}. Its gate is advisory, so the check does not fail, but the entry has not passed: fix it, then run \`agentctl spec check\` again.${more}` };
 }
 
 // ── init ────────────────────────────────────────────────────────────────────────────
@@ -801,8 +834,8 @@ Spec kit (spec/**/*.md with Quint models; docs/spec-format.md, docs/spec-gen.md)
   agentctl spec proof [--repo DIR] [--only IDS] [--timeout SECONDS] [--json]
   agentctl spec verify [--repo DIR] [--only IDS] [--samples N] [--steps K] [--seed S] [--timeout SECONDS] [--json]
   agentctl spec review [--repo DIR] [--only IDS] [--json]
-  agentctl spec accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]
-  agentctl spec new [--repo DIR] [--name AREA] [--json]
+  agentctl spec accept [--repo DIR] [--only IDS] [--apply] [--unproved UNIT=REASON] [--json]
+  agentctl spec new [--repo DIR] [--name AREA] [--apply] [--json]
   agentctl spec studio [--repo DIR] [--port PORT] [--open]
 
 --repo defaults to the current directory. Lists take commas or repeated flags.
@@ -817,7 +850,7 @@ const ALLOWED: Record<string, ReadonlyArray<string>> = {
   init: ["--json", "--repo", "--name", "--apply"],
   block: ["--json", "--repo", "--check", "--apply"],
   schema: ["--json", "--check", "--write"],
-  new: ["--json", "--repo", "--name"],
+  new: ["--json", "--repo", "--name", "--apply"],
   studio: ["--repo", "--port", "--open", "--preview-url"],
   stories: ["--json", "--repo", "--only"],
   gen: ["--json", "--repo", "--only", "--check", "--vibe"],
@@ -894,10 +927,12 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
         runQuint: true,
         saveCounterexample: args.flags.has("--save-counterexample"),
       });
+      const whole = only.length === 0 && tools.length === 0 && changedFrom === undefined;
+      if (args.flags.has("--frozen") && whole) await freezeAcceptances(repo, checks);
       // Only a check of the whole registry says how every entry stands. A filtered one says how
       // those it ran stand, until a whole one runs again.
       const results = recordedChecks(repo, checks);
-      const registry = only.length === 0 && tools.length === 0 && changedFrom === undefined ? { checks: results } : { partial: results };
+      const registry = whole ? { checks: results } : { partial: results };
       const { loadLiterateSpecs } = await import("./spec-literate.ts");
       const lit = loadLiterateSpecs(repo);
       if (lit.specs.length > 0 || lit.issues.length > 0) {
@@ -908,25 +943,30 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
         // Keep the per-rule findings (model.*, always.*, sometimes.*); only the stage summaries follow the frozen outcome.
         const findings = pipeline.checks.filter((check) => !check.id.startsWith("stage."));
         const stageChecks: Check[] = [...findings, ...stages.map((stage) => ({ id: `stage.${stage.stage}`, status: stage.status, detail: stage.reason }))];
-        // A registry problem comes before any stage: nothing is gated until it decodes.
+        // A registry problem comes before any stage: nothing is gated until it decodes. An entry
+        // that did not pass comes after a failed stage and before a stage that only warns.
         const blocking = checks.find((check) => check.status === "error");
-        const next = blocking ? { action: blocking.detail } : nextStep(stages);
+        const unpassed = stages.some((stage) => stage.status === "error") ? undefined : advisoryNext(checks);
+        const next = blocking ? { action: blocking.detail } : unpassed ?? nextStep(stages);
         const code = report([...checks, ...stageChecks], { json, title: "Spec checks", extra: { selection, stages, next, frozen: args.flags.has("--frozen") } });
         if (!json) console.log(`next: ${next.action}`);
         run.finish({ status: code === 0 ? "ok" : "error", stages, next, rules: pipeline.properties, typechecked: pipeline.typechecked, fingerprint, modules: pipeline.modules, samples: CHECK_SAMPLES, steps: CHECK_STEPS, ...registry });
         return code;
       }
-      const code = report(checks, { json, title: "Spec checks", extra: { selection } });
-      run.finish({ status: code === 0 ? "ok" : "error", fingerprint, ...registry });
+      const unpassed = checks.some((check) => check.status === "error") ? undefined : advisoryNext(checks);
+      const code = report(checks, { json, title: "Spec checks", extra: { selection, ...(unpassed ? { next: unpassed } : {}) } });
+      if (!json && unpassed) console.log(`next: ${unpassed.action}`);
+      run.finish({ status: code === 0 ? "ok" : "error", fingerprint, ...(unpassed ? { next: unpassed } : {}), ...registry });
       return code;
     }
     case "new": {
       const { scaffoldNewSpec } = await import("./spec-literate.ts");
       const nameArg = lastValue(args, "--name");
-      const created = scaffoldNewSpec(repo, nameArg);
+      const apply = args.flags.has("--apply");
+      const created = scaffoldNewSpec(repo, nameArg, { apply });
       return report(
-        [{ id: "new", status: created.ok ? "ok" : "error", detail: created.message, ...(created.file ? { file: created.file } : {}) }],
-        { json, title: "Spec new" },
+        [{ id: "new", status: !created.ok ? "error" : apply ? "ok" : "info", detail: created.message, ...(created.file ? { file: created.file } : {}) }],
+        { json, title: apply ? "Spec new" : "Spec new (dry run)" },
       );
     }
     case "studio": {

@@ -3,14 +3,15 @@
 // the new actions keep the token, confirmation and same-origin guards, that a body decodes whole
 // however it arrives, and that an error never shows a path of this machine.
 
+import "./run-state.test.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { PAGE_POLICY, TOKEN_HEADER, publicDetail } from "./atlas-web.ts";
-import { hidePaths } from "./console-api.ts";
+import { hidePaths, listedFolder } from "./console-api.ts";
 import { HOME, ROOT, commandPath } from "./core.ts";
 import { serializeNotes, type PrototypeNote } from "./prototype-notes.ts";
 import { sectionHash, sectionText } from "./spec-sections.ts";
@@ -80,6 +81,14 @@ function pathHidingChecks(workspace: string): void {
     assert(hidePaths(`${join(ROOT, "src", "cli.ts")} failed`) === `<store>${sep}src${sep}cli.ts failed`, "this store's path reached the page");
     assert(hidePaths(`read ${join(HOME, "notes.txt")}: denied`) === `read ~${sep}notes.txt: denied`, "the home folder reached the page");
     assert(hidePaths(`${HOME}x${sep}notes.txt`) === `${HOME}x${sep}notes.txt` && hidePaths("plain text") === "plain text", "a path that only starts like a named folder was renamed");
+
+    // The repository list names folders the same way, and any other folder by its name alone.
+    const away = join(sep, "ci-console-example", "workspace");
+    assert(listedFolder(away, away) === "<workspace>" && listedFolder(join(away, "demo"), away) === "<workspace>/demo" && listedFolder(join(away, "group", "my notes"), away) === "<workspace>/group/my notes", "the repository list spells out a workspace folder");
+    assert(listedFolder(join(`${away}2`, "demo"), away) === "…/demo" && listedFolder(join(sep, "ci-console-example", "opened"), away) === "…/opened", "the repository list spells out a folder outside the workspace");
+    assert(listedFolder(join(HOME, "work", "demo"), away) === `~${sep}work${sep}demo`, "the repository list does not show a folder under the home folder from ~");
+    const store = listedFolder(ROOT, away);
+    assert(store === "<store>" || store.startsWith("~"), `the repository list shows this store as ${store}`);
   } finally {
     if (saved === undefined) delete process.env.CI_ROOT;
     else process.env.CI_ROOT = saved;
@@ -158,6 +167,17 @@ export async function specConsoleRouteChecks(): Promise<void> {
     const read = (path: string, headers: Record<string, string> = {}) => call(port, "GET", path, headers);
     const fromPage = { "content-type": "application/json", origin, [TOKEN_HEADER]: token };
     const post = (name: string, body: unknown, headers: Record<string, string> = fromPage) => call(port, "POST", `/api/action/${name}`, headers, typeof body === "string" ? body : JSON.stringify(body));
+
+    // ---- the repository list ----
+    // Checkouts by id, each folder shown without an absolute path of this machine.
+    const repos = await read("/api/console/repos");
+    const strings = (value: unknown): string[] => (typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(strings) : []);
+    const spelled = strings(json(repos)).filter((text) => isAbsolute(text) || [workspace, realpathSync(workspace), ROOT].some((path) => text.includes(path)));
+    assert(repos.status === 200 && spelled.length === 0, `the repository list shows paths of this machine: ${spelled.join(", ")}`);
+    if (!realpathSync(workspace).startsWith(`${HOME}${sep}`)) {
+      const rows = json(repos).repos as Array<{ id: string; display: string }>;
+      assert(json(repos).root === "<workspace>" && rows.find((row) => row.id === "demo")?.display === "<workspace>/demo", `the repository list does not name the workspace: ${repos.text.slice(0, 400)}`);
+    }
 
     // ---- prototypes ----
     const listed = await read("/api/console/prototypes?repo=demo");

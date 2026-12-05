@@ -86,7 +86,8 @@ export type Counts = {
   /** `broken` counts broken and unreached rules. */
   readonly rules: Count & { readonly total: number; readonly hold: number; readonly broken: number; readonly unchecked: number };
   readonly stories: Count & { readonly total: number; readonly tested: number };
-  readonly signoff: Count & { readonly waiting: number; readonly lock: boolean };
+  /** `accepted` and `unaccepted`, when there are any: frontmatter specs an acceptance covers as they are, and those none does. */
+  readonly signoff: Count & { readonly waiting: number; readonly lock: boolean; readonly accepted?: number; readonly unaccepted?: number };
   readonly notes: Count & { readonly open: number; readonly done: number; readonly prototypes: number };
 };
 
@@ -148,9 +149,10 @@ export type StageStatus = "ok" | "warn" | "error" | "skipped";
 export type StageLine = { readonly stage: string; readonly title: string; readonly status: StageStatus; readonly reason: string };
 /**
  * A registry result recorded by `agentctl spec check` in a terminal: an entry's `spec.<id>`,
- * or any other registry, toolchain or acceptance line that failed.
+ * or any other registry, toolchain or acceptance line that failed. An entry's result names its
+ * gate when the run recorded it; `warn` is an advisory entry that failed or did not run.
  */
-export type TestLine = { readonly id: string; readonly status: StageStatus; readonly detail: string; readonly command?: string };
+export type TestLine = { readonly id: string; readonly status: StageStatus; readonly detail: string; readonly command?: string; readonly gate?: "advisory" | "required" };
 
 export type CheckInfo = {
   /** never: nothing on record. stopped: the newest run stopped (or threw) before it finished. */

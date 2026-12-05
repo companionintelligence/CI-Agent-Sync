@@ -12,7 +12,7 @@ import { definitionNames, definitionTypes, loadModelIr, moduleDeclarations, QUIN
 import { MISPLACED_WHY, misplaced } from "./repo-paths.ts";
 import { quintExecution, quintResultLine, stepsTaken } from "./spec-kit.ts";
 import { blankComments, isStepTransition, loadLiterateSpecs, loadXConfig, modelHelpers, sha256Hex, unreadDefinitions, writtenDefinition, type LiterateRule, type LiterateSpec, type QuintDecl, type QuintDefinition, type QuintRole, type UnreadDefinition, type XConfig } from "./spec-literate.ts";
-import { diffAgainstLock, readLockFile } from "./spec-lock.ts";
+import { ambiguityDetail, diffAgainstLock, readLockFile } from "./spec-lock.ts";
 import { replaceFile, repoReadProblem, specTarget } from "./spec-paths.ts";
 import { hideHome } from "./toolchains.ts";
 import type { Check } from "./verification.ts";
@@ -107,16 +107,28 @@ function splitTopLevel(raw: string, sep: string): string[] {
   return parts;
 }
 
+/** How many of the spec's own strings the step picks a `str` from, besides "a" and "b". */
+const SPEC_STRINGS = 10;
+
+/**
+ * The strings the step picks a `str` parameter from: "a" and "b", then the strings the spec
+ * compares with `==` or `!=`, then the others it writes, such as the members of a set a guard
+ * asks `contains` of. Strings in comments and the paths of imports are not values.
+ */
 function collectSpecStringLiterals(allCode: string): string[] {
+  const code = blankComments(allCode).replace(/^[ \t]*(?:import|export)\b.*$/gmu, "");
+  const strings = [...code.matchAll(/"([^"\n]*)"/gu)];
+  // No escape reads the same in Quint and in JSON, so a string with a backslash is left out.
+  const usable = (text: string): boolean => text.length >= 1 && text.length <= 40 && !/[\\\u0000-\u001f]/u.test(text);
+  const compared = strings.filter((m) => /(?:==|!=)\s*$/u.test(code.slice(Math.max(0, m.index - 8), m.index))).map((m) => m[1]);
   const extras: string[] = [];
   const seen = new Set(["a", "b"]);
-  for (const m of allCode.matchAll(/(?:==|!=)\s*"([A-Za-z0-9_-]{1,24})"/gu)) {
-    const val = m[1];
-    if (!seen.has(val)) {
-      seen.add(val);
-      extras.push(val);
-      if (extras.length >= 6) break;
-    }
+  for (const val of [...compared, ...strings.map((m) => m[1])]) {
+    if (!usable(val)) continue;
+    if (seen.has(val)) continue;
+    seen.add(val);
+    extras.push(val);
+    if (extras.length >= SPEC_STRINGS) break;
   }
   return ["a", "b", ...extras];
 }
@@ -321,6 +333,8 @@ export type SynthesizedModule = {
   readonly stateType?: string;
   /** The transitions in the step, in declaration order. */
   readonly events: ReadonlyArray<SynthesizedEvent>;
+  /** The transitions the step leaves out, so no run takes them, and why. */
+  readonly leftOut: ReadonlyArray<{ readonly name: string; readonly why: string }>;
   /** In a traceable module: the variable holding the events a run has taken. */
   readonly fired?: string;
   /** `type` definitions by name, and the strings a `str` parameter is picked from. */
@@ -363,6 +377,11 @@ function moduleText(name: string, allCode: string, extra: ReadonlyArray<string>)
 export const checksState = (decl: QuintDecl, stateType: string | undefined): boolean =>
   (decl.role === "always" || decl.role === "sometimes") && (decl.params.length === 0 || (decl.params.length === 1 && (stateType === undefined || decl.params[0].type === stateType)));
 
+/** The spec's state type: as it declares it, else the type of `initial` or of `parseState`. */
+function stateTypeOf(spec: LiterateSpec): string | undefined {
+  return spec.stateType ?? spec.declarations.find((d) => d.role === "initial")?.returnType ?? spec.declarations.find((d) => d.name === "parseState")?.returnType;
+}
+
 export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: SynthesisOptions = {}): SynthesizedModule {
   const blocks = spec.rules
     .flatMap((rule) => rule.quintBlocks)
@@ -373,8 +392,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
   // The module's first line opens it, and the blocks follow it one blank line apart.
   const specLines = [undefined, ...blocks.flatMap((block, index) => [...(index ? [undefined] : []), ...block.text.split(/\r?\n/u).map((_, offset) => block.line + offset)])];
   const initialDecl = spec.declarations.find((d) => d.role === "initial");
-  const parseStateDecl = spec.declarations.find((d) => d.name === "parseState");
-  const stateType = spec.stateType ?? initialDecl?.returnType ?? parseStateDecl?.returnType;
+  const stateType = stateTypeOf(spec);
 
   const transitions = spec.declarations.filter((decl) => isStepTransition(decl, stateType));
   const guardsByTarget = new Map<string, QuintDecl>();
@@ -390,6 +408,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
   const actions: string[] = [];
   const events: SynthesizedEvent[] = [];
   const dropped: string[] = [];
+  const leftOut: Array<{ name: string; why: string }> = [];
 
   if (initialDecl && stateType && transitions.length > 0) {
     for (const [position, t] of transitions.entries()) {
@@ -405,6 +424,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
         const binding = buildParamBinding(varName, extraParams[i].type, typeMap, strDomain);
         if (!binding) {
           dropped.push(`\`${extraParams[i].name}: ${extraParams[i].type}\` of \`${t.name}\``);
+          leftOut.push({ name: t.name, why: `the step cannot pick its parameter \`${extraParams[i].name}: ${extraParams[i].type}\`` });
           supported = false;
           break;
         }
@@ -515,6 +535,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
       alwaysInvs: always.map(({ name, invName }) => ({ name, invName })),
       sometimesInvs: sometimes.map(({ name, invName }) => ({ name, invName })),
       events: [],
+      leftOut: [],
       typeMap,
       strDomain,
       specLines: [],
@@ -522,7 +543,7 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
   }
 
   const code = moduleText(spec.moduleName, allCode, extraLines);
-  return { code, hasMachine, alwaysInvs, sometimesInvs, ...(gap ? { gap } : {}), ...(stateType ? { stateType } : {}), events, ...(names && hasMachine ? { fired: names.fired } : {}), typeMap, strDomain, specLines, ...(constants ? { constants } : {}) };
+  return { code, hasMachine, alwaysInvs, sometimesInvs, ...(gap ? { gap } : {}), ...(stateType ? { stateType } : {}), events, leftOut, ...(names && hasMachine ? { fired: names.fired } : {}), typeMap, strDomain, specLines, ...(constants ? { constants } : {}) };
 }
 
 /** Wrap a literate spec's Quint rule blocks into a runnable Quint module when it defines a state machine. */
@@ -736,12 +757,32 @@ function missingHeadings(text: string, headings: ReadonlyMap<string, ReadonlyArr
   return text.split(/\r?\n/u).flatMap((line) => citedHeadings(line, headings).filter((cited) => !cited.known));
 }
 
-/** Audit test files and drivers for spec/story citations and type-only `gen/` imports in drivers. */
+/** A test file whose comments name a spec file but cite no rule or heading of it. */
+export type FileOnlyCitation = { readonly file: string; readonly spec: string };
+
+/** The spec files a test's comments name: after `//` or `/*`, or on a line a block comment goes on through. */
+function namedInComments(text: string, specFiles: ReadonlySet<string>): string[] {
+  const named = new Set<string>();
+  for (const line of text.split(/\r?\n/u)) {
+    for (const found of line.matchAll(/spec\/[A-Za-z0-9_/-]+\.md/gu)) {
+      // A `//` in a URL follows a colon, and opens no comment.
+      if (specFiles.has(found[0]) && /(?:^|[^:])\/\/|\/\*|^\s*\*/u.test(line.slice(0, found.index))) named.add(found[0]);
+    }
+  }
+  return [...named];
+}
+
+/**
+ * Audit test files and drivers for spec/story citations and type-only `gen/` imports in drivers.
+ * A file cites a spec when a comment names one of its rules or headings after its file; one that
+ * names the file alone cites nothing, and is listed in `fileOnly`.
+ */
 export function auditTestCitations(
   repo: string,
   specs: ReadonlyArray<LiterateSpec>,
-): { checkedFiles: number; citedFiles: number; issues: CitationIssue[] } {
+): { checkedFiles: number; citedFiles: number; fileOnly: FileOnlyCitation[]; issues: CitationIssue[] } {
   const issues: CitationIssue[] = [];
+  const fileOnly: FileOnlyCitation[] = [];
   const validSpecFiles = new Set(specs.map((s) => s.file));
   // A literate spec is cited by its headings.
   const headings = new Map(specs.map((spec) => [spec.file, citableHeadings(spec)]));
@@ -763,21 +804,22 @@ export function auditTestCitations(
     }
 
     checkedFiles += 1;
-    // Check for citation comments like `// spec/foo.md, "Rule"` or `// @spec spec/foo.md`
-    const specRefs = citationsIn(content).specs;
-    if (specRefs.length > 0) {
-      citedFiles += 1;
-      for (const ref of specRefs) {
-        if (!validSpecFiles.has(ref) && !existsSync(join(repo, ref))) {
-          issues.push({ file: rel, reason: `cites missing spec "${ref}"` });
-        }
+    for (const ref of citationsIn(content).specs) {
+      if (!validSpecFiles.has(ref) && !existsSync(join(repo, ref))) {
+        issues.push({ file: rel, reason: `cites missing spec "${ref}"` });
       }
     }
-    for (const cited of missingHeadings(content, headings)) {
-      issues.push({ file: rel, reason: `cites "${cited.heading}", a heading ${cited.spec} does not have` });
+    // A citation names a rule or heading after the file, as `// spec/foo.md, "Rule"`.
+    const cited = content.split(/\r?\n/u).flatMap((line) => citedHeadings(line, headings));
+    if (cited.some((item) => item.known)) citedFiles += 1;
+    for (const spec of namedInComments(content, validSpecFiles)) {
+      if (!cited.some((item) => item.spec === spec)) fileOnly.push({ file: rel, spec });
+    }
+    for (const missing of missingHeadings(content, headings)) {
+      issues.push({ file: rel, reason: `cites "${missing.heading}", a heading ${missing.spec} does not have` });
     }
   }
-  return { checkedFiles, citedFiles, issues };
+  return { checkedFiles, citedFiles, fileOnly, issues };
 }
 
 // Bounds on reading test files for a rule's citations: the status asks on every request.
@@ -861,44 +903,52 @@ function detectExploreTargets(repo: string): string[] {
   return candidates.filter((rel) => !misplaced(repo, rel) && existsSync(join(repo, rel)));
 }
 
+/** A step of a trace: its line, and the event it names, as `"event": "<name>"` or `"event": { "type": "<name>", ... }`. */
+export type TraceEvent = { readonly line: number; readonly name?: string };
+
 /** Validate a `.jsonl` trace file (must have an initial `{state}` and valid step lines). */
 export function validateJsonlTrace(
   traceText: string,
   file: string,
-): { ok: boolean; steps: number; statesObserved: number; error?: string } {
-  const lines = traceText.split(/\r?\n/u).map((l) => l.trim()).filter(Boolean);
-  if (lines.length === 0) return { ok: false, steps: 0, statesObserved: 0, error: `${file}: trace is empty` };
+): { ok: boolean; steps: number; statesObserved: number; events: TraceEvent[]; error?: string } {
+  const lines = traceText.split(/\r?\n/u).map((l, index) => ({ text: l.trim(), line: index + 1 })).filter((l) => l.text);
+  const events: TraceEvent[] = [];
+  if (lines.length === 0) return { ok: false, steps: 0, statesObserved: 0, events, error: `${file}: trace is empty` };
   let statesObserved = 0;
   let steps = 0;
   for (let i = 0; i < lines.length; i += 1) {
     let parsed: Record<string, unknown>;
     try {
-      parsed = JSON.parse(lines[i]) as Record<string, unknown>;
+      parsed = JSON.parse(lines[i].text) as Record<string, unknown>;
     } catch (error) {
       return {
         ok: false,
         steps,
         statesObserved,
+        events,
         error: `${file}:${i + 1}: invalid JSON (${error instanceof Error ? error.message : String(error)})`,
       };
     }
     if (i === 0) {
       if (!("state" in parsed)) {
-        return { ok: false, steps, statesObserved, error: `${file}:1: initial trace line must contain "state"` };
+        return { ok: false, steps, statesObserved, events, error: `${file}:1: initial trace line must contain "state"` };
       }
       statesObserved += 1;
     } else {
       if (!("event" in parsed)) {
-        return { ok: false, steps, statesObserved, error: `${file}:${i + 1}: step line must contain "event"` };
+        return { ok: false, steps, statesObserved, events, error: `${file}:${i + 1}: step line must contain "event"` };
       }
       steps += 1;
       if ("state" in parsed) statesObserved += 1;
+      const event = parsed.event as unknown;
+      const name = typeof event === "string" ? event : event !== null && typeof event === "object" && typeof (event as { type?: unknown }).type === "string" ? (event as { type: string }).type : undefined;
+      events.push({ line: lines[i].line, ...(name === undefined ? {} : { name }) });
     }
   }
   if (statesObserved < 1) {
-    return { ok: false, steps, statesObserved, error: `${file}: at least one state must be observed` };
+    return { ok: false, steps, statesObserved, events, error: `${file}: at least one state must be observed` };
   }
-  return { ok: true, steps, statesObserved };
+  return { ok: true, steps, statesObserved, events };
 }
 
 const COUNTEREXAMPLES_DIR = "test/counterexamples";
@@ -1055,6 +1105,7 @@ const UNCOUNTED = "events not counted: quint printed no witness counts";
 
 /** Openings of stage reasons, which stageFix reads. */
 const NEVER_FIRED = "no simulated run fired";
+const LEFT_OUT = "left out of every run:";
 const NO_STEP = "no step was taken";
 const NO_RESULT = "no result from quint";
 const NO_VALUE = "no value for a `const` read by";
@@ -1064,8 +1115,17 @@ const AT_START = "holds in the initial state";
 /** How a stage names the specs whose invariants or goals no run checks on the whole model. */
 const CANNOT_STEP = "cannot step the model of";
 
+/** What an event the step leaves out needs. */
+const PICKABLE = "give each of its parameters a type the step can pick: int, bool, str, a record or tuple of those, or a sum type without payloads";
+
 /** How the traces stage names the traces it did not read. */
 const TRACES_UNREAD = "not read:";
+
+/** How the traces stage names the events that are no transition of a spec. */
+const UNKNOWN_EVENTS = "events no spec has as a transition:";
+
+/** How the tests stage names the tests that name a spec file and none of its rules. */
+const FILE_ONLY = "a spec named without a rule in";
 
 /** How the model stage names a definition the check does not read. */
 const UNREAD = "the check does not read";
@@ -1281,7 +1341,8 @@ export async function runSpecPipeline(
       }
     } else {
       const parsed = `${loaded.specs.length} spec module(s), ${loaded.specs.reduce((n, s) => n + s.rules.length, 0)} rule(s) parsed`;
-      stages.push({ stage: "model", status: "skipped", reason: quintBin ? `no spec has Quint to typecheck (${parsed})` : `quint is not installed on PATH or node_modules/.bin (${parsed}, none typechecked)` });
+      // Only a spec with Quint needs the tool: without one, nothing waits for it.
+      stages.push({ stage: "model", status: "skipped", reason: quintBin || specsWithQuint.length === 0 ? `no spec has Quint to typecheck (${parsed})` : `quint is not installed on PATH or node_modules/.bin (${parsed}, none typechecked)` });
     }
 
     // 2-4: always, sometimes, replay
@@ -1291,9 +1352,10 @@ export async function runSpecPipeline(
       stages.push({ stage: "sometimes", status: "skipped", reason: why });
       stages.push({ stage: "replay", status: "skipped", reason: why });
     } else if (!quintBin) {
-      stages.push({ stage: "always", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
-      stages.push({ stage: "sometimes", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
-      stages.push({ stage: "replay", status: "skipped", reason: "quint is not installed on PATH or node_modules/.bin" });
+      const why = specsWithQuint.length > 0 ? "quint is not installed on PATH or node_modules/.bin" : "no spec has Quint to run";
+      stages.push({ stage: "always", status: "skipped", reason: why });
+      stages.push({ stage: "sometimes", status: "skipped", reason: why });
+      stages.push({ stage: "replay", status: "skipped", reason: why });
     } else {
       const notRun = rulesNotRun(synthesizedEntries);
       unrun.push(...notRun.always, ...notRun.sometimes);
@@ -1465,6 +1527,22 @@ export async function runSpecPipeline(
         stages[at] = stage.status === "ok" ? { ...stage, status: "warn", reason: `${warning}; ${stage.reason}` } : { ...stage, reason: `${stage.reason}; ${warning}` };
       }
 
+      // An event the step leaves out is in no run, whatever rules its spec has: each is named, with
+      // why. Where the model steps without it, the sometimes stage says its goals were sought
+      // without it, unless the always stage names the spec as one no run steps whole.
+      const leftOut = synthesizedEntries.flatMap((entry) => entry.synth.leftOut.map((event) => ({ entry, ...event })));
+      for (const { entry, name, why } of leftOut) checks.push({ id: `event.${entry.spec.moduleName}.${name}`, status: "warn", detail: `${LEFT_OUT} ${why}, so no run takes ${name} and nothing is checked after it; ${PICKABLE}` });
+      const goalsWithout = leftOut.filter(({ entry }) =>
+        entry.synth.hasMachine
+        && !(alwaysBlocked !== undefined && namedUnstepped(alwaysBlocked, entry.spec.file))
+        && entry.spec.declarations.some((decl) => decl.role === "sometimes" && !isConstantRule(decl) && checksState(decl, entry.synth.stateType)));
+      const goalsAt = stages.findIndex((item) => item.stage === "sometimes");
+      if (goalsWithout.length > 0 && goalsAt >= 0) {
+        const stage = stages[goalsAt];
+        const warning = `${LEFT_OUT} ${goalsWithout.map(({ entry, name }) => `${entry.spec.moduleName}.${name}`).join(", ")}`;
+        stages[goalsAt] = stage.status === "ok" ? { ...stage, status: "warn", reason: `${warning}; ${stage.reason}` } : { ...stage, reason: `${stage.reason}; ${warning}` };
+      }
+
       // 4: replay
       stages.push({ stage: "replay", status: "skipped", reason: "this check replays no trace against the code" });
     }
@@ -1518,6 +1596,12 @@ export async function runSpecPipeline(
     stages.push({ stage: "tests", status: "skipped", reason: "model stage failed" });
   } else {
     const audit = auditTestCitations(repo, loaded.specs);
+    for (const item of audit.fileOnly) {
+      checks.push({ id: `tests.${item.file}`, status: "warn", detail: `names ${item.spec} but no rule or heading in it, so it cites nothing; write the heading of the rule it checks after the file, as \`// ${item.spec}, "<rule heading>"\`` });
+    }
+    const fileOnly = audit.fileOnly.length > 0
+      ? `${FILE_ONLY} ${audit.fileOnly.slice(0, 4).map((item) => `${item.file} (${item.spec})`).join(", ")}${audit.fileOnly.length > 4 ? ` and ${audit.fileOnly.length - 4} more` : ""}`
+      : undefined;
     if (audit.issues.length > 0) {
       stages.push({
         stage: "tests",
@@ -1530,14 +1614,11 @@ export async function runSpecPipeline(
       stages.push({
         stage: "tests",
         status: "warn",
-        reason: `0 of ${audit.checkedFiles} test file(s) cite any spec rule`,
+        reason: [fileOnly, `0 of ${audit.checkedFiles} test file(s) cite any spec rule`].filter(Boolean).join("; "),
       });
     } else {
-      stages.push({
-        stage: "tests",
-        status: "ok",
-        reason: `${audit.checkedFiles} test file(s) audited (${audit.citedFiles} citing specs)`,
-      });
+      const audited = `${audit.checkedFiles} test file(s) audited (${audit.citedFiles} citing a spec rule)`;
+      stages.push(fileOnly ? { stage: "tests", status: "warn", reason: `${fileOnly}; ${audited}` } : { stage: "tests", status: "ok", reason: audited });
     }
   }
 
@@ -1566,6 +1647,11 @@ export async function runSpecPipeline(
       let traceError: string | undefined;
       /** Traces of the initial state alone, which show no behaviour. */
       const idle: string[] = [];
+      /** Events that name no transition of the specs, and events that name nothing. */
+      const unknown: string[] = [];
+      const unnamed: string[] = [];
+      // An event is compared by name with the transitions of the specs; its state is not compared.
+      const transitions = new Set(loaded.specs.flatMap((spec) => spec.declarations.filter((decl) => isStepTransition(decl, stateTypeOf(spec))).map((decl) => decl.name)));
       for (const file of readable) {
         const res = validateJsonlTrace(readFileSync(join(tracesDir, file), "utf8"), `test/traces/${file}`);
         if (!res.ok) {
@@ -1574,15 +1660,26 @@ export async function runSpecPipeline(
         }
         if (res.steps === 0) idle.push(`test/traces/${file}`);
         totalSteps += res.steps;
+        const strange = res.events.filter((event) => event.name !== undefined && !transitions.has(event.name));
+        if (loaded.specs.length > 0 && strange.length > 0) {
+          checks.push({ id: `traces.test/traces/${file}`, status: "warn", detail: `${UNKNOWN_EVENTS} ${strange.slice(0, 8).map((event) => `${event.name} (line ${event.line})`).join(", ")}${strange.length > 8 ? ` and ${strange.length - 8} more` : ""}` });
+          unknown.push(...strange.map((event) => `${event.name} (test/traces/${file}:${event.line})`));
+        }
+        unnamed.push(...res.events.filter((event) => event.name === undefined).map((event) => `test/traces/${file}:${event.line}`));
       }
       const validated = `${readable.length} JSONL trace(s) validated (${totalSteps} step(s))`;
       const stepless = idle.length ? `no step after the initial state in ${idle.slice(0, 4).join(", ")}${idle.length > 4 ? ` and ${idle.length - 4} more` : ""}` : undefined;
+      const strangers = unknown.length ? `${UNKNOWN_EVENTS} ${unknown.slice(0, 4).join(", ")}${unknown.length > 4 ? ` and ${unknown.length - 4} more` : ""}` : undefined;
+      const uncompared = totalSteps === 0 ? undefined
+        : loaded.specs.length === 0 ? "events not compared: no literate spec names a transition"
+        : unnamed.length ? `${unnamed.length} event(s) not compared: no "type" names them, as at ${unnamed[0]}`
+        : undefined;
       stages.push(
         traceError
           ? { stage: "traces", status: "error", reason: traceError }
-          : notRead || stepless
-            ? { stage: "traces", status: "warn", reason: [notRead, stepless, validated].filter(Boolean).join("; ") }
-            : { stage: "traces", status: "ok", reason: validated },
+          : notRead || strangers || stepless
+            ? { stage: "traces", status: "warn", reason: [notRead, strangers, stepless, validated, uncompared].filter(Boolean).join("; ") }
+            : { stage: "traces", status: "ok", reason: [validated, uncompared].filter(Boolean).join("; ") },
       );
     }
   }
@@ -1610,6 +1707,8 @@ export async function runSpecPipeline(
       reason: `${diff.findings.length} unaccepted change(s) since spec/lock.json; run \`agentctl spec accept --apply\``,
     });
   }
+  // A name two definitions could stand for is counted from both; Quint reads it as a clash.
+  for (const item of diff.ambiguous ?? []) checks.push({ id: `review.ambiguous.${item.specFile}.${item.symbol}`, status: "warn", detail: ambiguityDetail(item) });
 
   for (const s of stages) {
     checks.push({ id: `stage.${s.stage}`, status: s.status, detail: s.reason });
@@ -1627,7 +1726,7 @@ export const STAGE_FIXES: Readonly<Record<StageName, { readonly error: string; r
   sometimes: { error: "A goal was never reached, so its witness is vacuous. Loosen the guard that blocks it or correct the goal; never delete the witness." },
   replay: { error: "A seeded trace no longer replays against the core. Run `agentctl spec gen --repo .`; if it still fails, the core drifted from the model." },
   types: { error: "Fix the first type error (`npx tsc --noEmit`). Change the spec or the shell, never gen/ by hand." },
-  proof: { error: "A `//@` contract did not prove. Add the missing precondition or split the function; record it with `agentctl spec accept --unproved` only after review." },
+  proof: { error: "A `//@` contract did not prove. Add the missing precondition or split the function; record it with `agentctl spec accept --apply --unproved <file>#<function>=<reason>` only after review." },
   tests: { error: "Cite the rule each test checks, by its heading as the spec writes it (`// spec/<area>/index.md, \"<rule>\"`), and import gen/ as types only.", warn: "No test cites a spec rule yet. Add the citation comment to the tests that check spec behaviour." },
   traces: { error: "A recorded JSONL trace is not well formed. Rerun its driver: the first line holds the initial `state`, and each line after it an `event`.", warn: "A trace of the initial state alone shows no behaviour. Record the steps that follow it, or delete the file." },
   explore: { error: "Bombadil found a property violation. Reproduce it with the saved seed, then fix the UI path." },
@@ -1636,7 +1735,8 @@ export const STAGE_FIXES: Readonly<Record<StageName, { readonly error: string; r
 
 const UNSTEPPED_FIX = "No run checks these invariants or goals on the whole model. Declare `pure val initial: State = ...` and transitions that take the state first, and give every other transition parameter a type the step can pick: int, bool, str, a record or tuple of those, or a sum type without payloads.";
 
-const NEVER_FIRED_FIX = "An event no run takes is checked against nothing. Loosen its guard, or add the events that reach the state it needs. The step picks each int from -1, 0, 1 and 5, and each str from \"a\", \"b\" and strings the spec compares with == or !=.";
+const NEVER_FIRED_FIX = `An event no run takes is checked against nothing. Loosen its guard, or add the events that reach the state it needs. The step picks each int from -1, 0, 1 and 5, and each str from "a", "b" and the first ${SPEC_STRINGS} other strings the spec writes, those it compares with == or != first.`;
+const LEFT_OUT_FIX = `An event the step leaves out is taken by no run, so nothing is checked after it. To bring it in, ${PICKABLE}.`;
 const NO_STEP_FIX = "No run took a step, so only the initial state was checked. Check the guards of the events: at least one has to be enabled in the initial state.";
 const NO_RESULT_FIX = "Quint ended without saying what it checked. Compare its version with the pin (`agentctl spec toolchains`), then run the check again.";
 const AT_START_FIX = "A goal that holds at the start is reached without a step, so it shows nothing about the events. Name a state that only the events reach.";
@@ -1644,17 +1744,27 @@ const NO_VALUE_FIX = "A rule that reads a `const` cannot run while the constant 
 /** The fix for a rule over nothing that is false, which no transition can change. */
 export const FALSE_ALONE_FIX = "A rule that takes nothing is false in every state, so no step can make it true. Correct its definition, or the definitions and values it reads.";
 const TRACES_UNREAD_FIX = "A trace is not read through a link that leads out of the repository, into .git or nowhere. Keep the trace file itself in test/traces/, or delete the link.";
+const UNKNOWN_EVENTS_FIX = "A trace records an event that no spec has as a transition, so the trace shows behaviour the model does not have. Name each event by the transition it takes, as `\"event\": { \"type\": \"<transition>\", ... }`, add the transition to the spec, or delete the trace.";
+const FILE_ONLY_FIX = "A test that names a spec file but none of its rules cites nothing the check can follow. Write the heading of the rule it checks after the file, as `// spec/<area>/index.md, \"<rule heading>\"`.";
 const UNREAD_FIX = "Declare each definition the model stage names as its check line says, with `pure val` or `pure def` at the start of its line and its types written: the check runs only what it reads.";
 const TYPECHECK_FIX = "Correct the first type error the model stage names: `agentctl spec check --repo .` repeats it.";
 
+/** How a frozen check's reason starts for a stage it fails because the stage's tool is missing. */
+const FROZEN_UNRUN = "frozen: not run, ";
+const FROZEN_UNRUN_FIX = "Install the pinned tool where this check runs: `agentctl spec toolchains` lists the pins, and the workflow `agentctl ci init` writes installs them. A frozen check fails a stage it could not run, since a run that checked nothing is not a pass.";
+
 /** The fix a stage's failure or warning calls for. */
 export function stageFix(stage: StageName, status: StageOutcome["status"], reason: string): string {
+  if (status === "error" && reason.startsWith(FROZEN_UNRUN)) return FROZEN_UNRUN_FIX;
   if (status === "error" && reason.startsWith(UNREAD)) return UNREAD_FIX;
   if (status === "error" && stage === "model" && reason.startsWith(TYPECHECK_FAILED)) return TYPECHECK_FIX;
   if (status === "warn" && reason.startsWith(TRACES_UNREAD)) return TRACES_UNREAD_FIX;
+  if (status === "warn" && reason.startsWith(UNKNOWN_EVENTS)) return UNKNOWN_EVENTS_FIX;
+  if (status === "warn" && reason.startsWith(FILE_ONLY)) return FILE_ONLY_FIX;
   if (status === "warn" && reason.startsWith(CANNOT_STEP)) return UNSTEPPED_FIX;
   if (status === "error" && reason.startsWith(NO_STEP)) return NO_STEP_FIX;
   if (status === "warn" && reason.startsWith(NEVER_FIRED)) return NEVER_FIRED_FIX;
+  if (status === "warn" && reason.startsWith(LEFT_OUT)) return LEFT_OUT_FIX;
   if (status === "warn" && reason.startsWith(NO_RESULT)) return NO_RESULT_FIX;
   if (status === "warn" && reason.startsWith(AT_START)) return AT_START_FIX;
   if (status === "warn" && reason.startsWith(NO_VALUE)) return NO_VALUE_FIX;
@@ -1663,9 +1773,32 @@ export function stageFix(stage: StageName, status: StageOutcome["status"], reaso
   return status === "warn" ? fixes.warn ?? fixes.error : fixes.error;
 }
 
-/** In a frozen (CI) check, an unaccepted change fails the run instead of waiting for sign-off. */
+/**
+ * In a frozen (CI) check, an unaccepted change fails the run instead of waiting for sign-off,
+ * and so does a stage skipped because its tool is missing: a run that checked nothing is not a
+ * pass. A stage this check never runs a tool for stays skipped.
+ */
 export function freezeStages(stages: ReadonlyArray<StageOutcome>): StageOutcome[] {
-  return stages.map((stage) => (stage.stage === "review" && stage.status === "warn" ? { ...stage, status: "error", reason: `frozen: ${stage.reason}` } : stage));
+  return stages.map((stage) => {
+    if (stage.stage === "review" && stage.status === "warn") return { ...stage, status: "error", reason: `frozen: ${stage.reason}` };
+    if (skippedForTool(stage)) return { ...stage, status: "error", reason: `${FROZEN_UNRUN}${stage.reason}` };
+    return stage;
+  });
+}
+
+/** A stage skipped only because the tool it needs is not installed: installing it would run it. */
+function skippedForTool(stage: StageOutcome): boolean {
+  return stage.status === "skipped" && !NEVER_RUN.has(stage.stage) && /not installed|not found/u.test(stage.reason);
+}
+
+/**
+ * What a sign-off must refuse to record: the stages a run skipped because their tool is
+ * missing, which checked nothing it could sign off. Undefined when every such stage ran.
+ */
+export function unrunForTool(stages: ReadonlyArray<StageOutcome>): string | undefined {
+  const unrun = stages.filter(skippedForTool);
+  if (unrun.length === 0) return undefined;
+  return `${unrun.map((stage) => stage.stage).join(", ")} did not run: ${unrun[0].reason}. Install the pinned tool (\`agentctl spec toolchains\` lists the pins), then sign off again: a sign-off records only what the check ran`;
 }
 
 const HARDENING_LOOP = "bug-review, make-it-secure, make-it-faster, make-it-better, make-it-complete";
@@ -1694,10 +1827,10 @@ export function nextStep(stages: ReadonlyArray<StageOutcome>): { stage?: StageNa
   if (failed) return { stage: failed.stage, action: stageFix(failed.stage, "error", failed.reason) };
   const warned = stages.find((stage) => stage.status === "warn");
   if (warned) return { stage: warned.stage, action: stageFix(warned.stage, "warn", warned.reason) };
-  const missing = stages.find((stage) => stage.status === "skipped" && !NEVER_RUN.has(stage.stage) && /not installed|not found/u.test(stage.reason));
+  const missing = stages.find(skippedForTool);
   if (missing) return { stage: missing.stage, action: `Install the pinned tool to stop skipping ${missing.stage} (${missing.reason}); \`agentctl spec toolchains\` lists the pins. A skipped stage never counts as passed.` };
   const unspecified = stages.find((stage) => stage.status === "skipped" && /no literate specs/u.test(stage.reason));
-  if (unspecified) return { stage: unspecified.stage, action: "Write the first literate spec with `agentctl spec new --repo . --name <area>`, then run the check again. Until a spec exists the model, invariant, witness, replay and proof stages are skipped, and a skipped stage never counts as passed." };
+  if (unspecified) return { stage: unspecified.stage, action: "Write the first literate spec with `agentctl spec new --repo . --name <area> --apply`, then run the check again. Until a spec exists the model, invariant, witness, replay and proof stages are skipped, and a skipped stage never counts as passed." };
   const skipped = stages.filter((stage) => stage.status === "skipped");
   if (skipped.length) return { action: `No stage failed; ${skipped.length} skipped (${skipped.map((stage) => stage.stage).join(", ")}), and a skipped stage never counts as passed. Each reason says why; then move on to the hardening loop: ${HARDENING_LOOP}.` };
   return { action: `All ten stages pass. Run the hardening loop: ${HARDENING_LOOP}.` };

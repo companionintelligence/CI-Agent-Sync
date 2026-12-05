@@ -38,8 +38,11 @@ export type RunStage = { stage: string; status: string; reason: string };
 export type RunNext = { stage?: string; action: string };
 /** A property that did not hold (src/spec-pipeline.ts), with the seed that runs a broken one again. */
 export type RunRule = { spec: string; decl: string; kind: string; status: string; seed?: string; detail: string };
-/** A registry result of a terminal check (src/verification.ts). */
-export type RunCheck = { id: string; status: string; detail: string; command?: string };
+/**
+ * A registry result of a terminal check (src/verification.ts). An entry's own result names its
+ * gate: an advisory entry that failed or did not run is `warn`, which does not fail the check.
+ */
+export type RunCheck = { id: string; status: string; detail: string; command?: string; gate?: string };
 
 export type RunRecord = {
   v: 1;
@@ -148,10 +151,13 @@ function totalsOf(checks: ReadonlyArray<RunCheck>): Record<string, number> {
   return totals;
 }
 
-/** Registry results as the log keeps them: errors first, one line of each detail, and the totals when not all are kept. */
+/** Results that did not pass: failures, and entries whose advisory gate let them fail or go unrun. */
+const unpassed = (check: RunCheck): boolean => check.status === "error" || check.status === "warn";
+
+/** Registry results as the log keeps them: errors, then warnings, first, one line of each detail, and the totals when not all are kept. */
 function logChecks(checks: ReadonlyArray<RunCheck>): { checks: RunCheck[]; check_totals?: Record<string, number> } {
-  const ordered = [...checks.filter((check) => check.status === "error"), ...checks.filter((check) => check.status !== "error")];
-  const kept = ordered.slice(0, MAX_CHECKS).map((check) => ({ id: clip(check.id, 120), status: clip(check.status, 20), detail: clip(String(check.detail ?? "").split("\n")[0], 200), ...(check.command ? { command: clip(check.command, 200) } : {}) }));
+  const ordered = [...checks.filter((check) => check.status === "error"), ...checks.filter((check) => check.status === "warn"), ...checks.filter((check) => !unpassed(check))];
+  const kept = ordered.slice(0, MAX_CHECKS).map((check) => ({ id: clip(check.id, 120), status: clip(check.status, 20), detail: clip(String(check.detail ?? "").split("\n")[0], 200), ...(check.command ? { command: clip(check.command, 200) } : {}), ...(check.gate ? { gate: clip(check.gate, 20) } : {}) }));
   return { checks: kept, ...(kept.length < ordered.length ? { check_totals: totalsOf(ordered) } : {}) };
 }
 
@@ -168,7 +174,7 @@ const recordBytes = (record: RunRecord): number => Buffer.byteLength(`${JSON.str
 /**
  * A finished record that fits in one line (MAX_RECORD_BYTES). The status counts every failed
  * property by its spec, declaration, kind and status, so, each from the end: property details
- * go first, then the words of passing registry results, then those of failing ones, then the
+ * go first, then the words of passing registry results, then those of unpassed ones, then the
  * seeds, then whole registry results (their totals stay), then spec digests, and only then
  * whole properties. What is left, the base record, is always written; only text no check
  * writes could still make it too long, and then its words are cut shorter.
@@ -186,7 +192,7 @@ export function fitRecord(record: RunRecord, limit: number = MAX_RECORD_BYTES): 
     rule.detail = "";
   });
   shed(checks, (check) => {
-    if (check.status === "error") return;
+    if (unpassed(check)) return;
     check.detail = "";
     delete check.command;
   });

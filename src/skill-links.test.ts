@@ -9,7 +9,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { ROOT, runCommand } from "./core.ts";
 import { skillLinks } from "./console-api.ts";
+import { MANIFEST_FILE, readManifest } from "./managed-files.ts";
 import { LINKS_BEGIN, applyLinks, firstPartySkillIds, planLinks, projectLinkTargets, type LinkOp } from "./skill-links.ts";
+import { BLOCK_BEGIN } from "./verification.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -185,6 +187,70 @@ export async function skillLinkChecks(): Promise<void> {
       link(repo, "CLAUDE.md", "AGENTS.md");
       apply(repo);
       assert(readFileSync(join(repo, "AGENTS.md"), "utf8") === "# Agents\n", "skills link wrote through CLAUDE.md into AGENTS.md");
+    }
+
+    // CLAUDE.md and AGENTS.md as `spec block` leaves them, each with the spec workflow block: an
+    // import would make Claude read the block twice, so none is added, and the plan says why.
+    {
+      const { repo } = fixture(dir, "claude-has-block");
+      writeFileSync(join(repo, "CLAUDE.md"), "# Claude\n");
+      for (const args of [["spec", "init", "--repo", repo, "--apply"], ["spec", "block", "--repo", repo, "--apply"]]) {
+        const run = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), ...args], { cwd: ROOT, timeoutMs: 60_000 });
+        assert(run.exitCode === 0, `agentctl ${args.join(" ")} failed: ${run.stdout}${run.stderr}`);
+      }
+      const claude = readFileSync(join(repo, "CLAUDE.md"), "utf8");
+      assert(claude.includes(BLOCK_BEGIN) && readFileSync(join(repo, "AGENTS.md"), "utf8").includes(BLOCK_BEGIN), "spec block did not write the block into both files");
+      const plan = planLinks(repo, { agents: ["claude"], skills: [skill] });
+      const op = find(plan.ops, "claude-md", "CLAUDE.md");
+      assert(op?.status === "skip" && op.detail.includes("the spec workflow block") && op.detail.includes("twice"), `skills link plans an import into a CLAUDE.md that has the spec block: ${JSON.stringify(op)}`);
+      applyLinks(plan);
+      assert(readFileSync(join(repo, "CLAUDE.md"), "utf8") === claude && !readManifest(repo).manifest.managed["CLAUDE.md#agent-sync:imports"], "skills link --apply added an import to a CLAUDE.md that has the spec block");
+      // Without the block, the person's CLAUDE.md gets the import.
+      writeFileSync(join(repo, "CLAUDE.md"), "# Claude\n");
+      assert(find(planLinks(repo, { agents: ["claude"], skills: [skill] }).ops, "claude-md", "CLAUDE.md")?.status === "create", "a CLAUDE.md without the spec block no longer gets the import");
+    }
+
+    // No AGENTS.md: the plan names the commands that write the spec workflow, and they do. With no
+    // instruction file at all they create AGENTS.md, which CLAUDE.md then imports; beside a
+    // CLAUDE.md they write into CLAUDE.md, and no import is planned.
+    for (const own of [false, true]) {
+      const { repo } = fixture(dir, own ? "only-claude" : "no-instructions");
+      rmSync(join(repo, "AGENTS.md"));
+      if (own) writeFileSync(join(repo, "CLAUDE.md"), "# Claude\n");
+      const hint = find(planLinks(repo, { agents: ["claude"], skills: [skill] }).ops, "claude-md", "CLAUDE.md");
+      const commands = [...(hint?.detail ?? "").matchAll(/`agentctl ([^`]+)`/gu)].map((match) => match[1]);
+      assert(hint?.status === "skip" && commands.length === 2 && commands[0] === "spec init --repo . --apply" && commands[1] === "spec block --repo . --apply", `the plan without AGENTS.md says: ${JSON.stringify(hint)}`);
+      for (const command of commands) {
+        const run = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), ...command.split(" ")], { cwd: repo, timeoutMs: 60_000 });
+        assert(run.exitCode === 0, `agentctl ${command}, as the plan says, failed: ${run.stdout}${run.stderr}`);
+      }
+      const after = find(planLinks(repo, { agents: ["claude"], skills: [skill] }).ops, "claude-md", "CLAUDE.md");
+      if (own) {
+        assert(!present(join(repo, "AGENTS.md")) && readFileSync(join(repo, "CLAUDE.md"), "utf8").includes(BLOCK_BEGIN) && hint.detail.includes("into CLAUDE.md"), `the plan beside CLAUDE.md did not say where the workflow goes: ${hint.detail}`);
+        assert(after?.status === "skip" && !after.detail.includes("spec init"), `after the commands, the plan beside CLAUDE.md says: ${JSON.stringify(after)}`);
+      } else {
+        assert(readFileSync(join(repo, "AGENTS.md"), "utf8").includes(BLOCK_BEGIN) && hint.detail.includes("creates it"), `the commands the plan named did not create AGENTS.md: ${hint.detail}`);
+        assert(after?.status === "create" && after.detail.includes("claude-md"), `after AGENTS.md exists, CLAUDE.md is not planned to import it: ${JSON.stringify(after)}`);
+      }
+    }
+
+    // After --apply, skills link names the files to commit, and none once nothing changed.
+    {
+      const { repo } = fixture(dir, "commit");
+      const cli = (...args: string[]) => runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "skills", "link", "--repo", repo, "--agents", "claude", "--skills", skill, "--guardrails", "--apply", ...args], { cwd: ROOT, timeoutMs: 60_000 });
+      const first = cli("--json");
+      const commit = (JSON.parse(first.stdout) as { commit: string[] }).commit;
+      assert(first.exitCode === 0 && JSON.stringify(commit) === JSON.stringify(["CLAUDE.md", ".gitignore", ".claude/settings.json", MANIFEST_FILE]), `skills link --apply --json names these files to commit: ${JSON.stringify(commit)}`);
+      const again = cli();
+      assert(again.exitCode === 0 && again.stdout.includes("Applied for claude. None of the files Git keeps changed, so there is nothing new to commit.") && !again.stdout.includes("Commit "), `a second skills link --apply printed: ${again.stdout}`);
+      rmSync(join(repo, "CLAUDE.md"));
+      const recreated = cli();
+      assert(recreated.stdout.includes("Commit CLAUDE.md.") && recreated.stdout.includes(".gitignore keeps them out of Git"), `skills link --apply after CLAUDE.md was removed printed: ${recreated.stdout}`);
+      // A links block edited by hand is kept as it is, and then only its own lines are said to keep the links out.
+      const ignore = join(repo, ".gitignore");
+      writeFileSync(ignore, readFileSync(ignore, "utf8").replace(LINKS_BEGIN, `${LINKS_BEGIN}\n# kept by hand`));
+      const edited = cli();
+      assert(edited.exitCode === 0 && edited.stdout.includes("The .gitignore links block was not written, so only the lines .gitignore already has keep them out of Git.") && !edited.stdout.includes(".gitignore keeps them out of Git"), `skills link --apply beside a links block edited by hand printed: ${edited.stdout}`);
     }
 
     // A plan made before a symlink appeared is checked again when it is applied.

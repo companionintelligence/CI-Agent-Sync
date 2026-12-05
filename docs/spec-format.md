@@ -377,7 +377,10 @@ holds the sha256 of every trace. `agentctl spec always --only door --seed <seed>
 user.name`; a name that looks like an email address is refused. Commit the file. From
 then on `agentctl spec check` and `agentctl spec review` compare the hashes with the
 files as they are: when any differs, the acceptance is stale, an error for an entry with
-`gate: required` and a warning otherwise.
+`gate: required` and a warning otherwise. `agentctl spec check --frozen`, which CI runs,
+fails on a stale acceptance whatever the gate, and on a spec that was never accepted,
+unless it is `planned`. A sign-off of literate specs (`spec accept` without `--only`)
+does not accept frontmatter specs; it lists those still to accept.
 
 ### A package.json pattern
 
@@ -426,8 +429,8 @@ for (const name of readdirSync("test/traces/door").filter((file) => file.endsWit
 Alongside frontmatter+`.qnt` specs, repositories can write literate `spec/**/*.md` files
 with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` headings:
 
-- Scaffold with `agentctl spec new [--name area/sub]` (writes `spec/<name>/index.md`, never
-  overwriting non-empty files).
+- Scaffold with `agentctl spec new [--name area/sub] --apply` (writes `spec/<name>/index.md`,
+  never overwriting non-empty files; without `--apply` it says what it would write).
 - Declare with `pure val` and `pure def`, each at the start of a line; a definition's head
   may run over several lines. Write an event and its guard with their types: the event takes
   `State` first and returns `State` or `{ state: State, out: ... }`, and its guard
@@ -464,12 +467,28 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
   path goes through a symbolic link, or names nothing, is reported as broken.
 - `agentctl spec check` reports all 10 stages (`model`, `always`, `sometimes`, `replay`,
   `types`, `proof`, `tests`, `traces`, `explore`, `review`), validates test citations and
-  type-only `gen/` imports in `test/drivers/*.ts`, and validates `test/traces/*.jsonl`.
+  type-only `gen/` imports in `test/drivers/*.ts`, and validates `test/traces/*.jsonl`. A test
+  cites a rule by its heading after the spec file (`// spec/<area>/index.md, "<rule>"`); one
+  that names the file alone cites nothing and is a warning. A trace event's name is compared
+  with the transitions of the specs, and one that no spec has is a warning.
   It runs no trace replay, `tsc`, proof or exploration, so those four stages report
   skipped, and it lists the `step*`, `leadsTo*`, `law*` and `refines*` rules it does not
   run ([what each stage runs](verification.md#commands)).
 - `agentctl spec review` and `agentctl spec accept --apply` track per-document, per-story,
   per-rule (prose + Quint + transitive dependencies), and `//@` contract fingerprints in
   `spec/lock.json`. A dependency the lock does not list counts as signed off while the
-  lock records the rule that defines it as that rule reads now.
+  lock records the rule that defines it as that rule reads now. A name a rule uses stands
+  for its own module's definition, else for the one its module imports (`import m.* from`,
+  `import m.Name from`, `M::Name` after `import m as M from`, or a name a module passes on
+  with `export`), and a dependency's own names are read in the module that defines it. A
+  name two definitions could stand for, which Quint reads as a clash, counts both and is a
+  warning that names them; one an earlier sign-off found in a spec the module does not
+  import is not a change while that spec still defines it as signed off.
+- An unproved exception records a `//@` contract that does not prove, with the reason it
+  is accepted unproved: `agentctl spec accept --apply --unproved "<file>#<function>=<reason>"`
+  for one function, or `--unproved "<file>=<reason>"` for every contract in the file;
+  the flag repeats. One that names a file with no `//@` contract, or a function its file
+  does not have, is refused. Every sign-off, from the command line or the console, keeps
+  the exceptions recorded. One whose file or function is gone is an obsolete exception in
+  `spec review` and `spec check`, and the next sign-off clears it and names it.
 - `agentctl spec studio` opens the loopback console's Spec screen for the repository: its problems, rules, coverage and sign-off.

@@ -1,6 +1,7 @@
 // Managed files: the manifest that lets `skills upgrade` and `ci init` replace only what CI
 // Agent Sync wrote and nobody has edited since. Every check runs in a fresh temporary folder.
 
+import "./run-state.test.ts";
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -333,10 +334,10 @@ function signOffRuleChecks(): void {
   const empty = tempDir("managed-sign-off-");
   try {
     const seen = new Map<string, boolean>();
-    // In an empty folder `spec accept` asks which spec to accept, and writes nothing.
+    // In an empty folder `spec accept` says there is nothing to sign off yet, and writes nothing.
     const reaches = (argv: string[]): boolean => {
       const typed = argv.join(" ");
-      if (!seen.has(typed)) seen.set(typed, agentctl(ROOT, ...argv, "--repo", empty).stdout.includes("name the spec to accept with --only ID"));
+      if (!seen.has(typed)) seen.set(typed, agentctl(ROOT, ...argv, "--repo", empty).stdout.includes("nothing to sign off yet: there is no spec file and no change waiting"));
       return seen.get(typed)!;
     };
     const spellings: string[] = [];

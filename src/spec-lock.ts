@@ -4,6 +4,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import {
+  blankComments,
   loadLiterateSpecs,
   sha256Hex,
   type LiterateRule,
@@ -48,8 +49,87 @@ type DefLocation = {
   readonly specFile: string;
   readonly ruleKey: string;
   readonly quintHash: string;
-  readonly mentions: ReadonlyArray<string>;
+  /** The module that defines it, where the names its rule uses are looked up. */
+  readonly module: string;
+  readonly refs: ReadonlyArray<Ref>;
 };
+
+/** A name a rule's Quint uses: bare, or after the alias or name of the module it comes from, as `M::Money`. */
+type Ref = { readonly sym: string; readonly via?: string };
+
+/** What a module names besides its own definitions: the modules it imports, and how, and those it passes on. */
+type Imports = {
+  /** Modules imported whole, as `import m.* from`. */
+  readonly whole: ReadonlyArray<string>;
+  /** The modules each name is imported from by itself, as `import m.Name from`. */
+  readonly named: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** The module each qualifier stands for: an alias, as `import m as M from`, or a module imported by its name, as `import m from`. */
+  readonly qualifiers: ReadonlyMap<string, string>;
+  /** What it passes on to the modules that import it: modules whole, as `export m.*`, and single names, as `export m.Name`. */
+  readonly passes: { readonly whole: ReadonlyArray<string>; readonly named: ReadonlyMap<string, ReadonlyArray<string>> };
+};
+
+/** A name that more than one definition could stand for where a module uses it, which Quint reads as a clash. */
+export type AmbiguousName = { readonly specFile: string; readonly symbol: string; readonly definedIn: ReadonlyArray<string> };
+
+/** How the check names an ambiguous name, and what to do about it. */
+export function ambiguityDetail(item: AmbiguousName): string {
+  return `${item.specFile}: \`${item.symbol}\` could be the definition in ${item.definedIn.join(" or in ")}, so the lock counts each as a dependency of the rules that use it; Quint reads two definitions of one name as a clash: rename one, or import only the module that should define it`;
+}
+
+/** `import m.* from`, `import m.Name from`, `import m as M from` or `import m from`, of a module or of an instance, as `m(N = 1)`. */
+const IMPORT = /^[ \t]*import[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:\([^)]*\)[ \t]*)?(?:\.[ \t]*(\*|[A-Za-z_][A-Za-z0-9_]*))?(?:[ \t]+as[ \t]+([A-Za-z_][A-Za-z0-9_]*))?[ \t]+from[ \t]+"/gmu;
+/** `export m.*` or `export m.Name`. */
+const EXPORT = /^[ \t]*export[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\.[ \t]*(\*|[A-Za-z_][A-Za-z0-9_]*)/gmu;
+
+/** The imports and exports of a module, from its Quint. */
+function importsOf(code: string): Imports {
+  const whole: string[] = [];
+  const named = new Map<string, string[]>();
+  const qualifiers = new Map<string, string>();
+  const passes = { whole: [] as string[], named: new Map<string, string[]>() };
+  const text = blankComments(code);
+  for (const [, module, member, alias] of text.matchAll(IMPORT)) {
+    if (member === "*") whole.push(module);
+    else if (member !== undefined) named.set(member, [...(named.get(member) ?? []), module]);
+    else qualifiers.set(alias ?? module, module);
+  }
+  for (const [, module, member] of text.matchAll(EXPORT)) {
+    if (member === "*") passes.whole.push(module);
+    else passes.named.set(member, [...(passes.named.get(member) ?? []), module]);
+  }
+  return { whole, named, qualifiers, passes };
+}
+
+/**
+ * The names a rule's Quint uses: those after a module's alias or name, as `M::Money`, and the
+ * rule's mentions written bare, none of them in a comment or a string.
+ */
+function refsOf(rule: LiterateRule): Ref[] {
+  const code = blankComments(ruleQuintText(rule)).replace(/"[^"\n]*"/gu, (text) => " ".repeat(text.length));
+  const bare = new Set<string>();
+  const refs = new Map<string, Ref>();
+  for (const [, first, second] of code.matchAll(/(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)(?:\s*::\s*([A-Za-z_][A-Za-z0-9_]*))?/gu)) {
+    if (second === undefined) bare.add(first);
+    else refs.set(`${first}::${second}`, { sym: second, via: first });
+  }
+  for (const sym of rule.mentions) if (bare.has(sym)) refs.set(`::${sym}`, { sym });
+  return [...refs.values()];
+}
+
+/** The rule a dependency's label names, as the lock writes it: `<symbol> (<rule>)`, or `<symbol> (<file>: <rule>)` in another spec. */
+function labelled(label: string, file: string, specs: SpecLockFile["specs"]): { readonly specFile: string; readonly ruleKey: string; readonly symbol: string } | undefined {
+  let found: { specFile: string; ruleKey: string; symbol: string } | undefined;
+  for (const [specFile, entries] of Object.entries(specs)) {
+    for (const [ruleKey, entry] of Object.entries(entries)) {
+      if (typeof entry !== "object") continue;
+      const tail = specFile === file ? ` (${ruleKey})` : ` (${specFile}: ${ruleKey})`;
+      // The longest tail wins, should one rule's key end another's.
+      if (label.length > tail.length && label.endsWith(tail) && (found === undefined || label.length - tail.length < found.symbol.length)) found = { specFile, ruleKey, symbol: label.slice(0, -tail.length) };
+    }
+  }
+  return found;
+}
 
 function collapse(value: string): string {
   return value.replace(/\s+/gu, " ").trim();
@@ -136,42 +216,82 @@ function scanContractFiles(repo: string, config: XConfig): Record<string, string
 type DepSource = { readonly specFile: string; readonly ruleKey: string };
 
 // Build the current fingerprint snapshot from disk (`spec/**/*.md` + `//@` contracts).
+// A name a rule uses stands for its own module's definition, else for the one an import of
+// that module brings in, and a dependency's own names are read where it is defined. A name
+// more than one definition could stand for counts each, and is listed in `ambiguous`.
 export function computeSpecSnapshot(
   repo: string,
   unproved: Readonly<Record<string, string>> = {},
-): { lock: SpecLockFile; specs: ReadonlyArray<LiterateSpec>; defIndex: Map<string, DefLocation>; depSources: Map<string, ReadonlyMap<string, DepSource>> } {
+): {
+  lock: SpecLockFile;
+  specs: ReadonlyArray<LiterateSpec>;
+  depSources: Map<string, ReadonlyMap<string, DepSource>>;
+  /** Each definition, as `<file>\0<rule key>\0<name>`. */
+  defined: ReadonlySet<string>;
+  ambiguous: ReadonlyArray<AmbiguousName>;
+} {
   const loaded = loadLiterateSpecs(repo);
-  const defIndex = new Map<string, DefLocation>();
+  /** Each module's definitions by name; a name defined twice has both. */
+  const definitions = new Map<string, Map<string, DefLocation[]>>();
+  const defined = new Set<string>();
   const ruleQuintHashes = new Map<string, string>();
+  const ruleRefs = new Map<LiterateRule, ReadonlyArray<Ref>>();
   /** Where each dependency of a rule is defined, by `<file>\n<rule key>` and the dependency's label. */
   const depSources = new Map<string, ReadonlyMap<string, DepSource>>();
+  const codeOf = new Map<string, string[]>();
+  const fileOf = new Map<string, string>();
 
   for (const spec of loaded.specs) {
+    if (!fileOf.has(spec.moduleName)) fileOf.set(spec.moduleName, spec.file);
+    codeOf.set(spec.moduleName, [...(codeOf.get(spec.moduleName) ?? []), ...spec.rules.map(ruleQuintText)]);
+    const own = definitions.get(spec.moduleName) ?? new Map<string, DefLocation[]>();
+    definitions.set(spec.moduleName, own);
+    const define = (entry: DefLocation): void => {
+      own.set(entry.symbol, [...(own.get(entry.symbol) ?? []), entry]);
+      defined.add(`${entry.specFile}\0${entry.ruleKey}\0${entry.symbol}`);
+    };
     for (const rule of spec.rules) {
       const qHash = sha256Hex(ruleQuintText(rule));
       ruleQuintHashes.set(`${spec.file}::${rule.key}`, qHash);
+      const refs = refsOf(rule);
+      ruleRefs.set(rule, refs);
       for (const decl of rule.declarations) {
         if (decl.role === "import") continue;
-        const entry: DefLocation = {
-          symbol: decl.name,
-          specFile: spec.file,
-          ruleKey: rule.key,
-          quintHash: qHash,
-          mentions: rule.mentions,
-        };
-        defIndex.set(`${spec.moduleName}::${decl.name}`, entry);
-        if (!defIndex.has(decl.name)) defIndex.set(decl.name, entry);
+        const entry: DefLocation = { symbol: decl.name, specFile: spec.file, ruleKey: rule.key, quintHash: qHash, module: spec.moduleName, refs };
+        define(entry);
         if ((decl.role === "type" || decl.role === "secret-type") && decl.raw.includes("|")) {
           const rhs = decl.raw.split("=").slice(1).join("=");
           for (const variant of rhs.split("|").map((v) => v.trim().split("(")[0].trim()).filter(Boolean)) {
-            const vEntry: DefLocation = { ...entry, symbol: variant };
-            defIndex.set(`${spec.moduleName}::${variant}`, vEntry);
-            if (!defIndex.has(variant)) defIndex.set(variant, vEntry);
+            define({ ...entry, symbol: variant });
           }
         }
       }
     }
   }
+  const imports = new Map([...codeOf].map(([module, code]) => [module, importsOf(code.join("\n\n"))]));
+
+  /** The definitions of a name that a module gives those that import it: its own, else those it passes on. */
+  const offered = (module: string, sym: string, seen: Set<string> = new Set()): DefLocation[] => {
+    const own = definitions.get(module)?.get(sym);
+    if (own) return own;
+    if (seen.has(module)) return [];
+    seen.add(module);
+    const passes = imports.get(module)?.passes;
+    return [...new Set([...(passes?.whole ?? []), ...(passes?.named.get(sym) ?? [])])].flatMap((other) => offered(other, sym, seen));
+  };
+  /** The definitions a name used in `module` stands for: the module's own, else those its imports bring in. */
+  const resolve = (ref: Ref, module: string): DefLocation[] => {
+    const scope = imports.get(module);
+    if (ref.via !== undefined) {
+      const from = scope?.qualifiers.get(ref.via);
+      return from === undefined ? [] : offered(from, ref.sym);
+    }
+    const own = definitions.get(module)?.get(ref.sym);
+    if (own) return own;
+    const from = new Set([...(scope?.whole ?? []), ...(scope?.named.get(ref.sym) ?? [])]);
+    return [...new Set([...from].filter((other) => other !== module).flatMap((other) => offered(other, ref.sym)))];
+  };
+  const ambiguous = new Map<string, AmbiguousName>();
 
   const specsObj: Record<string, Record<string, string | RuleLockEntry>> = {};
   for (const spec of [...loaded.specs].sort((a, b) => a.file.localeCompare(b.file))) {
@@ -183,19 +303,22 @@ export function computeSpecSnapshot(
         const deps: Record<string, string> = {};
         const sources = new Map<string, DepSource>();
         const visited = new Set<string>();
-        const queue = [...rule.mentions];
+        const queue = (ruleRefs.get(rule) ?? []).map((ref) => ({ ref, module: spec.moduleName }));
         while (queue.length > 0) {
-          const sym = queue.shift()!;
-          if (visited.has(sym)) continue;
-          visited.add(sym);
-          const loc = defIndex.get(`${spec.moduleName}::${sym}`) ?? defIndex.get(sym);
-          if (!loc) continue;
-          if (loc.specFile === spec.file && loc.ruleKey === rule.key) continue;
-          const label = loc.specFile === spec.file ? `${loc.symbol} (${loc.ruleKey})` : `${loc.symbol} (${loc.specFile}: ${loc.ruleKey})`;
-          deps[label] = loc.quintHash;
-          sources.set(label, { specFile: loc.specFile, ruleKey: loc.ruleKey });
-          for (const nextSym of loc.mentions) {
-            if (!visited.has(nextSym)) queue.push(nextSym);
+          const { ref, module } = queue.shift()!;
+          const seen = `${module}\0${ref.via ?? ""}\0${ref.sym}`;
+          if (visited.has(seen)) continue;
+          visited.add(seen);
+          const found = resolve(ref, module);
+          if (found.length > 1 && !ambiguous.has(seen)) {
+            ambiguous.set(seen, { specFile: fileOf.get(module) ?? spec.file, symbol: ref.via === undefined ? ref.sym : `${ref.via}::${ref.sym}`, definedIn: found.map((loc) => `${loc.specFile} ("${loc.ruleKey}")`) });
+          }
+          for (const loc of found) {
+            if (loc.specFile === spec.file && loc.ruleKey === rule.key) continue;
+            const label = loc.specFile === spec.file ? `${loc.symbol} (${loc.ruleKey})` : `${loc.symbol} (${loc.specFile}: ${loc.ruleKey})`;
+            deps[label] = loc.quintHash;
+            sources.set(label, { specFile: loc.specFile, ruleKey: loc.ruleKey });
+            for (const next of loc.refs) queue.push({ ref: next, module: loc.module });
           }
         }
         depSources.set(`${spec.file}\n${rule.key}`, sources);
@@ -223,8 +346,9 @@ export function computeSpecSnapshot(
       unproved: sortedUnproved,
     },
     specs: loaded.specs,
-    defIndex,
     depSources,
+    defined,
+    ambiguous: [...ambiguous.values()].sort((a, b) => a.specFile.localeCompare(b.specFile) || a.symbol.localeCompare(b.symbol)),
   };
 }
 
@@ -249,9 +373,10 @@ export function readLockFile(repo: string): SpecLockFile | undefined {
 export function diffAgainstLock(
   repo: string,
   options: { provedUnits?: ReadonlySet<string> } = {},
-): { lockPresent: boolean; findings: ReviewFinding[] } {
+): { lockPresent: boolean; findings: ReviewFinding[]; ambiguous?: ReadonlyArray<AmbiguousName> } {
   const existing = readLockFile(repo);
-  const { lock: current, specs, depSources } = computeSpecSnapshot(repo);
+  const { lock: current, specs, depSources, defined, ambiguous } = computeSpecSnapshot(repo);
+  const unclear = ambiguous.length > 0 ? { ambiguous } : {};
   const findings: ReviewFinding[] = [];
   const specMap = new Map(specs.map((s) => [s.file, s]));
 
@@ -278,7 +403,7 @@ export function diffAgainstLock(
     for (const file of Object.keys(current.contracts)) {
       findings.push({ kind: "contract-changed", key: file, detail: `contract ${file} is new (no ${LOCK_FILE})` });
     }
-    return { lockPresent: false, findings };
+    return { lockPresent: false, findings, ...unclear };
   }
 
   for (const [file, curEntries] of Object.entries(current.specs)) {
@@ -308,7 +433,15 @@ export function diffAgainstLock(
             const defining = source && existing.specs[source.specFile]?.[source.ruleKey];
             return typeof defining === "object" && defining.quint === curDeps[dep];
           };
-          const changedDep = Object.keys({ ...curDeps, ...prevDeps }).find((d) => curDeps[d] !== prevDeps[d] && !(prevDeps[d] === undefined && signed(d)));
+          // One the lock lists and this reading does not, on a rule that still defines it as the lock
+          // records it: an earlier reading looked its name up in every spec, not only in those the
+          // module imports, so the rule did not use it.
+          const unused = (dep: string): boolean => {
+            const at = curDeps[dep] === undefined ? labelled(dep, file, current.specs) : undefined;
+            const defining = at && current.specs[at.specFile]?.[at.ruleKey];
+            return at !== undefined && typeof defining === "object" && defining.quint === prevDeps[dep] && defined.has(`${at.specFile}\0${at.ruleKey}\0${at.symbol}`);
+          };
+          const changedDep = Object.keys({ ...curDeps, ...prevDeps }).find((d) => curDeps[d] !== prevDeps[d] && !(prevDeps[d] === undefined && signed(d)) && !unused(d));
           if (changedDep) {
             findings.push({
               kind: "transitive-changed",
@@ -359,28 +492,80 @@ export function diffAgainstLock(
   }
 
   for (const unit of Object.keys(existing.unproved ?? {})) {
-    if (options.provedUnits?.has(unit)) {
-      findings.push({ kind: "obsolete-exception", key: unit, detail: `unproved exception "${unit}" is now proved or obsolete` });
-    }
+    const why = exceptionEnded(repo, unit, current.contracts, options.provedUnits);
+    if (why) findings.push({ kind: "obsolete-exception", key: unit, detail: `unproved exception "${unit}" ${why}; accept clears it` });
   }
 
-  return { lockPresent: true, findings };
+  return { lockPresent: true, findings, ...unclear };
 }
 
-/** Write `spec/lock.json` atomically inside `repo`. */
+/**
+ * Why an unproved exception no longer applies, or nothing while it does. Its unit is a file
+ * with `//@` contracts, or `<file>#<name>` for one of its functions; one that is proved, or
+ * names a file that holds no contract or a name the file no longer has, has ended. Only a
+ * caller that ran the proof knows `proved`.
+ */
+export function exceptionEnded(repo: string, unit: string, contracts: Readonly<Record<string, string>>, proved?: ReadonlySet<string>): string | undefined {
+  if (proved?.has(unit)) return "is now proved";
+  const hash = unit.indexOf("#");
+  const file = hash === -1 ? unit : unit.slice(0, hash);
+  const name = hash === -1 ? "" : unit.slice(hash + 1);
+  if (file === "") return "names no file";
+  if (!Object.hasOwn(contracts, file)) return `names ${file}, which does not exist or holds no \`//@\` contract`;
+  if (name === "") return undefined;
+  let text = "";
+  try {
+    text = readFileSync(join(repo, file), "utf8");
+  } catch {
+    return `names ${file}, which cannot be read`;
+  }
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(`(?<![A-Za-z0-9_$])${escaped}(?![A-Za-z0-9_$])`, "u").test(text) ? undefined : `names ${name}, which ${file} does not have`;
+}
+
+/** Why one of these new unproved exceptions cannot be recorded, or nothing when each can. */
+export function exceptionRefusal(
+  repo: string,
+  units: Readonly<Record<string, string>>,
+  contracts?: Readonly<Record<string, string>>,
+  proved?: ReadonlySet<string>,
+): string | undefined {
+  if (Object.keys(units).length === 0) return undefined;
+  const known = contracts ?? computeSpecSnapshot(repo).lock.contracts;
+  for (const [unit, reason] of Object.entries(units)) {
+    const why = exceptionEnded(repo, unit, known, proved);
+    if (why) return `the unproved exception "${unit}" ${why}, so it would cover nothing; name a file with \`//@\` contracts, or <file>#<function> for one function in it`;
+    if (!reason.trim()) return `the unproved exception "${unit}" gives no reason`;
+  }
+  return undefined;
+}
+
+/**
+ * Write `spec/lock.json` atomically inside `repo`. The unproved exceptions it holds are kept,
+ * except those that have ended (see exceptionEnded), which it lists in `cleared`; `unprovedUnits`
+ * adds or replaces exceptions, each for a unit that holds a contract now.
+ */
 export function writeLockFile(
   repo: string,
-  options: { allowUnproved?: boolean; unprovedUnits?: Readonly<Record<string, string>> } = {},
-): { ok: boolean; path?: string; error?: string; lock?: SpecLockFile } {
+  options: { unprovedUnits?: Readonly<Record<string, string>>; provedUnits?: ReadonlySet<string> } = {},
+): { ok: boolean; path?: string; error?: string; lock?: SpecLockFile; cleared?: ReadonlyArray<{ readonly unit: string; readonly why: string }> } {
   const loaded = loadLiterateSpecs(repo);
   if (loaded.issues.length > 0) {
     return { ok: false, error: loaded.issues[0].message };
   }
   const existing = readLockFile(repo);
-  const unproved = options.allowUnproved
-    ? { ...(existing?.unproved ?? {}), ...(options.unprovedUnits ?? {}) }
-    : {};
-  const { lock } = computeSpecSnapshot(repo, unproved);
+  const { lock: current } = computeSpecSnapshot(repo);
+  const refused = exceptionRefusal(repo, options.unprovedUnits ?? {}, current.contracts, options.provedUnits);
+  if (refused) return { ok: false, error: refused };
+  const cleared: Array<{ unit: string; why: string }> = [];
+  const kept: Record<string, string> = {};
+  for (const [unit, reason] of Object.entries(existing?.unproved ?? {})) {
+    const why = exceptionEnded(repo, unit, current.contracts, options.provedUnits);
+    if (why) cleared.push({ unit, why });
+    else kept[unit] = reason;
+  }
+  const unproved = { ...kept, ...(options.unprovedUnits ?? {}) };
+  const lock: SpecLockFile = { ...current, unproved: Object.fromEntries(Object.entries(unproved).sort(([a], [b]) => a.localeCompare(b))) };
   const rel = lockFilePath(repo, loaded.config);
   const target = specTarget(repo, loaded.config.specDir, rel);
   if ("refused" in target) return { ok: false, error: target.refused };
@@ -389,5 +574,5 @@ export function writeLockFile(
   } catch (error) {
     return { ok: false, error: `${rel} could not be written (${(error as NodeJS.ErrnoException).code ?? "error"})` };
   }
-  return { ok: true, path: rel, lock };
+  return { ok: true, path: rel, lock, cleared };
 }

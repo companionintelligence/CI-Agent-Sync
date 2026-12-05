@@ -4,7 +4,8 @@ import { dirname, join, resolve, sep } from "node:path";
 import { HOME, ROOT, directoryExists, parseArgs, readYaml } from "./core.ts";
 import { childWithin } from "./path-containment.ts";
 import { STATUS_ICON, isRefused } from "./managed-files.ts";
-import { applyLinks, firstPartySkillIds, planLinks, projectLinkTargets, selectionProblem } from "./skill-links.ts";
+import { LINK_RECORD_FILE } from "./link-record.ts";
+import { applyLinks, committedFiles, firstPartySkillIds, planLinks, projectLinkTargets, selectionProblem } from "./skill-links.ts";
 import { upgradeCommand } from "./skills-upgrade.ts";
 
 export type DefaultSkill = {
@@ -80,7 +81,18 @@ function linkCommand(args: string[]): number {
   }
   const plan = planLinks(repo, { ...selection, guardrails: parsed.flags.has("--guardrails") });
   const apply = parsed.flags.has("--apply");
+  // The files Git keeps that this run changes, compared byte for byte, to name what to commit.
+  const shared = committedFiles(plan);
+  const read = (path: string) => {
+    try {
+      return readFileSync(join(plan.repo, path), "utf8");
+    } catch {
+      return null;
+    }
+  };
+  const before = new Map(shared.map((path) => [path, read(path)]));
   const ops = apply ? applyLinks(plan) : plan.ops;
+  const commit = apply ? shared.filter((path) => read(path) !== before.get(path)) : [];
   // A link that could not be made (something else is in its place), a place a managed file
   // cannot go, a planned write that did not happen, and a manifest that cannot be read or saved
   // fail the run, as in `skills upgrade`; a managed file kept because it was edited does not, and
@@ -88,12 +100,22 @@ function linkCommand(args: string[]): number {
   const wasKept = new Set(plan.ops.filter((op) => op.status === "kept").map((op) => `${op.kind} ${op.path}`));
   const failed = plan.managed.some((op) => isRefused(op) && !op.ownLink)
     || ops.some((op) => op.status === "kept" && (op.kind === "link" || op.kind === "managed" || !wasKept.has(`${op.kind} ${op.path}`)));
-  if (parsed.flags.has("--json")) process.stdout.write(`${JSON.stringify({ schema_version: 1, applied: apply && !failed, repo: plan.repo, agents: plan.agents, skills: plan.skills, ops }, null, 2)}\n`);
+  if (parsed.flags.has("--json")) process.stdout.write(`${JSON.stringify({ schema_version: 1, applied: apply && !failed, repo: plan.repo, agents: plan.agents, skills: plan.skills, ops, commit }, null, 2)}\n`);
   else {
     for (const op of ops) console.log(`${STATUS_ICON[op.status] ?? "·"} ${op.kind} ${op.path}: ${op.detail}`);
     const agents = plan.agents.join(", ");
     if (!apply) console.log(`Plan for ${agents} (no changes; pass --apply to write)`);
-    else console.log(failed ? `Not everything was applied for ${agents}. Fix what stands in the way above, then run the command again.` : `Applied for ${agents}`);
+    else if (failed) console.log(`Not everything was applied for ${agents}. Fix what stands in the way above, then run the command again.`);
+    else {
+      const named = commit.length < 2 ? commit.join("") : `${commit.slice(0, -1).join(", ")} and ${commit.at(-1)}`;
+      // The links block lists every link made here and the link record. One kept as it was
+      // edited, or not written, keeps out only what its lines list.
+      const block = ops.find((op) => op.kind === "gitignore");
+      const local = block !== undefined && block.status !== "kept" && block.status !== "skip"
+        ? `The skill links and ${LINK_RECORD_FILE} are this machine's: .gitignore keeps them out of Git.`
+        : `The skill links and ${LINK_RECORD_FILE} are this machine's. The .gitignore links block was not written, so only the lines .gitignore already has keep them out of Git.`;
+      console.log(`Applied for ${agents}. ${commit.length ? `Commit ${named}.` : "None of the files Git keeps changed, so there is nothing new to commit."} ${local}`);
+    }
   }
   return failed ? 1 : 0;
 }

@@ -587,7 +587,7 @@ fn review_shows_each_change_with_its_diff_and_signs_off_only_after_a_yes() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].path(), "/api/action/spec-accept");
     assert!(writes[0].token);
-    assert_eq!(writes[0].json(), json!({"repo": "demo-notes", "allowUnproved": false, "confirm": true}));
+    assert_eq!(writes[0].json(), json!({"repo": "demo-notes", "confirm": true}));
 }
 
 #[test]

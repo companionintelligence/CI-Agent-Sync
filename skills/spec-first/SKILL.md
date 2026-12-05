@@ -125,7 +125,7 @@ real code.
 | `agentctl spec init [--name REPO] [--apply]` | Prints the registry template; writes it with `--apply` when there is none. `--name` sets `repo`. |
 | `agentctl spec block [--check \| --apply]` | Renders the managed agent-loop section of AGENTS.md and CLAUDE.md; `--check` reports drift, `--apply` writes. |
 | `agentctl spec schema [--check \| --write]` | Prints, checks or writes `specs.schema.json`. |
-| `agentctl spec new [--name AREA]` | Scaffolds a literate `spec/<area>/index.md` starter without overwriting non-empty files. |
+| `agentctl spec new [--name AREA] [--apply]` | Says which literate `spec/<area>/index.md` starter it would write; writes it with `--apply`, never over a non-empty file. |
 | `agentctl spec stories` / `review` / `accept` | Validates literate `spec/**/*.md` stories/rules, diffs `spec/lock.json`, and records sign-off. |
 | `agentctl spec studio [--port PORT] [--open]` | Opens the loopback console on the repository's Spec screen. |
 

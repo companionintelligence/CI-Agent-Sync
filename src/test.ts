@@ -1,3 +1,4 @@
+import "./run-state.test.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -522,6 +523,29 @@ function specCliChecks(): void {
   assert(validated.exitCode === 0 && payload.schema_version === 1 && payload.summary?.error === 0 && Array.isArray(payload.checks), `spec validate --json failed: ${validated.stderr || validated.stdout}`);
   assert(cli("schema", "--check").exitCode === 0, "spec schema --check failed on the committed schema");
   assert(cli("bogus").exitCode === 2 && cli("check", "--write").exitCode === 2, "a bad spec command or option did not exit 2");
+  // spec new says what it would write, and writes only with --apply, as every write does.
+  withTempDirSync("spec-new", (repo) => {
+    const planned = cli("new", "--repo", repo, "--name", "billing", "--json");
+    const plan = JSON.parse(planned.stdout || "{}");
+    assert(planned.exitCode === 0 && plan.checks?.[0]?.status === "info" && plan.checks[0].file === "spec/billing/index.md" && plan.checks[0].detail.includes("pass --apply") && !existsSync(join(repo, "spec")), `spec new without --apply wrote or failed: ${planned.stdout}${planned.stderr}`);
+    const written = cli("new", "--repo", repo, "--name", "billing", "--apply");
+    assert(written.exitCode === 0 && written.stdout.includes("wrote starter spec spec/billing/index.md") && existsSync(join(repo, "spec", "billing", "index.md")), `spec new --apply did not write: ${written.stdout}${written.stderr}`);
+    const again = cli("new", "--repo", repo, "--name", "billing");
+    assert(again.exitCode !== 0 && again.stdout.includes("already exists"), `spec new planned a spec over a written one: ${again.stdout}${again.stderr}`);
+  });
+  // spec accept with nothing to sign off says so, and what comes first: the registry, then a spec.
+  withTempDirSync("spec-accept-empty", (repo) => {
+    const accept = (...args: string[]) => {
+      const run = cli("accept", "--repo", repo, "--json", ...args);
+      const detail: string = JSON.parse(run.stdout || "{}").checks?.find((check: { id: string }) => check.id === "accept")?.detail ?? "";
+      return { exitCode: run.exitCode, detail, commands: [...detail.matchAll(/`agentctl ([^`]+)`/gu)].map((match) => match[1]).join(" | "), said: `${run.exitCode}: ${run.stdout}${run.stderr}` };
+    };
+    const empty = accept();
+    assert(empty.exitCode === 1 && empty.detail.startsWith("nothing to sign off yet") && empty.commands === "spec init --repo . --apply | spec new --repo . --name <area> --apply | spec check --repo .", `spec accept in an empty repository said ${empty.said}`);
+    assert(cli("init", "--repo", repo, "--apply").exitCode === 0, "spec init --apply failed in an empty repository");
+    const registered = accept("--apply");
+    assert(registered.exitCode === 1 && registered.detail.startsWith("nothing to sign off yet") && registered.commands === "spec new --repo . --name <area> --apply | spec check --repo .", `spec accept --apply with a registry and no spec said ${registered.said}`);
+  });
 }
 
 // Fake credential values, built at run time in every format the redactors know, in the
@@ -1748,9 +1772,10 @@ function consoleStyleChecks(): void {
 }
 
 async function main(): Promise<void> {
-  // The checks the tests run log to a throwaway state folder, never the user's run log.
+  // The checks the tests run log to a fresh throwaway state folder, never the user's run log.
   const runState = mkdtempSync(join(tmpdir(), "agent-sync-run-state-"));
   process.env.CI_AGENT_SYNC_STATE = runState;
+  process.on("exit", () => rmSync(runState, { recursive: true, force: true }));
   // npm test puts this store's node_modules/.bin first on PATH. Do the same when this file runs
   // directly, as scripts/verify.sh runs it, so a check on a copied fixture finds the same Quint.
   process.env.PATH = [join(ROOT, "node_modules", ".bin"), process.env.PATH].filter(Boolean).join(process.platform === "win32" ? ";" : ":");

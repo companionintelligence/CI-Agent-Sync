@@ -26,10 +26,10 @@ Usage:
   agentctl status [--repo DIR] [--json]           where the repository stands, and the next step
   agentctl setup [--repo DIR] [--json]            the setup checklist (read-only)
   agentctl review [--repo DIR] [--only IDS] [--json]
-  agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]
+  agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved UNIT=REASON] [--json]
   agentctl open [--bind ADDRESS] [--port PORT]    the console in a browser
   agentctl atlas [--open] [--bind ADDRESS] [--port PORT]
-  agentctl doctor [--json] [--strict]
+  agentctl doctor [--json] [--strict] [--1password]
   agentctl validate [--json]
   agentctl contrast check [--json]
   agentctl docs check [--json]
@@ -46,7 +46,7 @@ Usage:
   agentctl skills plan | status [--repo DIR] [--json] | apply [--confirm] [--harness NAME] | link --repo DIR [--agents A,B] [--guardrails] [--apply]
   agentctl skills upgrade --repo DIR [--apply] [--json] [--diff [PATH]]
   agentctl mcp status [--json] | mcp apply [--apply] [--prune] [--json]
-  agentctl ci init --repo DIR [--triggers manual|pr] [--apply] [--json] [--diff]
+  agentctl ci init --repo DIR [--triggers manual|pr] [--branch NAME] [--apply] [--json] [--diff]
   agentctl spec toolchains|validate|list|check [--frozen]|init|block|schema [options]
   agentctl spec stories|gen|traces|index|model|always|sometimes|proof|verify|review|accept [options]
   agentctl worktrees list [--repo DIR] [--json]   (who made each worktree, and why)
@@ -124,8 +124,9 @@ function legacy(script: string, args: string[]): number {
 
 // A person at this keyboard can answer what a secret store's command line asks. Anything
 // else that runs a doctor (the console, a backup) gets probes with no terminal at all.
+// 1Password is asked only with --1password, since asking can bring up its unlock prompt.
 async function runDoctor(args: string[]): Promise<number> {
-  return (await doctor({ json: args.includes("--json"), strict: args.includes("--strict"), terminal: process.stdin.isTTY === true })).exitCode;
+  return (await doctor({ json: args.includes("--json"), strict: args.includes("--strict"), terminal: process.stdin.isTTY === true, onePassword: args.includes("--1password") })).exitCode;
 }
 
 async function storeCommand(args: string[]): Promise<number> {

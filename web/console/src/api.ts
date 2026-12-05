@@ -88,7 +88,7 @@ export type PlanRow = { skill: string; harness: string; status: string; action: 
 export type Runtime = { name: string; version: string; node: string; platform: string; started_at: string; desktop: boolean; shell?: "desktop" | "tui" | "none"; hub?: boolean };
 export type ActionResult = { kind?: string; status: string; message?: string; data?: unknown };
 /** A live check event from /api/console/events. The repository is a scan id, never a path. */
-export type CheckEvent = { type: "check.started" | "check.finished"; run: string; repo: string; at: string; source: "cli" | "console"; tab?: string; frozen?: boolean; status?: "ok" | "error" | "stopped"; stages?: StageOutcome[]; next?: { stage?: string; action: string }; duration_ms?: number };
+export type CheckEvent = { type: "check.started" | "check.finished"; run: string; repo: string; at: string; source: "cli" | "console"; tab?: string; frozen?: boolean; status?: "ok" | "error" | "stopped"; stages?: StageOutcome[]; next?: { stage?: string; action: string }; duration_ms?: number; advisory_failed?: number };
 export type WorktreeState = "main" | "registered" | "unregistered" | "missing" | "orphaned";
 /** A worktree by folder name and its path from the repository (null when it lies far away). */
 export type WorktreeRow = { name: string; where: string | null; branch: string; head: string; base: string; base_commit: string; agent: string; why: string; created_at: string; state: WorktreeState; current: boolean };
@@ -167,7 +167,7 @@ export const api = {
   specNew: (repo: string, name: string) => act<ActionResult & { file?: string }>("spec-new", { repo, name }),
   /** `base` is the hash the text was loaded with; the server refuses the save (409) when the file changed since. */
   specSave: (repo: string, file: string, content: string, base: string) => act<ActionResult & { base?: string }>("spec-save", { repo, file, content, base }),
-  specAccept: (repo: string, allowUnproved = false) => act<ActionResult & { stages?: StageOutcome[] }>("spec-accept", { repo, allowUnproved }),
+  specAccept: (repo: string) => act<ActionResult & { stages?: StageOutcome[] }>("spec-accept", { repo }),
   linkPlan: (repo: string, agents: string[], guardrails: boolean) => get<LinkResult>(`/api/console/link-plan?repo=${encodeURIComponent(repo)}&agents=${encodeURIComponent(agents.join(","))}&guardrails=${guardrails ? "1" : "0"}`),
   link: (repo: string, agents: string[], guardrails: boolean) => act<LinkResult>("skills-link", { repo, agents, guardrails }),
   scaffoldPlan: (blueprint: string, name: string) => get<ScaffoldResult>(`/api/console/scaffold-plan?blueprint=${encodeURIComponent(blueprint)}&name=${encodeURIComponent(name)}`),

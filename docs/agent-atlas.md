@@ -202,7 +202,9 @@ line after it, and the server streams those lines to the page as server-sent
 events on `/api/console/events`. While a check runs, its checkout's dot says
 Checking and Home's button reads Checking…; when it ends, the dots and the
 Activity drawer update, and a toast says where it ran, such as "Check finished
-in a terminal: CI-Server - 2 failing". The chip at the foot of the left column
+in a terminal: CI-Server - 2 failing". A check that passed while advisory
+registry entries failed or did not run says "2 advisory checks did not pass",
+as a warning. The chip at the foot of the left column
 says Live, Connecting or Offline. An offline tab retries with a growing delay,
 and on reconnecting it drops the runs that ended while it was away.
 
@@ -361,7 +363,7 @@ arbitrary shell command.
 | `/` | The console | No |
 | `/setup` | Mobile-first setup wizard | No |
 | `/api/console/catalog` | Stages, phases, skills, toolchains, workflows, blueprints, harnesses, bundles and MCP servers | No |
-| `/api/console/repos` | Workspace checkouts by name, without paths, each with the dot of its status | No |
+| `/api/console/repos` | Workspace checkouts by name, each with the dot of its status and its folder as `~/…` under the home folder, else as `<workspace>/NAME` or `<store>` (a folder opened from elsewhere as `…/NAME`): never an absolute path | No |
 | `/api/console/status?repo=NAME` | One checkout's status: the Write, Check and Sign off steps, the counts, problems, specs, last check and next step, as `agentctl status --json` prints them | No |
 | `/api/console/setup?repo=NAME` | The setup checklist: this machine's verification tools (version commands only, kept for 30 s unless `fresh=1`), the checkout's agent links and its CI check | No |
 | `/api/console/replay?repo=NAME&spec=MODULE&property=NAME&seed=SEED` | The run that broke an `always` rule, run again from the seed the check recorded, as a history the simulator takes. Needs the page token | No (Quint runs in a temporary folder) |

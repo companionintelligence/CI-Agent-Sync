@@ -1515,8 +1515,11 @@ pure def sometimesActive(s: State): bool = s.status == Active
 `;
 }
 
-/** `agentctl spec new [<name>]`: write starter literate spec without overwriting a non-empty file. */
-export function scaffoldNewSpec(repo: string, name?: string): { ok: boolean; file?: string; message: string } {
+/**
+ * `agentctl spec new [--name AREA] [--apply]`: plan a starter literate spec, or with `apply`
+ * write it. A non-empty file is never overwritten, and is refused in the plan as well.
+ */
+export function scaffoldNewSpec(repo: string, name: string | undefined, options: { readonly apply: boolean }): { ok: boolean; file?: string; message: string } {
   const { config, specDirRefused } = loadXConfig(repo);
   if (specDirRefused) return { ok: false, message: specDirRefused };
   let targetRel: string;
@@ -1541,6 +1544,7 @@ export function scaffoldNewSpec(repo: string, name?: string): { ok: boolean; fil
   if (target.exists && readFileSync(target.path, "utf8").trim().length > 0) {
     return { ok: false, file: targetRel, message: `${targetRel} already exists and is non-empty` };
   }
+  if (!options.apply) return { ok: true, file: targetRel, message: `would write starter spec ${targetRel}, with one story and rule; pass --apply to write it` };
   replaceFile(target, starterSpecMarkdown(titleName));
   return { ok: true, file: targetRel, message: `wrote starter spec ${targetRel}` };
 }

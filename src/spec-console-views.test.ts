@@ -8,6 +8,7 @@
 // Rules, replay, in-place repaints and sign-off draw from the shared status fixtures
 // (src/fixtures/status/), as the console's server answers them.
 
+import "./run-state.test.ts";
 import { build, buildSync } from "esbuild";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

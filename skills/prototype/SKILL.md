@@ -64,6 +64,6 @@ apply a note, then move it under "Done". Do not let notes drift into the spec un
 
 ## Promote
 
-When the flow is agreed, write it as stories and rules (`agentctl spec new --repo . --name <area>`),
+When the flow is agreed, write it as stories and rules (`agentctl spec new --repo . --name <area> --apply`),
 then delete the prototype or move it to `prototype/archive/`. A prototype is never shipped and
 never imported by app code.

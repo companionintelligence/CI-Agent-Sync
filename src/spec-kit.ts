@@ -25,8 +25,8 @@ import { ACCEPTANCE_SCHEMA_VERSION, acceptanceFile, describeStaleness, fileHashe
 import { parseItfTrace } from "./itf.ts";
 import { findSpecFiles, loadSpecs, type SpecDocument, type SpecIssue } from "./spec-format.ts";
 import { isFrontmatterSpec, loadLiterateSpecs, loadXConfig, type LiterateSpec } from "./spec-literate.ts";
-import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
-import { notPassed, runSpecPipeline } from "./spec-pipeline.ts";
+import { ambiguityDetail, computeSpecSnapshot, diffAgainstLock, exceptionEnded, exceptionRefusal, readLockFile, writeLockFile } from "./spec-lock.ts";
+import { notPassed, runSpecPipeline, unrunForTool } from "./spec-pipeline.ts";
 import { QUINT_MISSING, QUINT_PINNED, SEED, loadModelIr, quintEnv, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
 import { HEADER_PREFIX, SPEC_GEN_VERSION, generate, plannedOutputs, type GenFile, type GenSources } from "./spec-gen.ts";
 import { DEFAULT_QUINT_SEED, DEFAULT_QUINT_STEPS, DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, REGISTRY_FILE, parseRegistry } from "./spec-registry.ts";
@@ -91,8 +91,8 @@ function isLiterateFile(repo: string, file: string, hasXOrLock: boolean): boolea
   }
 }
 
-/** Load and select v1 frontmatter specs, filtering out v2 literate specs and `spec.exclude`. */
-export function selectSpecs(repo: string, only: ReadonlyArray<string> = []): { specs: SpecDocument[]; checks: Check[] } {
+/** The frontmatter (v1) specs: every spec file that is neither literate nor excluded. */
+function frontmatterSpecs(repo: string): ReturnType<typeof loadSpecs> {
   const { config } = loadXConfig(repo);
   const hasXOrLock = config.source !== "default" || existsSync(join(repo, "spec/lock.json"));
   const allFiles = findSpecFiles(repo).filter((file) => {
@@ -100,7 +100,12 @@ export function selectSpecs(repo: string, only: ReadonlyArray<string> = []): { s
     if (!under.startsWith("..") && config.exclude.some((ex) => under === ex || under.startsWith(`${ex}/`))) return false;
     return !isLiterateFile(repo, file, hasXOrLock);
   });
-  const loaded = loadSpecs(repo, allFiles);
+  return loadSpecs(repo, allFiles);
+}
+
+/** Load and select v1 frontmatter specs, filtering out v2 literate specs and `spec.exclude`. */
+export function selectSpecs(repo: string, only: ReadonlyArray<string> = []): { specs: SpecDocument[]; checks: Check[] } {
+  const loaded = frontmatterSpecs(repo);
   const lit = loadLiterateSpecs(repo);
   const checks = loaded.issues.map(issueCheck);
   if (loaded.files.length === 0 && lit.specs.length === 0) checks.push({ id: "specs", status: "info", detail: "no spec/**/*.md files" });
@@ -1216,6 +1221,38 @@ function acceptedRuns(dir: string, id: string): Array<Record<string, unknown>> |
   return reports === 0 ? undefined : [...runs.values()];
 }
 
+/** A frontmatter spec that no acceptance covers as it is now. */
+export type UnacceptedSpec = { readonly id: string; readonly file: string; readonly detail: string };
+
+/**
+ * The frontmatter specs an acceptance covers as they are, and those none does: never accepted,
+ * with a record that cannot be read, or with files changed since. A planned spec has nothing
+ * to accept, so it is in neither.
+ */
+export function specAcceptance(repo: string): { readonly accepted: number; readonly unaccepted: ReadonlyArray<UnacceptedSpec> } {
+  let accepted = 0;
+  const unaccepted = frontmatterSpecs(repo).specs.flatMap((spec): UnacceptedSpec[] => {
+    if (spec.frontmatter.status === "planned") return [];
+    const read = readAcceptance(repo, spec.id);
+    if (read === undefined) return [{ id: spec.id, file: spec.file, detail: "was never accepted" }];
+    if ("error" in read) return [{ id: spec.id, file: spec.file, detail: `has an acceptance that cannot be read: ${read.error}` }];
+    const found = staleness(repo, read.record, acceptedFiles(repo, spec));
+    if (isStale(found)) return [{ id: spec.id, file: spec.file, detail: `changed since its acceptance (${describeStaleness(found)})` }];
+    accepted += 1;
+    return [];
+  });
+  return { accepted, unaccepted };
+}
+
+/** A line for each frontmatter spec the lock leaves out, which only `accept --only ID` records. */
+function unacceptedLines(repo: string): Check[] {
+  return specAcceptance(repo).unaccepted.map((spec) => ({
+    id: `accept.${spec.id}`,
+    status: "warn",
+    detail: `spec ${spec.id} (${spec.file}) ${spec.detail}, and spec/lock.json does not cover it: run \`agentctl spec review --only ${spec.id}\`, then \`agentctl spec accept --only ${spec.id} --apply\``,
+  }));
+}
+
 export type ReviewResult = { readonly checks: Check[]; readonly diffs: ReadonlyArray<{ readonly id: string; readonly file: string; readonly diff: string }> };
 
 /** `agentctl spec review`: what changed in each spec's files since its last acceptance. */
@@ -1266,13 +1303,15 @@ export function reviewChecks(options: KitOptions): ReviewResult {
         checks.push({ id: `review.lock.${finding.kind}`, status: "warn", detail: finding.detail });
       }
     }
+    for (const item of lockDiff.ambiguous ?? []) checks.push({ id: "review.lock.ambiguous", status: "warn", detail: ambiguityDetail(item) });
   }
   return { checks, diffs };
 }
 
 export type AcceptOptions = KitOptions & {
   readonly apply: boolean;
-  readonly unproved?: boolean;
+  /** Unproved exceptions to record, each a `//@` contract unit and the reason it stays unproved. */
+  readonly unproved?: Readonly<Record<string, string>>;
   readonly now?: () => Date;
   /** Override the toolchains the entry's check probes (tests use this). */
   readonly toolchains?: ReadonlyArray<Toolchain>;
@@ -1286,15 +1325,25 @@ export type AcceptOptions = KitOptions & {
 export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Check[]; records: Record<string, unknown>[] }> {
   const only = options.only ?? [];
   const records: Record<string, unknown>[] = [];
+  const unproved = options.unproved ?? {};
+  const exceptions = Object.keys(unproved).length > 0;
   const lit = loadLiterateSpecs(options.repo);
   // The ledger path: literate specs, or changes the ledger holds in a repository without
   // frontmatter specs, such as `//@` contracts alone, which the console signs off the same way.
   const ledgerOnly = (): boolean => {
-    if (diffAgainstLock(options.repo).findings.length === 0) return false;
+    if (!exceptions && diffAgainstLock(options.repo).findings.length === 0) return false;
     const frontmatter = selectSpecs(options.repo);
     return frontmatter.specs.length === 0 && !frontmatter.checks.some((check) => check.status === "error");
   };
-  if (only.length === 0 && (lit.specs.length > 0 || lit.issues.length > 0 || ledgerOnly())) {
+  const ledger = (): boolean => lit.specs.length > 0 || lit.issues.length > 0 || ledgerOnly();
+  // An unproved exception is kept in spec/lock.json, which only the ledger path writes, and whole.
+  if (exceptions && !ledger()) {
+    return { checks: [{ id: "accept.unproved", status: "error", detail: "--unproved records an exception in spec/lock.json, and accept writes no spec/lock.json in a repository whose specs have frontmatter; accept each of them with --only ID, without --unproved" }], records };
+  }
+  if (exceptions && only.length > 0) {
+    return { checks: [{ id: "accept.unproved", status: "error", detail: "an unproved exception is recorded in spec/lock.json, which --only does not write; run accept without --only" }], records };
+  }
+  if (only.length === 0 && ledger()) {
     if (lit.issues.length > 0) {
       return { checks: lit.issues.map((i) => ({ id: `accept.${i.file}`, status: "error", detail: i.message })), records };
     }
@@ -1303,29 +1352,55 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
     if (failed.length > 0) {
       return { checks: pipeline.checks, records };
     }
+    // A stage its tool's absence skipped checked nothing a sign-off could record.
+    const unrun = unrunForTool(pipeline.stages);
+    if (unrun) return { checks: [{ id: "accept.lock", status: "error", detail: `not signed off: ${unrun}` }], records };
     const recorded = lit.specs.length > 0 ? `${lit.specs.length} spec(s)` : "the repository's contracts and removals";
     const unpassed = notPassed(pipeline.stages, pipeline.unrun);
     const also = unpassed ? `; ${unpassed}` : "";
     // Every rule no run checked, a line each: the sentence names only the first few.
     const notRun = pipeline.checks.filter((check) => check.id.startsWith("unrun."));
+    const refused = exceptionRefusal(options.repo, unproved);
+    if (refused) return { checks: [...notRun, { id: "accept.unproved", status: "error", detail: `${refused}; nothing was written` }], records };
     if (!options.apply) {
       const diff = diffAgainstLock(options.repo);
+      const lock = readLockFile(options.repo);
+      const { contracts } = computeSpecSnapshot(options.repo).lock;
+      const ending = Object.keys(lock?.unproved ?? {}).flatMap((unit) => {
+        const why = Object.hasOwn(unproved, unit) ? undefined : exceptionEnded(options.repo, unit, contracts);
+        return why ? [{ id: `accept.unproved.${unit}`, status: "info" as const, detail: `would clear the unproved exception: it ${why}` }] : [];
+      });
+      const adding = Object.entries(unproved).map(([unit, reason]) => ({ id: `accept.unproved.${unit}`, status: "info" as const, detail: `would record an unproved exception: ${reason}` }));
       return {
-        checks: [...notRun, { id: "accept.lock", status: "info", detail: `would record ${recorded} into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write${also}` }],
+        checks: [...notRun, ...adding, ...ending, { id: "accept.lock", status: "info", detail: `would record ${recorded} into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write${also}` }, ...unacceptedLines(options.repo)],
         records,
       };
     }
-    const saved = writeLockFile(options.repo, { allowUnproved: options.unproved === true });
+    const saved = writeLockFile(options.repo, { unprovedUnits: unproved });
     if (!saved.ok) {
       return { checks: [...notRun, { id: "accept.lock", status: "error", detail: saved.error ?? "failed to write spec/lock.json" }], records };
     }
     if (saved.lock) records.push(saved.lock as unknown as Record<string, unknown>);
+    const exceptions: Check[] = [
+      ...Object.entries(unproved).map(([unit, reason]) => ({ id: `accept.unproved.${unit}`, status: "ok" as const, detail: `recorded an unproved exception: ${reason}` })),
+      ...(saved.cleared ?? []).map(({ unit, why }) => ({ id: `accept.unproved.${unit}`, status: "info" as const, detail: `cleared the unproved exception: it ${why}` })),
+    ];
     return {
-      checks: [...notRun, { id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${recorded}${also}` }],
+      checks: [...notRun, ...exceptions, { id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${recorded}${also}` }, ...unacceptedLines(options.repo)],
       records,
     };
   }
-  if (only.length === 0) return { checks: [{ id: "accept", status: "error", detail: "name the spec to accept with --only ID" }], records };
+  if (only.length === 0) {
+    // No spec of either kind, and nothing in the ledger (ledgerOnly said so): there is nothing to name.
+    const frontmatter = selectSpecs(options.repo);
+    if (frontmatter.specs.length === 0 && !frontmatter.checks.some((check) => check.status === "error")) {
+      const first = existsSync(join(options.repo, REGISTRY_FILE)) ? "Write a spec with" : "Start the registry with `agentctl spec init --repo . --apply`, then write a spec with";
+      return { checks: [{ id: "accept", status: "error", detail: `nothing to sign off yet: there is no spec file and no change waiting. ${first} \`agentctl spec new --repo . --name <area> --apply\`, and check it with \`agentctl spec check --repo .\` before you sign it off` }], records };
+    }
+    const left = specAcceptance(options.repo).unaccepted.map((spec) => spec.id);
+    const named = left.length === 0 ? "" : `; not accepted: ${left.join(", ")}`;
+    return { checks: [{ id: "accept", status: "error", detail: `name the spec to accept with --only ID${named}` }], records };
+  }
   const { specs, checks } = selectSpecs(options.repo, only);
   if (checks.some((check) => check.status === "error")) return { checks: [...checks, { id: "accept", status: "error", detail: "fix the spec files first; nothing was accepted" }], records };
   const head = git(options.repo, ["rev-parse", "HEAD"]);
@@ -1503,7 +1578,19 @@ export async function kitCommand(subcommand: string, args: SpecArgs, options: { 
       return kitReport(subcommand, checks, { json: options.json, title: "Spec review", extra: { diffs } });
     }
     case "accept": {
-      const { checks, records } = await acceptChecks({ repo: options.repo, only, apply: args.flags.has("--apply"), unproved: args.flags.has("--unproved") });
+      // Each `--unproved UNIT=REASON` records an exception; the reason runs to the end of the value.
+      const unproved: Record<string, string> = {};
+      for (const value of args.values.get("--unproved") ?? []) {
+        const equals = value.indexOf("=");
+        const unit = equals === -1 ? "" : value.slice(0, equals).trim();
+        const reason = equals === -1 ? "" : value.slice(equals + 1).trim();
+        if (unit === "" || reason === "") {
+          console.error(`--unproved ${value} is not UNIT=REASON, as --unproved "src/pay.ts#refund=the total is checked where it is read"`);
+          return 2;
+        }
+        unproved[unit] = reason;
+      }
+      const { checks, records } = await acceptChecks({ repo: options.repo, only, apply: args.flags.has("--apply"), unproved });
       return kitReport(subcommand, checks, { json: options.json, title: args.flags.has("--apply") ? "Spec accept" : "Spec accept (dry run)", extra: { records } });
     }
     case "gen": {

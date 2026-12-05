@@ -7,7 +7,7 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { planCiInit } from "./ci-init.ts";
+import { CI_WAITS, ciWaitsFor, planCiInit } from "./ci-init.ts";
 import { CHECK_STAGES, isRepoId, linkRefusal, readOnlyReason, repoPath, repoRef, toolchainProbe, workspaceRepos } from "./console-api.ts";
 import { ROOT, labelFor, parseArgs } from "./core.ts";
 import { isRefused, refusalOf } from "./managed-files.ts";
@@ -19,6 +19,7 @@ import { MAX_RECORD_BYTES, canonicalRepo, processAlive, runLogPath, stateDir, ty
 import { planLinks } from "./skill-links.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
 import { findLiterateSpecFiles, loadLiterateSpecs, loadXConfig, type LiterateIssue, type LiterateRule, type LiterateSpec, type LoadedLiterateSpecs, type QuintRole, type XConfig } from "./spec-literate.ts";
+import { specAcceptance, type UnacceptedSpec } from "./spec-kit.ts";
 import { diffAgainstLock, lockFilePath, type ReviewFinding } from "./spec-lock.ts";
 import { CHECK_SAMPLES, CHECK_STEPS, FALSE_ALONE_FIX, STAGES, STAGE_FIXES, analyzeAndSynthesizeQuintModule, checksState, isConstantRule, judgedDigests, namedUnstepped, nextStep, ruleCitations, stageFix, type StageName, type StageOutcome } from "./spec-pipeline.ts";
 import { REGISTRY_FILE } from "./spec-registry.ts";
@@ -170,13 +171,16 @@ function stageLines(record: RunRecord, clean: Clean): StageLine[] {
 
 /** An entry that did not run (planned, or its tool missing) reads as skipped. */
 const testStatus = (value: unknown): StageStatus => (value === "ok" || value === "warn" || value === "error" ? value : "skipped");
+/** A registry result that did not pass: a failure, or an advisory entry that failed or did not run. */
+const unpassedTest = (status: StageStatus): boolean => status === "error" || status === "warn";
 
 /** A record's registry results, of a whole check or of a filtered one. */
 function testLines(record: RunRecord, clean: Clean): TestLine[] {
   const checks = Array.isArray(record.checks) ? record.checks : Array.isArray(record.partial) ? record.partial : [];
   return checks.flatMap((check) => {
     if (!check || typeof check.id !== "string") return [];
-    return [{ id: clean(check.id, 120), status: testStatus(check.status), detail: clean(check.detail, 200), ...(typeof check.command === "string" && check.command ? { command: clean(check.command, 200) } : {}) }];
+    const gate = check.gate === "advisory" || check.gate === "required" ? { gate: check.gate as "advisory" | "required" } : {};
+    return [{ id: clean(check.id, 120), status: testStatus(check.status), detail: clean(check.detail, 200), ...(typeof check.command === "string" && check.command ? { command: clean(check.command, 200) } : {}), ...gate }];
   });
 }
 
@@ -187,9 +191,13 @@ function testCount(record: RunRecord, lines: ReadonlyArray<TestLine>, status: St
   return Object.entries(totals).reduce((sum, [raw, count]) => sum + (testStatus(raw) === status && typeof count === "number" ? count : 0), 0);
 }
 
-/** What counted, then what failed when nothing counted says so: a failed run never sums up as passed. */
-function summaryOf(count: (status: StageStatus) => number, unsaid?: "command" | "check"): string {
-  const tallies = [[count("ok"), "passed"], [count("error"), "failed"], [count("warn"), count("warn") === 1 ? "warning" : "warnings"], [count("skipped"), "skipped"]] as const;
+/**
+ * What counted, then what failed when nothing counted says so: a failed run never sums up as
+ * passed. A registry result that warned is an advisory entry that did not pass.
+ */
+function summaryOf(count: (status: StageStatus) => number, unsaid?: "command" | "check", registry = false): string {
+  const warned = registry ? "not passed (advisory)" : count("warn") === 1 ? "warning" : "warnings";
+  const tallies = [[count("ok"), "passed"], [count("error"), "failed"], [count("warn"), warned], [count("skipped"), "skipped"]] as const;
   const parts = tallies.filter(([n]) => n > 0).map(([n, words]) => `${n} ${words}`);
   if (unsaid) parts.push(unsaid === "command" ? "the command failed" : "a check failed");
   const words = parts.join(" · ") || "Nothing ran";
@@ -228,7 +236,7 @@ function standingTests(reports: ReadonlyArray<RunRecord>, changed: (record: RunR
     // An entry that ran again replaces its result and its acceptance.
     const replaced = new Set(lines.flatMap((line) => (line.id.startsWith("spec.") ? [line.id, `acceptance.${line.id.slice("spec.".length)}`] : [line.id])));
     results = [...results.filter((result) => !replaced.has(result.line.id) && !REGISTRY_LINE.test(result.line.id)), ...lines.map((line) => ({ line, record }))];
-    if (!changed(record)) unlisted += Math.max(0, testCount(record, lines, "error") - lines.filter((line) => line.status === "error").length);
+    if (!changed(record)) unlisted += Math.max(0, testCount(record, lines, "error") + testCount(record, lines, "warn") - lines.filter((line) => unpassedTest(line.status)).length);
   }
   // Dated by the newest check that still shows, or by the whole one when nothing does.
   const newest = reports.filter((record, index) => (index === 0 && Array.isArray(record.checks)) || results.some((result) => result.record === record)).at(-1);
@@ -472,9 +480,15 @@ function storyCounts(stories: ReadonlyArray<StoryStatus>, cut?: number): Counts[
   return { label: total === 0 ? "No stories yet" : `${tested} of ${total} tested`, ...(sub ? { sub } : {}), total, tested };
 }
 
-function signoffCounts(waiting: number, lock: boolean): Counts["signoff"] {
-  const label = waiting ? `${plural(waiting, "change")} waiting` : lock ? "Signed off" : "Nothing to sign off";
-  return { label, ...(waiting && !lock ? { sub: "Never signed off" } : {}), waiting, lock };
+/**
+ * The literate specs' sign-off, and the frontmatter specs' acceptances: a spec none covers as
+ * it is keeps the repository from reading as signed off.
+ */
+function signoffCounts(waiting: number, lock: boolean, accepted = 0, unaccepted = 0): Counts["signoff"] {
+  const specs = `${plural(unaccepted, "spec")} not accepted`;
+  const label = waiting ? `${plural(waiting, "change")} waiting` : unaccepted ? specs : lock || accepted ? "Signed off" : "Nothing to sign off";
+  const sub = waiting && !lock ? "Never signed off" : waiting && unaccepted ? specs : undefined;
+  return { label, ...(sub ? { sub } : {}), waiting, lock, ...(accepted ? { accepted } : {}), ...(unaccepted ? { unaccepted } : {}) };
 }
 
 /** The notes on the prototypes the console lists, and the first prototype with an open one. */
@@ -525,6 +539,8 @@ function readSources(path: string): Sources {
 // ── problems ────────────────────────────────────────────────────────────────────────
 
 const TEST_FIX = "Fix it, then run `agentctl spec check` in a terminal: the console's check does not run the registry's checks.";
+/** An advisory entry's result never fails the check, so nothing else would say it did not pass. */
+const ADVISORY_FIX = "Its gate is advisory, so it does not fail the check or CI, and it has not passed. Fix it, then run `agentctl spec check` in a terminal: the console's check does not run the registry's checks.";
 /** The command a failing stage names; the other stages name none, and never `--unproved`. */
 const STAGE_COMMANDS: Partial<Record<StageName, string>> = { model: "agentctl spec check --repo .", types: "npx tsc --noEmit", replay: "agentctl spec gen --repo ." };
 /** What a spec that cannot be read as written names: it lists each such issue without running a check. */
@@ -579,7 +595,11 @@ function stageProblems(lines: ReadonlyArray<StageLine>, covered: ReadonlySet<str
 }
 
 function testProblems(lines: ReadonlyArray<TestLine>): Problem[] {
-  return lines.filter((line) => line.status === "error").map((line) => ({ id: `test:${line.id}`, kind: "test" as const, title: `${line.id} failed`, detail: line.detail.split("\n")[0], fix: TEST_FIX, command: "agentctl spec check", route: CHECK_ROUTE, stale: false }));
+  return lines.filter((line) => unpassedTest(line.status)).map((line) => {
+    const advisory = line.status === "warn";
+    const what = line.detail.startsWith("not run:") ? "did not run" : "failed";
+    return { id: `test:${line.id}`, kind: "test" as const, title: `${line.id} ${what}${advisory ? " (advisory)" : ""}`, detail: line.detail.split("\n")[0], fix: advisory ? ADVISORY_FIX : TEST_FIX, command: "agentctl spec check", route: CHECK_ROUTE, stale: false };
+  });
 }
 
 /** Ids stay unique when two problems share a line or a rule heading. */
@@ -598,6 +618,8 @@ type Facts = {
   readonly history: History;
   readonly stale: boolean;
   readonly noSpecs: boolean;
+  /** No registry: the check reads it first and fails without it, so it comes before a spec. */
+  readonly noRegistry: boolean;
   readonly issues: number;
   readonly specs: number;
   /** Some spec has Quint for the check to typecheck. */
@@ -617,6 +639,8 @@ type Facts = {
   readonly openPrototype?: string;
   /** The checkout takes no writes, its spec folder included (readOnlyReason). */
   readonly readOnly: boolean;
+  /** Frontmatter specs no acceptance covers as they are, which the frozen check fails on. */
+  readonly unaccepted: ReadonlyArray<UnacceptedSpec>;
 };
 
 type Row = { readonly state: RepoState; readonly next: NextStep; readonly check: { readonly state: StepState; readonly detail: string } };
@@ -651,7 +675,9 @@ function decide(facts: Facts): Row {
       state: "no-specs",
       next: facts.readOnly
         ? { id: "write", label: "New app", detail: "No spec can be written here. Start a repository of your own from a blueprint.", route: "#/new" }
-        : { id: "write", label: "Write a spec", detail: "A spec holds the stories and rules the check tests.", route: "#/home", action: "new-spec", command: "agentctl spec new --name <area>" },
+        : facts.noRegistry
+          ? { id: "write", label: "Start the spec registry", detail: `The check reads ${REGISTRY_FILE} first, and fails until it is there. A spec comes next.`, route: specRoute({ tab: "coverage" }), command: "agentctl spec init --apply" }
+          : { id: "write", label: "Write a spec", detail: "A spec holds the stories and rules the check tests.", route: "#/home", action: "new-spec", command: "agentctl spec new --name <area> --apply" },
       check: { state: "todo", detail: "Not checked yet" },
     };
   }
@@ -676,20 +702,31 @@ function decide(facts: Facts): Row {
       check: { state: "todo", detail: "Model not checked" },
     };
   }
-  // A story that reads as untested may be cited in a file the scan did not read.
-  if (untested > 0 && facts.cut === undefined) {
-    return {
-      state: "untested",
-      next: { id: "test", label: `Test ${plural(untested, "story", "stories")}`, detail: "Cite each rule in a test that checks it.", route: specRoute({ ...(facts.untestedSpec ? { spec: facts.untestedSpec } : {}), tab: "coverage" }) },
-      check: { state: "current", detail: `${counts.stories.tested} of ${counts.stories.total} stories tested` },
-    };
-  }
-  // Nothing can be signed off or resolved in a repository the console cannot write into.
+  // A change waiting for sign-off fails the frozen check CI runs, so it comes before the stories
+  // still to test. Nothing can be signed off or resolved in a repository the console cannot write into.
+  const testing = untested > 0 && facts.cut === undefined ? { state: "current" as const, detail: `${counts.stories.tested} of ${counts.stories.total} stories tested` } : undefined;
   if (counts.signoff.waiting > 0 && !facts.readOnly) {
     return {
       state: "changes-waiting",
       next: { id: "review", label: `Review ${plural(counts.signoff.waiting, "change")}`, detail: "Read each change, then sign off.", route: specRoute({ ...(facts.waitingSpec ? { spec: facts.waitingSpec } : {}), view: "review" }), command: "agentctl review" },
-      check: done,
+      check: testing ?? done,
+    };
+  }
+  // The console signs off literate specs only: a frontmatter spec is accepted in a terminal.
+  const [unaccepted] = facts.unaccepted;
+  if (unaccepted && !facts.readOnly) {
+    return {
+      state: "changes-waiting",
+      next: { id: "review", label: `Accept ${plural(facts.unaccepted.length, "spec")}`, detail: `Spec ${unaccepted.id} ${unaccepted.detail}. Review it, then accept it in a terminal: \`agentctl spec accept --only ${unaccepted.id} --apply\`.`, route: CHECK_ROUTE, command: `agentctl spec review --only ${unaccepted.id}` },
+      check: testing ?? done,
+    };
+  }
+  // A story that reads as untested may be cited in a file the scan did not read.
+  if (testing) {
+    return {
+      state: "untested",
+      next: { id: "test", label: `Test ${plural(untested, "story", "stories")}`, detail: "Cite each rule in a test that checks it.", route: specRoute({ ...(facts.untestedSpec ? { spec: facts.untestedSpec } : {}), tab: "coverage" }) },
+      check: testing,
     };
   }
   if (counts.notes.open > 0 && !facts.readOnly) {
@@ -703,7 +740,11 @@ function decide(facts: Facts): Row {
   const allPassed = facts.stageLines.length === STAGES.length && facts.stageLines.every((line) => line.status === "ok");
   const skipped = recordedStages(history.last).length === 0 ? 0 : facts.stageLines.filter((line) => line.status === "skipped").length;
   const unread = untested > 0 && facts.cut !== undefined ? ` ${sentence(firstFilesRead(facts.cut))}` : "";
-  const held = [counts.signoff.waiting ? `${plural(counts.signoff.waiting, "change")} cannot be signed off` : "", counts.notes.open ? `${plural(counts.notes.open, "note")} cannot be resolved` : ""].filter(Boolean);
+  const held = [
+    counts.signoff.waiting ? `${plural(counts.signoff.waiting, "change")} cannot be signed off` : "",
+    counts.signoff.unaccepted ? `${plural(counts.signoff.unaccepted, "spec")} cannot be accepted` : "",
+    counts.notes.open ? `${plural(counts.notes.open, "note")} cannot be resolved` : "",
+  ].filter(Boolean);
   const lead = facts.readOnly && held.length ? `Read-only here: ${listOf(held)}.` : "Nothing to do.";
   return {
     state: "all-green",
@@ -713,11 +754,11 @@ function decide(facts: Facts): Row {
 }
 
 function signoffStep(counts: Counts["signoff"], readOnly: boolean): Pick<Step, "state" | "detail"> {
-  if (counts.waiting) {
-    const waiting = `${plural(counts.waiting, "change")} waiting`;
+  if (counts.waiting || counts.unaccepted) {
+    const waiting = counts.waiting ? `${plural(counts.waiting, "change")} waiting` : `${plural(counts.unaccepted ?? 0, "spec")} not accepted`;
     return readOnly ? { state: "todo", detail: `${waiting} · read-only here` } : { state: "current", detail: waiting };
   }
-  if (counts.lock) return { state: "done", detail: "Signed off" };
+  if (counts.lock || counts.accepted) return { state: "done", detail: "Signed off" };
   return { state: "todo", detail: readOnly ? "Read-only here" : "Nothing to sign off yet" };
 }
 
@@ -775,11 +816,12 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
   ]);
 
   const notes = noteCounts(path, ref.id);
+  const acceptance = specAcceptance(path);
   const checked = last !== undefined;
   const counts: Counts = {
     rules: ruleCounts(rules.map((item) => item.rule), checked),
     stories: storyCounts(judged.flatMap((item) => item.stories), cut),
-    signoff: ledgerRead ? signoffCounts(findings.length, ledger.lockPresent) : { label: "Not read", waiting: 0, lock: false },
+    signoff: ledgerRead ? signoffCounts(findings.length, ledger.lockPresent, acceptance.accepted, acceptance.unaccepted.length) : { label: "Not read", waiting: 0, lock: false },
     notes: notes.counts,
   };
 
@@ -807,12 +849,14 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     };
   });
 
-  const entries = !("missing" in registry) && (!registry.decoded.ok || (registry.decoded.registry.spec ?? []).length > 0);
+  // A planned entry never runs, so a registry of plans alone, as spec init writes it, still waits for a spec.
+  const entries = !("missing" in registry) && (!registry.decoded.ok || (registry.decoded.registry.spec ?? []).some((entry) => entry.status !== "planned"));
   const readOnly = readOnlyReason(path, loaded.config.specDir);
   const facts: Facts = {
     history,
     stale,
     noSpecs: loaded.specs.length === 0 && loaded.issues.length === 0 && findings.length === 0 && !entries,
+    noRegistry: "missing" in registry,
     issues: issues.length,
     specs: loaded.specs.length,
     typecheckable: loaded.specs.some((spec) => spec.rules.some((rule) => rule.quintBlocks.length > 0)),
@@ -827,6 +871,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     firstSpec: loaded.specs[0]?.file,
     openPrototype: notes.first,
     readOnly: readOnly !== undefined,
+    unaccepted: acceptance.unaccepted,
   };
   const row = decide(facts);
 
@@ -874,7 +919,7 @@ function checkInfo(history: History, stale: boolean, lines: ReadonlyArray<StageL
       status: last.status === "ok" ? "ok" : "error",
       duration_ms: typeof last.duration_ms === "number" && Number.isFinite(last.duration_ms) ? Math.max(0, Math.round(last.duration_ms)) : 0,
       stages: lines,
-      summary: summaryOf((status) => (staged ? lines.filter((line) => line.status === status).length : testCount(last, registry, status)), unsaid),
+      summary: summaryOf((status) => (staged ? lines.filter((line) => line.status === status).length : testCount(last, registry, status)), unsaid, !staged),
       skipped: staged ? lines.filter((line) => line.status === "skipped").map((line) => line.title) : [],
       ...(next ? { agent_next: next } : {}),
     };
@@ -987,15 +1032,25 @@ const CI_RESULTS = {
   create: { state: "todo", detail: "No spec check workflow yet." },
 } as const;
 
-function ciResult(path: string): StepResult {
+const CI_COMMAND = "agentctl ci init --repo . --apply";
+
+/**
+ * The CI step, with the command that does it. While the check the workflow runs cannot pass
+ * (no registry, or nothing to run), the step is neither recommended nor done: it says what
+ * comes first instead, whether or not the workflow is already there.
+ */
+function ciResult(path: string): StepResult & { readonly command?: string } {
   try {
     const plan = planCiInit(path);
     const [op] = plan.ops;
     // A workflow whose place cannot be used has no local edits: nothing is there to keep.
-    if (!plan.problem && isRefused(op)) return failure(refusalOf(op));
-    return plan.problem ? failure(plan.problem) : CI_RESULTS[op.status];
+    if (!plan.problem && isRefused(op)) return { ...failure(refusalOf(op)), command: CI_COMMAND };
+    if (plan.problem) return { ...failure(plan.problem), command: CI_COMMAND };
+    const waits = ciWaitsFor(path);
+    if (waits) return { state: "todo", detail: `${op.status === "create" ? "Not yet:" : "The workflow is here, but"} ${CI_WAITS[waits].why}. ${CI_WAITS[waits].first}` };
+    return { ...CI_RESULTS[op.status], command: CI_COMMAND };
   } catch (error) {
-    return failure(error);
+    return { ...failure(error), command: CI_COMMAND };
   }
 }
 
@@ -1014,7 +1069,7 @@ export async function setupStatus(path: string, ref: RepoRef, options: SetupOpti
   const setup: SetupStatus["steps"] = [
     { id: "tools", label: "Install the verification tools", optional: false, scope: "machine", ...tools, command: `${shellPath(`${store}/scripts/setup-toolchains.sh`)} install --apply`, check: "agentctl spec toolchains", route: "#/setup?section=tools" },
     { id: "agents", label: "Connect your agents", optional: true, scope: "repository", ...agentsResult(path), command: "agentctl skills link --repo . --apply", check: "agentctl skills link --repo .", route: "#/setup?section=agents" },
-    { id: "ci", label: "Add the CI check", optional: true, scope: "repository", ...ciResult(path), command: "agentctl ci init --repo . --apply", check: "agentctl ci init --repo .", route: "#/setup?section=ci" },
+    { id: "ci", label: "Add the CI check", optional: true, scope: "repository", ...ciResult(path), check: "agentctl ci init --repo .", route: "#/setup?section=ci" },
   ];
   const done = setup.filter((step) => step.state === "done").length;
   return { status: "ok", v: STATUS_VERSION, repo: ref, done, total: setup.length, label: `${done} of ${setup.length}`, steps: setup, probed_at: probe.at };

@@ -58,9 +58,10 @@ function shellChecks(folder: string): void {
   assert(inventory.status === 0 && inventory.stdout.includes("missing"), `repos inventory failed without a locale: ${inventory.stderr.slice(0, 300)}`);
 }
 
-// 1Password's command line asks its questions on the controlling terminal. A doctor that no one
-// at a keyboard runs (the console's, a backup's) gives the secret stores a session of their own,
-// where there is no terminal to paint over or to read keys from.
+// 1Password's command line asks its questions on the controlling terminal, and asking it can bring
+// up 1Password's unlock prompt, so doctor asks it only with --1password. A doctor that no one at a
+// keyboard runs (the console's, a backup's) gives the secret stores a session of their own, where
+// there is no terminal to paint over or to read keys from.
 function probeSessionChecks(folder: string): void {
   const shim = join(folder, "probes");
   const log = join(folder, "probes.log");
@@ -72,12 +73,72 @@ function probeSessionChecks(folder: string): void {
   script(join(shim, "secret-tool"), ["#!/bin/sh", record, "exit 1"]);
   const closed = "http://127.0.0.1:9";
   const env = { ...process.env, HOME: join(folder, "probe-home"), USER: "tester", CI_ROOT: join(folder, "probe-ci"), PATH: [shim, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter), AGENT_CONFIGS_SECRET_BACKEND: "", AGENT_CONFIGS_OP_BINARY: join(shim, "op"), OLLAMA_HOST: closed, OMLX_BASE_URL: closed, OMNIROUTE_BASE_URL: closed, COMPANION_HUB_BASE_URL: closed, COMPANION_MEMORY_BASE_URL: closed };
-  const checked = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "doctor", "--json"], { env, input: "", encoding: "utf8", timeout: 60_000 });
-  assert(JSON.parse(checked.stdout || "{}").checks?.some((check: { id: string }) => check.id === "credential-backend.onepassword"), `doctor did not report: ${checked.stderr}`);
-  const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => line.trim().split(/\s+/));
-  assert(calls.filter(([name]) => name === "op").length === 2 && calls.some(([name]) => name !== "op"), `doctor did not probe the secret stores: ${JSON.stringify(calls)}`);
+  const run = (...args: string[]) => {
+    writeFileSync(log, "");
+    const checked = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "doctor", "--json", ...args], { env, input: "", encoding: "utf8", timeout: 60_000 });
+    const checks = (JSON.parse(checked.stdout || "{}").checks ?? []) as Array<{ id: string; status: string; detail: string }>;
+    assert(checks.some((check) => check.id === "credential-backend.onepassword"), `doctor ${args.join(" ")} did not report: ${checked.stderr}`);
+    return { checks, calls: readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => line.trim().split(/\s+/)) };
+  };
+  // Not asked for: 1Password is left alone, and doctor says how to ask it.
+  const quiet = run();
+  const backend = quiet.checks.find((check) => check.id === "credential-backend.onepassword")!;
+  assert(!quiet.calls.some(([name]) => name === "op") && quiet.calls.some(([name]) => name === "security" || name === "secret-tool"), `doctor without --1password ran: ${JSON.stringify(quiet.calls)}`);
+  assert(backend.status === "info" && backend.detail.includes("agentctl doctor --1password"), `doctor without --1password says of 1Password: ${JSON.stringify(backend)}`);
+  const credential = quiet.checks.find((check) => check.id === "credential.openai")!;
+  assert(credential.status === "info" && credential.detail.includes("1Password was not asked"), `doctor without --1password calls a credential missing that may be in 1Password: ${JSON.stringify(credential)}`);
+  // Asked for: the vault and its items, each store in a session of its own.
+  const { calls } = run("--1password");
+  assert(calls.filter(([name]) => name === "op").length === 2 && calls.some(([name]) => name !== "op"), `doctor --1password did not probe the secret stores: ${JSON.stringify(calls)}`);
   const attached = calls.filter(([, pid, group]) => pid !== group);
   assert(attached.length === 0, `a doctor with no one at the keyboard ran a secret store in its own terminal session: ${JSON.stringify(attached)}`);
+}
+
+// doctor looks at every workspace checkout with `git status`, which takes index.lock and rewrites
+// .git/index when it can. Agents work in those checkouts, so every Git command doctor runs only
+// reads: GIT_OPTIONAL_LOCKS=0.
+function doctorGitChecks(folder: string): void {
+  const shim = join(folder, "git-probes");
+  const log = join(folder, "git.log");
+  mkdirSync(shim);
+  script(join(shim, "git"), ["#!/bin/sh", `echo "GIT_OPTIONAL_LOCKS=\${GIT_OPTIONAL_LOCKS:-unset} $*" >> '${log}'`, 'if [ "$1" = --version ]; then echo "git version 2.99.0"; fi']);
+  // The keychain stays out of it.
+  script(join(shim, "security"), ["#!/bin/sh", "exit 44"]);
+  script(join(shim, "secret-tool"), ["#!/bin/sh", "exit 1"]);
+  const ciRoot = join(folder, "git-ci");
+  mkdirSync(join(ciRoot, "CI-Common", ".git"), { recursive: true });
+  const closed = "http://127.0.0.1:9";
+  const env = { ...process.env, HOME: join(folder, "git-home"), USER: "tester", CI_ROOT: ciRoot, PATH: [shim, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter), AGENT_CONFIGS_SECRET_BACKEND: "native", AGENT_CONFIGS_OP_BINARY: join(folder, "no-op"), OLLAMA_HOST: closed, OMLX_BASE_URL: closed, OMNIROUTE_BASE_URL: closed, COMPANION_HUB_BASE_URL: closed, COMPANION_MEMORY_BASE_URL: closed };
+  const checked = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "doctor", "--json"], { env, input: "", encoding: "utf8", timeout: 60_000 });
+  const repos = JSON.parse(checked.stdout || "{}").checks?.find((check: { id: string }) => check.id === "workspace.repositories");
+  assert(repos?.detail?.startsWith("1 present"), `doctor did not find the one workspace checkout: ${JSON.stringify(repos)} ${checked.stderr}`);
+  const calls = readFileSync(log, "utf8").trim().split("\n");
+  assert(calls.some((line) => line.endsWith(`-C ${join(ciRoot, "CI-Common")} status --porcelain`)), `doctor did not look at the workspace checkout: ${JSON.stringify(calls)}`);
+  const locking = calls.filter((line) => !line.startsWith("GIT_OPTIONAL_LOCKS=0 "));
+  assert(locking.length === 0, `doctor ran Git without GIT_OPTIONAL_LOCKS=0, so it can take index.lock in a checkout someone works in: ${JSON.stringify(locking)}`);
+}
+
+// An endpoint doctor cannot reach is reported with what stopped it (fetch keeps that in
+// error.cause), not as "unreachable: TypeError". Only loopback addresses are tried.
+function doctorEndpointChecks(folder: string): void {
+  const shim = join(folder, "endpoint-probes");
+  mkdirSync(shim);
+  script(join(shim, "security"), ["#!/bin/sh", "exit 44"]);
+  script(join(shim, "secret-tool"), ["#!/bin/sh", "exit 1"]);
+  // A port nothing listens on: taken from the system, then let go.
+  const port = Number(spawnSync(process.execPath, ["-e", 'const server = require("node:net").createServer().listen(0, "127.0.0.1", () => { process.stdout.write(String(server.address().port)); server.close(); });'], { encoding: "utf8", timeout: 10_000 }).stdout);
+  assert(port > 0, "could not find a free port");
+  const env = { ...process.env, HOME: join(folder, "endpoint-home"), USER: "tester", CI_ROOT: join(folder, "endpoint-ci"), PATH: [shim, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter), AGENT_CONFIGS_SECRET_BACKEND: "native", AGENT_CONFIGS_OP_BINARY: join(folder, "no-op"), OLLAMA_HOST: `http://127.0.0.1:${port}`, OMLX_BASE_URL: `http://localhost:${port}`, OMNIROUTE_BASE_URL: "http://127.0.0.1:9", COMPANION_HUB_BASE_URL: `http://127.0.0.1:${port}`, COMPANION_MEMORY_BASE_URL: `http://127.0.0.1:${port}` };
+  const checked = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "doctor", "--json"], { env, input: "", encoding: "utf8", timeout: 60_000 });
+  const checks = (JSON.parse(checked.stdout || "{}").checks ?? []) as Array<{ id: string; detail: string }>;
+  const detail = (id: string) => checks.find((check) => check.id === id)?.detail ?? `no ${id} check: ${checked.stderr}`;
+  assert(new RegExp(`^/api/tags unreachable: connect ECONNREFUSED 127\\.0\\.0\\.1:${port} \\(2 attempts, \\d+ms\\)$`, "u").test(detail("runtime.ollama")), `doctor says of a refused connection: ${detail("runtime.ollama")}`);
+  // localhost may have two addresses, each refused on its own.
+  assert(detail("runtime.omlx").startsWith("/v1/models unreachable: connect ECONNREFUSED ") && detail("runtime.omlx").includes(`:${port}`), `doctor says of localhost refusing: ${detail("runtime.omlx")}`);
+  // A port fetch never connects to says so.
+  assert(detail("runtime.omniroute.models").startsWith("/v1/models unreachable: bad port ("), `doctor says of a port fetch refuses: ${detail("runtime.omniroute.models")}`);
+  assert(detail("runtime.companion-hub").startsWith("/health unreachable: connect ECONNREFUSED"), `doctor says of the Hub: ${detail("runtime.companion-hub")}`);
+  assert(!checks.some((check) => check.id.startsWith("runtime.") && check.detail.includes("TypeError")), `a runtime check still hides its cause: ${JSON.stringify(checks.filter((check) => check.id.startsWith("runtime.")))}`);
 }
 
 function hermesChecks(folder: string): void {
@@ -148,6 +209,10 @@ export function storeCommandChecks(): void {
     else console.log("store command checks: skipped the shell commands, which need zsh");
     if (process.platform !== "win32") probeSessionChecks(folder);
     else console.log("store command checks: skipped the secret-store probes, which need a POSIX shell");
+    if (process.platform !== "win32") doctorGitChecks(folder);
+    else console.log("store command checks: skipped doctor's Git commands, which need a POSIX shell");
+    if (process.platform !== "win32") doctorEndpointChecks(folder);
+    else console.log("store command checks: skipped doctor's endpoints, which need a POSIX shell");
     if (process.platform !== "win32") hermesChecks(folder);
     renderChecks(folder);
     auditCheck();

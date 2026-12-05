@@ -4,6 +4,7 @@
 // GET /api/console/simulate end to end. The checks that need Quint run when it is installed
 // and are reported as skipped otherwise.
 
+import "./run-state.test.ts";
 import { spawn } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
@@ -416,8 +417,8 @@ async function fixtureChecks(repo: string): Promise<void> {
   // A record parameter's candidates: its domain and the records of its type in the state.
   const rich = synthesizeSimulationModule(simulationModel(spec("rich")), []).code.split("\n");
   for (const line of [
-    '  pure def __sim_args_0(__s: State): Set[(int, str)] = tuples(Set(-1, 0, 1, 5).union(__sim_vals_0(__s)), Set("a", "b").union(__sim_vals_1(__s)))',
-    '  pure def __sim_args_1(__s: State): Set[Item] = tuples(Set(-1, 0, 1, 5), Set("a", "b")).map(__d0 => { id: __d0._1, label: __d0._2 }).union(__sim_vals_2(__s))',
+    '  pure def __sim_args_0(__s: State): Set[(int, str)] = tuples(Set(-1, 0, 1, 5).union(__sim_vals_0(__s)), Set("a", "b", "none").union(__sim_vals_1(__s)))',
+    '  pure def __sim_args_1(__s: State): Set[Item] = tuples(Set(-1, 0, 1, 5), Set("a", "b", "none")).map(__d0 => { id: __d0._1, label: __d0._2 }).union(__sim_vals_2(__s))',
   ]) assert(rich.includes(line), `the rich module lacks: ${line.trim()}`);
 
   // Quint's errors, mapped back: the first one is the message; every place, quoted line and
