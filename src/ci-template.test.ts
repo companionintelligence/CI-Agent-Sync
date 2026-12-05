@@ -186,6 +186,51 @@ function storeWorkflowChecks(): void {
   assert(/^readonly version=\d+\.\d+\.\d+$/mu.test(rust) && rust.includes('rustup default "$version"'), ".github/scripts/install-rust.sh does not pin one Rust release");
 }
 
+/**
+ * The store's verify workflow runs the tests that need Quint: it installs the Quint, Java and
+ * evaluator toolchains.yaml pins, seeds Apalache for TLC from its checksummed archive, and does
+ * so before verify.sh, with npm scripts off.
+ */
+function storeQuintChecks(dir: string): string[] {
+  const text = readFileSync(join(ROOT, ".github", "workflows", "verify.yml"), "utf8");
+  const workflow = parseYaml(text) as any;
+  const env = workflow.env as Record<string, string>;
+  const toolchains = (parseYaml(readFileSync(join(ROOT, "integrations", "verification", "toolchains.yaml"), "utf8")) as { toolchains: Toolchain[] }).toolchains;
+  const quint = toolchains.find((item) => item.id === "quint")!;
+  const component = (name: string) => quint.components?.find((item) => item.name === name);
+  const evaluator = component("Quint Rust evaluator");
+  const apalache = component("Apalache");
+  const integrity = quint.install?.find((channel) => channel.channel === "npm")?.integrity;
+  assert(env.QUINT_VERSION === quint.version && env.QUINT_EVALUATOR_VERSION === `v${evaluator?.version}` && env.APALACHE_VERSION === apalache?.version, `verify.yml pins Quint ${env.QUINT_VERSION}, evaluator ${env.QUINT_EVALUATOR_VERSION} and Apalache ${env.APALACHE_VERSION}, not what toolchains.yaml pins`);
+  assert(integrity !== undefined && text.includes(`pinned="${integrity}"`), "verify.yml does not check the npm integrity toolchains.yaml pins for Quint");
+  for (const target of ["aarch64-apple-darwin", "x86_64-apple-darwin"]) {
+    const sha256 = evaluator?.sha256?.[`quint_evaluator-${target}.tar.gz`];
+    assert(sha256 !== undefined && text.includes(`target=${target}; evaluator_sha256=${sha256} ;;`), `verify.yml does not check the ${target} evaluator against the sha256 toolchains.yaml pins`);
+  }
+  const apalacheSha = apalache?.sha256 as unknown;
+  assert(typeof apalacheSha === "string" && text.includes(`/apalache.tgz" "$RUNNER_TEMP/apalache.tgz" ${apalacheSha}\n`), "verify.yml does not check Apalache against the sha256 toolchains.yaml pins");
+
+  const steps = workflow.jobs.verify.steps as any[];
+  const at = (find: (step: any) => boolean): number => steps.findIndex(find);
+  const java = steps[at((step) => String(step.uses ?? "").startsWith("actions/setup-java@"))];
+  assert(/^actions\/setup-java@[0-9a-f]{40}$/u.test(String(java?.uses)) && java.with?.distribution === "temurin" && String(java.with?.["java-version"]) === "21", "verify.yml does not set up Temurin 21 from a pinned actions/setup-java");
+  assert(text.includes(`uses: ${java.uses} # v`), "verify.yml's actions/setup-java lost the tag beside its commit");
+  const verify = at((step) => /(^|[\s/])scripts\/verify\.sh\b/u.test(String(step.run ?? "")));
+  const install = at((step) => String(step.run ?? "").includes("@informalsystems/quint@${QUINT_VERSION}"));
+  const seed = at((step) => String(step.run ?? "").includes("apalache.tgz"));
+  assert(install >= 0 && seed > install && verify > seed && at((step) => step === java) < install, "verify.yml does not install Java, Quint and the seeds before verify.sh");
+  assert(/npm install [^\n]*--ignore-scripts[^\n]*"@informalsystems\/quint@\$\{QUINT_VERSION\}"/u.test(String(steps[install].run)), "verify.yml installs Quint with npm scripts on");
+
+  if (!commandPath("shellcheck")) return ["verify.yml's Quint steps against shellcheck (shellcheck is not installed)"];
+  for (const step of [steps[install], steps[seed]]) {
+    const file = join(dir, "verify-quint.sh");
+    writeFileSync(file, `#!/usr/bin/env bash\n${step.run}`);
+    const result = runCommand("shellcheck", ["--shell=bash", "--severity=style", file], { timeoutMs: 30_000 });
+    assert(result.exitCode === 0, `shellcheck found problems in verify.yml's "${step.name}":\n${result.stdout}${result.stderr}`);
+  }
+  return [];
+}
+
 /** A checkout that converts line endings must give the same template, and Git keeps them LF. */
 function lineEndingChecks(): string[] {
   const text = readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8");
@@ -331,7 +376,7 @@ export async function ciTemplateChecks(): Promise<string[]> {
   storeWorkflowChecks();
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ci-template-")));
   try {
-    const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir)];
+    const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir), ...storeQuintChecks(dir)];
     ciInitChecks(dir);
     ciFailureChecks(dir);
     return [...notes, ...(await ciPlaceChecks(dir))];
