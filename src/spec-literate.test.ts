@@ -260,7 +260,10 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
     // 10-stage pipeline
     const pipeline = await runSpecPipeline(repo);
     assert(pipeline.stages.length === STAGES.length, "expected all 10 stages");
-    assert(pipeline.stages.find((s) => s.stage === "model")?.status === "ok", "model stage failed");
+    // Without Quint the specs are parsed but not typechecked, and the stage says so instead of passing.
+    const modelStage = pipeline.stages.find((s) => s.stage === "model");
+    if (commandPath("quint")) assert(modelStage?.status === "ok", `the model stage reads ${JSON.stringify(modelStage)}`);
+    else assert(modelStage?.status === "skipped" && modelStage.reason.startsWith("quint is not installed"), `without Quint the model stage reads ${JSON.stringify(modelStage)}`);
     assert(pipeline.stages.find((s) => s.stage === "tests")?.status === "ok", "tests stage failed");
     assert(pipeline.stages.find((s) => s.stage === "traces")?.status === "ok", "traces stage failed");
     assert(pipeline.stages.find((s) => s.stage === "review")?.status === "ok", "review stage failed");
