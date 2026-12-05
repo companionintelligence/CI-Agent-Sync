@@ -166,8 +166,11 @@ A spec whose `always*` or `sometimes*` rules over the state cannot run on its
 whole model, with no `pure val initial`, no transition or a transition
 parameter the step cannot pick, warns on that stage and names what is missing.
 A rule that takes nothing needs no step, so a spec without a state machine runs
-it by itself: a false invariant is an error and a false goal is not reached. One
-that reads a `const` with no value cannot run there, which is a warning.
+it by itself, beside any rules over the state it cannot run: a true one holds, a
+false invariant is an error and a false goal is not reached. Both are named
+false without a step, and their fix is to the definition, since no transition
+can change them. One that reads a `const` with no value cannot run there, which
+is a warning that names the constant.
 
 Each `check` appends a `check.started` line to the run log before it starts and
 a `check.finished` line, with its status, stages and `next:` step, when it ends,

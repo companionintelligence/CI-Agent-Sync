@@ -748,7 +748,9 @@ async function modelRunChecks(): Promise<void> {
 
   // Without a machine, a rule over nothing is run alone: false fails its stage, true passes it.
   const still = await pipelineOf("pure def double(x: int): int = x * 2\npure val alwaysDoubles: bool = double(2) == 5\npure val sometimesFour: bool = double(2) == 4\npure val sometimesFive: bool = double(2) == 5");
-  assert(stage(still, "always").status === "error" && stage(still, "always").reason === "invariant(s) failed: probe.alwaysDoubles" && stage(still, "sometimes").status === "warn" && stage(still, "sometimes").reason === "witness sometimesFive not reached", `false constants without a machine read ${JSON.stringify(still.stages)}`);
+  assert(stage(still, "always").status === "error" && stage(still, "always").reason === "false without a step: probe.alwaysDoubles" && stage(still, "sometimes").status === "warn" && stage(still, "sometimes").reason === "false without a step: probe.sometimesFive", `false constants without a machine read ${JSON.stringify(still.stages)}`);
+  // No transition can change it, so the fix is to its definition, not to a transition.
+  for (const name of ["always", "sometimes"] as const) assert(nextStep([stage(still, name)]).action.startsWith("A rule that takes nothing is false in every state"), `a false constant without a machine asks next: ${JSON.stringify(nextStep([stage(still, name)]))}`);
   assert(property(still, "alwaysDoubles") === "broken" && property(still, "sometimesFour") === "holds" && property(still, "sometimesFive") === "unreached" && still.properties.every((item) => item.seed === undefined), `constants without a machine are recorded ${JSON.stringify(still.properties)}`);
   assert(still.checks.some((check) => check.id === "always.probe.alwaysDoubles" && check.detail === "invariant alwaysDoubles is false: it takes nothing, so it breaks without a step"), `a false constant says ${JSON.stringify(still.checks)}`);
   // A transition no run can pick blocks no constant.
@@ -757,7 +759,7 @@ async function modelRunChecks(): Promise<void> {
   // One that reads a `const` with no value cannot be run, so it neither passes nor fails.
   const open = await pipelineOf("const limit: int\npure val alwaysBounded: bool = limit > 0\npure val sometimesBounded: bool = limit > 1");
   for (const name of ["always", "sometimes"]) assert(stage(open, name).status === "warn" && stage(open, name).reason === `no value for a \`const\` read by probe.${name}Bounded`, `a rule over a const with no value reads ${JSON.stringify(stage(open, name))}`);
-  assert(property(open, "alwaysBounded") === "unknown" && property(open, "sometimesBounded") === "unknown" && nextStep(open.stages.map((item) => (item.stage === "review" ? { ...item, status: "ok" as const } : item))).action.startsWith("A rule that reads a `const`"), `a rule over a const with no value is recorded ${JSON.stringify(open.properties)}`);
+  assert(open.properties.length === 2 && open.properties.every((item) => item.status === "no-value" && item.detail === "reads `limit`, a `const` with no value") && open.checks.some((check) => check.detail === "alwaysBounded reads `limit`, a `const` with no value, so it is not known whether it holds") && nextStep(open.stages.map((item) => (item.stage === "review" ? { ...item, status: "ok" as const } : item))).action.startsWith("A rule that reads a `const`"), `a rule over a const with no value is recorded ${JSON.stringify(open.properties)}`);
 
   // Only spec check runs a literate spec: the frontmatter verbs say they ran nothing of it.
   await withTemp(async (repo) => {

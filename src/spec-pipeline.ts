@@ -962,8 +962,11 @@ export type PropertyOutcome = {
   readonly module: string;
   readonly decl: string;
   readonly kind: "always" | "sometimes";
-  /** at-start: a goal true in the initial state. no-step: every run stopped there. unknown: quint ended without saying what it checked. */
-  readonly status: "holds" | "broken" | "at-start" | "unreached" | "no-step" | "unknown" | "timeout" | "error";
+  /**
+   * at-start: a goal true in the initial state. no-step: every run stopped there. unknown: quint
+   * ended without saying what it checked. no-value: a rule over nothing reads a `const` with no value.
+   */
+  readonly status: "holds" | "broken" | "at-start" | "unreached" | "no-step" | "unknown" | "no-value" | "timeout" | "error";
   /** A broken `always*` only: the seed Quint prints to run the breaking run again. */
   readonly seed?: string;
   readonly detail: string;
@@ -1060,6 +1063,7 @@ const NEVER_FIRED = "no simulated run fired";
 const NO_STEP = "no step was taken";
 const NO_RESULT = "no result from quint";
 const NO_VALUE = "no value for a `const` read by";
+const FALSE_ALONE = "false without a step:";
 const AT_START = "holds in the initial state";
 
 /** How a stage names the specs whose invariants or goals no run checks on the whole model. */
@@ -1095,6 +1099,12 @@ type Target = LaidOutModule & { readonly name: string; readonly invName: string;
 
 /** Whether a rule over nothing could not be evaluated for reading a `const` that has no value. */
 const needsValue = (target: Target, run: PropertyRun, output: string): boolean => target.constant && run.found === "failed" && output.includes("[QNT500]");
+
+/** What such a rule reads, naming the `const` Quint met first without a value. */
+function readsNoValue(output: string): string {
+  const name = /Uninitialized const ([A-Za-z_][A-Za-z0-9_]*)/u.exec(output)?.[1];
+  return name === undefined ? "reads a `const` with no value" : `reads \`${name}\`, a \`const\` with no value`;
+}
 
 /** What the check runs for a spec's invariants or goals. */
 function targetsOf(entry: LaidOutModule, kind: "alwaysInvs" | "sometimesInvs"): Target[] {
@@ -1304,6 +1314,8 @@ export async function runSpecPipeline(
         stages.push(alwaysBlocked ? outcome("always", "warn", alwaysBlocked) : outcome("always", "skipped", `no always* invariant a run can check (quint ${toolPlace(repo, quintBin)})`));
       } else {
         const failedAlways: string[] = [];
+        /** Invariants over nothing that are false: no run of a machine broke them. */
+        const falseAlways: string[] = [];
         const unstarted: string[] = [];
         const silent: string[] = [];
         const valueless: string[] = [];
@@ -1327,18 +1339,19 @@ export async function runSpecPipeline(
             silent.push(label);
             checks.push({ id: `always.${label}`, status: "warn", detail: `${run.why}, so it is not known what ${target.name} was checked on` });
           } else if (needsValue(target, run, output)) {
-            found("unknown", NO_VALUE);
+            found("no-value", readsNoValue(output));
             valueless.push(label);
-            checks.push({ id: `always.${label}`, status: "warn", detail: `${target.name} reads a \`const\` with no value, so it is not known whether it holds` });
+            checks.push({ id: `always.${label}`, status: "warn", detail: `${target.name} ${readsNoValue(output)}, so it is not known whether it holds` });
           } else {
             const line = run.found === "timeout" ? undefined : run.line;
-            found(run.found === "timeout" ? "timeout" : run.found === "violation" ? "broken" : "error", run.found === "timeout" ? "timed out after 60 s" : (line ?? `exit ${exitCode}`));
-            failedAlways.push(label);
-            const said = target.constant && run.found === "violation" ? `invariant ${target.name} is false: it takes nothing, so it breaks without a step` : `${line ?? `exit ${exitCode}`}: ${hideHome(safeDetail(output, 500))}`;
+            const alone = target.constant && run.found === "violation";
+            found(run.found === "timeout" ? "timeout" : run.found === "violation" ? "broken" : "error", run.found === "timeout" ? "timed out after 60 s" : alone ? "false without a step" : (line ?? `exit ${exitCode}`));
+            (alone ? falseAlways : failedAlways).push(label);
+            const said = alone ? `invariant ${target.name} is false: it takes nothing, so it breaks without a step` : `${line ?? `exit ${exitCode}`}: ${hideHome(safeDetail(output, 500))}`;
             checks.push({ id: `always.${label}`, status: "error", detail: run.found === "timeout" ? `invariant ${target.name} timed out` : said });
           }
         }
-        const errors = [failedAlways.length ? `invariant(s) failed: ${failedAlways.join(", ")}` : undefined, unstarted.length ? `${NO_STEP} for ${unstarted.join(", ")}` : undefined].filter(Boolean);
+        const errors = [failedAlways.length ? `invariant(s) failed: ${failedAlways.join(", ")}` : undefined, falseAlways.length ? `${FALSE_ALONE} ${falseAlways.join(", ")}` : undefined, unstarted.length ? `${NO_STEP} for ${unstarted.join(", ")}` : undefined].filter(Boolean);
         const warnings = [silent.length ? `${NO_RESULT} for ${silent.join(", ")}` : undefined, valueless.length ? `${NO_VALUE} ${valueless.join(", ")}` : undefined, alwaysBlocked].filter(Boolean);
         const stopped = fewest < CHECK_STEPS ? `; some runs stopped early, after as few as ${fewest} step(s)` : "";
         stages.push(
@@ -1357,6 +1370,8 @@ export async function runSpecPipeline(
         stages.push(sometimesBlocked ? outcome("sometimes", "warn", sometimesBlocked) : outcome("sometimes", "skipped", `no sometimes* goal a run can check (quint ${toolPlace(repo, quintBin)})`));
       } else {
         const notReached: string[] = [];
+        /** Goals over nothing that are false: no run could reach them. */
+        const falseGoals: string[] = [];
         const sometimesErrors: string[] = [];
         const unstarted: string[] = [];
         const atStart: string[] = [];
@@ -1380,10 +1395,14 @@ export async function runSpecPipeline(
               atStart.push(label);
               note("warn", `witness ${target.name} ${AT_START}, so reaching it takes no step and shows nothing about the events`);
             } else found("holds", "reached");
+          } else if (run.found === "passed" && target.constant) {
+            found("unreached", "false without a step");
+            falseGoals.push(label);
+            note("warn", `witness ${target.name} is false: it takes nothing, so no step reaches it`);
           } else if (run.found === "passed") {
             found("unreached", `not reached in ${CHECK_SAMPLES} samples`);
             notReached.push(target.name);
-            note("warn", target.constant ? `witness ${target.name} is false: it takes nothing, so no step reaches it` : `witness ${target.name} not reached in ${CHECK_SAMPLES} samples`);
+            note("warn", `witness ${target.name} not reached in ${CHECK_SAMPLES} samples`);
           } else if (run.found === "no-step") {
             found("no-step", NO_STEP);
             unstarted.push(label);
@@ -1393,9 +1412,9 @@ export async function runSpecPipeline(
             silent.push(label);
             note("warn", `${run.why}, so it is not known whether ${target.name} is reached`);
           } else if (needsValue(target, run, output)) {
-            found("unknown", NO_VALUE);
+            found("no-value", readsNoValue(output));
             valueless.push(label);
-            note("warn", `${target.name} reads a \`const\` with no value, so it is not known whether it is reached`);
+            note("warn", `${target.name} ${readsNoValue(output)}, so it is not known whether it is reached`);
           } else if (run.found === "timeout") {
             found("timeout", "timed out after 60 s");
             sometimesErrors.push(label);
@@ -1425,6 +1444,7 @@ export async function runSpecPipeline(
         const errors = [sometimesErrors.length ? `sometimes check failed: ${sometimesErrors.join(", ")}` : undefined, unstarted.length ? `${NO_STEP} for ${unstarted.join(", ")}` : undefined].filter(Boolean);
         const warnings = [
           notReached.length ? `witness ${notReached.join(", ")} not reached` : undefined,
+          falseGoals.length ? `${FALSE_ALONE} ${falseGoals.join(", ")}` : undefined,
           atStart.length ? `${AT_START}: ${atStart.join(", ")}` : undefined,
           silent.length ? `${NO_RESULT} for ${silent.join(", ")}` : undefined,
           valueless.length ? `${NO_VALUE} ${valueless.join(", ")}` : undefined,
@@ -1625,6 +1645,8 @@ const NO_STEP_FIX = "No run took a step, so only the initial state was checked. 
 const NO_RESULT_FIX = "Quint ended without saying what it checked. Compare its version with the pin (`agentctl spec toolchains`), then run the check again.";
 const AT_START_FIX = "A goal that holds at the start is reached without a step, so it shows nothing about the events. Name a state that only the events reach.";
 const NO_VALUE_FIX = "A rule that reads a `const` cannot run while the constant has no value in the spec's own module. Give the value with `pure val`, or state the rule in a spec that imports this one with a value.";
+/** The fix for a rule over nothing that is false, which no transition can change. */
+export const FALSE_ALONE_FIX = "A rule that takes nothing is false in every state, so no step can make it true. Correct its definition, or the definitions and values it reads.";
 const TRACES_UNREAD_FIX = "A trace is not read through a link that leads out of the repository, into .git or nowhere. Keep the trace file itself in test/traces/, or delete the link.";
 const UNREAD_FIX = "Declare each definition the model stage names as its check line says, with `pure val` or `pure def` at the start of its line and its types written: the check runs only what it reads.";
 const TYPECHECK_FIX = "Correct the first type error the model stage names: `agentctl spec check --repo .` repeats it.";
@@ -1640,6 +1662,7 @@ export function stageFix(stage: StageName, status: StageOutcome["status"], reaso
   if (status === "warn" && reason.startsWith(NO_RESULT)) return NO_RESULT_FIX;
   if (status === "warn" && reason.startsWith(AT_START)) return AT_START_FIX;
   if (status === "warn" && reason.startsWith(NO_VALUE)) return NO_VALUE_FIX;
+  if (reason.startsWith(FALSE_ALONE)) return FALSE_ALONE_FIX;
   const fixes = STAGE_FIXES[stage];
   return status === "warn" ? fixes.warn ?? fixes.error : fixes.error;
 }

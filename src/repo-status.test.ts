@@ -21,7 +21,7 @@ import { MAX_RECORD_BYTES, appendRun, beginRun, fitRecord, runLogPath, type RunC
 import { specFingerprint } from "./spec-fingerprint.ts";
 import { loadLiterateSpecs } from "./spec-literate.ts";
 import { diffAgainstLock, writeLockFile } from "./spec-lock.ts";
-import { judgedDigests, nextStep, reproducingSeed, ruleCitations, runSpecPipeline, testFiles, type StageOutcome } from "./spec-pipeline.ts";
+import { FALSE_ALONE_FIX, judgedDigests, nextStep, reproducingSeed, ruleCitations, runSpecPipeline, testFiles, type StageOutcome } from "./spec-pipeline.ts";
 import { replay } from "./spec-replay.ts";
 import { simulate, simulatorQuint } from "./spec-simulate.ts";
 import type { ReplayPayload, RepoRef, RepoStatus, RuleStatus, SetupStatus, StatusError } from "./status-contract.ts";
@@ -1377,6 +1377,24 @@ function constantChecks(ws: string): string[] {
   const seen = repoStatus(repo, ref("sums"), { stateDir: env.CI_AGENT_SYNC_STATE });
   const judged = seen.specs[0].rule_status.map((item) => `${item.heading}: ${item.outcome}, ${item.why}`);
   assert(JSON.stringify(judged) === JSON.stringify(["Doubling holds: holds, True without a step.", "Halving fails: broken, False without a step.", "Five never comes: unreached, False without a step."]), `rules over nothing are judged ${JSON.stringify(judged)} ${run.out.slice(-800)}`);
+  // No transition can change a rule over nothing, so the fix is to its definition.
+  const fixes = seen.problems.filter((problem) => problem.kind === "rule" || problem.kind === "goal").map((problem) => problem.fix);
+  assert(fixes.length === 2 && fixes.every((fix) => fix === FALSE_ALONE_FIX) && run.out.includes(`next: ${FALSE_ALONE_FIX}`), `a false rule over nothing is told ${JSON.stringify(fixes)} ${run.out.slice(-400)}`);
+
+  // Beside an invariant over the state that no run can step, a rule over nothing still runs; one
+  // that reads a `const` with no value names it.
+  const mixed = join(ws, "constant", "mixed");
+  mkdirSync(join(mixed, ".git"), { recursive: true });
+  write(join(mixed, ".agent-configs", "specs.toml"), `version = 1\nrepo = "mixed"\n`);
+  const beside = [["Sums hold", "type State = { count: int }\npure val alwaysSums: bool = 1 + 1 == 2"], ["Never negative", "pure def alwaysNotNegative(s: State): bool = s.count >= 0"], ["Bounded", "const limit: int\npure val sometimesBounded: bool = limit > 0"]] as const;
+  write(join(mixed, "spec", "counter", "index.md"), counterSpec(beside));
+  write(join(mixed, "test", "counter.test.ts"), beside.map(([heading]) => `// spec/counter/index.md, "${heading}"\n`).join(""));
+  assert(writeLockFile(mixed).ok, "the mixed spec was not signed off");
+  const mixedEnv = { CI_ROOT: join(ws, "constant"), CI_AGENT_SYNC_STATE: join(ws, "state", "constant-mixed") };
+  const mixedRun = agentctl(["spec", "check"], mixed, mixedEnv);
+  const mixedSeen = repoStatus(mixed, ref("mixed"), { stateDir: mixedEnv.CI_AGENT_SYNC_STATE });
+  const mixedJudged = mixedSeen.specs[0].rule_status.map((item) => `${item.heading}: ${item.outcome}, ${item.why}`);
+  assert(JSON.stringify(mixedJudged) === JSON.stringify(["Sums hold: holds, True without a step.", "Never negative: unchecked, Not run: the check cannot step this spec's model. It has no `pure val initial`.", "Bounded: unchecked, Not checked: it reads `limit`, a `const` with no value."]), `rules over nothing beside the state are judged ${JSON.stringify(mixedJudged)} ${mixedRun.out.slice(-800)}`);
   return [];
 }
 

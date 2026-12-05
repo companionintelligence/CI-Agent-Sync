@@ -20,7 +20,7 @@ import { planLinks } from "./skill-links.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
 import { findLiterateSpecFiles, loadLiterateSpecs, loadXConfig, type LiterateIssue, type LiterateRule, type LiterateSpec, type LoadedLiterateSpecs, type QuintRole, type XConfig } from "./spec-literate.ts";
 import { diffAgainstLock, lockFilePath, type ReviewFinding } from "./spec-lock.ts";
-import { CHECK_SAMPLES, CHECK_STEPS, STAGES, STAGE_FIXES, analyzeAndSynthesizeQuintModule, checksState, isConstantRule, judgedDigests, namedUnstepped, nextStep, ruleCitations, stageFix, type StageName, type StageOutcome } from "./spec-pipeline.ts";
+import { CHECK_SAMPLES, CHECK_STEPS, FALSE_ALONE_FIX, STAGES, STAGE_FIXES, analyzeAndSynthesizeQuintModule, checksState, isConstantRule, judgedDigests, namedUnstepped, nextStep, ruleCitations, stageFix, type StageName, type StageOutcome } from "./spec-pipeline.ts";
 import { REGISTRY_FILE } from "./spec-registry.ts";
 import { DOT_LABELS, STATUS_VERSION, dotOf } from "./status-contract.ts";
 import type { CheckInfo, Counts, NextStep, Problem, RepoDot, RepoDotFields, RepoRef, RepoState, RepoStatus, RuleOutcome, RuleStatus, SetupStatus, SetupStep, SpecStatus, StageLine, StageStatus, StatusError, Step, StepState, StoryStatus, TestLine } from "./status-contract.ts";
@@ -248,6 +248,9 @@ function typecheckedBy(record: RunRecord): boolean {
 
 // ── rule outcomes ───────────────────────────────────────────────────────────────────
 
+/** How the why of a rule that reads a `const` with no value ends, whichever constant it names. */
+const NO_VALUE_WHY = "a `const` with no value.";
+
 const WHY = {
   definition: "A definition: it typechecks.",
   never: "Not checked yet.",
@@ -259,6 +262,7 @@ const WHY = {
   stuck: "Not reached: no run took a step.",
   atStart: "Not checked: it holds in the initial state, so no event is needed to reach it.",
   silent: "Not checked: Quint ended without saying what it checked.",
+  valueless: `Not checked: it reads ${NO_VALUE_WHY}`,
   unrun: "The check does not run this kind of rule yet.",
   unstepped: "Not run: the check cannot step this spec's model.",
   constant: "True without a step.",
@@ -303,8 +307,15 @@ function evidenceOf(record: RunRecord | undefined): Evidence {
   };
 }
 
-type Judged = { readonly outcome: RuleOutcome; readonly why: string; readonly seed?: string };
+/** `fix`: what to do when the stage's own fix does not fit. */
+type Judged = { readonly outcome: RuleOutcome; readonly why: string; readonly seed?: string; readonly fix?: string };
 const unchecked = (why: string): Judged => ({ outcome: "unchecked", why });
+
+/** Why a rule that reads a `const` with no value is not checked, naming the constant where the run log does. */
+function valueless(detail: unknown): string {
+  const name = typeof detail === "string" ? /^reads `([^`]+)`, a `const`/u.exec(detail)?.[1] : undefined;
+  return name === undefined ? WHY.valueless : `Not checked: it reads \`${name}\`, ${NO_VALUE_WHY}`;
+}
 
 /**
  * Why the last check's silence about a spec proves nothing: its Quint changed since, or the
@@ -329,20 +340,23 @@ function propertyOutcome(file: string, decl: string, kind: "always" | "sometimes
   if (!evidence.record) return unchecked(WHY.never);
   const constant = model.constants.has(decl);
   // A goal reached without some transition is still reached; an invariant held without it is not.
-  // A constant needs no step, so only a record that says its spec could not be stepped left it out.
-  const gap = model.gap !== undefined && (constant ? namedUnstepped(evidence.reasons.get(kind) ?? "", file) : kind === "always" || !model.machine) ? model.gap : undefined;
+  // A constant needs no step, so only a record that says its spec could not be stepped left it
+  // out; beside rules of its kind over the state, which a run could not step, it still ran.
+  const overState = [...model[kind]].some((name) => !model.constants.has(name));
+  const gap = model.gap !== undefined && (constant ? namedUnstepped(evidence.reasons.get(kind) ?? "", file) && !overState : kind === "always" || !model.machine) ? model.gap : undefined;
   const failure = evidence.failures?.get(failureKey(file, kind, decl));
   const runs = `${evidence.samples} simulated runs of up to ${evidence.steps} steps.`;
   if (failure) {
     const outcome = kind === "always" ? "broken" : "unreached";
     // An invariant no step was taken against, or a run that said nothing, breaks no rule.
     if (failure.status === "unknown") return unchecked(WHY.silent);
+    if (failure.status === "no-value") return unchecked(valueless(failure.detail));
     // A goal true before any event ran shows nothing about them.
     if (failure.status === "at-start") return unchecked(WHY.atStart);
     if (failure.status === "no-step") return kind === "always" ? unchecked(WHY.unstarted) : { outcome, why: WHY.stuck };
     if (failure.status === "timeout") return { outcome, why: WHY.timeout };
     if (failure.status === "error") return { outcome, why: WHY.unrunnable };
-    if (constant && !model.machine) return { outcome, why: WHY.falsehood };
+    if (constant && !model.machine) return { outcome, why: WHY.falsehood, fix: FALSE_ALONE_FIX };
     if (kind === "sometimes") return { outcome, why: model.gap === undefined ? `Not reached in ${runs}` : `Not reached in ${runs} ${sentence(model.gap)}` };
     const seed = typeof failure.seed === "string" && SEED.test(failure.seed) ? failure.seed : undefined;
     return { outcome, why: seed ? `Broke on a simulated run. Seed ${seed}.` : "Broke on a simulated run.", ...(seed ? { seed } : {}) };
@@ -384,7 +398,7 @@ function runnableProperties(spec: LiterateSpec): Runnable {
  * `named`: the stages whose failures this rule shows as its own problem. `silent`: those with a
  * recorded property that checked nothing, which only the stage's problem shows.
  */
-type JudgedRule = { readonly status: Omit<RuleStatus, "cited_by">; readonly rule: LiterateRule; readonly byDefinition: boolean; readonly named: ReadonlyArray<"always" | "sometimes">; readonly silent: ReadonlyArray<"always" | "sometimes"> };
+type JudgedRule = { readonly status: Omit<RuleStatus, "cited_by">; readonly rule: LiterateRule; readonly byDefinition: boolean; readonly named: ReadonlyArray<"always" | "sometimes">; readonly silent: ReadonlyArray<"always" | "sometimes">; readonly fix?: string };
 
 const WORST: Readonly<Record<RuleOutcome, number>> = { broken: 0, unreached: 1, unchecked: 2, holds: 3 };
 
@@ -405,6 +419,7 @@ function judgeRule(spec: LiterateSpec, rule: LiterateRule, runnable: Runnable, e
     byDefinition: worst.outcome === "holds" && rule.declarations.every((decl) => DEFINITIONS.has(decl.role)),
     named: recorded.filter((item) => shows(item.outcome)).map((item) => item.kind),
     silent: recorded.filter((item) => !shows(item.outcome)).map((item) => item.kind),
+    ...(worst.fix ? { fix: worst.fix } : {}),
     status: {
       key: rule.key,
       heading: rule.heading,
@@ -543,7 +558,7 @@ function propertyProblem(file: string, rule: JudgedRule, kind: "rule" | "goal", 
     rule: key,
     title: heading,
     detail: why,
-    fix: kind === "rule" ? STAGE_FIXES.always.error : STAGE_FIXES.sometimes.error,
+    fix: rule.fix ?? (kind === "rule" ? STAGE_FIXES.always.error : STAGE_FIXES.sometimes.error),
     ...(seed ? { seed } : {}),
     command: "agentctl spec check",
     route: specRoute({ spec: file, tab: "rules", rule: key, ...(kind === "rule" && seed ? { replay: seed } : { try: "1" }) }),
@@ -774,7 +789,7 @@ function derive(path: string, ref: RepoRef, now: Date, log: ReadonlyMap<string, 
     const stories = storyCounts(item.stories, cut);
     const waiting = findings.filter((finding) => finding.specFile === file).length;
     const mine = problems.filter((problem) => problem.spec === file).length;
-    const unrun = item.rules.some((rule) => rule.status.why.startsWith(WHY.unstepped) || rule.status.why === WHY.unstarted || rule.status.why === WHY.atStart || rule.status.why === WHY.silent);
+    const unrun = item.rules.some((rule) => rule.status.why.startsWith(WHY.unstepped) || rule.status.why === WHY.unstarted || rule.status.why === WHY.atStart || rule.status.why === WHY.silent || rule.status.why.endsWith(NO_VALUE_WHY));
     const state = mine ? "failing" : !last || !typecheckedBy(last) ? "unchecked" : waiting || unrun || (stories.tested < stories.total && cut === undefined) || stale ? "attention" : "ok";
     return {
       file,
