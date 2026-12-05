@@ -386,13 +386,19 @@ function linksBlockUpgradeChecks(): void {
     const windows = readFileSync(gitignore, "utf8");
     assert(windows.includes(`\n/.claude/skills/${skill}\n`) && !windows.includes("\\"), `a version 1 block with backslashes was not rewritten: ${windows}`);
 
-    // As version 1 linked with --guardrails, no record at all: `skills upgrade` reaches both.
+    // As version 1 linked with --guardrails, no record at all: `skills upgrade` reaches both,
+    // and says on each run that it adds no new skill.
     for (const name of [MANIFEST_FILE, LINK_RECORD_FILE, ".claude/settings.json"]) rmSync(join(repo, name), { force: true });
     writeFileSync(join(repo, ".claude", "settings.json"), `${JSON.stringify({ permissions: { deny: GUARDRAILS.permissions.deny, ask: ["Bash(agentctl spec accept:*)", "Bash(./bin/agentctl spec accept:*)"] } }, null, 2)}\n`);
     writeFileSync(gitignore, `${first}\n`);
     assert(lstatSync(join(repo, ".claude", "skills", skill)).isSymbolicLink(), "the fixture has no link");
-    const upgraded = agentctl(ROOT, "skills", "upgrade", "--repo", repo, "--apply");
-    assert(upgraded.exitCode === 0 && upgraded.stdout.includes("upgraded to gitignore-links") && upgraded.stdout.includes("upgraded to claude-guardrails"), `skills upgrade did not reach a version 1 block and guardrails: ${upgraded.stdout}${upgraded.stderr}`);
+    for (const run of [1, 2]) {
+      const upgraded = agentctl(ROOT, "skills", "upgrade", "--repo", repo, "--apply");
+      assert(upgraded.exitCode === 0 && upgraded.stdout.includes("no new skill is linked") && upgraded.stdout.includes("agentctl skills link --repo . --apply"), `upgrade run ${run} did not say no new skill is linked: ${upgraded.stdout}${upgraded.stderr}`);
+      assert(run > 1 || (upgraded.stdout.includes("upgraded to gitignore-links") && upgraded.stdout.includes("upgraded to claude-guardrails")), `skills upgrade did not reach a version 1 block and guardrails: ${upgraded.stdout}`);
+    }
+    const recorded = readManifest(repo).manifest.skills_link;
+    assert(recorded?.guardrails === true && recorded.agents.length === 0, `the upgrade did not record the guardrails with no agent: ${JSON.stringify(recorded)}`);
     assert(readManifest(repo).manifest.skills_link?.guardrails === true && readManifest(repo).manifest.skills_link?.agents.length === 0, "the upgrade did not record the guardrails with no agent");
   } finally {
     rmSync(repo, { recursive: true, force: true });

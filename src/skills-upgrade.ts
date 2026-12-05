@@ -67,6 +67,10 @@ export function planUpgrade(repoDir: string): UpgradePlan {
         ? `recorded as ${record.template} v${record.version} but outside the recorded selection; left alone`
         : `written by ${record.template} v${record.version}, a template this CI Agent Sync does not know; left alone`,
   }));
+  // Links with no recorded agent are kept current, and no new skill is added to them.
+  if (links && !selection?.agents.length && links.steps.length) {
+    others.push({ kind: "managed", path: MANIFEST_FILE, status: "skip", detail: "no agent is recorded here, so no new skill is linked; run `agentctl skills link --repo . --apply` with your --agents and --skills to record them" });
+  }
   return { repo, links, managed, others, manifest };
 }
 
