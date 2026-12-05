@@ -23,6 +23,7 @@ import { credentialScanChecks } from "./credential-scan.test.ts";
 import { redactConfigChecks } from "./redact-config.test.ts";
 import { specLiterateChecks } from "./spec-literate.test.ts";
 import { storeCommandChecks } from "./store-commands.test.ts";
+import { skillLinkChecks } from "./skill-links.test.ts";
 import { phoneToolChecks } from "./phone-tools.test.ts";
 import { setupWizardChecks } from "./setup-wizard.test.ts";
 import { toolchainSetupChecks } from "./toolchain-setup.test.ts";
@@ -1713,6 +1714,7 @@ async function main(): Promise<void> {
   assert(outputProbe.outputTruncated && outputProbe.exitCode === null && outputProbe.errorCode === "MAX_BUFFER", "async command output cap did not fail closed");
   if (process.platform !== "win32") await heldOutputChecks();
   await skillsApplyChecks();
+  await skillLinkChecks();
   kvmChecks();
   itfChecks();
   specRegistryChecks();
