@@ -21,6 +21,10 @@ providers:
         max_output_tokens: 8192
         capabilities: [chat, coding, reasoning, json]
         tool_calling: harness-mediated
+      mlx-community/Qwen4-35B-A3B-4bit:
+        context_window: 1048576
+        capabilities: [chat, reasoning, vision]
+        tool_calling: harness-mediated
 
   ollama:
     class: local
@@ -31,6 +35,10 @@ providers:
       qwen3.8:27b-mlx:
         context_window: 32768
         capabilities: [chat, coding]
+        tool_calling: harness-mediated
+      qwen4:35b-a3b:
+        context_window: 1048576
+        capabilities: [chat, reasoning, vision]
         tool_calling: harness-mediated
 
   omniroute:
