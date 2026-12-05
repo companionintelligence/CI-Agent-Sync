@@ -162,9 +162,12 @@ A stage passes only on what it ran:
 | review | The specs against `spec/lock.json`. |
 | replay, types, proof, explore | Nothing: each is skipped with its reason. The check replays no trace against the code, and runs no `tsc`, proof or exploration. |
 
-A spec whose `always*` or `sometimes*` rules cannot run on its whole model, with
-no `pure val initial`, no transition or a transition parameter the step cannot
-pick, warns on that stage and names what is missing.
+A spec whose `always*` or `sometimes*` rules over the state cannot run on its
+whole model, with no `pure val initial`, no transition or a transition
+parameter the step cannot pick, warns on that stage and names what is missing.
+A rule that takes nothing needs no step, so a spec without a state machine runs
+it by itself: a false invariant is an error and a false goal is not reached. One
+that reads a `const` with no value cannot run there, which is a warning.
 
 Each `check` appends a `check.started` line to the run log before it starts and
 a `check.finished` line, with its status, stages and `next:` step, when it ends,

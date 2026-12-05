@@ -346,6 +346,8 @@ export type SynthesizedModule = {
   readonly strDomain: ReadonlyArray<string>;
   /** The spec's line behind each line of `code` that a rule block writes. */
   readonly specLines: ReadonlyArray<number | undefined>;
+  /** Without a machine: the module that runs the invariants and goals over nothing. */
+  readonly constants?: SynthesizedModule;
 };
 
 /**
@@ -363,6 +365,16 @@ function traceNames(allCode: string, moduleName: string): { readonly state: stri
   let pick = "pick";
   for (let n = 2; [...used].some((name) => name.startsWith(`${pick}_`)); n += 1) pick = `pick${n}`;
   return { state: fresh("traceState"), fired: fresh("traceFired"), pick, action: (event) => fresh(`take_${event}`) };
+}
+
+/** An `always*` or `sometimes*` over nothing: a constant, true or false without a step. */
+export const isConstantRule = (decl: QuintDecl): boolean => (decl.role === "always" || decl.role === "sometimes") && decl.params.length === 0;
+
+/** A module of a spec's rule blocks, ending in the lines a run needs. */
+function moduleText(name: string, allCode: string, extra: ReadonlyArray<string>): string {
+  const indented = (text: string): string => text.split(/\r?\n/u).map((line) => (line.length > 0 ? `  ${line}` : "")).join("\n");
+  const parts = [...(allCode ? [indented(allCode)] : []), ...(extra.length ? [extra.map((line) => `  ${line}`).join("\n")] : [])];
+  return `module ${name} {\n${parts.join("\n\n")}\n}\n`;
 }
 
 /** An `always*` or `sometimes*` over nothing or over the state: what a run of the model checks. */
@@ -504,21 +516,31 @@ export function analyzeAndSynthesizeQuintModule(spec: LiterateSpec, options: Syn
     }
   }
 
-  const bodyParts: string[] = [];
-  if (allCode) {
-    bodyParts.push(
-      allCode
-        .split(/\r?\n/u)
-        .map((line) => (line.length > 0 ? `  ${line}` : ""))
-        .join("\n"),
-    );
-  }
-  if (extraLines.length > 0) {
-    bodyParts.push(extraLines.map((line) => `  ${line}`).join("\n"));
+  // Without a machine, the rules over nothing run in a module of their own that steps in place.
+  const alone = hasMachine ? [] : spec.declarations.filter(isConstantRule);
+  let constants: SynthesizedModule | undefined;
+  if (alone.length) {
+    const used = new Set(allCode.match(/[A-Za-z_][A-Za-z0-9_]*/gu));
+    let still = "constantStill";
+    for (let n = 2; used.has(still); n += 1) still = `constantStill${n}`;
+    const always = alone.filter((decl) => decl.role === "always").map((decl) => ({ name: decl.name, invName: `__always_${decl.name}`, expr: decl.name }));
+    const sometimes = alone.filter((decl) => decl.role === "sometimes").map((decl) => ({ name: decl.name, invName: `__not_sometimes_${decl.name}`, expr: `not(${decl.name})` }));
+    const extra = [`var ${still}: bool`, `action init = { ${still}' = true }`, `action step = { ${still}' = ${still} }`, ...[...always, ...sometimes].map((rule) => `val ${rule.invName}: bool = ${rule.expr}`)];
+    constants = {
+      // No part of a spec's module name holds `_`, so no spec's module is named so.
+      code: moduleText(`${spec.moduleName}_constants`, allCode, extra),
+      hasMachine: false,
+      alwaysInvs: always.map(({ name, invName }) => ({ name, invName })),
+      sometimesInvs: sometimes.map(({ name, invName }) => ({ name, invName })),
+      events: [],
+      typeMap,
+      strDomain,
+      specLines: [],
+    };
   }
 
-  const code = `module ${spec.moduleName} {\n${bodyParts.join("\n\n")}\n}\n`;
-  return { code, hasMachine, alwaysInvs, sometimesInvs, ...(gap ? { gap } : {}), ...(stateType ? { stateType } : {}), events, ...(names && hasMachine ? { fired: names.fired } : {}), typeMap, strDomain, specLines };
+  const code = moduleText(spec.moduleName, allCode, extraLines);
+  return { code, hasMachine, alwaysInvs, sometimesInvs, ...(gap ? { gap } : {}), ...(stateType ? { stateType } : {}), events, ...(names && hasMachine ? { fired: names.fired } : {}), typeMap, strDomain, specLines, ...(constants ? { constants } : {}) };
 }
 
 /** Wrap a literate spec's Quint rule blocks into a runnable Quint module when it defines a state machine. */
@@ -543,9 +565,13 @@ export function layOutModules(specDir: string, specs: ReadonlyArray<LiterateSpec
     const absQnt = join(dir, relQnt);
     mkdirSync(dirname(absQnt), { recursive: true });
     writeFileSync(absQnt, synth.code, "utf8");
+    if (synth.constants) writeFileSync(constantsPath(absQnt), synth.constants.code, "utf8");
     return { spec, absQnt, synth };
   });
 }
+
+/** Where the module of a spec's constant rules is laid out: beside its own, so imports resolve. */
+const constantsPath = (absQnt: string): string => absQnt.replace(/\.qnt$/u, "_constants.qnt");
 
 const SKIP_SCAN_DIRS = new Set(["node_modules", "dist", ".git", "gen"]);
 
@@ -1029,6 +1055,7 @@ const UNCOUNTED = "events not counted: quint printed no witness counts";
 const NEVER_FIRED = "no simulated run fired";
 const NO_STEP = "no step was taken";
 const NO_RESULT = "no result from quint";
+const NO_VALUE = "no value for a `const` read by";
 const AT_START = "holds in the initial state";
 
 /** How a stage names the specs whose invariants or goals no run checks on the whole model. */
@@ -1040,16 +1067,36 @@ const TRACES_UNREAD = "not read:";
 /** How the model stage names a definition the check does not read. */
 const UNREAD = "the check does not read";
 
+/** Whether a stage's reason says no run could step the spec in `file`. */
+export function namedUnstepped(reason: string, file: string): boolean {
+  const at = reason.indexOf(CANNOT_STEP);
+  return at >= 0 && reason.slice(at + CANNOT_STEP.length).includes(` ${file}: `);
+}
+
 /** How the model stage names a module Quint does not typecheck. */
 const TYPECHECK_FAILED = "quint typecheck failed";
 
 /**
  * The specs that declare invariants (or goals) a run cannot check on the whole model, and why.
  * A goal reached without some transition is still reached; an invariant held without it is not.
+ * A constant needs no step, so it blocks none.
  */
 function unstepped(entries: ReadonlyArray<LaidOutModule>, kind: "always" | "sometimes"): string | undefined {
-  const blocked = entries.filter(({ spec, synth }) => synth.gap !== undefined && (kind === "always" || !synth.hasMachine) && spec.declarations.some((decl) => decl.role === kind && checksState(decl, synth.stateType)));
+  const blocked = entries.filter(({ spec, synth }) => synth.gap !== undefined && (kind === "always" || !synth.hasMachine) && spec.declarations.some((decl) => decl.role === kind && !isConstantRule(decl) && checksState(decl, synth.stateType)));
   return blocked.length ? `${CANNOT_STEP} ${blocked.map(({ spec, synth }) => `${spec.file}: ${synth.gap}`).join("; ")}` : undefined;
+}
+
+/** A property a run checks, on the spec's machine or, without one, on the module of its constants. */
+type Target = LaidOutModule & { readonly name: string; readonly invName: string; readonly constant: boolean };
+
+/** Whether a rule over nothing could not be evaluated for reading a `const` that has no value. */
+const needsValue = (target: Target, run: PropertyRun, output: string): boolean => target.constant && run.found === "failed" && output.includes("[QNT500]");
+
+/** What the check runs for a spec's invariants or goals. */
+function targetsOf(entry: LaidOutModule, kind: "alwaysInvs" | "sometimesInvs"): Target[] {
+  if (entry.synth.hasMachine) return entry.synth[kind].map((inv) => ({ ...entry, ...inv, constant: false }));
+  const constants = entry.synth.constants;
+  return constants ? constants[kind].map((inv) => ({ spec: entry.spec, absQnt: constantsPath(entry.absQnt), synth: constants, ...inv, constant: true })) : [];
 }
 
 /** A declared rule no run checks, as a stage names it. */
@@ -1230,9 +1277,7 @@ export async function runSpecPipeline(
       const outcome = (stage: "always" | "sometimes", status: StageOutcome["status"], reason: string): StageOutcome => ({ stage, status, reason: [reason, namedNotRun(notRun[stage])].filter(Boolean).join("; ") });
 
       // 2: always
-      const alwaysTargets = synthesizedEntries.flatMap((e) =>
-        e.synth.hasMachine ? e.synth.alwaysInvs.map((inv) => ({ ...e, ...inv })) : [],
-      );
+      const alwaysTargets = synthesizedEntries.flatMap((entry) => targetsOf(entry, "alwaysInvs"));
       const alwaysBlocked = unstepped(synthesizedEntries, "always");
       if (alwaysTargets.length === 0) {
         stages.push(alwaysBlocked ? outcome("always", "warn", alwaysBlocked) : outcome("always", "skipped", `no always* invariant a run can check (quint ${toolPlace(repo, quintBin)})`));
@@ -1240,12 +1285,14 @@ export async function runSpecPipeline(
         const failedAlways: string[] = [];
         const unstarted: string[] = [];
         const silent: string[] = [];
+        const valueless: string[] = [];
         /** The fewest steps a run took, when some stopped before CHECK_STEPS. */
         let fewest = CHECK_STEPS;
         for (const target of alwaysTargets) {
           const { run, output, exitCode } = await simulateProperty(quintBin, target, [`--invariant=${target.invName}`], firing);
           const label = `${target.spec.moduleName}.${target.name}`;
-          const seed = run.found === "violation" ? reproducingSeed(output) : undefined;
+          // A constant breaks at once, with no run of the machine to replay.
+          const seed = run.found === "violation" && !target.constant ? reproducingSeed(output) : undefined;
           const found = (status: PropertyOutcome["status"], detail: string) => properties.push({ spec: target.spec.file, module: target.spec.moduleName, decl: target.name, kind: "always", status, ...(seed ? { seed } : {}), detail });
           if (run.found === "passed") {
             found("holds", "held");
@@ -1258,15 +1305,20 @@ export async function runSpecPipeline(
             found("unknown", run.why);
             silent.push(label);
             checks.push({ id: `always.${label}`, status: "warn", detail: `${run.why}, so it is not known what ${target.name} was checked on` });
+          } else if (needsValue(target, run, output)) {
+            found("unknown", NO_VALUE);
+            valueless.push(label);
+            checks.push({ id: `always.${label}`, status: "warn", detail: `${target.name} reads a \`const\` with no value, so it is not known whether it holds` });
           } else {
             const line = run.found === "timeout" ? undefined : run.line;
             found(run.found === "timeout" ? "timeout" : run.found === "violation" ? "broken" : "error", run.found === "timeout" ? "timed out after 60 s" : (line ?? `exit ${exitCode}`));
             failedAlways.push(label);
-            checks.push({ id: `always.${label}`, status: "error", detail: run.found === "timeout" ? `invariant ${target.name} timed out` : `${line ?? `exit ${exitCode}`}: ${hideHome(safeDetail(output, 500))}` });
+            const said = target.constant && run.found === "violation" ? `invariant ${target.name} is false: it takes nothing, so it breaks without a step` : `${line ?? `exit ${exitCode}`}: ${hideHome(safeDetail(output, 500))}`;
+            checks.push({ id: `always.${label}`, status: "error", detail: run.found === "timeout" ? `invariant ${target.name} timed out` : said });
           }
         }
         const errors = [failedAlways.length ? `invariant(s) failed: ${failedAlways.join(", ")}` : undefined, unstarted.length ? `${NO_STEP} for ${unstarted.join(", ")}` : undefined].filter(Boolean);
-        const warnings = [silent.length ? `${NO_RESULT} for ${silent.join(", ")}` : undefined, alwaysBlocked].filter(Boolean);
+        const warnings = [silent.length ? `${NO_RESULT} for ${silent.join(", ")}` : undefined, valueless.length ? `${NO_VALUE} ${valueless.join(", ")}` : undefined, alwaysBlocked].filter(Boolean);
         const stopped = fewest < CHECK_STEPS ? `; some runs stopped early, after as few as ${fewest} step(s)` : "";
         stages.push(
           errors.length
@@ -1278,9 +1330,7 @@ export async function runSpecPipeline(
       }
 
       // 3: sometimes
-      const sometimesTargets = synthesizedEntries.flatMap((e) =>
-        e.synth.hasMachine ? e.synth.sometimesInvs.map((inv) => ({ ...e, ...inv })) : [],
-      );
+      const sometimesTargets = synthesizedEntries.flatMap((entry) => targetsOf(entry, "sometimesInvs"));
       const sometimesBlocked = unstepped(synthesizedEntries, "sometimes");
       if (sometimesTargets.length === 0) {
         stages.push(sometimesBlocked ? outcome("sometimes", "warn", sometimesBlocked) : outcome("sometimes", "skipped", `no sometimes* goal a run can check (quint ${toolPlace(repo, quintBin)})`));
@@ -1290,6 +1340,7 @@ export async function runSpecPipeline(
         const unstarted: string[] = [];
         const atStart: string[] = [];
         const silent: string[] = [];
+        const valueless: string[] = [];
         /** A goal each module's runs reached. */
         const reached = new Map<string, (typeof sometimesTargets)[number]>();
         for (const target of sometimesTargets) {
@@ -1298,7 +1349,9 @@ export async function runSpecPipeline(
           const label = `${target.spec.moduleName}.${target.name}`;
           const found = (status: PropertyOutcome["status"], detail: string) => properties.push({ spec: target.spec.file, module: target.spec.moduleName, decl: target.name, kind: "sometimes", status, detail });
           const note = (status: "warn" | "error", detail: string) => checks.push({ id: `sometimes.${label}`, status, detail });
-          if (run.found === "violation") {
+          if (run.found === "violation" && target.constant) {
+            found("holds", "reached");
+          } else if (run.found === "violation") {
             reached.set(target.absQnt, target);
             // Negated invariant violated => witness reached. A witness of one state took no step.
             if (quintExecution(output).length === 1) {
@@ -1309,7 +1362,7 @@ export async function runSpecPipeline(
           } else if (run.found === "passed") {
             found("unreached", `not reached in ${CHECK_SAMPLES} samples`);
             notReached.push(target.name);
-            note("warn", `witness ${target.name} not reached in ${CHECK_SAMPLES} samples`);
+            note("warn", target.constant ? `witness ${target.name} is false: it takes nothing, so no step reaches it` : `witness ${target.name} not reached in ${CHECK_SAMPLES} samples`);
           } else if (run.found === "no-step") {
             found("no-step", NO_STEP);
             unstarted.push(label);
@@ -1318,6 +1371,10 @@ export async function runSpecPipeline(
             found("unknown", run.why);
             silent.push(label);
             note("warn", `${run.why}, so it is not known whether ${target.name} is reached`);
+          } else if (needsValue(target, run, output)) {
+            found("unknown", NO_VALUE);
+            valueless.push(label);
+            note("warn", `${target.name} reads a \`const\` with no value, so it is not known whether it is reached`);
           } else if (run.found === "timeout") {
             found("timeout", "timed out after 60 s");
             sometimesErrors.push(label);
@@ -1349,6 +1406,7 @@ export async function runSpecPipeline(
           notReached.length ? `witness ${notReached.join(", ")} not reached` : undefined,
           atStart.length ? `${AT_START}: ${atStart.join(", ")}` : undefined,
           silent.length ? `${NO_RESULT} for ${silent.join(", ")}` : undefined,
+          valueless.length ? `${NO_VALUE} ${valueless.join(", ")}` : undefined,
           sometimesBlocked,
         ].filter(Boolean);
         stages.push(
@@ -1545,6 +1603,7 @@ const NEVER_FIRED_FIX = "An event no run takes is checked against nothing. Loose
 const NO_STEP_FIX = "No run took a step, so only the initial state was checked. Check the guards of the events: at least one has to be enabled in the initial state.";
 const NO_RESULT_FIX = "Quint ended without saying what it checked. Compare its version with the pin (`agentctl spec toolchains`), then run the check again.";
 const AT_START_FIX = "A goal that holds at the start is reached without a step, so it shows nothing about the events. Name a state that only the events reach.";
+const NO_VALUE_FIX = "A rule that reads a `const` cannot run while the constant has no value in the spec's own module. Give the value with `pure val`, or state the rule in a spec that imports this one with a value.";
 const TRACES_UNREAD_FIX = "A trace is not read through a link that leads out of the repository, into .git or nowhere. Keep the trace file itself in test/traces/, or delete the link.";
 const UNREAD_FIX = "Declare each definition the model stage names as its check line says, with `pure val` or `pure def` at the start of its line and its types written: the check runs only what it reads.";
 const TYPECHECK_FIX = "Correct the first type error the model stage names: `agentctl spec check --repo .` repeats it.";
@@ -1559,6 +1618,7 @@ export function stageFix(stage: StageName, status: StageOutcome["status"], reaso
   if (status === "warn" && reason.startsWith(NEVER_FIRED)) return NEVER_FIRED_FIX;
   if (status === "warn" && reason.startsWith(NO_RESULT)) return NO_RESULT_FIX;
   if (status === "warn" && reason.startsWith(AT_START)) return AT_START_FIX;
+  if (status === "warn" && reason.startsWith(NO_VALUE)) return NO_VALUE_FIX;
   const fixes = STAGE_FIXES[stage];
   return status === "warn" ? fixes.warn ?? fixes.error : fixes.error;
 }

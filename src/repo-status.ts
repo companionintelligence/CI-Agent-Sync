@@ -20,7 +20,7 @@ import { planLinks } from "./skill-links.ts";
 import { specFingerprint } from "./spec-fingerprint.ts";
 import { findLiterateSpecFiles, loadLiterateSpecs, loadXConfig, type LiterateIssue, type LiterateRule, type LiterateSpec, type LoadedLiterateSpecs, type QuintRole, type XConfig } from "./spec-literate.ts";
 import { diffAgainstLock, lockFilePath, type ReviewFinding } from "./spec-lock.ts";
-import { CHECK_SAMPLES, CHECK_STEPS, STAGES, STAGE_FIXES, analyzeAndSynthesizeQuintModule, checksState, judgedDigests, nextStep, ruleCitations, stageFix, type StageName, type StageOutcome } from "./spec-pipeline.ts";
+import { CHECK_SAMPLES, CHECK_STEPS, STAGES, STAGE_FIXES, analyzeAndSynthesizeQuintModule, checksState, isConstantRule, judgedDigests, namedUnstepped, nextStep, ruleCitations, stageFix, type StageName, type StageOutcome } from "./spec-pipeline.ts";
 import { REGISTRY_FILE } from "./spec-registry.ts";
 import { DOT_LABELS, STATUS_VERSION, dotOf } from "./status-contract.ts";
 import type { CheckInfo, Counts, NextStep, Problem, RepoDot, RepoDotFields, RepoRef, RepoState, RepoStatus, RuleOutcome, RuleStatus, SetupStatus, SetupStep, SpecStatus, StageLine, StageStatus, StatusError, Step, StepState, StoryStatus, TestLine } from "./status-contract.ts";
@@ -261,6 +261,8 @@ const WHY = {
   silent: "Not checked: Quint ended without saying what it checked.",
   unrun: "The check does not run this kind of rule yet.",
   unstepped: "Not run: the check cannot step this spec's model.",
+  constant: "True without a step.",
+  falsehood: "False without a step.",
   words: "Words only: nothing for the check to run.",
   again: "Run the check again to see which rule broke.",
   kept: "The run log keeps only some failures: agentctl spec check lists the rest.",
@@ -273,6 +275,7 @@ const DEFINITIONS: ReadonlySet<QuintRole> = new Set(["type", "secret-type", "ini
 type Evidence = {
   readonly record?: RunRecord;
   readonly stages: ReadonlyMap<StageName, StageStatus>;
+  readonly reasons: ReadonlyMap<StageName, string>;
   readonly typechecked: boolean;
   /** The properties that did not hold; undefined for a record written before they were kept. */
   readonly failures?: ReadonlyMap<string, RunRule>;
@@ -291,6 +294,7 @@ function evidenceOf(record: RunRecord | undefined): Evidence {
   return {
     ...(record ? { record } : {}),
     stages: new Map(recordedStages(record).map((stage) => [stage.stage, stage.status])),
+    reasons: new Map(recordedStages(record).map((stage) => [stage.stage, stage.reason])),
     typechecked: record ? typecheckedBy(record) : false,
     ...(failures ? { failures } : {}),
     cut: record?.rules_cut === true,
@@ -323,8 +327,10 @@ function definitionOutcome(evidence: Evidence): Judged {
 
 function propertyOutcome(file: string, decl: string, kind: "always" | "sometimes", evidence: Evidence, model: Runnable): Judged {
   if (!evidence.record) return unchecked(WHY.never);
+  const constant = model.constants.has(decl);
   // A goal reached without some transition is still reached; an invariant held without it is not.
-  const gap = model.gap !== undefined && (kind === "always" || !model.machine) ? model.gap : undefined;
+  // A constant needs no step, so only a record that says its spec could not be stepped left it out.
+  const gap = model.gap !== undefined && (constant ? namedUnstepped(evidence.reasons.get(kind) ?? "", file) : kind === "always" || !model.machine) ? model.gap : undefined;
   const failure = evidence.failures?.get(failureKey(file, kind, decl));
   const runs = `${evidence.samples} simulated runs of up to ${evidence.steps} steps.`;
   if (failure) {
@@ -336,6 +342,7 @@ function propertyOutcome(file: string, decl: string, kind: "always" | "sometimes
     if (failure.status === "no-step") return kind === "always" ? unchecked(WHY.unstarted) : { outcome, why: WHY.stuck };
     if (failure.status === "timeout") return { outcome, why: WHY.timeout };
     if (failure.status === "error") return { outcome, why: WHY.unrunnable };
+    if (constant && !model.machine) return { outcome, why: WHY.falsehood };
     if (kind === "sometimes") return { outcome, why: model.gap === undefined ? `Not reached in ${runs}` : `Not reached in ${runs} ${sentence(model.gap)}` };
     const seed = typeof failure.seed === "string" && SEED.test(failure.seed) ? failure.seed : undefined;
     return { outcome, why: seed ? `Broke on a simulated run. Seed ${seed}.` : "Broke on a simulated run.", ...(seed ? { seed } : {}) };
@@ -348,6 +355,7 @@ function propertyOutcome(file: string, decl: string, kind: "always" | "sometimes
   // A record that does not say which property failed proves one only when its stage passed.
   if (stage !== "ok" && evidence.cut) return unchecked(WHY.kept);
   if (stage !== "ok" && !evidence.failures) return unchecked(WHY.again);
+  if (constant && !model.machine) return { outcome: "holds", why: WHY.constant };
   return { outcome: "holds", why: kind === "always" ? `Held on ${runs}` : "Reached on a simulated run." };
 }
 
@@ -357,6 +365,8 @@ type Runnable = {
   /** The synthesis has a machine to run, and what keeps a run from taking all of its transitions. */
   readonly machine: boolean;
   readonly gap?: string;
+  /** Those over nothing. */
+  readonly constants: ReadonlySet<string>;
 };
 
 /** The `always*` and `sometimes*` declarations over nothing or the state, which a run of the model checks. */
@@ -364,9 +374,9 @@ function runnableProperties(spec: LiterateSpec): Runnable {
   try {
     const synth = analyzeAndSynthesizeQuintModule(spec);
     const checked = (role: "always" | "sometimes") => new Set(spec.declarations.filter((decl) => decl.role === role && checksState(decl, synth.stateType)).map((decl) => decl.name));
-    return { always: checked("always"), sometimes: checked("sometimes"), machine: synth.hasMachine, ...(synth.gap ? { gap: synth.gap } : {}) };
+    return { always: checked("always"), sometimes: checked("sometimes"), machine: synth.hasMachine, ...(synth.gap ? { gap: synth.gap } : {}), constants: new Set(spec.declarations.filter(isConstantRule).map((decl) => decl.name)) };
   } catch {
-    return { always: new Set(), sometimes: new Set(), machine: false };
+    return { always: new Set(), sometimes: new Set(), machine: false, constants: new Set() };
   }
 }
 

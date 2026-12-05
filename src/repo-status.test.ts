@@ -1362,6 +1362,24 @@ async function unsteppedChecks(ws: string): Promise<string[]> {
   return [];
 }
 
+/** Without a machine, a rule over nothing is judged by its own truth. */
+function constantChecks(ws: string): string[] {
+  if (!commandPath("quint")) return ["rules over nothing without a machine need Quint, so they did not run"];
+  const repo = join(ws, "constant", "sums");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  write(join(repo, ".agent-configs", "specs.toml"), `version = 1\nrepo = "sums"\n`);
+  const rules = [["Doubling holds", "pure val alwaysDoubles: bool = 2 * 2 == 4"], ["Halving fails", "pure val alwaysHalves: bool = 4 / 2 == 3"], ["Five never comes", "pure val sometimesFive: bool = 2 * 2 == 5"]] as const;
+  write(join(repo, "spec", "counter", "index.md"), counterSpec(rules));
+  write(join(repo, "test", "counter.test.ts"), rules.map(([heading]) => `// spec/counter/index.md, "${heading}"\n`).join(""));
+  assert(writeLockFile(repo).ok, "the spec of constants was not signed off");
+  const env = { CI_ROOT: join(ws, "constant"), CI_AGENT_SYNC_STATE: join(ws, "state", "constant") };
+  const run = agentctl(["spec", "check"], repo, env);
+  const seen = repoStatus(repo, ref("sums"), { stateDir: env.CI_AGENT_SYNC_STATE });
+  const judged = seen.specs[0].rule_status.map((item) => `${item.heading}: ${item.outcome}, ${item.why}`);
+  assert(JSON.stringify(judged) === JSON.stringify(["Doubling holds: holds, True without a step.", "Halving fails: broken, False without a step.", "Five never comes: unreached, False without a step."]), `rules over nothing are judged ${JSON.stringify(judged)} ${run.out.slice(-800)}`);
+  return [];
+}
+
 // ── citations ───────────────────────────────────────────────────────────────────────
 
 /** test/ is read first, and a scan that leaves files unread asks for no missing citation. */
@@ -1603,6 +1621,7 @@ export async function repoStatusChecks(): Promise<string[]> {
     skipped.push(...unjudgedChecks(ws));
     skipped.push(...filteredChecks(ws));
     skipped.push(...(await unsteppedChecks(ws)));
+    skipped.push(...constantChecks(ws));
     skipped.push(...(await readOnlyChecks(ws)));
     speedChecks(ws);
     assert(repoRef(null, ROOT).id === "self" && repoRef("self", ROOT).name === "CI-Agent-Sync", "the store is not named as the console names it");
