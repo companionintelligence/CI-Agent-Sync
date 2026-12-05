@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { skillsCommand } from "./skills.ts";
+import { mcpCommand } from "./mcp-sync.ts";
 import { newCommand } from "./blueprints.ts";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -42,8 +43,9 @@ Usage:
   agentctl redact < TEXT | redact-config INPUT OUTPUT
   agentctl render [--agent NAME] [--machine NAME] [--output PATH] [--force]
   agentctl new <blueprint> <dir> [--name NAME] [--apply]   (agentctl new list)
-  agentctl skills plan | apply [--confirm] [--harness NAME] | link --repo DIR [--agents A,B] [--guardrails] [--apply]
+  agentctl skills plan | status [--repo DIR] [--json] | apply [--confirm] [--harness NAME] | link --repo DIR [--agents A,B] [--guardrails] [--apply]
   agentctl skills upgrade --repo DIR [--apply] [--json] [--diff [PATH]]
+  agentctl mcp status [--json] | mcp apply [--apply] [--prune] [--json]
   agentctl ci init --repo DIR [--triggers manual|pr] [--apply] [--json] [--diff]
   agentctl spec toolchains|validate|list|check [--frozen]|init|block|schema [options]
   agentctl spec stories|gen|traces|index|model|always|sometimes|proof|verify|review|accept [options]
@@ -148,6 +150,7 @@ async function agentctlCommand(args: string[]): Promise<number> {
     case "profile":
     case "profiles": return profileCommand(args);
     case "skills": return skillsCommand(args);
+    case "mcp": return mcpCommand(args);
     case "ci": return (await import("./ci-init.ts")).ciCommand(args);
     case "new":
     case "create": return newCommand(args);

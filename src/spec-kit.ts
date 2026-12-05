@@ -29,7 +29,7 @@ import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
 import { notPassed, runSpecPipeline } from "./spec-pipeline.ts";
 import { QUINT_MISSING, QUINT_PINNED, SEED, loadModelIr, quintEnv, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
 import { HEADER_PREFIX, SPEC_GEN_VERSION, generate, plannedOutputs, type GenFile, type GenSources } from "./spec-gen.ts";
-import { DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, REGISTRY_FILE, parseRegistry } from "./spec-registry.ts";
+import { DEFAULT_QUINT_SEED, DEFAULT_QUINT_STEPS, DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, REGISTRY_FILE, parseRegistry } from "./spec-registry.ts";
 import { modelView, ruleChecks } from "./spec-rules.ts";
 import { displayPath, hideHome, resolveProbeCommand, toolchainEnvironment, type Toolchain } from "./toolchains.ts";
 import { checkEntries, envelope, lastValue, listValue, loadToolchains, report, resolveInsideRepo, type Check, type SpecArgs } from "./verification.ts";
@@ -695,6 +695,8 @@ export function indexEntry(spec: SpecDocument): string {
     `requires = ${tomlList(specRequires(spec))}`,
     ...(planned ? [] : [`check = ${tomlList(fm.check ?? defaultCheck(spec.id))}`]),
     ...(planned || specTimeoutSeconds(spec) === undefined ? [] : [`timeout_seconds = ${specTimeoutSeconds(spec)}`]),
+    ...(fm.max_steps !== undefined || (fm.gate === "required" && (fm.status === "checked" || fm.status === "conformance")) ? [`max_steps = ${fm.max_steps ?? DEFAULT_QUINT_STEPS}`] : []),
+    ...(fm.seed !== undefined || (fm.gate === "required" && (fm.status === "checked" || fm.status === "conformance")) ? [`seed = ${toml(fm.seed ?? DEFAULT_QUINT_SEED)}`] : []),
     ...(spec.rules.length > 0 ? [`properties = ${tomlList(spec.rules.map((rule) => rule.name))}`] : []),
     ...(fm.target !== undefined ? [`target = ${toml(fm.target)}`] : []),
     ...(fm.owner !== undefined ? [`owner = ${toml(fm.owner)}`] : []),

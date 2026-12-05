@@ -56,8 +56,9 @@ first_party_skills:
   path: skills/{id}/SKILL.md
   license: PolyForm-Noncommercial-1.0.0
   installs:
-    claude: DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill {id} --global --agent claude-code
-    codex: DISABLE_TELEMETRY=1 npx skills@1.9.0 add companionintelligence/CI-Agent-Sync@{commit} --skill {id} --global --agent codex
+    claude: agentctl skills link --repo . --agents claude,codex,cursor --apply
+    codex: agentctl skills link --repo . --agents claude,codex,cursor --apply
+    cursor: agentctl skills link --repo . --agents claude,codex,cursor --apply
     opencode: copy skills/{id}/SKILL.md to ~/.config/opencode/skills/{id}/SKILL.md
     hermes: copy skills/{id}/SKILL.md to ~/.hermes/skills/{id}/SKILL.md
     openclaw: copy skills/{id}/SKILL.md to ~/.openclaw/skills/{id}/SKILL.md
@@ -144,14 +145,16 @@ first_party_skills:
 # these folders of a project, so each harness there reads one reviewed copy from this store.
 # A folder marked verified: false is linked only on request and reported as needing a check
 # of that harness's docs. Links are machine-specific and kept out of Git by a managed block.
+# Cursor reads `.cursor/skills/<id>/SKILL.md`. Companion Hub and Companion Memory already
+# keep skills there (repos/companionintelligence.yaml).
 project_links:
-  default_agents: [claude, codex]
+  default_agents: [claude, codex, cursor]
   agents:
     claude: {dir: .claude/skills, verified: true}
     codex: {dir: .agents/skills, verified: true}
     gemini: {dir: .gemini/skills, verified: false}
     opencode: {dir: .opencode/skills, verified: false}
-    cursor: {dir: .cursor/skills, verified: false}
+    cursor: {dir: .cursor/skills, verified: true}
 
 # Upstream skills worth reading beside the first-party ones, recorded at the commit that was read.
 # Reference only: none is a default skill and none is copied into this repository. Review the

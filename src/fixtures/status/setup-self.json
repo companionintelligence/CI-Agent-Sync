@@ -27,7 +27,7 @@
       "optional": true,
       "scope": "repository",
       "state": "todo",
-      "detail": "23 skills to link for Claude Code and Codex",
+      "detail": "23 skills to link for Claude Code, Codex and Cursor",
       "command": "agentctl skills link --repo . --apply",
       "check": "agentctl skills link --repo .",
       "route": "#/setup?section=agents"

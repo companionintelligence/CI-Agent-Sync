@@ -28,6 +28,7 @@ import { phoneToolChecks } from "./phone-tools.test.ts";
 import { setupWizardChecks } from "./setup-wizard.test.ts";
 import { toolchainSetupChecks } from "./toolchain-setup.test.ts";
 import { skillsApplyChecks } from "./skills-apply.test.ts";
+import { recommendationChecks } from "./recommendations.test.ts";
 import { contrastGateChecks } from "./contrast.test.ts";
 import { docsCheckChecks } from "./docs-check.test.ts";
 import { lineDiffChecks } from "./line-diff.test.ts";
@@ -1714,6 +1715,7 @@ async function main(): Promise<void> {
   assert(outputProbe.outputTruncated && outputProbe.exitCode === null && outputProbe.errorCode === "MAX_BUFFER", "async command output cap did not fail closed");
   if (process.platform !== "win32") await heldOutputChecks();
   await skillsApplyChecks();
+  await recommendationChecks();
   await skillLinkChecks();
   kvmChecks();
   itfChecks();

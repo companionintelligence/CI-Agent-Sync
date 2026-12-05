@@ -303,7 +303,7 @@ fn setup_is_a_checklist_with_its_sections() {
     press(&mut app, '3');
     assert_eq!(app.route().view, ViewId::Setup);
     for (width, height) in SIZES {
-        shows(&mut app, width, height, &["2 of 3 done", "1 Install the verification tools", "This machine", "2 Connect your agents · Optional", "23 skills to link for Claude Code and Codex", "3 Add the CI check · Optional", "More: Skills", "Privacy boundary."]);
+        shows(&mut app, width, height, &["2 of 3 done", "1 Install the verification tools", "This machine", "2 Connect your agents · Optional", "23 skills to link for Claude Code, Codex and Cursor", "3 Add the CI check · Optional", "More: Skills", "Privacy boundary."]);
     }
     assert_eq!(footer(&mut app, 80, 24), "Enter open · p check tools again · l link skills · y copy · ? help · q quit");
     // Down moves to the agents step; y copies its command; Enter opens it.

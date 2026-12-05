@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
-import { HOME, directoryExists, parseArgs, readYaml } from "./core.ts";
+import { HOME, ROOT, directoryExists, parseArgs, readYaml } from "./core.ts";
 import { childWithin } from "./path-containment.ts";
 import { STATUS_ICON, isRefused } from "./managed-files.ts";
-import { applyLinks, planLinks, selectionProblem } from "./skill-links.ts";
+import { applyLinks, firstPartySkillIds, planLinks, projectLinkTargets, selectionProblem } from "./skill-links.ts";
 import { upgradeCommand } from "./skills-upgrade.ts";
 
 export type DefaultSkill = {
@@ -98,12 +98,77 @@ function linkCommand(args: string[]): number {
   return failed ? 1 : 0;
 }
 
+export type SkillDrift = { skill: string; harness: string; scope: "project" | "home"; status: "present" | "missing" | "drift" | "unverified"; detail: string };
+
+/** Read-only. Project links are compared when `repo` is set; home copies of default skills are always compared. */
+export function skillsStatus(options: { repo?: string; home?: string; store?: string } = {}): SkillDrift[] {
+  const home = options.home ?? HOME;
+  const store = options.store ?? ROOT;
+  const dirs = skillDirs(home);
+  const rows: SkillDrift[] = [];
+  const defaults: DefaultSkill[] = readYaml<any>(join(store, "integrations/skills.yaml")).default_skills || [];
+  for (const skill of defaults) {
+    for (const [harness, folders] of Object.entries(dirs)) {
+      if (skill.not_applicable?.includes(harness)) continue;
+      const file = folders.map((dir) => join(dir, skill.id, "SKILL.md")).find((path) => existsSync(path));
+      if (!file) {
+        rows.push({ skill: skill.id, harness, scope: "home", status: "missing", detail: "not in the home skill folder" });
+        continue;
+      }
+      if (!skill.skill_sha256) {
+        rows.push({ skill: skill.id, harness, scope: "home", status: "present", detail: "present; no reviewed sha256 to compare" });
+        continue;
+      }
+      const hash = createHash("sha256").update(readFileSync(file)).digest("hex");
+      rows.push({ skill: skill.id, harness, scope: "home", status: hash === skill.skill_sha256 ? "present" : "drift", detail: hash === skill.skill_sha256 ? "matches the reviewed sha256" : "bytes differ from the reviewed sha256" });
+    }
+  }
+  if (!options.repo) return rows;
+  const targets = projectLinkTargets();
+  const skills = firstPartySkillIds();
+  for (const [agent, target] of Object.entries(targets.agents)) {
+    if (target.verified === false) {
+      rows.push({ skill: "*", harness: agent, scope: "project", status: "unverified", detail: `${target.dir} is not a verified skill folder, so it is not linked by default` });
+      continue;
+    }
+    if (!targets.default_agents.includes(agent)) continue;
+    for (const skill of skills) {
+      const path = join(options.repo, target.dir, skill);
+      const expected = join(store, "skills", skill);
+      let status: SkillDrift["status"] = "missing";
+      let detail = "no link";
+      try {
+        const stat = lstatSync(path);
+        if (stat.isSymbolicLink()) {
+          const points = resolve(dirname(path), readlinkSync(path));
+          if (points === resolve(expected)) {
+            status = "present";
+            detail = "links to this checkout";
+          } else {
+            status = "drift";
+            detail = "link points somewhere else";
+          }
+        } else {
+          status = "drift";
+          detail = "a real file is where the link should be";
+        }
+      } catch {
+        status = "missing";
+        detail = "no link";
+      }
+      rows.push({ skill, harness: agent, scope: "project", status, detail });
+    }
+  }
+  return rows;
+}
+
 export async function skillsCommand(args: string[]): Promise<number> {
   if (args[0] === "apply") return skillsApply(args.slice(1));
   if (args[0] === "link") return linkCommand(args.slice(1));
   if (args[0] === "upgrade") return upgradeCommand(args.slice(1));
+  if (args[0] === "status") return skillsStatusCommand(args.slice(1));
   if (args[0] !== "plan") {
-    console.error("usage: agentctl skills plan [--json] | agentctl skills apply [--confirm] [--harness NAME] | agentctl skills link --repo DIR [--apply] | agentctl skills upgrade --repo DIR [--apply]");
+    console.error("usage: agentctl skills plan [--json] | agentctl skills status [--repo DIR] [--json] | agentctl skills apply [--confirm] [--harness NAME] | agentctl skills link --repo DIR [--apply] | agentctl skills upgrade --repo DIR [--apply]");
     return 2;
   }
   const rows = skillsPlan();
@@ -178,6 +243,20 @@ export async function applySkills(skills: DefaultSkill[], options: ApplyOptions)
     }
   }
   return ok;
+}
+
+function skillsStatusCommand(args: string[]): number {
+  const parsed = parseArgs(args);
+  if (parsed.positional.length > 0) {
+    console.error("usage: agentctl skills status [--repo DIR] [--json]");
+    return 2;
+  }
+  const repo = parsed.values.get("--repo");
+  const rows = skillsStatus({ repo });
+  const drift = rows.some((row) => row.status === "missing" || row.status === "drift");
+  if (parsed.flags.has("--json")) process.stdout.write(`${JSON.stringify({ schema_version: 1, ok: !drift, rows }, null, 2)}\n`);
+  else for (const row of rows) console.log(`${row.scope} ${row.skill} @ ${row.harness}: ${row.status} ${row.detail}`);
+  return drift ? 1 : 0;
 }
 
 async function skillsApply(args: string[]): Promise<number> {

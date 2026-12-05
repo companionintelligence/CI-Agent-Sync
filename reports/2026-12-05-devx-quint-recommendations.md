@@ -1,6 +1,8 @@
 # Recommendations: skills, MCP, and verifiable iteration
 
-Written 5 Dec 2026 (Pacific time) from `main` at `0690311` plus this branch. Quint is compared from [quint.sh](https://quint.sh), the [product page](https://quint.sh/product), and the [getting started guide](https://quint.sh/docs/getting-started) as fetched the same morning. No live Mac was probed, and no spec check was executed.
+Written 5 Dec 2026 (Pacific time) from `main` at `0690311` plus this branch.
+
+The commands below are in this branch: `agentctl skills status`, `agentctl mcp status`, and `agentctl mcp apply`. Cursor is a default project link. A required Quint entry names `max_steps` and `seed`, and `spec check` runs typecheck, a seeded run, and verify when that entry has a `.qnt` file. `--fail-uncovered` and `fail_uncovered` name changed files no spec covers. `--save-counterexample` keeps a failing run, and the next check fails if that file is removed. `replay`, `proof`, and `explore` stay skipped until they actually run. Quint is compared from [quint.sh](https://quint.sh), the [product page](https://quint.sh/product), and the [getting started guide](https://quint.sh/docs/getting-started) as fetched the same morning. No live Mac was probed, and no spec check was executed.
 
 ## What you already have
 
