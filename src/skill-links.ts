@@ -455,6 +455,14 @@ function makeLink(repo: string, step: LinkStep): { status: LinkStatus; detail: s
 }
 
 /**
+ * The files of a plan that belong in Git: the managed files it writes and the manifest. The
+ * links and their record are machine-specific, and the .gitignore block keeps them out.
+ */
+export function committedFiles(plan: LinkPlan): string[] {
+  return unique([...plan.managed.map((op) => op.target.path), MANIFEST_FILE]);
+}
+
+/**
  * Carry out a plan. The managed files go first, so the .gitignore block lists a link before it
  * is made; a link it does not cover is not made. Then the links are made or repointed, and the
  * link record and the manifest save what was done (the manifest also the selection, so `skills

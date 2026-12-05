@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { ROOT, runCommand } from "./core.ts";
 import { skillLinks } from "./console-api.ts";
-import { readManifest } from "./managed-files.ts";
+import { MANIFEST_FILE, readManifest } from "./managed-files.ts";
 import { LINKS_BEGIN, applyLinks, firstPartySkillIds, planLinks, projectLinkTargets, type LinkOp } from "./skill-links.ts";
 import { BLOCK_BEGIN } from "./verification.ts";
 
@@ -232,6 +232,25 @@ export async function skillLinkChecks(): Promise<void> {
         assert(readFileSync(join(repo, "AGENTS.md"), "utf8").includes(BLOCK_BEGIN) && hint.detail.includes("creates it"), `the commands the plan named did not create AGENTS.md: ${hint.detail}`);
         assert(after?.status === "create" && after.detail.includes("claude-md"), `after AGENTS.md exists, CLAUDE.md is not planned to import it: ${JSON.stringify(after)}`);
       }
+    }
+
+    // After --apply, skills link names the files to commit, and none once nothing changed.
+    {
+      const { repo } = fixture(dir, "commit");
+      const cli = (...args: string[]) => runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "skills", "link", "--repo", repo, "--agents", "claude", "--skills", skill, "--guardrails", "--apply", ...args], { cwd: ROOT, timeoutMs: 60_000 });
+      const first = cli("--json");
+      const commit = (JSON.parse(first.stdout) as { commit: string[] }).commit;
+      assert(first.exitCode === 0 && JSON.stringify(commit) === JSON.stringify(["CLAUDE.md", ".gitignore", ".claude/settings.json", MANIFEST_FILE]), `skills link --apply --json names these files to commit: ${JSON.stringify(commit)}`);
+      const again = cli();
+      assert(again.exitCode === 0 && again.stdout.includes("Applied for claude. None of the files Git keeps changed, so there is nothing new to commit.") && !again.stdout.includes("Commit "), `a second skills link --apply printed: ${again.stdout}`);
+      rmSync(join(repo, "CLAUDE.md"));
+      const recreated = cli();
+      assert(recreated.stdout.includes("Commit CLAUDE.md.") && recreated.stdout.includes(".gitignore keeps them out of Git"), `skills link --apply after CLAUDE.md was removed printed: ${recreated.stdout}`);
+      // A links block edited by hand is kept as it is, and then only its own lines are said to keep the links out.
+      const ignore = join(repo, ".gitignore");
+      writeFileSync(ignore, readFileSync(ignore, "utf8").replace(LINKS_BEGIN, `${LINKS_BEGIN}\n# kept by hand`));
+      const edited = cli();
+      assert(edited.exitCode === 0 && edited.stdout.includes("The .gitignore links block was not written, so only the lines .gitignore already has keep them out of Git.") && !edited.stdout.includes(".gitignore keeps them out of Git"), `skills link --apply beside a links block edited by hand printed: ${edited.stdout}`);
     }
 
     // A plan made before a symlink appeared is checked again when it is applied.
