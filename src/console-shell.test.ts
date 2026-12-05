@@ -128,6 +128,8 @@ class FakeElement extends FakeNode {
   readonly tagName: string;
   readonly childNodes: FakeNode[] = [];
   readonly dataset: Record<string, string | undefined>;
+  /** An element's style object, which the console sets a style through. */
+  readonly style: Record<string, string> = {};
   readonly classList: { add(name: string): void; remove(name: string): void; toggle(name: string, force?: boolean): boolean; contains(name: string): boolean };
   private readonly attributes = new Map<string, string>();
 

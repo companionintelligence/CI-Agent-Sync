@@ -169,11 +169,14 @@ function readBody(request: IncomingMessage, limit = MAX_ACTION_BODY_BYTES): Prom
 type Routed = { status: number; type: string; body: string; headers?: Record<string, string> };
 
 /**
- * No other page may frame the wizard and collect clicks on its buttons, and a frame in one of
- * its pages may only show this server's own pages: a prototype in the console's frame cannot
- * navigate that frame to another site.
+ * The pages load script, styles, fonts, images and data from this server only. They run no
+ * inline script and apply no inline style sheet or style attribute (the console sets a style
+ * through the element's style object), embed no plugin, and cannot have their base address
+ * changed. No other page may frame the wizard and collect clicks on its buttons, and a frame
+ * in one of its pages may only show this server's own pages: a prototype in the console's
+ * frame cannot navigate that frame to another site.
  */
-export const PAGE_POLICY = "frame-ancestors 'none'; frame-src 'self'";
+export const PAGE_POLICY = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src 'self'";
 
 function send(response: ServerResponse, status: number, type: string, body: string, method = "GET", headers: Record<string, string> = {}): void {
   response.writeHead(status, { "Content-Type": type, "Content-Length": Buffer.byteLength(body), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Content-Security-Policy": PAGE_POLICY, "Connection": "close", ...headers });
@@ -379,7 +382,8 @@ function checkAssets(): number {
   return 0;
 }
 
-export async function startAtlas(args: string[]): Promise<number> {
+/** `hash` is the console view the printed and opened address starts on. */
+export async function startAtlas(args: string[], opening: { hash?: string } = {}): Promise<number> {
   const bind = args.includes("--bind") ? args[args.indexOf("--bind") + 1] : "127.0.0.1";
   const portValue = args.includes("--port") ? args[args.indexOf("--port") + 1] : "8787";
   const port = Number(portValue);
@@ -430,10 +434,11 @@ export async function startAtlas(args: string[]): Promise<number> {
   }
   const address = server.address();
   const actualPort = typeof address === "object" && address ? address.port : port;
-  if (!quiet) console.log(`CI Agent Sync listening at http://${bind}:${actualPort}/`);
+  const landing = `http://${bind}:${actualPort}/${opening.hash ?? ""}`;
+  if (!quiet) console.log(`CI Agent Sync listening at ${landing}`);
   if (open) {
     const openCommand = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-    const openArgs = process.platform === "win32" ? ["/c", "start", `http://${bind}:${actualPort}/`] : [`http://${bind}:${actualPort}/`];
+    const openArgs = process.platform === "win32" ? ["/c", "start", landing] : [landing];
     spawn(openCommand, openArgs, { stdio: "ignore", detached: true }).unref();
   }
   await new Promise<void>((resolveStop) => {

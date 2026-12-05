@@ -12,11 +12,10 @@
 // Coexists with v1 frontmatter+sibling `.qnt` specs (`src/spec-format.ts`).
 
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import type { DefinitionTypes } from "./quint-ir.ts";
-import { misplaced } from "./repo-paths.ts";
-import { resolveInsideRepo } from "./verification.ts";
+import { configPathProblem, replaceFile, repoReadProblem, specTarget } from "./spec-paths.ts";
 
 export type ToolchainMode = "vibelang" | "typescript" | "specs-only";
 
@@ -201,14 +200,41 @@ const RESERVED_PREFIXES = ["std_", "nth_", "get_"];
 
 const NEAR_MISS_RE = /^(?:alwayspaid|always[a-z]|can[a-z]|step[a-z]|sometimes[a-z]|leadsto[A-Za-z]|law[a-z]|refines[a-z]|declassify[a-z]|Can[A-Z]|Always[A-Z]|Sometimes[A-Z]|LeadsTo[A-Z]|Law[A-Z]|Refines[A-Z]|Declassify[A-Z])/u;
 
+/** A folder x.json or package.json names that is not used, and `configPathProblem`'s reason. */
+type RefusedFolder = { readonly file: string; readonly field: string; readonly value: string; readonly problem: string };
+
+/** Reasons told once for all the folders that share them, and how each such clause reads. */
+const GROUPED: ReadonlyArray<{ readonly problems: ReadonlyArray<string>; readonly where: (one: boolean) => string }> = [
+  { problems: ["must stay inside the repository", "resolves outside the repository"], where: (one) => `${one ? "leaves" : "leave"} the repository` },
+  { problems: ["must not name a .git folder", "resolves into a .git folder"], where: (one) => `${one ? "is" : "are"} inside .git` },
+];
+
+/** What the issue for one config file says about the folders it names that are left out. */
+function leftOut(refused: ReadonlyArray<RefusedFolder>): string {
+  const entry = (item: RefusedFolder): string => `${item.field} ${JSON.stringify(item.value)}`;
+  const grouped = GROUPED.flatMap(({ problems, where }) => {
+    const entries = refused.filter((item) => problems.includes(item.problem)).map(entry);
+    const one = entries.length === 1;
+    return entries.length === 0 ? [] : [`${entries.join(" and ")} ${where(one)} and ${one ? "is" : "are"} ignored`];
+  });
+  const others = refused.filter((item) => !GROUPED.some(({ problems }) => problems.includes(item.problem)));
+  return [...grouped, ...others.map((item) => `${entry(item)} is ignored: it ${item.problem}`)].join("; ");
+}
+
 /** Load `x.json` or `package.json#x` (plus `package.json#specOwners`) from a repo. */
-export function loadXConfig(repo: string): { config: XConfig; issues: LiterateIssue[] } {
+export function loadXConfig(repo: string): { config: XConfig; issues: LiterateIssue[]; specDirRefused?: string } {
   const issues: LiterateIssue[] = [];
   let rawX: Record<string, unknown> | undefined;
   let source: XConfig["source"] = "default";
+  /** Whether `name` may be read; a link that leads out of the repository becomes an issue. */
+  const inside = (name: string): boolean => {
+    const problem = repoReadProblem(repo, name);
+    if (problem) issues.push({ file: name, path: "", message: `${name} ${problem} and is not read` });
+    return !problem;
+  };
 
   const xPath = join(repo, "x.json");
-  if (existsSync(xPath)) {
+  if (existsSync(xPath) && inside("x.json")) {
     try {
       const parsed = JSON.parse(readFileSync(xPath, "utf8"));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -224,7 +250,7 @@ export function loadXConfig(repo: string): { config: XConfig; issues: LiterateIs
 
   let pkgJson: Record<string, unknown> | undefined;
   const pkgPath = join(repo, "package.json");
-  if (existsSync(pkgPath)) {
+  if (existsSync(pkgPath) && inside("package.json")) {
     try {
       const parsed = JSON.parse(readFileSync(pkgPath, "utf8"));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -243,23 +269,23 @@ export function loadXConfig(repo: string): { config: XConfig; issues: LiterateIs
     ? (rawX.spec as Record<string, unknown>)
     : {};
 
-  const folder = (raw: string): string => posix.normalize(raw.replace(/\\/gu, "/")).replace(/\/+$/u, "");
-  // A spec folder or owner that is, as written or through a symbolic link, outside the
-  // repository or inside .git is reported and left out: the status reads these folders on
-  // every request.
-  const ignored: Array<{ file: string; entry: string; why: "outside" | "git" }> = [];
-  const leftOut = (dir: string, file: string, entry: string): boolean => {
-    const why = misplaced(repo, dir);
-    // Through a link that leads nowhere there is nothing to read.
-    if (why !== "outside" && why !== "git") return false;
-    ignored.push({ file, entry, why });
-    return true;
-  };
+  const tidy = (value: string): string => posix.normalize(value.trim().replace(/\\/gu, "/")).replace(/\/+$/u, "");
   const configFile = source === "package.json" ? "package.json" : "x.json";
+  // A folder that is absolute, or that as written or through a symbolic link is outside the
+  // repository or inside .git, is reported and left out: the status reads these folders on
+  // every request.
+  const refused: RefusedFolder[] = [];
+  /** Whether a folder named by `field` may be used; when not, it is noted. */
+  const usable = (file: string, field: string, value: string): boolean => {
+    const problem = configPathProblem(repo, value.trim().replace(/\\/gu, "/"));
+    if (problem) refused.push({ file, field, value: value.trim(), problem });
+    return !problem;
+  };
 
+  // Only a folder that x.json or package.json names is checked here. The default `spec` is
+  // walked only when it is a folder and not a link, and each write checks the path again.
   const configuredDir = typeof specSection.dir === "string" && specSection.dir.trim().length > 0 ? specSection.dir.trim() : undefined;
-  let specDir = folder(configuredDir ?? "spec");
-  if (configuredDir !== undefined && leftOut(specDir, configFile, `spec.dir ${JSON.stringify(configuredDir)}`)) specDir = "spec";
+  const specDir = configuredDir !== undefined && usable(configFile, "spec.dir", configuredDir) ? tidy(configuredDir) : "spec";
 
   const exclude: string[] = [];
   if (Array.isArray(specSection.exclude)) {
@@ -274,24 +300,11 @@ export function loadXConfig(repo: string): { config: XConfig; issues: LiterateIs
   const addOwners = (listed: unknown, file: string, key: string): void => {
     if (!listed || typeof listed !== "object" || Array.isArray(listed)) return;
     for (const [area, val] of Object.entries(listed as Record<string, unknown>)) {
-      if (typeof val !== "string" || val.trim().length === 0) continue;
-      const dir = folder(val.trim());
-      if (!leftOut(dir, file, `${key}.${area} ${JSON.stringify(val.trim())}`)) owners[area] = dir;
+      if (typeof val === "string" && val.trim().length > 0 && usable(file, `${key}.${area}`, val)) owners[area] = tidy(val);
     }
   };
   addOwners(pkgJson?.specOwners, "package.json", "specOwners");
   addOwners(specSection.owners, configFile, "spec.owners");
-  // One issue per file: its id in the status is the file.
-  for (const file of new Set(ignored.map((item) => item.file))) {
-    const clauses = (["outside", "git"] as const).flatMap((why) => {
-      const entries = ignored.filter((item) => item.file === file && item.why === why).map((item) => item.entry);
-      if (entries.length === 0) return [];
-      const one = entries.length === 1;
-      const where = why === "outside" ? `${one ? "leaves" : "leave"} the repository` : `${one ? "is" : "are"} inside .git`;
-      return [`${entries.join(" and ")} ${where} and ${one ? "is" : "are"} ignored`];
-    });
-    issues.push({ file, path: "", message: clauses.join("; ") });
-  }
 
   const modeRaw = rawX?.mode;
   let mode: ToolchainMode = "typescript";
@@ -301,14 +314,22 @@ export function loadXConfig(repo: string): { config: XConfig; issues: LiterateIs
     issues.push({ file: source === "package.json" ? "package.json" : "x.json", path: "mode", message: `expected "vibelang" | "typescript" | "specs-only", got ${JSON.stringify(modeRaw)}` });
   }
 
-  const cacheDir = typeof rawX?.cacheDir === "string" && rawX.cacheDir.trim().length > 0 ? rawX.cacheDir.trim() : ".spec-cache";
+  const cacheDirRaw = typeof rawX?.cacheDir === "string" ? rawX.cacheDir.trim() : "";
+  const cacheDir = cacheDirRaw && usable(configFile, "cacheDir", cacheDirRaw) ? cacheDirRaw : ".spec-cache";
+  // One issue per file: its id in the status is the file.
+  for (const file of new Set(refused.map((item) => item.file))) {
+    issues.push({ file, path: "", message: leftOut(refused.filter((item) => item.file === file)) });
+  }
   const stages = rawX?.stages && typeof rawX.stages === "object" && !Array.isArray(rawX.stages)
     ? (rawX.stages as Record<string, unknown>)
     : {};
 
+  // Nothing is created while spec.dir is refused: `spec` stands in for it, for reading only.
+  const badDir = refused.find((item) => item.field === "spec.dir");
   return {
     config: { specDir, exclude, owners, mode, cacheDir, stages, source },
     issues,
+    ...(badDir ? { specDirRefused: `${badDir.file}: ${leftOut([badDir])}` } : {}),
   };
 }
 
@@ -1008,6 +1029,10 @@ export function parseLiterateSpec(
       const isExcluded = isExcludedRel(underSpec, exclude);
       if (targetRel === ".." || targetRel.startsWith("../") || (!targetRel.startsWith(`${specDir}/`) && targetRel !== specDir)) {
         issues.push({ file, path: "links", line: lineNo, message: `link "${href}" leaves ${specDir}/` });
+        // Without a resolved path nothing looks for the file, so the checks say nothing about
+        // what is outside the spec folder.
+        links.push({ label, href, line: lineNo, isExcluded });
+        continue;
       }
       links.push({ label, href, line: lineNo, resolvedPath: targetRel, isExcluded });
     }
@@ -1311,6 +1336,28 @@ export type LoadedLiterateSpecs = {
   readonly files: ReadonlyArray<string>;
 };
 
+/**
+ * Why `target`, a path from the repository root inside `specDir`, is not a file or folder a
+ * spec link may name, or undefined when it is. The walk starts at the spec folder and follows
+ * no symbolic link, as the spec walk does not: a link on the way is named, and nothing past it
+ * is looked at.
+ */
+function linkTargetProblem(repo: string, specDir: string, target: string): string | undefined {
+  const rest = specDir === "." ? target : posix.relative(specDir, target);
+  let at = specDir;
+  for (const part of rest.split("/").filter((item) => item !== "" && item !== ".")) {
+    at = posix.join(at, part);
+    let link: boolean;
+    try {
+      link = lstatSync(join(repo, at)).isSymbolicLink();
+    } catch {
+      return "does not exist";
+    }
+    if (link) return `goes through ${at}, a symbolic link, which spec links do not follow`;
+  }
+  return undefined;
+}
+
 // Load and cross-validate all literate `spec/**/*.md` files in `repo`.
 export function loadLiterateSpecs(repo: string): LoadedLiterateSpecs {
   const { config, issues: configIssues } = loadXConfig(repo);
@@ -1344,9 +1391,8 @@ export function loadLiterateSpecs(repo: string): LoadedLiterateSpecs {
       // Verify non-excluded relative links resolve on disk.
       for (const link of parsed.spec.links) {
         if (link.isExcluded || !link.resolvedPath) continue;
-        if (!existsSync(join(repo, link.resolvedPath))) {
-          issues.push({ file, path: "links", line: link.line, message: `broken spec link "${link.href}" -> ${link.resolvedPath} does not exist` });
-        }
+        const problem = linkTargetProblem(repo, config.specDir, link.resolvedPath);
+        if (problem !== undefined) issues.push({ file, path: "links", line: link.line, message: `broken spec link "${link.href}" -> ${link.resolvedPath} ${problem}` });
       }
       specs.push(parsed.spec);
     }
@@ -1355,7 +1401,7 @@ export function loadLiterateSpecs(repo: string): LoadedLiterateSpecs {
   return { config, specs, issues, files };
 }
 
-/** Build an interactive state/transition graph from a parsed literate spec (for Spec Studio). */
+/** Build an interactive state/transition graph from a parsed literate spec (for the console). */
 export function extractStateGraph(spec: LiterateSpec): StateGraph {
   const nodes: StateGraphNode[] = [];
   const edges: StateGraphEdge[] = [];
@@ -1471,7 +1517,8 @@ pure def sometimesActive(s: State): bool = s.status == Active
 
 /** `agentctl spec new [<name>]`: write starter literate spec without overwriting a non-empty file. */
 export function scaffoldNewSpec(repo: string, name?: string): { ok: boolean; file?: string; message: string } {
-  const { config } = loadXConfig(repo);
+  const { config, specDirRefused } = loadXConfig(repo);
+  if (specDirRefused) return { ok: false, message: specDirRefused };
   let targetRel: string;
   let titleName: string;
   if (!name || name.trim() === "") {
@@ -1489,16 +1536,12 @@ export function scaffoldNewSpec(repo: string, name?: string): { ok: boolean; fil
     titleName = parts.at(-1) ?? "Area";
   }
 
-  const resolved = resolveInsideRepo(repo, targetRel);
-  if ("error" in resolved) return { ok: false, message: resolved.error };
-  if (resolved.exists) {
-    const current = readFileSync(resolved.real, "utf8");
-    if (current.trim().length > 0) {
-      return { ok: false, file: targetRel, message: `${targetRel} already exists and is non-empty` };
-    }
+  const target = specTarget(repo, config.specDir, targetRel);
+  if ("refused" in target) return { ok: false, message: target.refused };
+  if (target.exists && readFileSync(target.path, "utf8").trim().length > 0) {
+    return { ok: false, file: targetRel, message: `${targetRel} already exists and is non-empty` };
   }
-  mkdirSync(dirname(resolved.real), { recursive: true });
-  writeFileSync(resolved.real, starterSpecMarkdown(titleName), "utf8");
+  replaceFile(target, starterSpecMarkdown(titleName));
   return { ok: true, file: targetRel, message: `wrote starter spec ${targetRel}` };
 }
 

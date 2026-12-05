@@ -225,12 +225,39 @@ function signals(path: string): Pick<WorkspaceRepo, "specs" | "registry" | "x" |
   };
 }
 
+/** A folder named on the command line, listed for this run when the scan does not list it. */
+let openedRepo: string | undefined;
 /**
- * This store first, then every git checkout directly under the workspace root. The id is
- * the folder name, so a request picks a repository from this list and never sends a path.
+ * The scan skips folders whose name starts with ".", so no scanned id is ever one of these.
+ * It differs per folder, so what the page remembers about one is never shown for another.
+ */
+function openedRepoId(path: string): string {
+  return `.opened-${createHash("sha256").update(path).digest("hex").slice(0, 12)}`;
+}
+
+/** The repo id for a folder named on the command line (`agentctl spec studio --repo`). */
+export function openRepo(dir: string): string {
+  const real = realpathSync(dir);
+  const listed = workspaceRepos().repos.find((repo) => {
+    try {
+      return realpathSync(repo.path) === real;
+    } catch {
+      return false;
+    }
+  });
+  if (listed && isRepoId(listed.id)) return listed.id;
+  openedRepo = real;
+  return openedRepoId(real);
+}
+
+/**
+ * This store first, then a folder named on the command line, then every git checkout
+ * directly under the workspace root. A request picks a repository from this list by id
+ * and never sends a path.
  */
 export function workspaceRepos(root = workspaceRoot()): { root: string; repos: (WorkspaceRepo & { path: string })[] } {
   const repos: (WorkspaceRepo & { path: string })[] = [{ id: "self", name: "CI-Agent-Sync (this store)", display: displayHome(ROOT), path: ROOT, self: true, ...signals(ROOT) }];
+  if (openedRepo !== undefined) repos.push({ id: openedRepoId(openedRepo), name: basename(openedRepo), display: displayHome(openedRepo), path: openedRepo, self: false, ...signals(openedRepo) });
   let names: string[] = [];
   try {
     names = readdirSync(root).filter((name) => !name.startsWith(".")).sort((a, b) => a.localeCompare(b));
@@ -356,7 +383,7 @@ function readOnlyRefusal(kind: string, path: string, target: string, status: 403
 export async function specsPayload(id: string | null): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return { status: 404, body: { status: "error", message: "Pick a repository from the workspace list" } };
-  const [{ buildStudioPayload }, verification] = await Promise.all([import("./spec-studio.ts"), import("./verification.ts")]);
+  const [{ buildStudioPayload }, verification] = await Promise.all([import("./spec-payload.ts"), import("./verification.ts")]);
   const studio = buildStudioPayload(path);
   const loaded = verification.loadRegistry(path);
   const registry = "missing" in loaded
@@ -455,26 +482,26 @@ export function specTextHash(text: string): string {
 export async function saveSpec(id: string | null, file: unknown, content: unknown, base: unknown): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return NO_REPO;
-  const [{ loadLiterateSpecs }, { resolveInsideRepo }, { lineEnding }, fs, nodePath] = await Promise.all([import("./spec-literate.ts"), import("./verification.ts"), import("./spec-sections.ts"), import("node:fs"), import("node:path")]);
+  const [{ loadLiterateSpecs }, { replaceFile, specTarget }, { lineEnding }, fs, nodePath] = await Promise.all([import("./spec-literate.ts"), import("./spec-paths.ts"), import("./spec-sections.ts"), import("node:fs"), import("node:path")]);
   const { config } = loadLiterateSpecs(path);
   const rel = typeof file === "string" ? nodePath.posix.normalize(file.replace(/\\/gu, "/")) : "";
   if (!rel.startsWith(`${config.specDir}/`) || !rel.endsWith(".md") || rel.includes("..") || typeof content !== "string" || content.length > 200_000) {
     return { status: 400, body: { status: "error", message: `Only .md files inside ${config.specDir}/ can be saved` } };
   }
-  const resolved = resolveInsideRepo(path, rel);
-  if ("error" in resolved) return { status: 403, body: { status: "error", message: resolved.error } };
-  if (!resolved.exists) return { status: 404, body: { status: "error", message: `${rel} does not exist; create it with New spec` } };
-  const refused = readOnlyRefusal("spec-save", path, resolved.real, 403);
+  const target = specTarget(path, config.specDir, rel);
+  if ("refused" in target) return { status: 403, body: { status: "error", message: `${rel} was not saved: ${target.refused}` } };
+  if (!target.exists) return { status: 404, body: { status: "error", message: `${rel} does not exist; create it with New spec` } };
+  const refused = readOnlyRefusal("spec-save", path, target.path, 403);
   if (refused) return refused;
   if (typeof base !== "string") return { status: 400, body: { status: "error", message: "Send base, the hash the spec was loaded with, so a newer file is never overwritten" } };
   let written: string;
   try {
-    const current = fs.readFileSync(resolved.real, "utf8");
+    const current = fs.readFileSync(target.path, "utf8");
     if (specTextHash(current) !== base) {
       return { status: 409, body: { kind: "spec-save", status: "error", message: `${rel} changed since the editor loaded it, for example by a rule saved on its own or an agent. Review the file's changes before you save.` } };
     }
     written = content.replace(/\r\n?/gu, "\n").split("\n").join(lineEnding(current));
-    fs.writeFileSync(resolved.real, written, "utf8");
+    replaceFile(target, written);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     return { status: 500, body: { kind: "spec-save", status: "error", message: `${rel} could not be saved${typeof code === "string" && /^[A-Z0-9_]{1,20}$/u.test(code) ? ` (${code})` : ""}` } };

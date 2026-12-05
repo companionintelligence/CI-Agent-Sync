@@ -1,10 +1,12 @@
 // The check a required Quint entry owes: typecheck, a seeded run, and verify at the
 // entry's max_steps. Simulation alone is not that check. A failing run can keep its
-// output under test/traces/<id>/, and the next run fails if that file is gone.
+// output under test/traces/<id>/, and the next run fails if that file is gone. Those files
+// are written as spec files are (src/spec-paths.ts), and read only inside the repository.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { commandPath, redactText } from "./core.ts";
+import { replaceFile, repoReadProblem, specTarget } from "./spec-paths.ts";
 import { DEFAULT_QUINT_SEED, DEFAULT_QUINT_STEPS, type SpecEntry } from "./spec-registry.ts";
 import type { Check } from "./verification.ts";
 
@@ -38,21 +40,39 @@ function detail(result: QuintResult): string {
   return text.length > 1_500 ? `${text.slice(0, 1_500)}…` : text || `exit ${result.exitCode}`;
 }
 
-function remember(repo: string, id: string, body: string): string | undefined {
-  const relative = `test/traces/${id}/counterexample.txt`;
-  const path = join(repo, relative);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, body.endsWith("\n") ? body : `${body}\n`);
-  writeFileSync(join(repo, "test/traces", id, "required.json"), `${JSON.stringify({ files: ["counterexample.txt"] }, null, 2)}\n`);
-  return relative;
+const TRACES = "test/traces";
+
+/**
+ * Keep a failing run's output as test/traces/<id>/counterexample.txt, with the record that
+ * makes the next run fail without it. Both are written only as regular files whose path has
+ * no symbolic link and no .git folder in it. Returns the file kept, or why nothing was.
+ */
+function remember(repo: string, id: string, body: string): { readonly saved: string } | { readonly refused: string } {
+  const output = `${TRACES}/${id}/counterexample.txt`;
+  const outputAt = specTarget(repo, TRACES, output);
+  if ("refused" in outputAt) return outputAt;
+  const recordAt = specTarget(repo, TRACES, `${TRACES}/${id}/required.json`);
+  if ("refused" in recordAt) return recordAt;
+  try {
+    replaceFile(outputAt, body.endsWith("\n") ? body : `${body}\n`);
+    replaceFile(recordAt, `${JSON.stringify({ files: ["counterexample.txt"] }, null, 2)}\n`);
+  } catch (error) {
+    return { refused: `${output} could not be written (${(error as NodeJS.ErrnoException).code ?? "error"})` };
+  }
+  return { saved: output };
 }
 
+/**
+ * The files a kept record names that are gone. A record that resolves outside the repository is
+ * not read, and a file it names that does is not looked for: it counts as gone.
+ */
 function missingTrace(repo: string, id: string): string | undefined {
-  const record = join(repo, "test/traces", id, "required.json");
+  const record = `${TRACES}/${id}/required.json`;
+  if (repoReadProblem(repo, record) !== undefined) return undefined;
   try {
-    const parsed = JSON.parse(readFileSync(record, "utf8")) as { files?: unknown };
+    const parsed = JSON.parse(readFileSync(join(repo, record), "utf8")) as { files?: unknown };
     const files = Array.isArray(parsed.files) ? parsed.files.filter((file): file is string => typeof file === "string") : [];
-    const gone = files.filter((file) => !/^[A-Za-z0-9._-]+$/u.test(file) || !readOk(join(repo, "test/traces", id, file)));
+    const gone = files.filter((file) => !/^[A-Za-z0-9._-]+$/u.test(file) || repoReadProblem(repo, `${TRACES}/${id}/${file}`) !== undefined || !readOk(join(repo, TRACES, id, file)));
     return gone.length ? gone.join(", ") : undefined;
   } catch {
     return undefined;
@@ -111,8 +131,9 @@ export async function quintGate(options: {
         const result = await options.run(command.args);
         const ok = passed(result);
         if (!ok && options.saveCounterexample && command.name === "run") {
-          const saved = remember(options.repo, entry.id, redactText(`${result.stdout}\n${result.stderr}`));
-          checks.push({ id: `quint.${entry.id}.${command.name}`, status: "error", detail: `${named}; saved ${saved}\n${detail(result)}` });
+          const kept = remember(options.repo, entry.id, redactText(`${result.stdout}\n${result.stderr}`));
+          const where = "saved" in kept ? `saved ${kept.saved}` : `the output was not kept: ${kept.refused}`;
+          checks.push({ id: `quint.${entry.id}.${command.name}`, status: "error", detail: `${named}; ${where}\n${detail(result)}` });
         } else {
           checks.push({ id: `quint.${entry.id}.${command.name}`, status: ok ? "ok" : "error", detail: ok ? `${named}; [ok]` : `${named}\n${detail(result)}` });
         }

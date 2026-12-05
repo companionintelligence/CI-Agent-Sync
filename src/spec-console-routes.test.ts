@@ -152,8 +152,9 @@ export async function specConsoleRouteChecks(): Promise<void> {
     const page = await call(port, "GET", "/");
     const token = /<meta name="agent-atlas-token" content="([A-Za-z0-9_-]{43})" \/>/u.exec(page.text)?.[1] ?? "";
     assert(token !== "", "the console page carries no token");
-    // No page may frame the console, and a frame in it cannot leave this server.
-    assert(page.headers["content-security-policy"] === PAGE_POLICY && PAGE_POLICY === "frame-ancestors 'none'; frame-src 'self'", `the console page's frame policy is wrong: ${page.headers["content-security-policy"]}`);
+    // The console loads and frames this server's own pages only, and no page may frame it.
+    assert(page.headers["content-security-policy"] === PAGE_POLICY && PAGE_POLICY === "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src 'self'", `the console page's policy is wrong: ${page.headers["content-security-policy"]}`);
+    assert(!/<script(?![^>]*\ssrc=)|<style|\sstyle=|\son[a-z]+=/iu.test(page.text), "the console page has inline script or style that its policy refuses");
     const read = (path: string, headers: Record<string, string> = {}) => call(port, "GET", path, headers);
     const fromPage = { "content-type": "application/json", origin, [TOKEN_HEADER]: token };
     const post = (name: string, body: unknown, headers: Record<string, string> = fromPage) => call(port, "POST", `/api/action/${name}`, headers, typeof body === "string" ? body : JSON.stringify(body));

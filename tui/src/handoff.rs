@@ -87,7 +87,7 @@ const BASE_COMMANDS: [(&str, &str); 10] = [
     ("./bin/agentctl doctor --json", "Check the machine"),
     ("./bin/agentctl spec toolchains", "Probe the pinned verification toolchains"),
     ("./bin/agentctl spec check --repo .", "Run the check"),
-    ("./bin/agentctl spec studio --repo .", "Open Spec Studio for side-by-side review"),
+    ("./bin/agentctl spec studio --repo .", "Open this repository's specs in the console"),
     ("./bin/agentctl skills plan", "Where each default skill is installed"),
     ("./bin/agentctl render --agent all", "Generate portable config"),
     ("./bin/agentctl backup --dry-run", "Preview a redacted backup"),

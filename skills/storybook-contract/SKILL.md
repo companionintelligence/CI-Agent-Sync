@@ -184,4 +184,4 @@ Playwright Chromium, so a story entry does not require it.
 - Upstream skills exist only for 11.0: the same text ships MIT-licensed in storybookjs/storybook under
   `code/lib/claude-plugin/skills` (tag v11.0.0-rc.1, commit 7bfb4ca). The storybookjs/skills repository
   has no licence: link to it, never copy from it.
-- Registry and loop: `spec-first` and `spec-studio` (Stories · Live Layout preview on `:6006` · States Graph). Flows across pages: `bombadil-property`.
+- Registry and loop: `spec-first` and `spec-studio` (stories and state graphs in the console, beside Storybook on `:6006`). Flows across pages: `bombadil-property`.

@@ -78,7 +78,7 @@ packs:
   spec-studio-review:
     profile: engineering
     bundle: development
-    sequence: [launch-studio, inspect-stories-layout-states, run-10-stage-check, sign-off-lock]
+    sequence: [open-console, review-stories-and-states, run-10-stage-check, sign-off-lock]
     command: ./bin/agentctl spec studio --repo .
     writes: false_until_confirmed
     output: spec-lock-acceptance

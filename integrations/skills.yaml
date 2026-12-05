@@ -103,7 +103,7 @@ first_party_skills:
       purpose: Wire generated state machines into src/ shells with parseEvent/parseState, authenticated by senders, secret hygiene, and typescript vs vibelang sandbox mode.
     - id: spec-studio
       path: skills/spec-studio/SKILL.md
-      purpose: Launch and use the loopback Spec Studio workbench to inspect/edit Stories & Rules, live Layout previews, and interactive States graphs side by side.
+      purpose: Review literate specs in the loopback console (agentctl spec studio) - stories, rules, state graphs, edits, the 10-stage check and human sign-off.
     - id: architect
       path: skills/architect/SKILL.md
       purpose: Plan a change before writing it. Stories first, then rules and the model, then the generated core, the shell and the UI, with the checks that prove each step.
@@ -207,8 +207,9 @@ upstream_skill_references:
 
 # Third-party skill packs, reviewed at a pinned commit. scripts/install-skill-pack.mjs installs only the folders under
 # `include`, with the `edits` applied and a PROVENANCE.md in each; it copies text and never runs anything from the
-# pack, and it leaves alone any skill folder it did not install (so hardened copies stay). Nothing from a pack is
-# copied into this repository. Before moving a pin, read the upstream diff and redo the review.
+# pack, refuses listed folders that hold a link or a submodule, and leaves alone any skill folder it did not install
+# (so hardened copies stay). Nothing from a pack is copied into this repository. Before moving a pin, read the
+# upstream diff and redo the review.
 upstream_skill_packs:
   - id: turbotap-skills
     repository: Maxteabag/turbotap

@@ -526,15 +526,24 @@ download_tool() {  # $1 tool, $2 its index in the selection
   done
 }
 
-check_members() {  # $1 kind, $2 archive, $3 asset: nothing in it may land outside the folder it is unpacked into
-  local names
+# Refuses, before anything is unpacked, an archive that holds a link or a special file, or a name that is absolute or
+# has a `..` part, so that only files and folders are unpacked, all inside the folder they are unpacked into.
+check_members() {  # $1 kind, $2 archive, $3 asset
+  local names types
   if [[ "$1" == zip ]]; then
     names="$(unzip -Z1 "$2")" || fail "could not list the files in $3"
+    # zipinfo's short listing: two header lines, a line per member that starts with its type, and a line of totals.
+    types="$(unzip -Zs "$2" | sed '1,2d;$d' | cut -c1)" || fail "could not list the files in $3"
   else
     names="$(tar -tzf "$2")" || fail "could not list the files in $3"
+    # A verbose listing starts each member's line with its type.
+    types="$(tar -tvzf "$2" | cut -c1)" || fail "could not list the files in $3"
   fi
   if grep -Eq '^/|(^|/)\.\.(/|$)' <<<"$names"; then
     fail "$3 holds a path that leads outside its folder, so it was not unpacked. Nothing was changed."
+  fi
+  if [[ "$(wc -l <<<"$types")" -ne "$(wc -l <<<"$names")" ]] || grep -Eqv '^[-d]$' <<<"$types"; then
+    fail "$3 holds a link or a special file, so it was not unpacked. Nothing was changed."
   fi
 }
 

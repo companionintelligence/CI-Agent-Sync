@@ -646,7 +646,7 @@ async function endpointChecks(): Promise<void> {
       const port = await atlas.port;
       const first = await openStream(port);
       streams.push(first);
-      assert(first.status === 200 && String(first.headers["content-type"]).startsWith("text/event-stream") && first.headers["cache-control"] === "no-store" && first.headers["x-frame-options"] === "DENY", `the events route answered ${first.status} ${first.headers["content-type"]}`);
+      assert(first.status === 200 && String(first.headers["content-type"]).startsWith("text/event-stream") && first.headers["cache-control"] === "no-store" && first.headers["x-frame-options"] === "DENY" && first.headers["content-security-policy"] === "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'", `the events route answered ${first.status} ${first.headers["content-type"]} ${first.headers["content-security-policy"]}`);
       await first.waitFor("event: ready");
 
       // A run outside the workspace scan is not streamed; one in a scanned repository is, by its scan id.

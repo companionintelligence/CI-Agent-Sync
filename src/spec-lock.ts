@@ -1,9 +1,8 @@
 // Review ledger (`spec/lock.json`) for literate `spec/**/*.md` specs, `//@` contracts,
 // and transitive dependency fingerprints.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
-import { randomBytes } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import {
   loadLiterateSpecs,
   sha256Hex,
@@ -12,7 +11,7 @@ import {
   type XConfig,
 } from "./spec-literate.ts";
 import { misplaced } from "./repo-paths.ts";
-import { resolveInsideRepo } from "./verification.ts";
+import { replaceFile, repoReadProblem, specTarget } from "./spec-paths.ts";
 
 export const LOCK_FILE = "spec/lock.json";
 
@@ -236,7 +235,7 @@ export function lockFilePath(repo: string, config: XConfig): string {
 export function readLockFile(repo: string): SpecLockFile | undefined {
   const { config } = loadLiterateSpecs(repo);
   const abs = join(repo, lockFilePath(repo, config));
-  if (!existsSync(abs)) return undefined;
+  if (!existsSync(abs) || repoReadProblem(repo, lockFilePath(repo, config))) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(abs, "utf8")) as SpecLockFile;
     if (parsed && typeof parsed === "object" && parsed.schema_version === 1) return parsed;
@@ -383,11 +382,12 @@ export function writeLockFile(
     : {};
   const { lock } = computeSpecSnapshot(repo, unproved);
   const rel = lockFilePath(repo, loaded.config);
-  const resolved = resolveInsideRepo(repo, rel);
-  if ("error" in resolved) return { ok: false, error: resolved.error };
-  mkdirSync(dirname(resolved.real), { recursive: true });
-  const tmp = `${resolved.real}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(lock, null, 2)}\n`, "utf8");
-  renameSync(tmp, resolved.real);
+  const target = specTarget(repo, loaded.config.specDir, rel);
+  if ("refused" in target) return { ok: false, error: target.refused };
+  try {
+    replaceFile(target, `${JSON.stringify(lock, null, 2)}\n`);
+  } catch (error) {
+    return { ok: false, error: `${rel} could not be written (${(error as NodeJS.ErrnoException).code ?? "error"})` };
+  }
   return { ok: true, path: rel, lock };
 }

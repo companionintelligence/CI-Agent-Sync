@@ -1,18 +1,24 @@
 // scripts/setup-toolchains.sh and scripts/toolchain-pins.mjs, run the way a person runs them. HOME, the tool cache, the
 // wrapper folder, the pins file and the platform are temp values, and a curl stand-in on PATH serves fixture artefacts
 // (shell-script "binaries", and a zip and tarballs made here with the system zip and tar) by URL and logs its
-// arguments. Nothing is downloaded, and the real ~/.cache and ~/.local/bin are never touched.
+// arguments. Nothing is downloaded, and the real ~/.cache and ~/.local/bin are never touched. The member checks that
+// run before anything is unpacked, this script's and .github/scripts/install-dafny.sh's, also run on their own against
+// small archives, some written byte by byte because the system zip and tar will not make them.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
+import { crc32, gzipSync } from "node:zlib";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { ROOT, commandPath } from "./core.ts";
+import { findDafny } from "./dafny.ts";
 import { TOOLCHAINS_FILE } from "./toolchains.ts";
 import { setupScriptTools, toolchainsChecks } from "./verification.ts";
 
 const SCRIPT = join(ROOT, "scripts", "setup-toolchains.sh");
+// CI's Dafny install. It downloads, so no test runs it; its member check runs on its own.
+const INSTALL_DAFNY = join(ROOT, ".github", "scripts", "install-dafny.sh");
 const PINS_HELPER = join(ROOT, "scripts", "toolchain-pins.mjs");
 const MARKER = "Installed by CI-Agent-Sync scripts/setup-toolchains.sh";
 const RECORD = ".ci-agent-sync-install";
@@ -87,7 +93,81 @@ function tar(source: string, archive: string, member: string): void {
   assert(made.status === 0, `tar could not make the fixture ${archive}: ${made.stderr}`);
 }
 
-type Artefacts = { quint: string; apalache: string; evaluator: string; dafny: string; bombadil: string; tamperedApalache: string; tamperedEvaluator: string; tamperedDafny: string };
+type ZipMember = { name: string; data?: string; mode?: number };
+
+/** A zip written byte by byte, for names the system zip will not store: each member stored as is, made on Unix with `mode`. */
+function zipWith(members: ZipMember[]): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const member of members) {
+    const name = Buffer.from(member.name, "utf8");
+    const data = Buffer.from(member.data ?? "", "utf8");
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(10, 4); // version needed to extract
+    local.writeUInt16LE(0x21, 12); // 1980-01-01
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE((3 << 8) | 30, 4); // made by Unix, so the high half of the attributes is the mode
+    central.writeUInt16LE(10, 6);
+    central.writeUInt16LE(0x21, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(((member.mode ?? 0o100644) << 16) >>> 0, 38);
+    central.writeUInt32LE(offset, 42);
+    locals.push(local, name, data);
+    centrals.push(central, name);
+    offset += local.length + name.length + data.length;
+  }
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(members.length, 8);
+  end.writeUInt16LE(members.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
+}
+
+// ustar type flags: a file, a hard link, a symbolic link, a folder, a FIFO.
+type TarMember = { name: string; type?: "0" | "1" | "2" | "5" | "6"; data?: string; link?: string };
+
+/** A gzipped ustar archive written byte by byte, for members the system tar will not make. */
+function tgzWith(members: TarMember[]): Buffer {
+  const blocks: Buffer[] = [];
+  for (const member of members) {
+    const data = Buffer.from(member.data ?? "", "utf8");
+    const header = Buffer.alloc(512);
+    const field = (text: string, at: number, length: number) => header.write(text, at, length, "utf8");
+    field(member.name, 0, 100);
+    field(member.type === "5" ? "0000755\0" : "0000644\0", 100, 8);
+    field("0000000\0", 108, 8); // uid
+    field("0000000\0", 116, 8); // gid
+    field(`${data.length.toString(8).padStart(11, "0")}\0`, 124, 12);
+    field("00000000000\0", 136, 12); // mtime
+    field("        ", 148, 8); // the checksum counts its own field as spaces
+    field(member.type ?? "0", 156, 1);
+    field(member.link ?? "", 157, 100);
+    field("ustar\0", 257, 6);
+    field("00", 263, 2);
+    let sum = 0;
+    for (const byte of header) sum += byte;
+    field(`${sum.toString(8).padStart(6, "0")}\0 `, 148, 8);
+    blocks.push(header, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
+
+type Artefacts = { quint: string; apalache: string; evaluator: string; dafny: string; bombadil: string; tamperedApalache: string; tamperedEvaluator: string; tamperedDafny: string; linkedDafny: string };
 
 /** The fixture release assets: shell scripts that print a version, and the archives that hold them. */
 function makeArtefacts(dir: string): Artefacts {
@@ -124,8 +204,8 @@ function makeArtefacts(dir: string): Artefacts {
   writeScript(join(dafnyTree, "dafny", "dafny"), [`if [ "$1" = --version ]; then echo "${V.dafny}+fixture"; exit 0; fi`, 'echo "TELEMETRY=${DOTNET_CLI_TELEMETRY_OPTOUT:-unset}"']);
   writeFileSync(join(dafnyTree, "dafny", "z3", "bin", "z3-4.12.1"), "fixture z3\n");
   writeFileSync(join(dafnyTree, "dafny", "Dafny.dll"), "fixture dll\n");
-  const zip = (archive: string) => {
-    const made = spawnSync("zip", ["-qrX", archive, "dafny"], { cwd: dafnyTree, encoding: "utf8" });
+  const zip = (archive: string, ...flags: string[]) => {
+    const made = spawnSync("zip", ["-qrX", ...flags, archive, "dafny"], { cwd: dafnyTree, encoding: "utf8" });
     assert(made.status === 0, `zip could not make the fixture ${archive}: ${made.stderr}`);
   };
   const dafny = join(files, "dafny.zip");
@@ -133,7 +213,11 @@ function makeArtefacts(dir: string): Artefacts {
   writeFileSync(join(dafnyTree, "dafny", "Dafny.dll"), "a dll someone swapped\n");
   const tamperedDafny = join(files, "dafny-tampered.zip");
   zip(tamperedDafny);
-  return { quint, apalache, evaluator, dafny, bombadil, tamperedApalache, tamperedEvaluator, tamperedDafny };
+  // A zip that holds a symbolic link, stored as a link.
+  symlinkSync("z3-4.12.1", join(dafnyTree, "dafny", "z3", "bin", "z3"));
+  const linkedDafny = join(files, "dafny-linked.zip");
+  zip(linkedDafny, "--symlinks");
+  return { quint, apalache, evaluator, dafny, bombadil, tamperedApalache, tamperedEvaluator, tamperedDafny, linkedDafny };
 }
 
 type Hashes = { quint: string; apalache: string; evaluator: string; dafny: string; bombadil: string };
@@ -373,8 +457,93 @@ function scriptChecksHere(work: string, platform: string = process.platform): st
   const missing = ["bash", "zip", "unzip", "tar"].filter((tool) => !commandPath(tool));
   const why = platform === "win32" ? "this is Windows" : missing.length > 0 ? `${missing.join(", ")} not installed` : "";
   if (why) return [`setup-toolchains.sh install, verify and status (${why})`];
+  memberChecks(work);
   scriptChecks(work);
   return [];
+}
+
+/** The text of the bash function `name` in `script`, from its first line to the `}` that ends it. */
+function bashFunction(script: string, name: string): string {
+  const lines = readFileSync(script, "utf8").split("\n");
+  const start = lines.findIndex((line) => line.startsWith(`${name}() {`));
+  const end = lines.findIndex((line, index) => index > start && line === "}");
+  assert(start >= 0 && end > start, `${basename(script)} has no function ${name}`);
+  return lines.slice(start, end + 1).join("\n");
+}
+
+const OUTSIDE = "holds a path that leads outside its folder, so it was not unpacked";
+const LINKED = "holds a link or a special file, so it was not unpacked";
+
+/**
+ * The check each script runs on an archive's members before unpacking it, run on its own: setup-toolchains.sh's for
+ * zips and tarballs, and install-dafny.sh's for the Dafny zip (that script downloads, so it is never run whole). Only
+ * files and folders inside the archive's own folder pass. Then install-dafny.sh's order: the check before unzip, and
+ * Dafny run only after src/dafny.ts accepts the install.
+ */
+function memberChecks(work: string): void {
+  const dir = join(work, "members");
+  const tree = join(dir, "tree");
+  mkdirSync(join(tree, "tool", "bin"), { recursive: true });
+  writeFileSync(join(tree, "tool", "bin", "run"), "fixture\n");
+  const archive = (name: string, data: Buffer): string => {
+    writeFileSync(join(dir, name), data);
+    return join(dir, name);
+  };
+  const zip = (name: string, ...flags: string[]): string => {
+    const made = spawnSync("zip", ["-qrX", ...flags, join(dir, name), "tool"], { cwd: tree, encoding: "utf8" });
+    assert(made.status === 0, `zip could not make the fixture ${name}: ${made.stderr}`);
+    return join(dir, name);
+  };
+  const tgz = (name: string): string => {
+    tar(tree, join(dir, name), "tool");
+    return join(dir, name);
+  };
+  const plainZip = zip("plain.zip");
+  const plainTgz = tgz("plain.tgz");
+  symlinkSync("run", join(tree, "tool", "bin", "link"));
+  const linkZip = zip("link.zip", "--symlinks");
+  const linkTgz = tgz("link.tgz");
+  const absoluteZip = archive("absolute.zip", zipWith([{ name: "/tool/run", data: "x\n" }]));
+  const upZip = archive("up.zip", zipWith([{ name: "tool/../../run", data: "x\n" }]));
+  const absoluteTgz = archive("absolute.tgz", tgzWith([{ name: "/tool/run", data: "x\n" }]));
+  const upTgz = archive("up.tgz", tgzWith([{ name: "tool/../../run", data: "x\n" }]));
+  const hardTgz = archive("hard.tgz", tgzWith([{ name: "tool/run", data: "x\n" }, { name: "tool/again", type: "1", link: "tool/run" }]));
+  const fifoTgz = archive("fifo.tgz", tgzWith([{ name: "tool/pipe", type: "6" }]));
+
+  const check = (script: string, args: string[], asset: string, refused?: string): void => {
+    // setup-toolchains.sh's check calls its fail(); install-dafny.sh's reports and exits by itself.
+    const program = ["set -euo pipefail", ...(script === SCRIPT ? [bashFunction(SCRIPT, "fail")] : []), bashFunction(script, "check_members"), 'check_members "$@"'].join("\n");
+    const result = spawnSync("bash", ["-c", program, "check_members", ...args], { encoding: "utf8" });
+    const what = `${basename(script)} on ${asset}`;
+    if (refused === undefined) assert(result.status === 0 && out(result) === "", `${what} refused an archive of plain files and folders: ${out(result)}`);
+    else assert(result.status === 1 && out(result).includes(`${asset} ${refused}`), `${what} did not say it ${refused}: exit ${result.status}, ${out(result)}`);
+  };
+  const setup = (kind: string, path: string, refused?: string) => check(SCRIPT, [kind, path, basename(path)], basename(path), refused);
+  setup("zip", plainZip);
+  setup("zip", linkZip, LINKED);
+  setup("zip", absoluteZip, OUTSIDE);
+  setup("zip", upZip, OUTSIDE);
+  setup("tgz", plainTgz);
+  setup("tgz", linkTgz, LINKED);
+  setup("tgz", hardTgz, LINKED);
+  setup("tgz", fifoTgz, LINKED);
+  setup("tgz", upTgz, OUTSIDE);
+  // A tar that lists the name without its leading / also unpacks it without one.
+  if (spawnSync("tar", ["-tzf", absoluteTgz], { encoding: "utf8" }).stdout.startsWith("/")) setup("tgz", absoluteTgz, OUTSIDE);
+  const ci = (path: string, refused?: string) => check(INSTALL_DAFNY, [path, basename(path)], basename(path), refused);
+  ci(plainZip);
+  ci(linkZip, LINKED);
+  ci(absoluteZip, OUTSIDE);
+  ci(upZip, OUTSIDE);
+
+  const lines = readFileSync(INSTALL_DAFNY, "utf8").split("\n");
+  const line = (match: (text: string) => boolean): number => lines.findIndex(match);
+  const checked = line((text) => text.startsWith('check_members "$work/$file"'));
+  const unzipped = line((text) => text.startsWith("unzip -q "));
+  assert(checked >= 0 && unzipped > checked, "install-dafny.sh does not check the zip's members before unzipping it");
+  const accepted = line((text) => text.includes("findDafny()"));
+  const ran = line((text) => text.includes('"$root/dafny/dafny"'));
+  assert(accepted >= 0 && ran > accepted, "install-dafny.sh runs Dafny before src/dafny.ts accepts the install");
 }
 
 /** `body` with PATH set to `path`, put back afterwards. */
@@ -480,6 +649,10 @@ function scriptChecks(work: string): void {
   assert(spawnSync(join(main.bin, "dafny"), ["verify"], { env: plain, encoding: "utf8" }).stdout.includes("TELEMETRY=1"), "the dafny wrapper does not set DOTNET_CLI_TELEMETRY_OPTOUT=1");
   assert(spawnSync(join(main.bin, "dafny"), ["--version"], { env: plain, encoding: "utf8" }).stdout.startsWith(`${V.dafny}+`), "the dafny wrapper does not run the cached Dafny");
   assert(spawnSync(join(main.bin, "bombadil"), ["--version"], { env: plain, encoding: "utf8" }).stdout.includes(`bombadil ${V.bombadil}`), "the bombadil wrapper does not run the cached Bombadil");
+  // spec check and spec proof accept the Dafny installed here, from its record.
+  const dafnyPins = (pins as { toolchains: Array<{ id: string; install: Array<{ sha256?: Record<string, string> }> }> }).toolchains.find((item) => item.id === "dafny")!.install[0].sha256!;
+  const accepted = findDafny({ env: { HOME: main.home, CI_AGENT_SYNC_TOOLCHAINS: main.cache }, platform: "darwin-arm64", pin: { version: V.dafny, sha256: dafnyPins } });
+  assert("path" in accepted && accepted.path === realpathSync(join(main.cache, "dafny", V.dafny, "dafny", "dafny")), `spec check would not run the installed Dafny: ${JSON.stringify(accepted)}`);
 
   // status reports the pins, the record, what each wrapper says, LemmaScript's policy and the PATH hint.
   const status = main.run("status");
@@ -534,6 +707,17 @@ function scriptChecks(work: string): void {
   assert(freshMismatch.status !== 0 && freshMismatch.stderr.includes(`checksum mismatch for ${EVALUATOR_ASSETS[0]}: expected sha256 ${sha.evaluator}, got ${sha256(readFileSync(artefacts.tamperedEvaluator))}`), `a tampered evaluator was not refused: ${out(freshMismatch)}`);
   assert(!existsSync(fresh.cache) && !existsSync(fresh.bin), `a failed install left files behind:\n${snapshot(fresh.base)}`);
   neverUnpacked(fresh.unpackLog, EVALUATOR_ASSETS[0], fresh.base);
+
+  // A download that matches its pin but holds a link is listed, never unpacked, and leaves nothing behind.
+  const linkedPins = fixturePins({ ...sha, dafny: sha256(readFileSync(artefacts.linkedDafny)) });
+  const linked = sandbox({ CI_AGENT_SYNC_TOOLCHAINS_FILE: join(work, "pins-linked-dafny.yaml"), CURL_FIXTURES: join(work, "serve-linked-dafny.tsv") });
+  writeFileSync(linked.env.CI_AGENT_SYNC_TOOLCHAINS_FILE, stringifyYaml(linkedPins));
+  serve(linked.env.CURL_FIXTURES, linkedPins, (name) => (name.endsWith(".zip") ? artefacts.linkedDafny : good(name)));
+  const linkedRun = linked.run("install", "--tool", "dafny", "--apply");
+  assert(linkedRun.status !== 0 && linkedRun.stderr.includes(`dafny-${V.dafny}-arm64-macos-13.zip holds a link or a special file, so it was not unpacked`), `a Dafny zip holding a link was not refused: ${out(linkedRun)}`);
+  assert(!existsSync(linked.cache) && !existsSync(linked.bin), `a refused zip left files behind:\n${snapshot(linked.base)}`);
+  const linkedCalls = readLog(linked.unpackLog);
+  assert(linkedCalls.length > 0 && linkedCalls.every((line) => line.startsWith("unzip -Z")), `a Dafny zip holding a link was opened for more than a listing:\n${linkedCalls.join("\n")}`);
 
   // A wrapper this script did not write, or a link in a wrapper's place, is refused before anything is downloaded, and
   // replaced with --replace. The link itself is replaced; the folder it points to is left alone.

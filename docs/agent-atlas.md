@@ -426,6 +426,11 @@ server checks each request:
   pages, sent as `X-Agent-Atlas-Token`. The token is new on every start.
 - `/api/console/simulate` and `/api/console/replay` run Quint, so they need the
   same token, although they write nothing.
+- The console and the wizard load script, styles, fonts, images and data from
+  this server only (`default-src 'self'`). They run no inline script
+  (`script-src 'self'`), apply no inline style sheet or `style` attribute,
+  embed no plugin (`object-src 'none'`), and take no `<base>` address
+  (`base-uri 'none'`). The live event stream sends the same policy.
 - No other page may frame the wizard (`frame-ancestors 'none'`), and a frame
   in it may load only from this server (`frame-src 'self'`). A prototype is the
   one page that can be framed, and only by the console's own origin

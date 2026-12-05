@@ -2,14 +2,15 @@
 // Installs one reviewed upstream skill pack from integrations/skills.yaml (upstream_skill_packs) at its pinned
 // commit: it fetches that commit, copies only the folders the pack lists, applies the pack's edits (exact-match replacements, front-matter keys
 // stripped, caches removed, local notes appended), writes PROVENANCE.md into each skill, and never runs anything
-// from the pack. It refuses to overwrite a skill folder it did not install, so hand-hardened copies stay put.
+// from the pack. It refuses a pack whose listed folders hold a link or a submodule, and refuses to overwrite a
+// skill folder it did not install, so hand-hardened copies stay put.
 //
 //   node scripts/install-skill-pack.mjs <pack-id> [--agent claude] [--dest <dir>] [--dry-run] [--replace]
 //
 // --agent picks the pack's target folder for that harness (default claude); --dest overrides it. --replace updates
 // skills this script installed earlier from the same pack. --dry-run prints the plan and writes nothing.
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -66,6 +67,12 @@ try {
   git("-c", "protocol.version=2", "fetch", "-q", "--depth", "1", "origin", pack.pinned_commit);
   const fetched = git("rev-parse", "FETCH_HEAD").trim();
   if (fetched !== pack.pinned_commit) throw new Error(`fetched ${fetched}, expected ${pack.pinned_commit}`);
+  // The listed folders hold plain files only. Anything else stops the run before a file is read or copied.
+  const other = git("ls-tree", "-r", "-z", "--full-tree", "FETCH_HEAD", "--", ...include.map((i) => i.path))
+    .split("\0")
+    .filter((line) => line !== "" && !/^100(?:644|755) /.test(line))
+    .map((line) => JSON.stringify(line.slice(line.indexOf("\t") + 1)));
+  if (other.length > 0) throw new Error(`${pack.id}: ${other.join(", ")} is a link or a submodule at this commit; nothing was installed`);
   git("-c", "core.autocrlf=false", "checkout", "-q", "FETCH_HEAD", "--", ...include.map((i) => i.path));
 
   const installed = [];
@@ -124,7 +131,7 @@ function removeMatching(dir) {
       rmSync(path, { recursive: true, force: true });
       continue;
     }
-    if (statSync(path).isDirectory()) removeMatching(path);
+    if (lstatSync(path).isDirectory()) removeMatching(path);
   }
 }
 

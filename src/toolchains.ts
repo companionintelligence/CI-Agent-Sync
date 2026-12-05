@@ -5,12 +5,15 @@
 // Effect-based registry decoder only where it can report a failure to load. A package
 // probe reads an installed package's package.json and runs nothing. A command probe runs
 // with a short timeout, reads stdout, stderr or both (`java -version` writes to stderr),
-// and never goes through a shell.
+// and never goes through a shell. A probe that names `dafny` runs only the recorded install
+// of the pinned release that `spec proof` runs (dafny.ts), never one from a repository's
+// node_modules/.bin or from PATH.
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { commandPath, runCommandAsync } from "./core.ts";
+import { findDafny } from "./dafny.ts";
 
 export const TOOLCHAINS_FILE = "integrations/verification/toolchains.yaml";
 export const POLICY_FILE = "integrations/verification/policy.yaml";
@@ -251,10 +254,14 @@ function expandCandidate(candidate: string, env: NodeJS.ProcessEnv): string | un
   return missing ? undefined : expanded;
 }
 
+/** The probe command that stands for the pinned Dafny, which findDafny alone looks up. */
+const DAFNY_COMMAND = "dafny";
+
 /**
  * Resolve the first candidate that exists: a path (relative to the repository), or a bare
  * name looked up in node_modules/.bin under each of `dirs` in order (the repository root
- * by default) and then on PATH.
+ * by default) and then on PATH. The bare name `dafny` is the recorded install findDafny
+ * accepts, or nothing.
  */
 export function resolveProbeCommand(candidates: ReadonlyArray<string>, repo: string, env: NodeJS.ProcessEnv = process.env, dirs: ReadonlyArray<string> = [repo]): string | undefined {
   for (const candidate of candidates) {
@@ -263,6 +270,11 @@ export function resolveProbeCommand(candidates: ReadonlyArray<string>, repo: str
     if (expanded.includes("/") || expanded.includes("\\")) {
       const path = isAbsolute(expanded) ? expanded : join(repo, expanded);
       if (existsSync(path)) return path;
+      continue;
+    }
+    if (expanded === DAFNY_COMMAND) {
+      const dafny = findDafny({ env });
+      if ("path" in dafny) return dafny.path;
       continue;
     }
     const names = process.platform === "win32" ? [expanded, `${expanded}.cmd`] : [expanded];
@@ -392,7 +404,15 @@ export async function probeToolchain(toolchain: Toolchain, options: { repo: stri
       return { id: toolchain.id, status: "warn", detail: `could not read ${where}/package.json: ${hideHome(error instanceof Error ? error.message : String(error))}`, usable: false };
     }
   }
-  if (location === undefined) return { id: toolchain.id, status: "not-installed", detail: `none of ${probe.commands.join(", ")} was found in node_modules/.bin at ${placeList(root, dirs)}, or on PATH${plugAndPlayNote(dirs)}`, usable: false };
+  if (location === undefined) {
+    const others = probe.commands.filter((command) => command !== DAFNY_COMMAND);
+    const dafny = others.length < probe.commands.length ? findDafny({ env: { ...process.env, ...options.env } }) : undefined;
+    const reasons = [
+      ...(others.length > 0 ? [`none of ${others.join(", ")} was found in node_modules/.bin at ${placeList(root, dirs)}, or on PATH${plugAndPlayNote(dirs)}`] : []),
+      ...(dafny !== undefined && "reason" in dafny ? [dafny.reason] : []),
+    ];
+    return { id: toolchain.id, status: "not-installed", detail: reasons.join("; ") || `${probe.commands.join(", ")} was not found`, usable: false };
+  }
   const command = location.path;
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   const result = await runCommandAsync(command, probe.args, { cwd: options.repo, timeoutMs, maxBuffer: 64 * 1024, env: { ...options.env, ...toolchainEnvironment([toolchain]) } });

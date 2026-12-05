@@ -14,6 +14,8 @@
           element.addEventListener(key.slice(2).toLowerCase(), value);
         } else if (key === "class") {
           element.className = String(value);
+        } else if (key === "style") {
+          element.style.cssText = String(value);
         } else if (key === "dataset" && typeof value === "object") {
           for (const [name, data] of Object.entries(value)) element.dataset[name] = data;
         } else if (value === true) {
@@ -1426,7 +1428,7 @@ ${href2}`;
     ["./bin/agentctl doctor --json", "Check the machine"],
     ["./bin/agentctl spec toolchains", "Probe the pinned verification toolchains"],
     ["./bin/agentctl spec check --repo .", "Run the check"],
-    ["./bin/agentctl spec studio --repo .", "Open Spec Studio for side-by-side review"],
+    ["./bin/agentctl spec studio --repo .", "Open this repository's specs in the console"],
     ["./bin/agentctl skills plan", "Where each default skill is installed"],
     ["./bin/agentctl render --agent all", "Generate portable config"],
     ["./bin/agentctl backup --dry-run", "Preview a redacted backup"],

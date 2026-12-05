@@ -3,9 +3,10 @@
 // since the editor loaded it (409), when the new text would reshape the file's headings, and
 // when the spec would gain a parse issue (400). Only the section's bytes change.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { readOnlyReason, repoPath } from "./console-api.ts";
 import { SPEC_CONFIG_FILES, unreadable } from "./repo-paths.ts";
+import { replaceFile, specTarget } from "./spec-paths.ts";
 import { lineEnding, replaceRuleSection, sectionHash, specSections } from "./spec-sections.ts";
 
 type Reply = { status: number; body: Record<string, unknown> };
@@ -100,6 +101,8 @@ export async function saveRuleAt(repo: string, file: unknown, rule: unknown, bas
   // 403, as for the other saves: a 409 here means the rule changed since it was loaded.
   const readOnly = readOnlyReason(repo, found.real);
   if (readOnly) return refuse(403, readOnly);
+  const target = specTarget(repo, found.options.specDir, found.file);
+  if ("refused" in target) return refuse(403, `${found.file} was not saved: ${target.refused}`);
   const edit = replaceRuleSection(found.text, rule, base, content);
   if (!edit.ok) return refuse(edit.status, edit.message);
   const { parseLiterateSpec } = await import("./spec-literate.ts");
@@ -113,7 +116,7 @@ export async function saveRuleAt(repo: string, file: unknown, rule: unknown, bas
   // Compare and swap: the file must still hold the bytes this edit was made against.
   try {
     if (!readFileSync(found.real).equals(found.bytes)) return refuse(409, `${found.file} changed while the rule was being saved. Reload the rule and try again.`);
-    writeFileSync(found.real, edit.text, "utf8");
+    replaceFile(target, edit.text);
   } catch (error) {
     return refuse(500, `${found.file} could not be written${errorCode(error)}`);
   }

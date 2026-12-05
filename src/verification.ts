@@ -66,7 +66,7 @@ export function report(checks: ReadonlyArray<Check>, options: { json: boolean; t
 
 // ── arguments ───────────────────────────────────────────────────────────────────────
 
-const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write", "--vibe", "--unproved", "--frozen", "--fail-uncovered", "--save-counterexample"]);
+const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write", "--vibe", "--unproved", "--frozen", "--fail-uncovered", "--save-counterexample", "--open"]);
 const VALUE_FLAGS = new Set(["--repo", "--only", "--tool", "--changed-from", "--timeout", "--name", "--id", "--n", "--steps", "--seed", "--samples", "--port", "--preview-url"]);
 
 export type SpecArgs = { flags: Set<string>; values: Map<string, string[]>; positional: string[]; problems: string[] };
@@ -365,14 +365,15 @@ export async function toolchainsChecks(options: { repo: string; only?: ReadonlyA
   for (const id of unknown) checks.push({ id: `toolchain.${id}`, status: "error", detail: "not in toolchains.yaml" });
   const selected = loaded.toolchains.filter((toolchain) => !options.only?.length || options.only.includes(toolchain.id));
   const probes = await mapLimited(selected, 4, (toolchain) => probeToolchain(toolchain, { repo: options.repo, timeoutMs: options.timeoutMs }));
-  // The setup script is named only for a missing tool it can install on this platform.
+  // The setup script is named only for a missing tool it can install on this platform, and
+  // only once: the reason a recorded Dafny is not used may name it already.
   const installable = probes.some((probe) => probe.status === "not-installed" && SETUP_SCRIPT_TOOLCHAINS.includes(probe.id)) ? await setupScriptTools(options.setupEnv) : new Set<string>();
   for (const [index, probe] of probes.entries()) {
     const toolchain = selected[index];
     checks.push({
       id: `toolchain.${probe.id}`,
       status: probe.status,
-      detail: probe.status === "not-installed" && installable.has(probe.id) ? `${probe.detail}${SETUP_HINT}` : probe.detail,
+      detail: probe.status === "not-installed" && installable.has(probe.id) && !probe.detail.includes("setup-toolchains.sh") ? `${probe.detail}${SETUP_HINT}` : probe.detail,
       ring: toolchain.ring,
       ...(toolchain.version ? { pinned: toolchain.version } : {}),
       ...(toolchain.minimum ? { minimum: toolchain.minimum } : {}),
@@ -802,7 +803,7 @@ Spec kit (spec/**/*.md with Quint models; docs/spec-format.md, docs/spec-gen.md)
   agentctl spec review [--repo DIR] [--only IDS] [--json]
   agentctl spec accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]
   agentctl spec new [--repo DIR] [--name AREA] [--json]
-  agentctl spec studio [--repo DIR] [--port PORT] [--preview-url URL]
+  agentctl spec studio [--repo DIR] [--port PORT] [--open]
 
 --repo defaults to the current directory. Lists take commas or repeated flags.
 Nothing is written without --apply or --write, except by gen and traces, which
@@ -817,7 +818,7 @@ const ALLOWED: Record<string, ReadonlyArray<string>> = {
   block: ["--json", "--repo", "--check", "--apply"],
   schema: ["--json", "--check", "--write"],
   new: ["--json", "--repo", "--name"],
-  studio: ["--repo", "--port", "--preview-url"],
+  studio: ["--repo", "--port", "--open", "--preview-url"],
   stories: ["--json", "--repo", "--only"],
   gen: ["--json", "--repo", "--only", "--check", "--vibe"],
   traces: ["--json", "--repo", "--id", "--n", "--steps", "--seed", "--samples"],
@@ -929,25 +930,21 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
       );
     }
     case "studio": {
-      const { createStudioServer } = await import("./spec-studio.ts");
       const portRaw = lastValue(args, "--port");
       const port = portRaw === undefined ? 4321 : Number(portRaw);
       if (!Number.isInteger(port) || port < 0 || port > 65535) {
         console.error("--port must be an integer between 0 and 65535");
         return 2;
       }
-      const previewUrl = lastValue(args, "--preview-url") ?? "http://127.0.0.1:6006";
-      const studio = createStudioServer(repo, { port, previewUrl });
-      const started = await studio.start();
-      console.log(`Spec Studio listening at ${started.url} (loopback-only, repo=${displayPath(repo)})`);
-      await new Promise<void>((resolveStop) => {
-        const stop = () => {
-          studio.server.close(() => resolveStop());
-        };
-        process.once("SIGINT", stop);
-        process.once("SIGTERM", stop);
-      });
-      return 0;
+      if (!isDirectory(repo)) {
+        console.error(`--repo ${displayPath(repo)} is not a folder`);
+        return 2;
+      }
+      if (lastValue(args, "--preview-url") !== undefined) console.error("The console shows no live preview, so --preview-url is ignored; open that address in your browser.");
+      const [{ startAtlas }, { openRepo }] = await Promise.all([import("./atlas-web.ts"), import("./console-api.ts")]);
+      const id = openRepo(repo);
+      console.log(`Opening the specs of ${displayPath(repo)} in the console (loopback only)`);
+      return startAtlas(["--port", String(port), ...(args.flags.has("--open") ? ["--open"] : [])], { hash: `#/spec?repo=${encodeURIComponent(id)}` });
     }
     case "init": {
       const { checks, template } = initRegistry(repo, { apply: args.flags.has("--apply"), name: lastValue(args, "--name") });

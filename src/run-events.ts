@@ -13,6 +13,8 @@ import { MAX_RECORD_BYTES, RUN_LOG_FILE, canonicalRepo, processAlive, runLogPath
 import { pathScrubber } from "./scrub-paths.ts";
 
 export const EVENTS_PATH = "/api/console/events";
+/** The console pages' policy, without the frames a stream has no use for. */
+export const EVENTS_POLICY = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 /** Streams open at once; the next request gets 503. */
 export const MAX_EVENT_STREAMS = 8;
 /** A comment line this often keeps proxies and idle timers from closing a quiet stream. */
@@ -412,7 +414,7 @@ export function createEventHub(options: { file?: string; pollMs?: number; keepal
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
-        "Content-Security-Policy": "frame-ancestors 'none'",
+        "Content-Security-Policy": EVENTS_POLICY,
       });
       request.socket.setNoDelay(true);
       response.on("error", () => response.destroy());

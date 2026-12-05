@@ -3,7 +3,10 @@
 export type Child = Node | string | number | false | null | undefined | Child[];
 export type Props = Record<string, unknown> & { class?: string; style?: string };
 
-/** Build an element. `on*` props become listeners; text children are always text nodes. */
+/**
+ * Build an element. `on*` props become listeners; text children are always text nodes. `style`
+ * goes through the element's style object: the console's page policy refuses a style attribute.
+ */
 export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props | null = null, ...children: Child[]): HTMLElementTagNameMap[K] {
   const element = document.createElement(tag);
   if (props) {
@@ -13,6 +16,8 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props | 
         element.addEventListener(key.slice(2).toLowerCase(), value as EventListener);
       } else if (key === "class") {
         element.className = String(value);
+      } else if (key === "style") {
+        element.style.cssText = String(value);
       } else if (key === "dataset" && typeof value === "object") {
         for (const [name, data] of Object.entries(value as Record<string, string>)) element.dataset[name] = data;
       } else if (value === true) {

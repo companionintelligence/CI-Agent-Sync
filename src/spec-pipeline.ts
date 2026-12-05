@@ -5,16 +5,17 @@
 
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
 import { commandPath, makeWorkFolder, removeWorkFolder, runCommandAsync, safeDetail } from "./core.ts";
+import { findDafny } from "./dafny.ts";
 import { definitionNames, definitionTypes, loadModelIr, moduleDeclarations, QUINT_PINNED, SEED, quintEnv } from "./quint-ir.ts";
 import { MISPLACED_WHY, misplaced } from "./repo-paths.ts";
 import { quintExecution, quintResultLine, stepsTaken } from "./spec-kit.ts";
 import { blankComments, isStepTransition, loadLiterateSpecs, loadXConfig, modelHelpers, sha256Hex, unreadDefinitions, writtenDefinition, type LiterateRule, type LiterateSpec, type QuintDecl, type QuintDefinition, type QuintRole, type UnreadDefinition, type XConfig } from "./spec-literate.ts";
 import { diffAgainstLock, readLockFile } from "./spec-lock.ts";
+import { replaceFile, repoReadProblem, specTarget } from "./spec-paths.ts";
 import { hideHome } from "./toolchains.ts";
-import { resolveInsideRepo, type Check } from "./verification.ts";
+import type { Check } from "./verification.ts";
 
 export type StageName =
   | "model"
@@ -52,30 +53,11 @@ export type CitationIssue = {
   readonly reason: string;
 };
 
-/** A tool for `repo`: its node_modules/.bin, then PATH (and, for Dafny, $DAFNY and the toolchain cache). */
+/** A tool for `repo`: its node_modules/.bin, then PATH. Dafny is not looked up here: findDafny in dafny.ts accepts only the pinned, recorded install. */
 export function toolBin(repo: string, binName: string): string | undefined {
   const local = join(repo, "node_modules", ".bin", binName);
   if (existsSync(local)) return local;
-  if (binName === "dafny" && process.env.DAFNY && existsSync(process.env.DAFNY)) {
-    return process.env.DAFNY;
-  }
-  const onPath = commandPath(binName);
-  if (onPath) return onPath;
-  if (binName === "dafny") {
-    const cacheBase = join(homedir(), ".cache", "ci-agent-sync", "toolchains", "dafny");
-    if (existsSync(cacheBase)) {
-      try {
-        const versions = readdirSync(cacheBase).sort().reverse();
-        for (const ver of versions) {
-          const candidate = join(cacheBase, ver, "dafny", "dafny");
-          if (existsSync(candidate)) return candidate;
-        }
-      } catch {
-        // ignore unreadable cache
-      }
-    }
-  }
-  return undefined;
+  return commandPath(binName) || undefined;
 }
 
 /**
@@ -641,7 +623,7 @@ export function testFiles(repo: string, config: XConfig = loadXConfig(repo).conf
     }
   };
 
-  for (const root of ["test", "tests"]) scanDir(root, "top-test");
+  for (const root of ["test", "tests"]) if (!repoReadProblem(repo, root)) scanDir(root, "top-test");
 
   const extraRoots = new Set<string>();
   for (const ownerDir of Object.values(config.owners)) {
@@ -657,7 +639,7 @@ export function testFiles(repo: string, config: XConfig = loadXConfig(repo).conf
   for (const dir of workspaceRoots(repo, "styles", "src")) extraRoots.add(dir);
   extraRoots.add("scripts");
 
-  for (const root of [...extraRoots].sort()) scanDir(root, "workspace-test");
+  for (const root of [...extraRoots].sort()) if (!repoReadProblem(repo, root)) scanDir(root, "workspace-test");
   return found;
 }
 
@@ -919,7 +901,13 @@ export function validateJsonlTrace(
   return { ok: true, steps, statesObserved };
 }
 
-/** Persist a shrunk counterexample under `test/counterexamples/<moduleName>/<hash>.json`. */
+const COUNTEREXAMPLES_DIR = "test/counterexamples";
+
+/**
+ * Persist a shrunk counterexample under `test/counterexamples/<moduleName>/<hash>.json`, as
+ * spec files are written (src/spec-paths.ts): only as a regular file whose path has no
+ * symbolic link and no .git folder in it, by renaming a finished temporary file into place.
+ */
 export function saveCounterexample(
   repo: string,
   moduleName: string,
@@ -927,11 +915,14 @@ export function saveCounterexample(
 ): { ok: boolean; path?: string; error?: string } {
   const serialized = `${JSON.stringify(payload, null, 2)}\n`;
   const hash = createHash("sha256").update(serialized, "utf8").digest("hex").slice(0, 12);
-  const rel = posix.join("test", "counterexamples", moduleName, `${hash}.json`);
-  const resolved = resolveInsideRepo(repo, rel);
-  if ("error" in resolved) return { ok: false, error: resolved.error };
-  mkdirSync(dirname(resolved.real), { recursive: true });
-  writeFileSync(resolved.real, serialized, "utf8");
+  const rel = posix.join(COUNTEREXAMPLES_DIR, moduleName, `${hash}.json`);
+  const target = specTarget(repo, COUNTEREXAMPLES_DIR, rel);
+  if ("refused" in target) return { ok: false, error: target.refused };
+  try {
+    replaceFile(target, serialized);
+  } catch (error) {
+    return { ok: false, error: `${rel} could not be written (${(error as NodeJS.ErrnoException).code ?? "error"})` };
+  }
   return { ok: true, path: rel };
 }
 
@@ -1201,7 +1192,6 @@ export async function runSpecPipeline(
 
   const quintBin = toolBin(repo, "quint");
   const lscBin = toolBin(repo, "lsc");
-  const dafnyBin = toolBin(repo, "dafny");
   const bombadilBin = toolBin(repo, "bombadil");
   const hasSpecs = loaded.specs.length > 0;
 
@@ -1513,12 +1503,13 @@ export async function runSpecPipeline(
   if (!modelValid || !hasSpecs) {
     stages.push({ stage: "proof", status: "skipped", reason: !modelValid ? "model stage failed" : "no literate specs" });
   } else {
-    const missing = [!lscBin ? "lsc" : undefined, !dafnyBin ? "dafny" : undefined].filter(Boolean).join(", ");
-    const found = missing ? `${missing} not installed` : "lsc and dafny are installed";
+    // The console shows stage reasons, so this one names no folder of this machine.
+    const dafny = findDafny({ hidePlaces: true });
+    const missing = [lscBin ? undefined : "lsc not installed", "reason" in dafny ? dafny.reason : undefined].filter(Boolean).join("; ");
     stages.push({
       stage: "proof",
       status: "skipped",
-      reason: `this check runs no proof (${found})${unprovedCount > 0 ? `; ${unprovedCount} unproved exception(s) in lock` : ""}`,
+      reason: `this check runs no proof (${missing || "lsc and the pinned Dafny are installed"})${unprovedCount > 0 ? `; ${unprovedCount} unproved exception(s) in lock` : ""}`,
     });
   }
 

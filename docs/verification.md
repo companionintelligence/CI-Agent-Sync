@@ -120,7 +120,7 @@ the committed file in a strict validator (Ajv) against good and bad registries.
 
 | Command | What it does |
 | --- | --- |
-| `toolchains` | Probes each entry in `toolchains.yaml` from the repository root. A package probe reads the version from `node_modules/<package>/package.json` and runs nothing. A command probe runs the tool from `node_modules/.bin` or `PATH` and reads stdout, stderr or both (`java -version` writes to stderr), with a 5-second timeout (`--timeout` changes it). A tool is ok at its pinned version, a warning at another version, and not installed when no candidate is found. `--only` limits the probes. Probes do not read Yarn Plug'n'Play installs yet (see below). |
+| `toolchains` | Probes each entry in `toolchains.yaml` from the repository root. A package probe reads the version from `node_modules/<package>/package.json` and runs nothing. A command probe runs the tool from `node_modules/.bin` or `PATH` and reads stdout, stderr or both (`java -version` writes to stderr), with a 5-second timeout (`--timeout` changes it). Dafny is the exception: only the recorded install that `spec proof` runs is probed ([which Dafny](#the-dafny-that-spec-proof-runs)). A tool is ok at its pinned version, a warning at another version, and not installed when no candidate is found. `--only` limits the probes. Probes do not read Yarn Plug'n'Play installs yet (see below). |
 | `validate` | Decodes `.agent-configs/specs.toml` under `--repo` (default: the current directory) and checks that artefacts and workdirs exist inside the repository, that `requires` names known toolchains, and that each `covers` pattern matches a tracked file (a warning otherwise). |
 | `list` | Lists the entries with their tool, status, gate and check. |
 | `check` | Runs each selected entry's `check`. `--only IDS`, `--tool NAMES` and `--changed-from REF` select entries. `--changed-from` reads `git diff --name-only REF...HEAD` and picks the entries whose `covers` or `artefacts` match a changed file. A change to `package.json` or a lockfile at the root also picks every entry with a check, one in a `workdir` picks the entries that run there, and a change to the registry itself picks every entry. The toolchains an entry requires are probed from the entry's own directories (see [Toolchains](#toolchains)). The check runs with the environment of the toolchains it requires and of the toolchain that provides its `tool`. |
@@ -349,7 +349,9 @@ repository root, then at the root. A command not found there is looked up on
 path that is a directory counts from itself, and a glob from the part before
 its first wildcard. The lookup never leaves the repository: it stops at the
 root and skips a directory that a symlink takes outside it. `toolchains` has no
-entry, so it looks at the root only.
+entry, so it looks at the root only. Neither looks for Dafny in the repository
+or on `PATH`: an entry that requires `dafny` finds the recorded install that
+`spec proof` runs, or reports why there is none.
 
 A repository that uses Yarn Plug'n'Play has no `node_modules`, so its npm tools
 are reported as not installed, with a note, and `check` does not run the
@@ -411,8 +413,10 @@ tools and checks each against its pinned sha256 before anything is unpacked,
 moved or run. On a mismatch it deletes the download and stops, naming the asset,
 the expected sha256 and the one it got, and nothing is installed. curl runs
 over https only, redirects included, with `--fail`, connect and total timeouts
-and retries, and ignores `~/.curlrc`. An archive member with an absolute path
-or `..` is refused. Each tool is unpacked into a temp folder beside its cache
+and retries, and ignores `~/.curlrc`. An archive is unpacked only when it
+holds nothing but files and folders, each with a relative path and no `..`
+part: one with a link, a special file, an absolute path or `..` is refused
+before it is unpacked. Each tool is unpacked into a temp folder beside its cache
 folder, all of them before the first is renamed into place. A run that fails or
 is stopped puts back any folder it had moved aside, so each tool is left as its
 previous install or its complete new one. The pins helper refuses a floating
@@ -495,6 +499,26 @@ EOF
 A version folder without an install record, such as one unpacked by hand, is
 left in place, and so is a temp folder that a stopped install left behind.
 `status` lists both; delete them yourself if you no longer want them.
+
+### The Dafny that `spec proof` runs
+
+`spec check` runs no proof; it uses the same lookup to say whether this Dafny is
+installed. Only the release `toolchains.yaml` pins, from a version folder whose install
+record (`.ci-agent-sync-install`) names that release asset and the sha256 of
+every file, as the one the script above writes does. Each lookup hashes the files
+again: a changed, added, missing or linked file makes the folder unusable. The
+folder is `dafny/4.11.0` in the tool cache (`CI_AGENT_SYNC_TOOLCHAINS`, by
+default `~/.cache/ci-agent-sync/toolchains`), and `DAFNY` may name the
+`dafny/dafny` of another recorded install. Both must be absolute paths. A Dafny
+on `PATH`, in a repository's `node_modules` or in a folder without a record is
+not run. `agentctl spec toolchains` and the `requires` of a registry entry probe
+the same install, and `npm run spec:containment` proves this repository's path
+containment with it. Another registry entry's own command still runs the
+`dafny` it finds on `PATH`. CI installs it with `.github/scripts/install-dafny.sh`, which
+writes the same kind of record. Like the script above, it unpacks the zip only
+when it holds nothing but files and folders inside its own folder, and it runs
+Dafny only after this lookup accepts the install. Neither script covers Windows
+yet, so `spec proof` does not run there.
 
 ### Exit 0 is not evidence
 
@@ -597,7 +621,9 @@ Read which stages ran ([what each stage runs](#commands)).
 A required `tool = "quint"` entry names `max_steps` and `seed`. `spec check`
 runs `quint typecheck`, a seeded `quint run`, and `quint verify` at that bound
 when the entry has a `.qnt` artefact. `--save-counterexample` writes a failing
-run to `test/traces/<id>/`; the next check fails if that file is removed.
+run to `test/traces/<id>/`; the next check fails if that file is removed. The
+files are written as spec files are, never through a symbolic link, and a
+record that resolves outside the repository is not read.
 `fail_uncovered = true` in the registry, or `--fail-uncovered`, fails
 `--changed-from` when a changed file matches no entry. A planned entry still
 covers the paths it names.
@@ -627,10 +653,13 @@ it is kept, and `--diff` shows what the newer template would change. Every bluep
 - Writes stay inside the repository: a path that leaves it through `..` or a
   symlink is refused. `gen` and `traces` resolve every file before they write, then
   write under a temporary name and rename it into place, so a symlink is replaced,
-  never written through. The writes outside the repository are the report a kit verb
-  writes to a new file in the directory that `AGENT_SYNC_SPEC_REPORTS` names
-  (`spec accept` sets it to a temporary directory), and the two lines each `check`
-  appends to the run log, a file only its owner can read.
+  never written through. `index` and `accept` also write under a temporary name,
+  and replace the registry or an acceptance record only when it is a regular file
+  whose path in `.agent-configs/` has no symlink in it. The writes outside the
+  repository are the report a kit verb writes to a new file in the directory that
+  `AGENT_SYNC_SPEC_REPORTS` names (`spec accept` sets it to a temporary directory),
+  and the two lines each `check` appends to the run log, a file only its owner can
+  read.
 - Checks run without a shell and with stdin closed, in their own process
   group, with the entry's timeout and an output cap. A process that leaves the
   group and keeps the output open does not hold up the result: a second after
@@ -652,6 +681,8 @@ it is kept, and `--diff` shows what the newer template would change. Every bluep
   other agents' checkouts.
 - Models, proofs, tests and counterexamples that describe an unfixed security
   defect stay private until the fix is published. Fixtures are synthetic.
-- **Spec Studio (`agentctl spec studio`)** binds strictly to `127.0.0.1`, refuses
-  non-loopback `Host` headers, enforces same-origin + `x-spec-studio-token` on mutations,
-  and restricts spec saves to `.md` files inside the configured `spec/` directory.
+- **`agentctl spec studio`** opens the console on the repository's specs. It binds to
+  `127.0.0.1`, answers only under its own host name, requires a same-origin request and
+  the page token for anything that writes, and saves only `.md` files inside the
+  configured `spec/` directory. Saving, new specs and sign-off write a regular file
+  inside the real spec folder, never through a symbolic link or into a `.git` folder.

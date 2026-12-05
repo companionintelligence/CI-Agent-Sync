@@ -31,7 +31,9 @@ import { QUINT_MISSING, QUINT_PINNED, SEED, loadModelIr, quintEnv, quintVersion,
 import { HEADER_PREFIX, SPEC_GEN_VERSION, generate, plannedOutputs, type GenFile, type GenSources } from "./spec-gen.ts";
 import { DEFAULT_QUINT_SEED, DEFAULT_QUINT_STEPS, DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, REGISTRY_FILE, parseRegistry } from "./spec-registry.ts";
 import { modelView, ruleChecks } from "./spec-rules.ts";
+import { replaceFile, specTarget } from "./spec-paths.ts";
 import { displayPath, hideHome, resolveProbeCommand, toolchainEnvironment, type Toolchain } from "./toolchains.ts";
+import { findDafny, type DafnyLookup } from "./dafny.ts";
 import { checkEntries, envelope, lastValue, listValue, loadToolchains, report, resolveInsideRepo, type Check, type SpecArgs } from "./verification.ts";
 
 /** Gives the IR of a spec's model. The default runs Quint; tests load committed fixtures. */
@@ -749,12 +751,26 @@ export function indexChecks(repo: string, mode: "print" | "check" | "apply"): { 
   if (mode === "check") return { checks: [...checks, { id: "index", status: changed ? "error" : "ok", detail: changed ? `${REGISTRY_FILE} is out of date; run agentctl spec index --apply` : `${REGISTRY_FILE} is up to date: ${summary}` }], region };
   if (mode === "print") return { checks: [...checks, { id: "index", status: "info", detail: changed ? `${summary}; pass --apply to write ${REGISTRY_FILE}` : `${REGISTRY_FILE} is up to date: ${summary}` }], region };
   if (!changed) return { checks: [...checks, { id: "index", status: "ok", detail: `already up to date: ${summary}` }], region };
-  try {
-    writeFileSync(where.real, next.text);
-  } catch (error) {
-    return { checks: [...checks, { id: "index", status: "error", detail: `could not write ${REGISTRY_FILE}: ${error instanceof Error ? error.message : String(error)}` }], region };
-  }
+  const problem = writeConfigFile(repo, REGISTRY_FILE, next.text);
+  if (problem !== undefined) return { checks: [...checks, { id: "index", status: "error", detail: `could not write ${REGISTRY_FILE}: ${problem}` }], region };
   return { checks: [...checks, { id: "index", status: "ok", detail: `wrote ${summary} into ${REGISTRY_FILE}` }], region };
+}
+
+/**
+ * Put `text` at `file`, a path from the repository root inside .agent-configs/, as spec files
+ * are written (src/spec-paths.ts): only a regular file whose path has no symbolic link and no
+ * .git folder in it is replaced, by renaming a finished temporary file over it. Returns why
+ * nothing was written, or undefined.
+ */
+function writeConfigFile(repo: string, file: string, text: string): string | undefined {
+  const target = specTarget(repo, posix.dirname(REGISTRY_FILE), file);
+  if ("refused" in target) return target.refused;
+  try {
+    replaceFile(target, text);
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 // ── model, always, sometimes ────────────────────────────────────────────────────────
@@ -1040,9 +1056,7 @@ export async function proofChecks(options: KitOptions & { readonly timeoutMs?: n
   if (selected.length === 0) checks.push({ id: "proof", status: "info", detail: "no selected spec has proof: true" });
   const lsc = resolveProbeCommand(["lsc"], options.repo);
   const toolchains = loadToolchains().toolchains;
-  const dafnyToolchain = toolchains.find((toolchain) => toolchain.id === "dafny");
-  const dafnyCandidates = dafnyToolchain?.probe?.kind === "command" ? dafnyToolchain.probe.commands : ["dafny"];
-  const dafny = resolveProbeCommand(dafnyCandidates, options.repo);
+  let found: DafnyLookup | undefined;
   for (const spec of selected) {
     const id = `proof.${spec.id}`;
     const core = generated.find((item) => item.spec.id === spec.id)?.files.find((file) => file.kind === "core");
@@ -1083,8 +1097,9 @@ export async function proofChecks(options: KitOptions & { readonly timeoutMs?: n
       checks.push({ id, status: "error", detail: "not run: lsc was not found in node_modules/.bin or on PATH; install it with npm install --save-dev --save-exact --ignore-scripts lemmascript@0.6.14" });
       continue;
     }
-    if (dafny === undefined) {
-      checks.push({ id, status: "error", detail: "not run: dafny was not found on PATH; install Dafny 4.11.0 from its release zip" });
+    const dafny = (found ??= findDafny());
+    if ("reason" in dafny) {
+      checks.push({ id, status: "error", detail: `not run: ${dafny.reason}` });
       continue;
     }
     const work = mkdtempSync(join(tmpdir(), "agent-sync-proof-"));
@@ -1093,7 +1108,7 @@ export async function proofChecks(options: KitOptions & { readonly timeoutMs?: n
       writeFileSync(join(work, name), current);
       writeFileSync(join(work, "lemmascript.json"), `${JSON.stringify(LEMMASCRIPT_CONFIG, null, 2)}\n`);
       const timeoutMs = options.timeoutMs ?? DEFAULT_PROOF_TIMEOUT_MS;
-      const env = { ...toolchainEnvironment(toolchains.filter((toolchain) => toolchain.id === "dafny" || toolchain.id === "lemmascript")), PATH: `${dirname(dafny)}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? ""}` };
+      const env = { ...toolchainEnvironment(toolchains.filter((toolchain) => toolchain.id === "dafny" || toolchain.id === "lemmascript")), PATH: `${dirname(dafny.path)}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? ""}` };
       const result = await runCommandAsync(lsc, ["check", "--backend=dafny", name], { cwd: work, timeoutMs, maxBuffer: 16 * 1024 * 1024, env });
       const output = [result.stdout, result.stderr].filter(Boolean).join("\n").split(realpathSync(work)).join("<tmp>").split(work).join("<tmp>");
       const summary = dafnySummary(output);
@@ -1370,18 +1385,12 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
       checks.push({ id, status: "info", detail: `would record ${Object.keys(files).length} files at ${record.commit.slice(0, 12)} as accepted by ${name}${runs === undefined ? "; the check wrote no kit report, so only its result is kept" : `, with ${runs.length} kit runs`}; pass --apply to write ${acceptanceFile(spec.id)}` });
       continue;
     }
-    const where = resolveInsideRepo(options.repo, acceptanceFile(spec.id));
-    if ("error" in where) {
-      checks.push({ id, status: "error", detail: where.error });
+    const problem = writeConfigFile(options.repo, acceptanceFile(spec.id), `${JSON.stringify(record, null, 2)}\n`);
+    if (problem !== undefined) {
+      checks.push({ id, status: "error", detail: `could not write ${acceptanceFile(spec.id)}: ${problem}` });
       continue;
     }
-    try {
-      mkdirSync(dirname(where.real), { recursive: true });
-      writeFileSync(where.real, `${JSON.stringify(record, null, 2)}\n`);
-      checks.push({ id, status: "ok", detail: `wrote ${acceptanceFile(spec.id)}: ${Object.keys(files).length} files at ${record.commit.slice(0, 12)}, accepted by ${name}${runs === undefined ? "; the check wrote no kit report, so only its result is kept" : `, with ${runs.length} kit runs and their seeds`}; commit it` });
-    } catch (error) {
-      checks.push({ id, status: "error", detail: `could not write ${acceptanceFile(spec.id)}: ${error instanceof Error ? error.message : String(error)}` });
-    }
+    checks.push({ id, status: "ok", detail: `wrote ${acceptanceFile(spec.id)}: ${Object.keys(files).length} files at ${record.commit.slice(0, 12)}, accepted by ${name}${runs === undefined ? "; the check wrote no kit report, so only its result is kept" : `, with ${runs.length} kit runs and their seeds`}; commit it` });
   }
   return { checks, records };
 }

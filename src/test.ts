@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -21,6 +21,9 @@ import { childWithin } from "./path-containment.ts";
 import { summarizeTailscaleStatus } from "./platform.ts";
 import { credentialScanChecks } from "./credential-scan.test.ts";
 import { redactConfigChecks } from "./redact-config.test.ts";
+import { consoleSpecChecks } from "./console-spec.test.ts";
+import { dafnyChecks } from "./dafny.test.ts";
+import { findDafny } from "./dafny.ts";
 import { specLiterateChecks } from "./spec-literate.test.ts";
 import { storeCommandChecks } from "./store-commands.test.ts";
 import { skillLinkChecks } from "./skill-links.test.ts";
@@ -47,6 +50,7 @@ import { ciTemplateChecks } from "./ci-template.test.ts";
 import { blueprintChecks } from "./blueprints.test.ts";
 import { consoleShellChecks } from "./console-shell.test.ts";
 import { hubModeChecks } from "./hub-mode.test.ts";
+import { skillPackChecks } from "./skill-pack.test.ts";
 import { parseQuintJson, resolveQuint, sha256, type ModelIr } from "./quint-ir.ts";
 import { formatSpecIssue, loadSpecs, parseSpecMarkdown } from "./spec-format.ts";
 import { ITF_TEMPLATE, SPEC_GEN_VERSION, generate, itfTemplate } from "./spec-gen.ts";
@@ -1086,6 +1090,21 @@ async function indexCommandChecks(): Promise<void> {
     assert(indexChecks(repo, "apply").checks.some((check) => check.status === "error" && check.detail.includes("2 begin and 1 end markers")), "duplicate markers were accepted");
     rmSync(registry);
     assert(indexChecks(repo, "check").checks.some((check) => check.status === "error" && check.detail.includes("run agentctl spec init")) && indexChecks(repo, "print").region?.startsWith(INDEX_BEGIN), "a missing registry was not reported, or print failed");
+    // A registry that is a link, or sits in a linked folder, is not written: what the link
+    // points at stays as it was, and the link stays a link.
+    const elsewhere = join(repo, "config", "registry.toml");
+    mkdirSync(dirname(elsewhere), { recursive: true });
+    writeFileSync(elsewhere, handWritten);
+    symlinkSync("../config/registry.toml", registry);
+    const linkedFile = indexChecks(repo, "apply");
+    assert(linkedFile.checks.some((check) => check.id === "index" && check.status === "error" && check.detail === "could not write .agent-configs/specs.toml: .agent-configs/specs.toml is a symbolic link") && readFileSync(elsewhere, "utf8") === handWritten && lstatSync(registry).isSymbolicLink(), `index --apply wrote through a linked registry: ${JSON.stringify(linkedFile.checks)}`);
+    rmSync(registry);
+    cpSync(join(repo, ".agent-configs"), join(repo, "config", "agent-configs"), { recursive: true });
+    writeFileSync(join(repo, "config", "agent-configs", "specs.toml"), handWritten);
+    rmSync(join(repo, ".agent-configs"), { recursive: true });
+    symlinkSync("config/agent-configs", join(repo, ".agent-configs"));
+    const linkedFolder = indexChecks(repo, "apply");
+    assert(linkedFolder.checks.some((check) => check.id === "index" && check.status === "error" && check.detail === "could not write .agent-configs/specs.toml: .agent-configs is a symbolic link") && readFileSync(join(repo, "config", "agent-configs", "specs.toml"), "utf8") === handWritten, `index --apply wrote into a linked .agent-configs: ${JSON.stringify(linkedFolder.checks)}`);
   });
 }
 
@@ -1192,27 +1211,52 @@ async function checkingVerbChecks(): Promise<void> {
     }
 
     const lsc = resolveProbeCommand(["lsc"], ROOT);
-    const dafny = resolveProbeCommand(["dafny"], ROOT);
-    if (quint === undefined || lsc === undefined || dafny === undefined) {
-      skipped.push("spec proof with LemmaScript and Dafny (quint, lsc or dafny is not installed)");
+    if (lsc === undefined) {
+      skipped.push("spec proof with LemmaScript and Dafny (lsc is not installed)");
       return;
     }
-    const proved = await proofChecks({ repo, only: ["door"] });
+    // proofChecks looks for lsc from the kit copy. verify.sh runs this file with node alone,
+    // so node_modules/.bin is not on PATH: lend the copy this checkout's node_modules.
+    symlinkSync(join(ROOT, "node_modules"), join(repo, "node_modules"));
+    // The committed IR stands in for Quint, so the proof is tested where Quint is not installed.
+    const committed = { repo, only: ["door"], irProvider: fixtureIr(repo) };
+    // Without a recorded install of the pinned Dafny nothing is proved, whatever PATH holds.
+    const cache = process.env.CI_AGENT_SYNC_TOOLCHAINS;
+    const named = process.env.DAFNY;
+    process.env.CI_AGENT_SYNC_TOOLCHAINS = join(repo, ".no-toolchains");
+    delete process.env.DAFNY;
+    try {
+      const unrecorded = (await proofChecks(committed)).find((check) => check.id === "proof.door");
+      assert(unrecorded?.status === "error" && unrecorded.detail.startsWith("not run: no recorded install of Dafny"), `spec proof ran without a recorded Dafny: ${JSON.stringify(unrecorded)}`);
+    } finally {
+      if (cache === undefined) delete process.env.CI_AGENT_SYNC_TOOLCHAINS;
+      else process.env.CI_AGENT_SYNC_TOOLCHAINS = cache;
+      if (named !== undefined) process.env.DAFNY = named;
+    }
+    if ("reason" in findDafny()) {
+      skipped.push("spec proof with LemmaScript and Dafny (no recorded install of the pinned Dafny)");
+      return;
+    }
+    const proved = await proofChecks(committed);
     const proof = proved.find((check) => check.id === "proof.door");
     assert(proof?.status === "ok" && /^\d+ verified, 0 errors for 7 ensures contracts/u.test(proof.detail), `the worked example did not prove: ${JSON.stringify(proved)}`);
     // The gate: hand additions next to the core, a flags column, drift and a false invariant all fail.
     const core = readFileSync(join(repo, "gen/door.ts"), "utf8");
     writeFileSync(join(repo, "gen/door.dfy"), 'include "helper.dfy"\nlemma {:axiom} Anything() ensures false\n');
-    const cheated = (await proofChecks({ repo, only: ["door"] })).find((check) => check.id === "proof.door");
+    const cheated = (await proofChecks(committed)).find((check) => check.id === "proof.door");
     assert(cheated?.status === "error" && cheated.detail.includes("including an include"), `a hand-written .dfy with an include passed: ${JSON.stringify(cheated)}`);
     rmSync(join(repo, "gen/door.dfy"));
     writeFileSync(join(repo, "LemmaScript-files.txt"), "gen/door.ts 60 --filter-symbol=NoSuchSymbol\n");
-    const flagged = (await proofChecks({ repo, only: ["door"] })).find((check) => check.id === "proof.door");
+    const flagged = (await proofChecks(committed)).find((check) => check.id === "proof.door");
     assert(flagged?.status === "error" && flagged.detail.includes("passes flags"), "a flags column passed");
     rmSync(join(repo, "LemmaScript-files.txt"));
     writeFileSync(join(repo, "gen/door.ts"), core.replace("openings: state.openings + 1", "openings: state.openings + 2"));
-    const drifted = (await proofChecks({ repo, only: ["door"] })).find((check) => check.id === "proof.door");
+    const drifted = (await proofChecks(committed)).find((check) => check.id === "proof.door");
     assert(drifted?.status === "error" && drifted.detail.includes("differs from the generator output"), "a hand-edited core was proved");
+    if (quint === undefined) {
+      skipped.push("spec proof on a core that breaks its invariant (quint is not installed)");
+      return;
+    }
     writeFileSync(join(repo, "spec/door.qnt"), readText(`${KIT}/bugs/door-unbounded.qnt`));
     await genChecks({ repo, only: ["door"] });
     const broken = (await proofChecks({ repo, only: ["door"] })).find((check) => check.id === "proof.door");
@@ -1286,6 +1330,17 @@ async function acceptanceChecks(): Promise<void> {
     git("config", "user.name", "someone@example.invalid");
     const email = await acceptChecks({ repo, only: ["door"], apply: true, toolchains: fakes, now });
     assert(email.checks.some((check) => check.id === "accept" && check.status === "error" && check.detail.includes("looks like an email address")), "accept recorded an email as accepted_by");
+
+    // A record that is a link is not written: what it points at stays as it was.
+    git("config", "user.name", "Test Person");
+    const kept = '{"keep":"not an acceptance record"}\n';
+    const recordPath = join(repo, ".agent-configs/acceptance/door.json");
+    writeFileSync(join(repo, "victim.json"), kept);
+    rmSync(recordPath);
+    symlinkSync("../../victim.json", recordPath);
+    assert(git("add", "-A").exitCode === 0 && git("commit", "-qm", "link the record").exitCode === 0, "could not commit the linked record");
+    const linked = await acceptChecks({ repo, only: ["door"], apply: true, toolchains: fakes, now });
+    assert(linked.checks.some((check) => check.id === "accept.door" && check.status === "error" && check.detail === "could not write .agent-configs/acceptance/door.json: .agent-configs/acceptance/door.json is a symbolic link") && readFileSync(join(repo, "victim.json"), "utf8") === kept && lstatSync(recordPath).isSymbolicLink(), `accept wrote through a linked record: ${JSON.stringify(linked.checks)}`);
   });
 }
 
@@ -1785,7 +1840,7 @@ async function main(): Promise<void> {
     const page = await fetch(`http://127.0.0.1:${port}/`);
     const token = /<meta name="agent-atlas-token" content="([A-Za-z0-9_-]{43})" \/>/.exec(await page.text())?.[1] ?? "";
     assert(token !== "", "the wizard page carries no token");
-    assert(page.headers.get("x-frame-options") === "DENY" && page.headers.get("content-security-policy") === "frame-ancestors 'none'; frame-src 'self'", "another page can frame the wizard, or a frame in it can leave the console's origin");
+    assert(page.headers.get("x-frame-options") === "DENY" && page.headers.get("content-security-policy") === "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src 'self'", "the wizard loads from another origin, runs inline script, or can be framed, or a frame in it can leave the console's origin");
     const origin = `http://127.0.0.1:${port}`;
     const fromPage = { "content-type": "application/json", origin, [TOKEN_HEADER]: token };
     const backup = (headers: Record<string, string>, body = "{}") => rawRequest(port, { method: "POST", path: "/api/action/backup", headers, body });
@@ -1826,6 +1881,9 @@ async function main(): Promise<void> {
   await specConsoleRouteChecks();
   await specConsoleViewChecks();
   skipped.push(...(await specSimulateChecks()));
+  await consoleSpecChecks();
+  await dafnyChecks();
+  skillPackChecks();
   if (bareBinDir !== undefined) rmSync(bareBinDir, { recursive: true, force: true });
   rmSync(runState, { recursive: true, force: true });
   // On stderr, which verify.sh shows for a passing check (it drops a passing check's stdout).

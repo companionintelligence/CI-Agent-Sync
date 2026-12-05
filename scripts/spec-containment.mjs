@@ -4,12 +4,14 @@
 //
 // Proves the LemmaScript contracts in the files that LemmaScript-files.txt lists
 // (today src/path-containment.ts) with Dafny, then fails if the generated Dafny
-// differs from HEAD. It needs the pinned lemmascript from `npm ci` and Dafny
-// 4.11.0, found through the DAFNY environment variable (the path of the dafny
-// executable) or on PATH. A missing or different Dafny fails the check: it never
-// skips. Dafny runs with the type-system options that Dafny's main branch has
-// made the default, so a release that includes them cannot change what the proof
-// means.
+// differs from HEAD. It needs the pinned lemmascript from `npm ci` and a recorded
+// install of Dafny 4.11.0, found the way `spec proof` finds it (src/dafny.ts): the
+// version folder in the tool cache (CI_AGENT_SYNC_TOOLCHAINS, by default
+// ~/.cache/ci-agent-sync/toolchains), or the dafny/dafny of a recorded install that
+// DAFNY names. A Dafny on PATH or in a folder without its install record is not
+// run. A missing or different Dafny fails the check: it never skips. Dafny runs
+// with the type-system options that Dafny's main branch has made the default, so a
+// release that includes them cannot change what the proof means.
 //
 // Before and after the proof it closes the ways a run can pass without proving
 // anything: a misspelled annotation (unread-annotations must be "error", and
@@ -25,10 +27,10 @@
 // run. --proof-only skips this step; the planted runs use it.
 
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DAFNY_VERSION = "4.11.0";
@@ -59,26 +61,24 @@ function echo(result) {
   if (result.stderr) process.stderr.write(result.stderr);
 }
 
-function executable(path) {
-  try {
-    accessSync(path, constants.X_OK);
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
-
+// The lookup is src/dafny.ts, the one `spec proof` uses. It runs in a child process
+// because this script runs without TypeScript type stripping.
 function findDafny() {
-  if (process.env.DAFNY) {
-    const path = resolve(process.env.DAFNY);
-    if (!executable(path)) fail(`DAFNY is set to ${process.env.DAFNY}, which is not an executable file`);
-    return path;
+  const lookup = spawnSync(process.execPath, [
+    "--experimental-strip-types",
+    "--no-warnings",
+    "--input-type=module",
+    "-e",
+    `const { findDafny } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "src", "dafny.ts")).href)}); process.stdout.write(JSON.stringify(findDafny()));`,
+  ], { cwd: ROOT, encoding: "utf8" });
+  let found;
+  try {
+    found = JSON.parse(lookup.stdout);
+  } catch {
+    fail(`could not look for the recorded Dafny install: ${(lookup.stderr || lookup.error?.message || `exit ${lookup.status}`).trim()}`);
   }
-  const names = process.platform === "win32" ? ["dafny.exe", "dafny.cmd"] : ["dafny"];
-  for (const directory of (process.env.PATH || "").split(delimiter).filter(Boolean)) {
-    for (const name of names) if (executable(join(directory, name))) return join(directory, name);
-  }
-  fail(`Dafny ${DAFNY_VERSION} was not found. Set DAFNY to the dafny executable from the ${DAFNY_VERSION} release, or put its folder on PATH. This check does not skip without it.`);
+  if (typeof found?.path !== "string") fail(`${found?.reason ?? "no recorded install of Dafny was found"}. This check does not skip without Dafny ${DAFNY_VERSION}.`);
+  return found.path;
 }
 
 const dafny = findDafny();
@@ -269,6 +269,10 @@ function plantedCopy() {
     cpSync(join(ROOT, source), join(copy, source));
   }
   symlinkSync(join(ROOT, "node_modules"), join(copy, "node_modules"));
+  // The copy looks Dafny up with this checkout's src/dafny.ts. Node loads a linked module from
+  // its real path, so the modules it imports come from this checkout too.
+  mkdirSync(join(copy, "src"), { recursive: true });
+  symlinkSync(join(ROOT, "src", "dafny.ts"), join(copy, "src", "dafny.ts"));
   writeFileSync(join(copy, ".gitignore"), "node_modules\n");
   git(copy, "init", "-q");
   git(copy, "add", "-A");

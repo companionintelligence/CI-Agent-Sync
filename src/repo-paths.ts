@@ -6,12 +6,19 @@ import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { dirname, join, posix, relative, sep } from "node:path";
 import { childWithin } from "./path-containment.ts";
 
-/** .git, and the spellings that reach it on case-insensitive and Windows file systems. */
-const GIT_SEGMENT = /^(?:\.git[. ]*|git~1)$/iu;
+/** Code points that HFS+ leaves out when it compares names. */
+const IGNORED_IN_NAMES = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu;
+
+/** Whether some file system would take this part of a path for `.git`: any case, with trailing dots or spaces, as its short name, with an NTFS stream suffix, or with code points HFS+ ignores. */
+export function isGitName(part: string): boolean {
+  // NTFS reads what follows a colon as a stream of the name before it, and drops trailing dots and spaces.
+  const name = part.replace(IGNORED_IN_NAMES, "").replace(/:.*$/su, "").replace(/[. ]+$/u, "").toLowerCase();
+  return name === ".git" || name === "git~1";
+}
 
 /** Whether a path is inside .git, which belongs to Git. */
 export function insideGit(path: string): boolean {
-  return path.split(/[\\/]/u).some((part) => GIT_SEGMENT.test(part));
+  return path.split(/[\\/]/u).some(isGitName);
 }
 
 /** Why a path is not where it says: outside the repository, in .git, or through a dangling link. */

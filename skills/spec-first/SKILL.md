@@ -127,9 +127,9 @@ real code.
 | `agentctl spec schema [--check \| --write]` | Prints, checks or writes `specs.schema.json`. |
 | `agentctl spec new [--name AREA]` | Scaffolds a literate `spec/<area>/index.md` starter without overwriting non-empty files. |
 | `agentctl spec stories` / `review` / `accept` | Validates literate `spec/**/*.md` stories/rules, diffs `spec/lock.json`, and records sign-off. |
-| `agentctl spec studio [--port PORT]` | Opens the loopback Stories · Live Layout · States Graph workbench. |
+| `agentctl spec studio [--port PORT] [--open]` | Opens the loopback console on the repository's Spec screen. |
 
-See `sync` for the literate `spec/**/*.md` + `x.json` + `spec/lock.json` 10-stage loop, `shell` for wiring `gen/` into `src/`, and `spec-studio` for side-by-side review.
+See `sync` for the literate `spec/**/*.md` + `x.json` + `spec/lock.json` 10-stage loop, `shell` for wiring `gen/` into `src/`, and `spec-studio` for review in the console.
 
 Every subcommand except `schema` takes `--repo DIR` (default: the current directory), and every one
 takes `--json`, which prints the standard `{schema_version, summary, checks}` envelope. Nothing is

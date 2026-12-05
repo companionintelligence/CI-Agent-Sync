@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ROOT, commandPath, runCommand } from "./core.ts";
@@ -14,7 +14,8 @@ import { signOff } from "./console-api.ts";
 import { acceptChecks, alwaysChecks, verifyChecks } from "./spec-kit.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
 import { STAGES, auditTestCitations, freezeStages, nextStep, notPassed, ruleCitations, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, validateJsonlTrace } from "./spec-pipeline.ts";
-import { STUDIO_TOKEN_HEADER, createStudioServer } from "./spec-studio.ts";
+import { openStudio, sendRaw } from "./console-spec.test.ts";
+import { buildStudioPayload } from "./spec-payload.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
@@ -122,7 +123,7 @@ pure def alwayspaid(x: int): bool = true
   assert(badRes.issues.some((i) => i.message.includes('reserved identifier "step"')), "reserved name not flagged");
   assert(badRes.issues.some((i) => i.message.includes("near-miss")), "near-miss alwayspaid not flagged");
 
-  // 3. Temp repo tests: x.json, spec.exclude, spec.owners, spec/lock.json transitive deps, citations, JSONL traces, Studio.
+  // 3. Temp repo tests: x.json, spec.exclude, spec.owners, spec/lock.json transitive deps, citations, JSONL traces, console.
   await withTemp(async (repo) => {
     writeRel(repo, "x.json", JSON.stringify({
       mode: "typescript",
@@ -178,7 +179,7 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
       transDiff.findings.some((f) => f.kind === "transitive-changed" && f.specFile === "spec/billing/audit.md" && (f.detail.includes("Order") || f.detail.includes("Draft"))),
       `transitive dependency change not detected: ${JSON.stringify(transDiff.findings)}`,
     );
-    // Restore original for pipeline & studio tests
+    // Restore original for pipeline & console tests
     writeRel(repo, "spec/billing/index.md", SAMPLE_BILLING_SPEC);
 
     // Driver runtime import rejection & JSONL trace validation & counterexample persistence
@@ -256,6 +257,20 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
 
     const savedCx = saveCounterexample(repo, "billing", { steps: [{ type: "pay", amount: -1 }] });
     assert(savedCx.ok && savedCx.path && savedCx.path.startsWith("test/counterexamples/billing/"), "saveCounterexample failed");
+    // A counterexample folder or file that is a link is not written through.
+    const linkedCx = join(repo, "linked-cx");
+    mkdirSync(join(linkedCx, "test"), { recursive: true });
+    mkdirSync(join(linkedCx, "src"));
+    symlinkSync("../src", join(linkedCx, "test", "counterexamples"));
+    const throughFolder = saveCounterexample(linkedCx, "billing", { steps: [{ type: "pay", amount: -1 }] });
+    assert(!throughFolder.ok && throughFolder.error === "test/counterexamples is a symbolic link" && readdirSync(join(linkedCx, "src")).length === 0, `a counterexample was written through a linked folder: ${JSON.stringify(throughFolder)}`);
+    rmSync(join(linkedCx, "test", "counterexamples"));
+    writeRel(linkedCx, "src/kept.json", "kept\n");
+    mkdirSync(join(linkedCx, "test", "counterexamples", "billing"), { recursive: true });
+    symlinkSync("../../../src/kept.json", join(linkedCx, savedCx.path));
+    const throughFile = saveCounterexample(linkedCx, "billing", { steps: [{ type: "pay", amount: -1 }] });
+    assert(!throughFile.ok && throughFile.error === `${savedCx.path} is a symbolic link` && readFileSync(join(linkedCx, "src", "kept.json"), "utf8") === "kept\n", `a counterexample was written through a linked file: ${JSON.stringify(throughFile)}`);
+    rmSync(linkedCx, { recursive: true });
 
     // 10-stage pipeline
     const pipeline = await runSpecPipeline(repo);
@@ -273,58 +288,30 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
       assert(stage?.status === "skipped" && stage.reason.length > 0, `the ${name} stage does not report skipped: ${JSON.stringify(stage)}`);
     }
 
-    // Spec Studio loopback + CSRF security + save/check/accept
-    const studio = createStudioServer(repo, { port: 0, previewUrl: "http://127.0.0.1:6006" });
-    const started = await studio.start();
+    // `spec studio` opens the console on this folder: payload, refused save, check and sign-off.
+    assert(buildStudioPayload(repo).specs.length === 3, "the spec payload lost a spec");
+    const studio = await openStudio(repo);
     try {
-      const origin = started.url;
-      const htmlRes = await fetch(`${origin}/`);
-      assert(htmlRes.status === 200 && (await htmlRes.text()).includes("Spec Studio"), "studio HTML failed");
+      const repos = JSON.parse((await studio.get("/api/console/repos")).text) as { repos: Array<{ id: string }> };
+      assert(repos.repos.some((item) => item.id === studio.id), "spec studio does not list the folder it opened");
+      const specs = await studio.get(`/api/console/specs?repo=${studio.id}`);
+      assert(specs.status === 200 && (JSON.parse(specs.text) as { specs: unknown[] }).specs.length === 3, "the console does not show the opened folder's specs");
 
-      const specsRes = await fetch(`${origin}/api/specs`);
-      const specsJson = (await specsRes.json()) as { specs: unknown[] };
-      assert(specsRes.status === 200 && specsJson.specs.length === 3, "studio /api/specs failed");
+      // A request under a malformed host name is refused, and the console keeps serving.
+      const refused = await sendRaw(studio.port, ["GET / HTTP/1.1\r\nHost: a b\r\nConnection: close\r\n\r\n"]);
+      assert(/^HTTP\/1\.1 [45]\d\d /u.test(refused), `a malformed host name got: ${refused.slice(0, 40)}`);
+      assert((await studio.get("/healthz")).status === 200, "the console stopped after a malformed host name");
 
-      // Host / CSRF refusals
-      const badOrigin = await fetch(`${origin}/api/check`, {
-        method: "POST",
-        headers: { "content-type": "application/json", origin: "http://evil.test", [STUDIO_TOKEN_HEADER]: studio.token },
-        body: "{}",
-      });
-      assert(badOrigin.status === 403, "cross-origin POST must return 403");
-
-      const noToken = await fetch(`${origin}/api/check`, {
-        method: "POST",
-        headers: { "content-type": "application/json", origin },
-        body: "{}",
-      });
-      assert(noToken.status === 403, "POST without studio token must return 403");
-
-      // Traversal save refusal
-      const escapeSave = await fetch(`${origin}/api/spec/save`, {
-        method: "POST",
-        headers: { "content-type": "application/json", origin, [STUDIO_TOKEN_HEADER]: studio.token },
-        body: JSON.stringify({ file: "spec/../../outside.md", content: "hack" }),
-      });
+      const escapeSave = await studio.post("spec-save", { file: "spec/../../outside.md", content: "hack" });
       assert(escapeSave.status === 400 || escapeSave.status === 403, "traversal save must be refused");
 
-      const checkRes = await fetch(`${origin}/api/check`, {
-        method: "POST",
-        headers: { "content-type": "application/json", origin, [STUDIO_TOKEN_HEADER]: studio.token },
-        body: "{}",
-      });
-      const checkJson = (await checkRes.json()) as { ok: boolean; stages: unknown[] };
-      assert(checkRes.status === 200 && checkJson.ok && checkJson.stages.length === 10, "studio /api/check failed");
+      const check = await studio.post("spec-check", {});
+      assert(check.status === 200 && check.body.status === "ok" && check.body.stages.length === 10, `console spec check failed: ${JSON.stringify(check.body).slice(0, 400)}`);
 
-      const acceptRes = await fetch(`${origin}/api/accept`, {
-        method: "POST",
-        headers: { "content-type": "application/json", origin, [STUDIO_TOKEN_HEADER]: studio.token },
-        body: "{}",
-      });
-      const acceptJson = (await acceptRes.json()) as { ok: boolean };
-      assert(acceptRes.status === 200 && acceptJson.ok && readLockFile(repo) !== undefined, "studio /api/accept failed");
+      const accept = await studio.post("spec-accept", {});
+      assert(accept.status === 200 && accept.body.status === "ok" && readLockFile(repo) !== undefined, `console sign-off failed: ${JSON.stringify(accept.body).slice(0, 400)}`);
     } finally {
-      await new Promise<void>((resolveClose) => studio.server.close(() => resolveClose()));
+      await studio.stop();
     }
   });
 

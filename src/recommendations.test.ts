@@ -1,7 +1,7 @@
 // The commands added so skills, MCP servers, and Quint bounds can be checked without
 // writing, and so a proof stage that this check does not run stays skipped.
 
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mcpApply, mcpPlan, serversForBundles } from "./mcp-sync.ts";
@@ -109,6 +109,25 @@ export async function recommendationChecks(): Promise<void> {
     assert(dropped.some((check) => check.id === "quint.ledger.trace" && check.status === "error"), "a deleted counterexample was not an error");
     const missing = await quintGate({ repo: specRepo, entries: [quintEntry], quint: undefined, run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) });
     assert(missing.some((check) => check.status === "error" && check.detail.includes("not installed")), "a missing quint was not an error on a required entry");
+
+    // A trace folder that is a link is not written through, and a record behind one is not read.
+    const outside = mkdtempSync(join(tmpdir(), "quint-gate-outside-"));
+    try {
+      rmSync(join(specRepo, "test"), { recursive: true, force: true });
+      mkdirSync(join(specRepo, "test"));
+      symlinkSync(outside, join(specRepo, "test", "traces"));
+      const failing = async (args: ReadonlyArray<string>) => (args[0] === "run" ? { exitCode: 1, stdout: "violation\n", stderr: "" } : { exitCode: 0, stdout: "[ok]\n", stderr: "" });
+      const linked = await quintGate({ repo: specRepo, entries: [quintEntry], quint: "quint", saveCounterexample: true, run: failing });
+      const run = linked.find((check) => check.id === "quint.ledger.run");
+      assert(run?.status === "error" && run.detail.includes("the output was not kept: test/traces is a symbolic link"), `a counterexample went through a linked folder: ${JSON.stringify(linked)}`);
+      assert(!existsSync(join(outside, "ledger")), "the linked folder's target was written");
+      mkdirSync(join(outside, "ledger"));
+      writeFileSync(join(outside, "ledger", "required.json"), `${JSON.stringify({ files: ["counterexample.txt"] })}\n`);
+      const behind = await quintGate({ repo: specRepo, entries: [quintEntry], quint: "quint", run: async () => ({ exitCode: 0, stdout: "[ok]\n", stderr: "" }) });
+      assert(!behind.some((check) => check.id === "quint.ledger.trace"), `a record outside the repository was read: ${JSON.stringify(behind)}`);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   } finally {
     rmSync(specRepo, { recursive: true, force: true });
   }

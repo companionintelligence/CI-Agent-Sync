@@ -405,7 +405,8 @@ In a consumer repository, with `agentctl` on PATH and the tools as exact devDepe
 `pnpm check` runs the types, the lint, the tests (including the replay of
 `test/traces/<id>/` through `gen/<id>.replay.ts`) and the spec verbs. `pnpm review`
 shows what a reviewer is about to accept, and `pnpm accept door` records it. Dafny 4.11.0
-comes from its release zip, and Java 21 runs TLC. A test that replays the committed
+comes from its release zip into a recorded install
+([verification](verification.md#the-dafny-that-spec-proof-runs)), and Java 21 runs TLC. A test that replays the committed
 traces needs no Quint:
 
 ```ts
@@ -450,12 +451,17 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
   write its types as above.
 - Configure monorepo owners (`spec.owners`), excluded subdirectories (`spec.exclude`),
   toolchain mode (`"typescript"` default, `"vibelang"` experimental sandbox, or `"specs-only"`),
-  and cache directory (`.spec-cache`) in `x.json` or `package.json#x`. A `spec.dir` or owner
-  that leaves the repository or enters `.git`, through `..` or through a symbolic link, is
-  reported and ignored. A test folder or `src/` reached through a link that leads out of the
-  repository or into `.git` is not read, so its tests cite nothing and its `//@` contracts
-  are not tracked (a sign-off that held them now lists them as removed). Nor is
-  `test/traces/` or a trace in it reached that way, or through a link that leads nowhere.
+  and cache directory (`.spec-cache`) in `x.json` or `package.json#x`. `spec.dir`, owner
+  folders and `cacheDir` are relative paths that stay inside the repository; one that is
+  absolute, or that leaves the repository or enters `.git` through `..` or through a symbolic
+  link, is reported and ignored. `x.json` and `package.json` are read only when they resolve
+  inside the repository. A test folder or `src/` reached through a link that leads out of the
+  repository or into `.git` is not read, so its tests cite nothing and its `//@` contracts are
+  not tracked (a sign-off that held them now lists them as removed). Nor is `test/traces/` or
+  a trace in it reached that way, or through a link that leads nowhere.
+- A relative Markdown link in a spec names a file or folder in the spec folder. A link that
+  leaves the folder is reported, and nothing outside the folder is looked for. A link whose
+  path goes through a symbolic link, or names nothing, is reported as broken.
 - `agentctl spec check` reports all 10 stages (`model`, `always`, `sometimes`, `replay`,
   `types`, `proof`, `tests`, `traces`, `explore`, `review`), validates test citations and
   type-only `gen/` imports in `test/drivers/*.ts`, and validates `test/traces/*.jsonl`.
@@ -466,4 +472,4 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
   per-rule (prose + Quint + transitive dependencies), and `//@` contract fingerprints in
   `spec/lock.json`. A dependency the lock does not list counts as signed off while the
   lock records the rule that defines it as that rule reads now.
-- `agentctl spec studio` launches the loopback-only Stories · Live Layout · States Graph UI.
+- `agentctl spec studio` opens the loopback console's Spec screen for the repository: its problems, rules, coverage and sign-off.

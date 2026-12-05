@@ -722,6 +722,10 @@ async function noteEditChecks(bundle: string): Promise<void> {
     await settle();
     assert(editor("n1")?.value === typed, "a point from the frame put back the saved text of the note being edited");
     assert(page.document.activeElement === body.querySelector(".proto-composer textarea"), "the note's editor took focus from the new note's composer");
+    // The markers are placed through their style objects: the page's policy refuses a style attribute.
+    const markers = body.querySelectorAll(".proto-marker");
+    const placed = markers.map((marker) => [marker.getAttribute("style"), marker.style.cssText]);
+    assert(markers.length === 3 && markers.some((marker) => marker.className.includes("new")) && placed.every(([attribute, text]) => attribute === null && /^left: \d+\.\d\d%; top: \d+\.\d\d%$/u.test(text ?? "")), `the note markers are not placed through their style objects: ${JSON.stringify(placed)}`);
 
     // The screen is drawn again (a write from this tab does that): the editor opens with the text
     // and, as it had focus, gets it back with the caret where it was.

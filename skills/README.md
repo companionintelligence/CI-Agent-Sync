@@ -18,7 +18,7 @@ read. They are registered in [integrations/skills.yaml](../integrations/skills.y
 | [doc-claim-binding](doc-claim-binding/SKILL.md) | Writing docs or PR text that states a product fact | Spec ids, claim ids and tests |
 | [sync](sync/SKILL.md) | Iterating on literate `spec/**/*.md`, 10-stage `check`, `spec/lock.json` | Literate specs, `x.json`, `agentctl spec` |
 | [shell](shell/SKILL.md) | Wiring `gen/` state machines into `src/` HTTP/storage/I/O | `mode: "typescript"` / `vibelang` sandbox |
-| [spec-studio](spec-studio/SKILL.md) | Reviewing Stories, live Layout, and States graphs side by side | `agentctl spec studio` |
+| [spec-studio](spec-studio/SKILL.md) | Reviewing stories, state graphs and pending changes, and signing them off | `agentctl spec studio` |
 | [architect](architect/SKILL.md) | Planning a change across spec, core, shell, UI and data | `agentctl spec check` |
 | [arena](arena/SKILL.md) | Comparing several candidate implementations by the same checks | `agentctl worktrees`, `agentctl spec check` |
 | [why](why/SKILL.md) | Tracing a behaviour to the rule, story, test and commit behind it | Spec citations, `spec/lock.json` |
