@@ -240,10 +240,13 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
       '// spec/probe.md, "Counting up", "Never negativ"',
       '// spec/probe.md, "Counting up" and "Edge case"',
       '// spec/probe.md, "Counting up", "Edge case", "Probes"; see below',
+      '// spec/probe.md, "Counting up", "Edge one", "Counting up" (boundaries)',
+      '// spec/probe.md, "Counting up", "Edge two" \u2014 boundaries',
+      '// spec/probe.md, "Counting up", "Edge three" - boundaries',
       "",
     ].join("\n"));
     const lacking = auditTestCitations(repo, [...loaded.specs, probe]).issues.map((issue) => issue.reason.split(", a heading")[0]);
-    assert(JSON.stringify(lacking) === JSON.stringify(['cites "Fenced"', 'cites "Never negativ"', 'cites "Edge case"', 'cites "Edge case"', 'cites "Probes"']), `headings the file lacks read ${JSON.stringify(lacking)}`);
+    assert(JSON.stringify(lacking) === JSON.stringify(['cites "Fenced"', 'cites "Never negativ"', 'cites "Edge case"', 'cites "Edge case"', 'cites "Probes"', 'cites "Edge one"', 'cites "Edge two"', 'cites "Edge three"']), `headings the file lacks read ${JSON.stringify(lacking)}`);
     rmSync(join(repo, "test/headings.test.ts"));
 
     const traceOk = validateJsonlTrace(readFileSync(join(repo, "test/traces/billing.jsonl"), "utf8"), "test/traces/billing.jsonl");
@@ -713,6 +716,17 @@ async function modelRunChecks(): Promise<void> {
     const unreadHere = checks.filter((check) => check.id.startsWith("model.spec/")).map((check) => `${check.id} ${check.detail.split(" written")[0]}`);
     assert(JSON.stringify(unreadHere) === JSON.stringify(["model.spec/counter/index.md:12 `sink` is an event"]), `a helper another spec calls and a guarded event read ${JSON.stringify(unreadHere)}`);
   });
+  // A rule or a law that names an event without types, directly or through a helper, leaves it
+  // an event: the model stage names it, and no rule takes it out of the step.
+  for (const namer of [
+    "pure def alwaysSinkable(s: State): bool = sink(s).count < 100",
+    "pure def lawSinkLowers(s: State): bool = sink(s).count < s.count",
+    "pure def sinkable(s: State): bool = sink(s).count < 100\npure def alwaysSinkable(s: State): bool = sinkable(s)",
+  ]) {
+    const named = await pipelineOf(`pure def bump(s: State): State = { count: s.count + 1 }\npure def sink(s) = { count: s.count - 100 }\n${namer}\npure def alwaysNotNegative(s: State): bool = s.count >= 0`);
+    const said = named.checks.filter((check) => check.id.startsWith("model.spec/")).map((check) => check.detail.split(" written")[0]);
+    assert(stage(named, "model").status === "error" && JSON.stringify(said) === JSON.stringify(["`sink` is an event"]), `an event that ${namer.split("(")[0]} names reads ${JSON.stringify([stage(named, "model"), said])}`);
+  }
 
   // Values named like rules run nothing, and a rule written as a function runs on the state. An
   // `if`, a `match` or a name that can only be a truth value is run without its type; a body
@@ -737,6 +751,9 @@ async function modelRunChecks(): Promise<void> {
   assert(stage(values, "model").status === "ok" && stage(values, "always").status === "ok" && ["alwaysCounted", "alwaysShaped", "sometimesShaped", "alwaysChosen", "alwaysStarted", "alwaysMatched"].every((decl) => property(values, decl) === "holds") && !values.checks.some((check) => check.id.startsWith("unrun.")), `values and function rules read ${JSON.stringify([values.stages, values.properties])}`);
   const chosen = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure val alwaysChosen =\n  val limit = 1\n  limit > 0");
   assert(stage(chosen, "model").status === "error" && chosen.checks.some((check) => check.detail.includes("or `pure val alwaysChosen: bool`")), `a truth value no reading can tell without its type reads ${JSON.stringify([chosen.stages[0], chosen.checks])}`);
+  // A `val` in a body written without braces belongs to that body, not to the block.
+  const shadowed = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure val level = 3\npure def sometimesHigh(s: State): bool =\n  val level = s.count\n  level > 2\npure val alwaysLevel = level");
+  assert(stage(shadowed, "model").status === "ok" && property(shadowed, "alwaysLevel") === undefined && property(shadowed, "sometimesHigh") === "holds", `a val inside a body reads ${JSON.stringify([shadowed.stages, shadowed.properties])}`);
 
   // A guard whose result is another name for bool is applied.
   const flagged = await pipelineOf("type Flag = bool\ntype Open = Flag\npure def canBump(s: State): Open = s.count < 1\npure def bump(s: State): State = { count: s.count + 1 }\npure def alwaysAtMostOne(s: State): bool = s.count <= 1");

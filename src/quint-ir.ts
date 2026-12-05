@@ -338,22 +338,26 @@ export type DefinitionTypes = {
 };
 
 /**
- * The top-level definitions of `ir`'s modules that `from`, some of its definitions, name other
- * than themselves: in a call, or as a value passed on. Each as its module's name and its own,
- * with a space between.
+ * For each of `from`, some of `ir`'s definitions, the top-level definitions of `ir`'s modules it
+ * names other than itself: in a call, or as a value passed on. Each as its module's name and its
+ * own, with a space between.
  */
-export function namedDefinitions(ir: ModelIr, from: ReadonlyArray<ModelDef>): Set<string> {
+export function definitionNames(ir: ModelIr, from: ReadonlyArray<ModelDef>): Map<string, Set<string>> {
   const owners = new Map<number, string>(ir.modules.flatMap((module) => (module.declarations ?? []).map((decl: QNode) => [decl.id, `${module.name} ${decl.name}`] as const)));
-  const named = new Set<string>();
+  const names = new Map<string, Set<string>>();
   for (const def of from) {
+    const own = owners.get(def.id);
+    if (own === undefined) continue;
+    const named = new Set<string>();
     walkExpr(def.node.expr, (node) => {
       if (node.kind !== "name" && node.kind !== "app") return;
       const target = ir.table[String(node.id)]?.id;
       const owner = target === undefined || target === def.id ? undefined : owners.get(target);
       if (owner !== undefined) named.add(owner);
     });
+    names.set(own, named);
   }
-  return named;
+  return names;
 }
 
 /** The fields of a record, tuple or sum row, and the variable that stands for any others. */

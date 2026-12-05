@@ -604,11 +604,17 @@ function truthNames(blocks: ReadonlyArray<string>, truths: ReadonlySet<string>):
   for (const code of blocks) {
     const lines = blankComments(code).split(/\r?\n/u);
     const depths = openBrackets(lines);
+    // Only the block's own definitions name truth values: not one inside braces, and not one
+    // indented under the definition before it, such as a `val` in a body written without braces.
+    let top: number | undefined;
     lines.forEach((line, index) => {
-      if (!/^\s*(?:pure\s+)?(?:val|def)\b/u.test(line)) return;
+      if (!/^\s*(?:pure\s+)?(?:val|def)\b/u.test(line) || depths[index] !== 0) return;
+      const indent = line.length - line.trimStart().length;
+      if (top !== undefined && indent > top) return;
+      top = indent;
       const head = definitionHead(lines.slice(index, index + HEAD_LINES).map((each) => each.trim()).join(" "));
       if (head?.returnType !== undefined && answers(head.returnType, truths)) (head.params !== undefined || functionType(head.returnType) ? calls : values).add(head.name);
-      const found = head && head.returnType === undefined && depths[index] === 0 ? definitionAt(lines, 0, index) : undefined;
+      const found = head && head.returnType === undefined ? definitionAt(lines, 0, index) : undefined;
       if (found === undefined || found.head.returnType !== undefined) return;
       const params = splitParams(found.head.params ?? "").map((param) => param.name);
       untyped.push({ name: found.head.name, ...(params.length ? { params: new Set(params) } : {}), body: wholeBody(lines, depths, index, found.last, found.head.body) });
@@ -1185,9 +1191,48 @@ export type QuintDefinition = {
   /** Its text from `val`, `def`, `temporal` or `run` on, with the lines after it. */
   readonly text: string;
   readonly types: DefinitionTypes;
-  /** Another definition a spec writes names it: calls it, or passes it on as a value. */
+  /** The model names it (modelHelpers): an event, a guard, `initial`, or a helper one of them names. */
   readonly named: boolean;
 };
+
+/** A definition Quint reads in a spec's module, with that module's name. */
+export type ModuleDefinition = { readonly module: string; readonly def: Omit<QuintDefinition, "named"> };
+
+/**
+ * The definitions without written types that take the state and return it, and are helpers: an
+ * event, a guard, `initial`, another value the model reads or a helper names one, and no guard
+ * `can<Event>` is written for it. A rule or a law naming one does not make it a helper, and
+ * neither does a helper that only rules and laws name, so a rule never takes an event out of
+ * the step. Each definition as its module's name and its own, with a space between; `names`
+ * holds what each names.
+ */
+export function modelHelpers(defined: ReadonlyArray<ModuleDefinition>, names: ReadonlyMap<string, ReadonlySet<string>>): Set<string> {
+  const keyOf = (item: ModuleDefinition): string => `${item.module} ${item.def.name}`;
+  const byKey = new Map(defined.map((item) => [keyOf(item), item]));
+  const callers = new Map<string, string[]>();
+  for (const [from, targets] of names) for (const to of targets) if (to !== from) callers.set(to, [...(callers.get(to) ?? []), from]);
+  const guards = new Set(defined.filter((item) => /^can[A-Z]/u.test(item.def.name)).map(keyOf));
+  const guarded = (item: ModuleDefinition): boolean => guards.has(`${item.module} can${item.def.name.charAt(0).toUpperCase()}${item.def.name.slice(1)}`);
+  const moves = (item: ModuleDefinition): boolean => item.def.types.movesState && !prefixRole(item.def.name, undefined) && !/^can[A-Z]/u.test(item.def.name) && valueRole(item.def.name).role === "helper";
+  // Rules and laws are not the model. An event, a guard, `initial` and the other values the
+  // model reads are, and so is a helper, unless only rules and laws name it.
+  const modelValue = (name: string): boolean => /^can[A-Z]/u.test(name) || valueRole(name).role !== "helper";
+  const known = new Map<string, boolean>();
+  const inModel = (key: string, trail: ReadonlySet<string>): boolean => {
+    const seen = known.get(key);
+    if (seen !== undefined) return seen;
+    if (trail.has(key)) return false;
+    const item = byKey.get(key);
+    const name = item?.def.name ?? key.slice(key.indexOf(" ") + 1);
+    const from = callers.get(key) ?? [];
+    const result = prefixRole(name, undefined) !== undefined
+      ? false
+      : (item !== undefined && moves(item)) || modelValue(name) || from.length === 0 || from.some((caller) => inModel(caller, new Set([...trail, key])));
+    known.set(key, result);
+    return result;
+  };
+  return new Set(defined.filter((item) => moves(item) && !item.def.types.written && !guarded(item) && (callers.get(keyOf(item)) ?? []).some((caller) => inModel(caller, new Set([keyOf(item)])))).map(keyOf));
+}
 
 /**
  * The text of the definition whose name stands at `line` and `column` (1-based) of comment-free
@@ -1204,8 +1249,8 @@ export function writtenDefinition(lines: ReadonlyArray<string>, line: number, co
 
 /**
  * Whether a definition Quint types as taking the state first and returning it is an event: one
- * with its types written always is, and one without them unless another definition names it,
- * as a helper is named, and no guard is named for it.
+ * with its types written always is, and one without them unless the model names it as a helper
+ * (modelHelpers) and no guard is named for it.
  */
 function movesAsEvent(def: QuintDefinition, guarded: boolean): boolean {
   return def.types.movesState && (def.types.written || !def.named || guarded);

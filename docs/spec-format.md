@@ -441,11 +441,13 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
   guard, invariant, goal or `initial` that the check does not read as one, such as a plain
   `def` or an event typed as a function: the check runs only what it reads. Written types
   show an event where they name the state as `initial`'s type does, first and in the result.
-  Types Quint infers show one only over a record, tuple or sum state, and only where no other
-  definition in the specs names it, as a helper is named, or where a guard `can<Event>` is
-  written for it. Any other definition is a helper: an event without its types over an `int`
-  or `Set` state, or one whose types spell out the record `State` names, is not run, so write
-  its types as above.
+  Types Quint infers show one only over a record, tuple or sum state, and only where the model
+  does not use it as a helper, or where a guard `can<Event>` is written for it. The model uses a
+  definition as a helper where an event, a guard, `initial` or another helper names it, in any
+  spec; a rule or a law that names it does not make it one, and neither does a helper only
+  rules and laws use. Any other definition is a helper: an event without its types over an
+  `int` or `Set` state, or one whose types spell out the record `State` names, is not run, so
+  write its types as above.
 - Configure monorepo owners (`spec.owners`), excluded subdirectories (`spec.exclude`),
   toolchain mode (`"typescript"` default, `"vibelang"` experimental sandbox, or `"specs-only"`),
   and cache directory (`.spec-cache`) in `x.json` or `package.json#x`. A `spec.dir` or owner
