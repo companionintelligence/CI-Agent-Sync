@@ -13,7 +13,7 @@ import {
 import { signOff } from "./console-api.ts";
 import { acceptChecks, alwaysChecks, verifyChecks } from "./spec-kit.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
-import { STAGES, auditTestCitations, freezeStages, nextStep, notPassed, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, validateJsonlTrace } from "./spec-pipeline.ts";
+import { STAGES, auditTestCitations, freezeStages, nextStep, notPassed, ruleCitations, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, validateJsonlTrace } from "./spec-pipeline.ts";
 import { STUDIO_TOKEN_HEADER, createStudioServer } from "./spec-studio.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -218,6 +218,27 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
     writeRel(repo, "test/headings.test.ts", '// spec/billing/index.md, "Drafts become paid once authorised"\n');
     const named = (await runSpecPipeline(repo)).stages.find((s) => s.stage === "tests")!;
     assert(named.status === "error" && named.reason.includes('cites "Drafts become paid once authorised"'), `a heading no spec has reads ${JSON.stringify(named)}`);
+    // Any heading of the file, at any level and with or without closing hashes.
+    const probe = parseLiterateSpec(`# Probe ###\n\n## Story: Count ##\n\n### Counting up ###\n\n#### Edge cases\n\n\`\`\`quint\npure val lawKept: bool = true\n\`\`\`\n\n\`\`\`text\n#### Fenced\n\`\`\`\n`, "spec/probe.md").spec!;
+    writeRel(repo, "test/headings.test.ts", [
+      '// spec/probe.md, "Probe"',
+      '// spec/probe.md, "Count"',
+      '// spec/probe.md, "Edge cases"',
+      '// spec/probe.md, "Probe ###"',
+      '// spec/probe.md, "Counting up"',
+      "",
+    ].join("\n"));
+    const found = auditTestCitations(repo, [...loaded.specs, probe]);
+    assert(found.issues.length === 0, `headings of any level read ${JSON.stringify(found.issues)}`);
+    const rules = ruleCitations(repo, [probe]).cited;
+    assert([...rules].map(([rule, files]) => `${rule.heading}: ${files}`).join() === "Counting up ###: test/headings.test.ts", `a rule cited without its closing hashes reads ${JSON.stringify([...rules])}`);
+    writeRel(repo, "test/headings.test.ts", [
+      '// spec/probe.md, "Fenced"',
+      '// spec/probe.md, "Edge case"',
+      "",
+    ].join("\n"));
+    const lacking = auditTestCitations(repo, [...loaded.specs, probe]).issues.map((issue) => issue.reason.split(", a heading")[0]);
+    assert(JSON.stringify(lacking) === JSON.stringify(['cites "Fenced"', 'cites "Edge case"']), `headings the file lacks read ${JSON.stringify(lacking)}`);
     rmSync(join(repo, "test/headings.test.ts"));
 
     const traceOk = validateJsonlTrace(readFileSync(join(repo, "test/traces/billing.jsonl"), "utf8"), "test/traces/billing.jsonl");

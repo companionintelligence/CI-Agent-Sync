@@ -650,6 +650,31 @@ export function citationsIn(text: string): { readonly specs: string[]; readonly 
 /** A comment citing a heading of a file, as `// <file>.md, "<heading>"`: the file, up to where the heading opens. */
 const HEADING_CITATION = /\/\/[ \t]*(?:@spec[ \t]+)?([A-Za-z0-9_@./-]+\.md)[ \t]*,[ \t]*"/gu;
 
+/** A heading without markdown's closing hashes. */
+const unclosed = (heading: string): string => heading.replace(/[ \t]+#+[ \t]*$/u, "");
+
+/**
+ * Every heading a test may cite in a spec: its title, its stories (with or without "Story:") and
+ * rules as they are read, and each `#` heading of the file at any level, closing hashes or not.
+ */
+function citableHeadings(spec: LiterateSpec): string[] {
+  const found = [spec.title, ...spec.stories.map((story) => story.title), ...spec.rules.map((rule) => rule.heading)];
+  let fence: string | undefined;
+  for (const line of spec.raw.split(/\r?\n/u)) {
+    const mark = /^\s*(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (fence !== undefined) {
+      if (mark?.startsWith(fence) && line.trim() === mark) fence = undefined;
+    } else if (mark) {
+      fence = mark;
+    } else {
+      const heading = /^ {0,3}#{1,6}[ \t]+(.*?)[ \t]*$/u.exec(line)?.[1];
+      if (heading) found.push(heading);
+    }
+  }
+  const all = found.flatMap((heading) => [heading, unclosed(heading)].flatMap((item) => [item, item.replace(/^Story:\s*/u, "")]));
+  return [...new Set(all.filter(Boolean))];
+}
+
 /** The headings a test's comments cite that the spec they name does not have. */
 function missingHeadings(text: string, headings: ReadonlyMap<string, ReadonlyArray<string>>): Array<{ spec: string; heading: string }> {
   return text.split(/\r?\n/u).flatMap((line) => [...line.matchAll(HEADING_CITATION)].flatMap((match) => {
@@ -670,8 +695,8 @@ export function auditTestCitations(
 ): { checkedFiles: number; citedFiles: number; issues: CitationIssue[] } {
   const issues: CitationIssue[] = [];
   const validSpecFiles = new Set(specs.map((s) => s.file));
-  // A literate spec is cited by its headings: its title, a story (with or without "Story:") or a rule.
-  const headings = new Map(specs.map((spec) => [spec.file, [spec.title, ...spec.stories.flatMap((story) => [story.title, story.title.replace(/^Story:\s*/u, "")]), ...spec.rules.map((rule) => rule.heading)].filter(Boolean)]));
+  // A literate spec is cited by its headings.
+  const headings = new Map(specs.map((spec) => [spec.file, citableHeadings(spec)]));
   let checkedFiles = 0;
   let citedFiles = 0;
   for (const { rel, driver } of testFiles(repo)) {
@@ -758,7 +783,7 @@ export type Citations = { readonly cited: Map<LiterateRule, string[]>; readonly 
  */
 export function ruleCitations(repo: string, specs: ReadonlyArray<LiterateSpec>, config?: XConfig, limit: number = CITATION_FILES, entries: number = CITATION_ENTRIES): Citations {
   const cited = new Map<LiterateRule, string[]>();
-  const wanted = specs.flatMap((spec) => spec.rules.map((rule) => ({ rule, comment: `// ${spec.file}, "${rule.heading}"` })));
+  const wanted = specs.flatMap((spec) => spec.rules.map((rule) => ({ rule, comments: [rule.heading, unclosed(rule.heading)].map((heading) => `// ${spec.file}, "${heading}"`) })));
   if (wanted.length === 0) return { cited };
   const walk: WalkBudget = { entries };
   const listed = testFiles(repo, config, walk).filter((file) => !file.driver).map((file) => file.rel);
@@ -766,8 +791,8 @@ export function ruleCitations(repo: string, specs: ReadonlyArray<LiterateSpec>, 
   for (const rel of files) {
     const lines = citingLines(join(repo, rel));
     if (lines.length === 0) continue;
-    for (const { rule, comment } of wanted) {
-      if (!lines.some((line) => line.includes(comment))) continue;
+    for (const { rule, comments } of wanted) {
+      if (!lines.some((line) => comments.some((comment) => line.includes(comment)))) continue;
       const known = cited.get(rule) ?? [];
       if (known.length < CITED_BY) cited.set(rule, [...known, rel]);
     }
