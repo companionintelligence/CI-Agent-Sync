@@ -586,24 +586,49 @@ function truthTypes(blocks: ReadonlyArray<string>): ReadonlySet<string> {
   return truths;
 }
 
-/** The definitions declared as truth values, by name: those written as one, and those called for one. */
+/** The definitions that are truth values, by name: those written as one, and those called for one. */
 type TruthNames = { readonly values: ReadonlySet<string>; readonly calls: ReadonlySet<string> };
 
-/** The names the blocks declare `bool`, or a function to it. */
+/** A definition written without a type, with the names of its parameters when it has any. */
+type Untyped = { readonly name: string; readonly params?: ReadonlySet<string>; readonly body: string };
+
+/**
+ * The names the blocks declare `bool`, or a function to it, and those of the definitions written
+ * without a type at the top of a block whose bodies can only be truth values. One such body may
+ * name another, so they are read again until none is added.
+ */
 function truthNames(blocks: ReadonlyArray<string>, truths: ReadonlySet<string>): TruthNames {
   const values = new Set<string>();
   const calls = new Set<string>();
+  const untyped: Untyped[] = [];
   for (const code of blocks) {
     const lines = blankComments(code).split(/\r?\n/u);
+    const depths = openBrackets(lines);
     lines.forEach((line, index) => {
       if (!/^\s*(?:pure\s+)?(?:val|def)\b/u.test(line)) return;
       const head = definitionHead(lines.slice(index, index + HEAD_LINES).map((each) => each.trim()).join(" "));
-      if (head?.returnType === undefined || !answers(head.returnType, truths)) return;
-      (head.params !== undefined || functionType(head.returnType) ? calls : values).add(head.name);
+      if (head?.returnType !== undefined && answers(head.returnType, truths)) (head.params !== undefined || functionType(head.returnType) ? calls : values).add(head.name);
+      const found = head && head.returnType === undefined && depths[index] === 0 ? definitionAt(lines, 0, index) : undefined;
+      if (found === undefined || found.head.returnType !== undefined) return;
+      const params = splitParams(found.head.params ?? "").map((param) => param.name);
+      untyped.push({ name: found.head.name, ...(params.length ? { params: new Set(params) } : {}), body: wholeBody(lines, depths, index, found.last, found.head.body) });
     });
+  }
+  for (let added = true; added; ) {
+    added = false;
+    for (const { name, params, body } of untyped) {
+      const into = params ? calls : values;
+      // A parameter hides the definition it is named like.
+      if (into.has(name) || !alwaysTruth(body, params ? without({ values, calls }, params) : { values, calls })) continue;
+      into.add(name);
+      added = true;
+    }
   }
   return { values, calls };
 }
+
+/** `names` without those `hidden` by a parameter or by what a pattern binds. */
+const without = (names: TruthNames, hidden: ReadonlySet<string>): TruthNames => ({ values: new Set([...names.values].filter((name) => !hidden.has(name))), calls: new Set([...names.calls].filter((name) => !hidden.has(name))) });
 
 /** `text` with its strings emptied and without what stands inside brackets. */
 function outsideBrackets(text: string): string {
@@ -620,15 +645,63 @@ function outsideBrackets(text: string): string {
 /** A body ending in a method that answers yes or no, as `outsideBrackets` leaves it. */
 const ASKS_LAST = /\.\s*(?:forall|exists|contains|in|subseteq|and|or|iff|implies|not)\s*\(\)$/u;
 
+/** `if` or `else` as a word, read where it starts. */
+const BRANCH_WORD = /(?:if|else)(?![A-Za-z0-9_])/uy;
+
+/** The two branches of the `if (...) ... else ...` that `text` is as a whole, or undefined when it is none. */
+function ifBranches(text: string): readonly [string, string] | undefined {
+  const opened = /^if\s*\(/u.exec(text);
+  if (!opened) return undefined;
+  const condition = closing(text, opened[0].length - 1);
+  if (condition < 0) return undefined;
+  // Each `if` in the first branch takes the next `else` outside every bracket for its own.
+  let open = 0;
+  const otherwise = scanTo(text, condition + 1, (index, depth) => {
+    BRANCH_WORD.lastIndex = index;
+    const word = depth === 0 && !/[A-Za-z0-9_.]/u.test(text[index - 1] ?? "") ? BRANCH_WORD.exec(text)?.[0] : undefined;
+    if (word === "if") open += 1;
+    if (word !== "else") return false;
+    open -= 1;
+    return open < 0;
+  });
+  return otherwise < 0 ? undefined : [text.slice(condition + 1, otherwise).trim(), text.slice(otherwise + "else".length).trim()];
+}
+
+/** The arms of the `match ... { | ... => ... }` that `text` is as a whole, each with the names its pattern binds, or undefined when it is none. */
+function matchArms(text: string): Array<{ readonly binds: ReadonlySet<string>; readonly value: string }> | undefined {
+  if (!/^match\b/u.test(text)) return undefined;
+  const open = scanTo(text, "match".length, (index, depth) => depth === 0 && text[index] === "{");
+  if (open < 0 || closing(text, open) !== text.length - 1) return undefined;
+  const inner = text.slice(open + 1, -1);
+  const arms: Array<{ readonly binds: ReadonlySet<string>; readonly value: string }> = [];
+  for (let from = 0; from <= inner.length; ) {
+    const bar = scanTo(inner, from, (index, depth) => depth === 0 && inner[index] === "|");
+    const arm = inner.slice(from, bar < 0 ? inner.length : bar).trim();
+    from = bar < 0 ? inner.length + 1 : bar + 1;
+    if (!arm) continue;
+    const arrow = scanTo(arm, 0, (index, depth) => depth === 0 && arm.startsWith("=>", index));
+    if (arrow < 0) return undefined;
+    // Past the variant's name, a pattern names what it binds.
+    const binds = arm.slice(0, arrow).trim().replace(/^[A-Za-z_][A-Za-z0-9_]*/u, "").match(/[A-Za-z_][A-Za-z0-9_]*/gu) ?? [];
+    arms.push({ binds: new Set(binds), value: arm.slice(arrow + "=>".length).trim() });
+  }
+  return arms.length ? arms : undefined;
+}
+
 /**
  * Whether comment-free `body` can only be a truth value, whatever its other names stand for:
- * written as one, compared or joined by an operator outside every bracket, or ending in a call
- * that answers yes or no.
+ * written as one or as the name of one, compared or joined by an operator outside every bracket,
+ * ending in a call that answers yes or no, or an `if` or `match` whose every branch can only be
+ * one. A body that opens with a definition of its own is not read.
  */
 function alwaysTruth(body: string, names: TruthNames): boolean {
   let text = body.trim();
   while (text.startsWith("(") && closing(text, 0) === text.length - 1 && atCommas(text.slice(1, -1)).length === 1) text = text.slice(1, -1).trim();
   if (text === "true" || text === "false" || names.values.has(text)) return true;
+  const branches = ifBranches(text);
+  if (branches) return branches.every((branch) => alwaysTruth(branch, names));
+  const arms = matchArms(text);
+  if (arms) return arms.every((arm) => alwaysTruth(arm.value, arm.binds.size ? without(names, arm.binds) : names));
   // What these words open goes on past any operator in it.
   if (/^(?:if|match|val|def|pure|nondet)\b/u.test(text)) return false;
   const outside = outsideBrackets(text);
@@ -682,13 +755,15 @@ const HEAD_LINES = 64;
 
 const NEXT_DECLARATION = /^(?:pure|def|val|type|const|import|var|action|run|temporal|assume|module)\b/u;
 
+type FoundDefinition = { readonly head: DefinitionHead; readonly text: string; readonly last: number };
+
 /**
- * The `pure val` or `pure def` that starts line `start` of comment-free lines, with the last
- * line of its head. Outside every bracket, a head may run over several lines.
+ * The `val` or `def`, `pure` or not, that starts line `start` of comment-free lines, with the
+ * last line of its head. Outside every bracket, a head may run over several lines.
  */
-function pureDefinition(lines: ReadonlyArray<string>, depth: number, start: number): { readonly head: DefinitionHead; readonly text: string; readonly last: number } | undefined {
+function definitionAt(lines: ReadonlyArray<string>, depth: number, start: number): FoundDefinition | undefined {
   let text = lines[start].trim();
-  if (!/^pure\b/u.test(text)) return undefined;
+  if (!/^(?:pure|val|def)\b/u.test(text)) return undefined;
   let head = definitionHead(text);
   let last = start;
   while (!head && depth === 0 && last + 1 < lines.length && last + 1 - start < HEAD_LINES) {
@@ -698,7 +773,13 @@ function pureDefinition(lines: ReadonlyArray<string>, depth: number, start: numb
     last += 1;
     head = definitionHead(text);
   }
-  return head && /^pure\s+(?:val|def)\b/u.test(text) ? { head, text, last } : undefined;
+  return head && /^(?:pure\s+)?(?:val|def)\b/u.test(text) ? { head, text, last } : undefined;
+}
+
+/** The `pure val` or `pure def` that starts line `start` of comment-free lines, as `definitionAt` reads it. */
+function pureDefinition(lines: ReadonlyArray<string>, depth: number, start: number): FoundDefinition | undefined {
+  const found = /^pure\b/u.test(lines[start].trim()) ? definitionAt(lines, depth, start) : undefined;
+  return found && /^pure\s+(?:val|def)\b/u.test(found.text) ? found : undefined;
 }
 
 /** How many lines of a body are read to tell what it is. */

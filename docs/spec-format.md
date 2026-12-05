@@ -432,9 +432,11 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
   `State` first and returns `State` or `{ state: State, out: ... }`, and its guard
   `can<Event>` takes `State` first and returns `bool`. A truth value named like a rule
   (`pure val alwaysOpen: bool`) states that rule, and is run or listed as one; its type may
-  be left out where the body can be nothing but a truth value, such as a comparison. A rule
-  typed as a function (`pure def alwaysOpen: (State) => bool = ...`) is one over what the
-  function takes. Any other constant is a value, whatever its name. The model stage also
+  be left out where the body can be nothing but a truth value, such as a comparison, a call
+  of a definition that returns one, an `if` or `match` whose every branch is one, or the name
+  of a definition that is one. A rule typed as a function
+  (`pure def alwaysOpen: (State) => bool = ...`) is one over what the function takes. Any
+  other constant is a value, whatever its name. The model stage also
   reads each definition's types from Quint, and fails, naming it, where they show an event,
   guard, invariant, goal or `initial` that the check does not read as one, such as a plain
   `def` or an event typed as a function: the check runs only what it reads.

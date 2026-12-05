@@ -527,6 +527,32 @@ function definitionShapeChecks(): void {
   assert(bodyRoles === "alwaysDeclared:always isOk:helper alwaysSpread:helper sometimesListed:helper alwaysNested:helper alwaysRecord:helper alwaysSum:helper alwaysUnion:helper sometimesLimit:helper alwaysPair:helper stepSum:helper alwaysByIf:helper alwaysTyped:helper lawTyped:helper alwaysJoined:always sometimesAsked:sometimes alwaysCalled:always lawWrapped:law alwaysShaped:always stepShaped:step", `the bodies read ${bodyRoles}`);
   const typesOf = (name: string) => shaped.declarations.find((decl) => decl.name === name)!;
   assert(JSON.stringify([typesOf("alwaysShaped").params.map((param) => param.type), typesOf("alwaysShaped").returnType, typesOf("stepShaped").params.map((param) => param.type)]) === JSON.stringify([["State"], "bool", ["State", "State"]]), `the function types read ${JSON.stringify([typesOf("alwaysShaped"), typesOf("stepShaped")])}`);
+
+  // So is an `if` or `match` whose every branch can only be a truth value, and the name of a
+  // definition written without a type that can only be one, through others in any order. A name
+  // a parameter or a pattern binds is not that definition, and a body that opens with a
+  // definition of its own is not read.
+  const branched = [
+    "type Mode = On | Off(int)",
+    "pure val mode: Mode = On",
+    "pure val alwaysBegun = begun",
+    "pure val begun = started",
+    "pure val started = true",
+    "pure def isPositive(n) = n > 0",
+    "pure def same(started) = started",
+    "pure val alwaysChosen = if (1 > 0) false else true",
+    "pure val alwaysChained = if (true) if (false) true else false else 1 == 1",
+    "pure val alwaysCounted = if (true) 1 else 2",
+    "pure val sometimesMatched = match mode {\n  | On => true\n  | Off(n) => n > 0\n}",
+    "pure val sometimesBound = match mode { | On => true | Off(started) => started }",
+    "pure val alwaysStarted = started",
+    "pure val alwaysPositive = isPositive(3)",
+    "pure val alwaysSame = same(3)",
+    "pure val alwaysLet =\n  val limit = 1\n  limit > 0",
+  ].join("\n");
+  const chosen = parseLiterateSpec(`# Branches\n\n## Story: Count\n\n### Branches\n\n\`\`\`quint\n${branched}\n\`\`\`\n`, "spec/branches.md").spec!;
+  const branchRoles = chosen.declarations.map((decl) => `${decl.name}:${decl.role}`).join(" ");
+  assert(branchRoles === "Mode:type mode:helper alwaysBegun:always begun:helper started:helper isPositive:helper same:helper alwaysChosen:always alwaysChained:always alwaysCounted:helper sometimesMatched:sometimes sometimesBound:helper alwaysStarted:always alwaysPositive:always alwaysSame:helper alwaysLet:helper", `the branches read ${branchRoles}`);
 }
 
 /** Without Quint nothing typechecks or runs the model, so no stage of it reads as passed. */
@@ -668,7 +694,9 @@ async function modelRunChecks(): Promise<void> {
   assert(typedNames === "canBump is a guard; canHalve is a guard; canReset is an event; fall is an event; halve is an event; leap is an event; lower is an event; pay is an event; sink is an event", `definitions read by their types are named ${typedNames || JSON.stringify(typed.stages[0])}`);
   assert(typed.checks.some((check) => check.detail.endsWith("declare it `pure def sink(s: State, ...): State` at the start of its line")), `an unread event is not told how to be written: ${JSON.stringify(typed.checks)}`);
 
-  // Values named like rules run nothing, and a rule written as a function runs on the state.
+  // Values named like rules run nothing, and a rule written as a function runs on the state. An
+  // `if`, a `match` or a name that can only be a truth value is run without its type; a body
+  // that opens with a definition of its own still asks for one.
   const values = await pipelineOf([
     "pure def bump(s: State): State = { count: s.count + 1 }",
     "pure val alwaysSpread =\n  Set(1, 2)",
@@ -679,9 +707,15 @@ async function modelRunChecks(): Promise<void> {
     "pure val alwaysCounted = initial.count == 0",
     "pure def alwaysShaped: (State) => bool = s => s.count >= 0",
     "pure def sometimesShaped: (State) => bool = s => s.count == 3",
+    "type Mode = On | Off",
+    "pure val mode: Mode = On",
+    "pure val started = true",
+    "pure val alwaysChosen = if (initial.count > 0) false else true",
+    "pure val alwaysStarted = started",
+    "pure val alwaysMatched = match mode {\n  | On => true\n  | Off => false\n}",
   ].join("\n"));
-  assert(stage(values, "model").status === "ok" && stage(values, "always").status === "ok" && ["alwaysCounted", "alwaysShaped", "sometimesShaped"].every((decl) => property(values, decl) === "holds") && !values.checks.some((check) => check.id.startsWith("unrun.")), `values and function rules read ${JSON.stringify([values.stages, values.properties])}`);
-  const chosen = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure val alwaysChosen = if (initial.count > 0) false else true");
+  assert(stage(values, "model").status === "ok" && stage(values, "always").status === "ok" && ["alwaysCounted", "alwaysShaped", "sometimesShaped", "alwaysChosen", "alwaysStarted", "alwaysMatched"].every((decl) => property(values, decl) === "holds") && !values.checks.some((check) => check.id.startsWith("unrun.")), `values and function rules read ${JSON.stringify([values.stages, values.properties])}`);
+  const chosen = await pipelineOf("pure def bump(s: State): State = { count: s.count + 1 }\npure val alwaysChosen =\n  val limit = 1\n  limit > 0");
   assert(stage(chosen, "model").status === "error" && chosen.checks.some((check) => check.detail.includes("or `pure val alwaysChosen: bool`")), `a truth value no reading can tell without its type reads ${JSON.stringify([chosen.stages[0], chosen.checks])}`);
 
   // A guard whose result is another name for bool is applied.
