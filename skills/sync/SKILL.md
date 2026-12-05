@@ -13,7 +13,7 @@ Iterate on requirements, model, generated core, shell, UI, and tests until only 
 
 ## The loop
 
-1. **Edit or add a spec** under `spec/**/*.md` (or scaffold one with `agentctl spec new <name>`).
+1. **Edit or add a spec** under `spec/**/*.md` (or scaffold one with `agentctl spec new --name <area> --apply`).
    - Use `## Story: <name>` and `### <rule>` headings with fenced ```` ```quint ```` blocks.
    - Define `pure val initial`, pure transitions (`pure def <event>(s: State, ...): State`),
      optional `can<Event>` guards, `always*` / `step*` / `sometimes*` / `leadsTo*` / `law*`

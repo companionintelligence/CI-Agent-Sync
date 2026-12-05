@@ -1830,7 +1830,7 @@ export function nextStep(stages: ReadonlyArray<StageOutcome>): { stage?: StageNa
   const missing = stages.find(skippedForTool);
   if (missing) return { stage: missing.stage, action: `Install the pinned tool to stop skipping ${missing.stage} (${missing.reason}); \`agentctl spec toolchains\` lists the pins. A skipped stage never counts as passed.` };
   const unspecified = stages.find((stage) => stage.status === "skipped" && /no literate specs/u.test(stage.reason));
-  if (unspecified) return { stage: unspecified.stage, action: "Write the first literate spec with `agentctl spec new --repo . --name <area>`, then run the check again. Until a spec exists the model, invariant, witness, replay and proof stages are skipped, and a skipped stage never counts as passed." };
+  if (unspecified) return { stage: unspecified.stage, action: "Write the first literate spec with `agentctl spec new --repo . --name <area> --apply`, then run the check again. Until a spec exists the model, invariant, witness, replay and proof stages are skipped, and a skipped stage never counts as passed." };
   const skipped = stages.filter((stage) => stage.status === "skipped");
   if (skipped.length) return { action: `No stage failed; ${skipped.length} skipped (${skipped.map((stage) => stage.stage).join(", ")}), and a skipped stage never counts as passed. Each reason says why; then move on to the hardening loop: ${HARDENING_LOOP}.` };
   return { action: `All ten stages pass. Run the hardening loop: ${HARDENING_LOOP}.` };

@@ -523,6 +523,16 @@ function specCliChecks(): void {
   assert(validated.exitCode === 0 && payload.schema_version === 1 && payload.summary?.error === 0 && Array.isArray(payload.checks), `spec validate --json failed: ${validated.stderr || validated.stdout}`);
   assert(cli("schema", "--check").exitCode === 0, "spec schema --check failed on the committed schema");
   assert(cli("bogus").exitCode === 2 && cli("check", "--write").exitCode === 2, "a bad spec command or option did not exit 2");
+  // spec new says what it would write, and writes only with --apply, as every write does.
+  withTempDirSync("spec-new", (repo) => {
+    const planned = cli("new", "--repo", repo, "--name", "billing", "--json");
+    const plan = JSON.parse(planned.stdout || "{}");
+    assert(planned.exitCode === 0 && plan.checks?.[0]?.status === "info" && plan.checks[0].file === "spec/billing/index.md" && plan.checks[0].detail.includes("pass --apply") && !existsSync(join(repo, "spec")), `spec new without --apply wrote or failed: ${planned.stdout}${planned.stderr}`);
+    const written = cli("new", "--repo", repo, "--name", "billing", "--apply");
+    assert(written.exitCode === 0 && written.stdout.includes("wrote starter spec spec/billing/index.md") && existsSync(join(repo, "spec", "billing", "index.md")), `spec new --apply did not write: ${written.stdout}${written.stderr}`);
+    const again = cli("new", "--repo", repo, "--name", "billing");
+    assert(again.exitCode !== 0 && again.stdout.includes("already exists"), `spec new planned a spec over a written one: ${again.stdout}${again.stderr}`);
+  });
 }
 
 // Fake credential values, built at run time in every format the redactors know, in the

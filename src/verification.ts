@@ -835,7 +835,7 @@ Spec kit (spec/**/*.md with Quint models; docs/spec-format.md, docs/spec-gen.md)
   agentctl spec verify [--repo DIR] [--only IDS] [--samples N] [--steps K] [--seed S] [--timeout SECONDS] [--json]
   agentctl spec review [--repo DIR] [--only IDS] [--json]
   agentctl spec accept [--repo DIR] [--only IDS] [--apply] [--unproved UNIT=REASON] [--json]
-  agentctl spec new [--repo DIR] [--name AREA] [--json]
+  agentctl spec new [--repo DIR] [--name AREA] [--apply] [--json]
   agentctl spec studio [--repo DIR] [--port PORT] [--open]
 
 --repo defaults to the current directory. Lists take commas or repeated flags.
@@ -850,7 +850,7 @@ const ALLOWED: Record<string, ReadonlyArray<string>> = {
   init: ["--json", "--repo", "--name", "--apply"],
   block: ["--json", "--repo", "--check", "--apply"],
   schema: ["--json", "--check", "--write"],
-  new: ["--json", "--repo", "--name"],
+  new: ["--json", "--repo", "--name", "--apply"],
   studio: ["--repo", "--port", "--open", "--preview-url"],
   stories: ["--json", "--repo", "--only"],
   gen: ["--json", "--repo", "--only", "--check", "--vibe"],
@@ -962,10 +962,11 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
     case "new": {
       const { scaffoldNewSpec } = await import("./spec-literate.ts");
       const nameArg = lastValue(args, "--name");
-      const created = scaffoldNewSpec(repo, nameArg);
+      const apply = args.flags.has("--apply");
+      const created = scaffoldNewSpec(repo, nameArg, { apply });
       return report(
-        [{ id: "new", status: created.ok ? "ok" : "error", detail: created.message, ...(created.file ? { file: created.file } : {}) }],
-        { json, title: "Spec new" },
+        [{ id: "new", status: !created.ok ? "error" : apply ? "ok" : "info", detail: created.message, ...(created.file ? { file: created.file } : {}) }],
+        { json, title: apply ? "Spec new" : "Spec new (dry run)" },
       );
     }
     case "studio": {

@@ -1054,7 +1054,7 @@ async function homeStateChecks(): Promise<void> {
   await links("demo-broken", { rules: `${notes}&tab=problems` });
   const empty = await links("empty-app", { rules: "#/spec?tab=rules", stories: "#/spec?tab=coverage", signoff: "#/spec?view=review", notes: "#/spec?tab=coverage" });
   const none = empty.content().querySelector(".home-specs");
-  assert(none?.textContent.includes("No specs yet.") && none.querySelector("code")?.textContent === "cd ~/devel/ci/empty-app && agentctl spec new --name <area>", `a repository without specs reads: ${none?.textContent}`);
+  assert(none?.textContent.includes("No specs yet.") && none.querySelector("code")?.textContent === "cd ~/devel/ci/empty-app && agentctl spec new --name <area> --apply", `a repository without specs reads: ${none?.textContent}`);
   const store = await openConsole();
   assert(store.content().textContent.includes("No literate specs. Its registry checks are under Coverage.") && store.focusKey("open-coverage")?.getAttribute("href") === "#/spec?tab=coverage", "this store's Home does not point to its coverage");
 }

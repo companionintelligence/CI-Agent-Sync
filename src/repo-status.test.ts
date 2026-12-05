@@ -875,7 +875,7 @@ const EMPTY_TEXT = `empty-app  ~/devel/ci/empty-app
 
 Next: Write a spec
   A spec holds the stories and rules the check tests.
-  agentctl spec new --name <area>
+  agentctl spec new --name <area> --apply
 `;
 
 const SETUP_TEXT = `Setup for demo-notes: 2 of 3 done

@@ -165,7 +165,7 @@ function cli(args: string[], env: Record<string, string> = {}, cwd = ROOT): Spaw
 function specRepo(path: string): void {
   const init = runCommand("git", ["init", "-q", path]);
   assert(init.exitCode === 0, `git init failed: ${init.stderr}`);
-  const made = cli(["spec", "new", "--repo", path, "--name", "notes"]);
+  const made = cli(["spec", "new", "--repo", path, "--name", "notes", "--apply"]);
   assert(made.status === 0, `spec new failed: ${made.stderr || made.stdout}`);
   const registry = cli(["spec", "init", "--repo", path, "--apply"]);
   assert(registry.status === 0, `spec init failed: ${registry.stderr || registry.stdout}`);

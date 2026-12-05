@@ -31,7 +31,7 @@ export const CHECK_STAGES = [
  * show one pipeline whether a team arrives from a template-first stack or a spec-first one.
  */
 export const DELIVERY_PHASES = [
-  { id: "idea", title: "Idea", command: "agentctl spec new --repo . --name <name>", gate: "A story names the user and the outcome", output: "spec/<name>.md with stories", skills: ["spec-first"] },
+  { id: "idea", title: "Idea", command: "agentctl spec new --repo . --name <name> --apply", gate: "A story names the user and the outcome", output: "spec/<name>.md with stories", skills: ["spec-first"] },
   { id: "spec", title: "Spec", command: "agentctl spec stories --repo .", gate: "Every rule is checked against its Quint model", output: "Stories, rules and a Quint model", skills: ["spec-first", "quint-spec", "sync"] },
   { id: "verify", title: "Verify", command: "agentctl spec check --repo .", gate: "No stage fails; a skipped stage never counts as passed", output: "10-stage evidence", skills: ["sync", "quint-spec", "bombadil-property"] },
   { id: "generate", title: "Generate", command: "agentctl spec gen --repo .", gate: "`--check` finds no drift from the model", output: "gen/ core, Effect adapter, React hook, replay", skills: ["sync", "shell"] },
@@ -463,7 +463,8 @@ export async function newSpec(id: string | null, name: unknown): Promise<{ statu
   const { loadXConfig, scaffoldNewSpec } = await import("./spec-literate.ts");
   const refused = readOnlyRefusal("spec-new", path, loadXConfig(path).config.specDir);
   if (refused) return refused;
-  const created = scaffoldNewSpec(path, name);
+  // The console asked before it called: its Create spec is the write.
+  const created = scaffoldNewSpec(path, name, { apply: true });
   return { status: created.ok ? 200 : 409, body: { kind: "spec-new", status: created.ok ? "ok" : "error", message: created.message, file: created.file } };
 }
 

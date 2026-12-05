@@ -85,7 +85,7 @@
     {
       "id": "idea",
       "title": "Idea",
-      "command": "agentctl spec new --repo . --name <name>",
+      "command": "agentctl spec new --repo . --name <name> --apply",
       "gate": "A story names the user and the outcome",
       "output": "spec/<name>.md with stories",
       "skills": [

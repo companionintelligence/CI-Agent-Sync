@@ -158,10 +158,12 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
     assert(loaded.issues.length === 0 && loaded.specs.length === 3, `loadLiterateSpecs failed: ${loaded.issues.map((i) => i.message).join("; ")}`);
     assert(loaded.specs.find((s) => s.moduleName === "billing")?.owner === "apps/billing", "owner resolution failed");
 
-    // scaffoldNewSpec refuses non-empty spec/index.md and writes empty new nested spec
-    const refuseNew = scaffoldNewSpec(repo);
-    assert(!refuseNew.ok, "spec new must not overwrite non-empty spec/index.md");
-    const okNew = scaffoldNewSpec(repo, "billing/refunds");
+    // scaffoldNewSpec refuses non-empty spec/index.md, plans without apply, and writes empty new nested spec
+    const refuseNew = scaffoldNewSpec(repo, undefined, { apply: true });
+    assert(!refuseNew.ok && !scaffoldNewSpec(repo, undefined, { apply: false }).ok, "spec new must not overwrite non-empty spec/index.md, nor plan to");
+    const planNew = scaffoldNewSpec(repo, "billing/refunds", { apply: false });
+    assert(planNew.ok && planNew.file === "spec/billing/refunds/index.md" && planNew.message.includes("pass --apply") && !existsSync(join(repo, "spec/billing/refunds")), `spec new without apply wrote or failed: ${JSON.stringify(planNew)}`);
+    const okNew = scaffoldNewSpec(repo, "billing/refunds", { apply: true });
     assert(okNew.ok && existsSync(join(repo, "spec/billing/refunds/index.md")), "spec new failed for nested area");
     rmSync(join(repo, "spec/billing/refunds"), { recursive: true, force: true });
 

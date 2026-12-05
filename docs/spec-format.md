@@ -429,8 +429,8 @@ for (const name of readdirSync("test/traces/door").filter((file) => file.endsWit
 Alongside frontmatter+`.qnt` specs, repositories can write literate `spec/**/*.md` files
 with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` headings:
 
-- Scaffold with `agentctl spec new [--name area/sub]` (writes `spec/<name>/index.md`, never
-  overwriting non-empty files).
+- Scaffold with `agentctl spec new [--name area/sub] --apply` (writes `spec/<name>/index.md`,
+  never overwriting non-empty files; without `--apply` it says what it would write).
 - Declare with `pure val` and `pure def`, each at the start of a line; a definition's head
   may run over several lines. Write an event and its guard with their types: the event takes
   `State` first and returns `State` or `{ state: State, out: ... }`, and its guard

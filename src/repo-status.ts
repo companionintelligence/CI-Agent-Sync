@@ -673,7 +673,7 @@ function decide(facts: Facts): Row {
       state: "no-specs",
       next: facts.readOnly
         ? { id: "write", label: "New app", detail: "No spec can be written here. Start a repository of your own from a blueprint.", route: "#/new" }
-        : { id: "write", label: "Write a spec", detail: "A spec holds the stories and rules the check tests.", route: "#/home", action: "new-spec", command: "agentctl spec new --name <area>" },
+        : { id: "write", label: "Write a spec", detail: "A spec holds the stories and rules the check tests.", route: "#/home", action: "new-spec", command: "agentctl spec new --name <area> --apply" },
       check: { state: "todo", detail: "Not checked yet" },
     };
   }
