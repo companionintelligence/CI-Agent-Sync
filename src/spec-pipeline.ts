@@ -737,7 +737,8 @@ function citedHeadings(line: string, headings: ReadonlyMap<string, ReadonlyArray
         after = rest.slice(end + 1);
       } else {
         const end = rest.indexOf('"');
-        if (end < 0) return cited;
+        // A quote left open runs to the end of the line, where a citation ends.
+        if (end < 0) return [...cited, ...unknown];
         unknown.push({ spec, heading: rest.slice(0, end), known: false });
         after = rest.slice(end + 1);
       }

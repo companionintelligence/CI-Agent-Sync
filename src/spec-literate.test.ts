@@ -243,10 +243,11 @@ pure def alwaysAuditUsesStatus(o: Order): bool = o.status == Draft or o.status =
       '// spec/probe.md, "Counting up", "Edge one", "Counting up" (boundaries)',
       '// spec/probe.md, "Counting up", "Edge two" \u2014 boundaries',
       '// spec/probe.md, "Counting up", "Edge three" - boundaries',
+      '// spec/probe.md, "Counting up", "Edge four", "Left open',
       "",
     ].join("\n"));
     const lacking = auditTestCitations(repo, [...loaded.specs, probe]).issues.map((issue) => issue.reason.split(", a heading")[0]);
-    assert(JSON.stringify(lacking) === JSON.stringify(['cites "Fenced"', 'cites "Never negativ"', 'cites "Edge case"', 'cites "Edge case"', 'cites "Probes"', 'cites "Edge one"', 'cites "Edge two"', 'cites "Edge three"']), `headings the file lacks read ${JSON.stringify(lacking)}`);
+    assert(JSON.stringify(lacking) === JSON.stringify(['cites "Fenced"', 'cites "Never negativ"', 'cites "Edge case"', 'cites "Edge case"', 'cites "Probes"', 'cites "Edge one"', 'cites "Edge two"', 'cites "Edge three"', 'cites "Edge four"']), `headings the file lacks read ${JSON.stringify(lacking)}`);
     rmSync(join(repo, "test/headings.test.ts"));
 
     const traceOk = validateJsonlTrace(readFileSync(join(repo, "test/traces/billing.jsonl"), "utf8"), "test/traces/billing.jsonl");
