@@ -403,25 +403,25 @@ function collapseWhitespace(text: string): string {
   return text.replace(/\s+/gu, " ").trim();
 }
 
-function splitParams(raw: string): Array<{ name: string; type: string }> {
-  const trimmed = raw.trim();
-  if (!trimmed) return [];
-  const params: Array<{ name: string; type: string }> = [];
+/** The parts of `raw` between the commas that stand outside every bracket, empty ones left out. */
+function atCommas(raw: string): string[] {
+  const parts: string[] = [];
   let depth = 0;
   let current = "";
-  for (const ch of trimmed) {
+  for (const ch of raw) {
     if (ch === "(" || ch === "[" || ch === "{") depth += 1;
     else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
     if (ch === "," && depth === 0) {
-      if (current.trim()) params.push(parseParam(current));
+      parts.push(current);
       current = "";
     } else {
       current += ch;
     }
   }
-  if (current.trim()) params.push(parseParam(current));
-  return params;
+  return [...parts, current].map((part) => part.trim()).filter(Boolean);
 }
+
+const splitParams = (raw: string): Array<{ name: string; type: string }> => atCommas(raw).map(parseParam);
 
 function parseParam(part: string): { name: string; type: string } {
   const idx = part.indexOf(":");
@@ -559,19 +559,21 @@ function valueRole(name: string): NamedRole {
   return { role: "helper" };
 }
 
-/** A body that is plainly no truth value: a number or a string, or a set, list, map or record written out. */
-const NOT_A_CLAIM = /^(?:-?\d[\d_]*|"[^"]*"|(?:Set|List|Map)\s*\([^()]*\)|\{\s*[A-Za-z_][A-Za-z0-9_]*\s*:.*)$/u;
+/** The index of the bracket that closes the one at `open`, or -1. */
+const closing = (text: string, open: number): number => scanTo(text, open, (index, depth) => depth === 1 && /[)\]}]/u.test(text[index]));
 
-/**
- * The rule a value named by a rule's prefix states: a truth value, declared so or not plainly
- * anything else. Such a value is run or listed as that rule, and never holds by definition.
- */
-function claimRole(head: DefinitionHead, truthTypes: ReadonlySet<string>): NamedRole | undefined {
-  const named = prefixRole(head.name, undefined);
-  if (!named || named.role === "declassify") return undefined;
-  if (head.returnType !== undefined) return truthTypes.has(head.returnType) ? named : undefined;
-  return valueRole(head.name).role === "helper" && !NOT_A_CLAIM.test(head.body) ? named : undefined;
+/** What a function type takes and returns, when `type` is one: `(A, B) => R` or `A => R`. */
+function functionType(type: string): { readonly takes: string[]; readonly returns: string } | undefined {
+  const text = type.trim();
+  const arrow = scanTo(text, 0, (index, depth) => depth === 0 && text.startsWith("=>", index));
+  if (arrow < 0) return undefined;
+  const taken = text.slice(0, arrow).trim();
+  const bracketed = taken.startsWith("(") && closing(taken, 0) === taken.length - 1;
+  return { takes: atCommas(bracketed ? taken.slice(1, -1) : taken), returns: text.slice(arrow + 2).trim() };
 }
+
+/** Whether `type` is a truth value's, or a function's to one. */
+const answers = (type: string, truths: ReadonlySet<string>): boolean => truths.has(functionType(type)?.returns ?? type);
 
 /** `bool`, and the names the blocks' types give it, one through another. */
 function truthTypes(blocks: ReadonlyArray<string>): ReadonlySet<string> {
@@ -584,11 +586,81 @@ function truthTypes(blocks: ReadonlyArray<string>): ReadonlySet<string> {
   return truths;
 }
 
-/** The role of a definition: a `val` as the rule it states, if it states one, and else by its name as a value; any other by its prefix first. */
-function definitionRole(head: DefinitionHead, truths: ReadonlySet<string>): NamedRole {
-  if (head.keyword === "val" && head.params === undefined) return claimRole(head, truths) ?? valueRole(head.name);
-  if (head.params === undefined && head.name === "initial") return { role: "initial" };
-  return prefixRole(head.name, head.returnType, truths) ?? (head.params === undefined ? valueRole(head.name) : { role: "helper" });
+/** The definitions declared as truth values, by name: those written as one, and those called for one. */
+type TruthNames = { readonly values: ReadonlySet<string>; readonly calls: ReadonlySet<string> };
+
+/** The names the blocks declare `bool`, or a function to it. */
+function truthNames(blocks: ReadonlyArray<string>, truths: ReadonlySet<string>): TruthNames {
+  const values = new Set<string>();
+  const calls = new Set<string>();
+  for (const code of blocks) {
+    const lines = blankComments(code).split(/\r?\n/u);
+    lines.forEach((line, index) => {
+      if (!/^\s*(?:pure\s+)?(?:val|def)\b/u.test(line)) return;
+      const head = definitionHead(lines.slice(index, index + HEAD_LINES).map((each) => each.trim()).join(" "));
+      if (head?.returnType === undefined || !answers(head.returnType, truths)) return;
+      (head.params !== undefined || functionType(head.returnType) ? calls : values).add(head.name);
+    });
+  }
+  return { values, calls };
+}
+
+/** `text` with its strings emptied and without what stands inside brackets. */
+function outsideBrackets(text: string): string {
+  let depth = 0;
+  let outside = "";
+  for (const ch of text.replace(/"(?:[^"\\]|\\.)*"/gu, "\"\"")) {
+    if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+    if (depth === 0) outside += ch;
+    if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+  }
+  return outside;
+}
+
+/** A body ending in a method that answers yes or no, as `outsideBrackets` leaves it. */
+const ASKS_LAST = /\.\s*(?:forall|exists|contains|in|subseteq|and|or|iff|implies|not)\s*\(\)$/u;
+
+/**
+ * Whether comment-free `body` can only be a truth value, whatever its other names stand for:
+ * written as one, compared or joined by an operator outside every bracket, or ending in a call
+ * that answers yes or no.
+ */
+function alwaysTruth(body: string, names: TruthNames): boolean {
+  let text = body.trim();
+  while (text.startsWith("(") && closing(text, 0) === text.length - 1 && atCommas(text.slice(1, -1)).length === 1) text = text.slice(1, -1).trim();
+  if (text === "true" || text === "false" || names.values.has(text)) return true;
+  // What these words open goes on past any operator in it.
+  if (/^(?:if|match|val|def|pure|nondet)\b/u.test(text)) return false;
+  const outside = outsideBrackets(text);
+  if (/=>|->/u.test(outside)) return false;
+  if (/==|!=|<|>|(?<![A-Za-z0-9_.])(?:and|or|iff|implies)(?![A-Za-z0-9_])/u.test(outside) || /^not\s*\(/u.test(text)) return true;
+  const called = /^([A-Za-z_][A-Za-z0-9_]*)\s*\(\)$/u.exec(outside)?.[1];
+  return ASKS_LAST.test(outside) || (called !== undefined && names.calls.has(called));
+}
+
+/**
+ * The rule a definition without parameters states, when its name names one and it is a truth
+ * value, or a function to one: declared so, or, with no type written and no value's name, with a
+ * body that can only be one. Such a definition is run or listed as that rule, and never holds by
+ * definition.
+ */
+function claimRole(head: DefinitionHead, truths: ReadonlySet<string>, names: TruthNames): NamedRole | undefined {
+  const named = ruleNamed(head.name);
+  if (!named) return undefined;
+  if (head.returnType !== undefined) return answers(head.returnType, truths) ? named : undefined;
+  return valueRole(head.name).role === "helper" && alwaysTruth(head.body, names) ? named : undefined;
+}
+
+/**
+ * The role of a definition: one with parameters by its name's prefix first; one without them
+ * states a rule only as a truth value, and a `val` is otherwise read by its name as a value.
+ */
+function definitionRole(head: DefinitionHead, truths: ReadonlySet<string>, names: TruthNames): NamedRole {
+  if (head.params !== undefined) return prefixRole(head.name, head.returnType, truths) ?? { role: "helper" };
+  if (head.name === "initial") return { role: "initial" };
+  if (ruleNamed(head.name)) return claimRole(head, truths, names) ?? valueRole(head.name);
+  if (head.keyword === "val") return valueRole(head.name);
+  return prefixRole(head.name, head.returnType, truths) ?? valueRole(head.name);
 }
 
 /** A helper that takes the state first and returns it, alone or with effects, is a transition. */
@@ -629,6 +701,20 @@ function pureDefinition(lines: ReadonlyArray<string>, depth: number, start: numb
   return head && /^pure\s+(?:val|def)\b/u.test(text) ? { head, text, last } : undefined;
 }
 
+/** How many lines of a body are read to tell what it is. */
+const BODY_LINES = 256;
+
+/** The body of the definition on line `start` whose head ends on line `last`: up to the next declaration at its depth, or the end of what holds it. */
+function wholeBody(lines: ReadonlyArray<string>, depths: ReadonlyArray<number>, start: number, last: number, first: string): string {
+  const body = [first];
+  for (let k = last + 1; k < lines.length && k - last <= BODY_LINES; k += 1) {
+    const text = lines[k].trim();
+    if (depths[k] < depths[start] || (depths[k] === depths[start] && NEXT_DECLARATION.test(text))) break;
+    body.push(text);
+  }
+  return body.join(" ").trim();
+}
+
 /** How many brackets are open at the start of each line of comment-free Quint. */
 function openBrackets(lines: ReadonlyArray<string>): number[] {
   let depth = 0;
@@ -648,6 +734,7 @@ function extractQuintDeclarations(
   file: string,
   issues: LiterateIssue[],
   truths: ReadonlySet<string>,
+  names: TruthNames,
 ): {
   declarations: QuintDecl[];
   imports: Array<{ module: string; from: string; alias?: string; line: number }>;
@@ -740,9 +827,14 @@ function extractQuintDeclarations(
       const name = head.name;
       const col = Math.max(0, rawLine.indexOf(name)) + 1;
       checkReservedName(name, file, lineNo, col, issues);
-      const params = head.params === undefined ? [] : splitParams(head.params);
       const returnType = head.returnType;
-      const { role, target } = definitionRole(head, truths);
+      // Without parameters or a type, only the whole body says whether a rule is stated.
+      const untyped = head.params === undefined && returnType === undefined && ruleNamed(name) !== undefined;
+      const { role, target } = definitionRole(untyped ? { ...head, body: wholeBody(uncommented, depths, i, last, head.body) } : head, truths, names);
+      // A rule written as a function is read with the parameters and the result its type gives.
+      const asFunction = head.params === undefined && returnType !== undefined && RULE_ROLES.has(role) ? functionType(returnType) : undefined;
+      const params = asFunction ? asFunction.takes.map((type, index) => ({ name: `arg${index + 1}`, type })) : splitParams(head.params ?? "");
+      const returns = asFunction ? asFunction.returns : returnType;
       const typed = returnType ? `: ${returnType}` : "";
       declarations.push({
         name,
@@ -751,7 +843,7 @@ function extractQuintDeclarations(
         column: col,
         signature: head.params !== undefined ? `${name}(${head.params})${typed}` : head.keyword === "val" ? (last === i ? stripped : found.text) : `${name}${typed}`,
         params,
-        ...(returnType ? { returnType } : {}),
+        ...(returns ? { returnType: returns } : {}),
         ...(target ? { target } : {}),
         raw: lines.slice(i, last + 1).join("\n"),
       });
@@ -913,7 +1005,9 @@ export function parseLiterateSpec(
   }
 
   const seenRuleKeys = new Set<string>();
-  const truths = truthTypes(stories.flatMap((story) => story.rules.flatMap((rule) => rule.quintBlocks.map((block) => block.code))));
+  const allBlocks = stories.flatMap((story) => story.rules.flatMap((rule) => rule.quintBlocks.map((block) => block.code)));
+  const truths = truthTypes(allBlocks);
+  const names = truthNames(allBlocks, truths);
   const allRules: LiterateRule[] = [];
   const allDecls: QuintDecl[] = [];
   const allImports: Array<{ module: string; from: string; alias?: string; line: number }> = [];
@@ -933,7 +1027,7 @@ export function parseLiterateSpec(
       const ruleDecls: QuintDecl[] = [];
       const mentionSet = new Set<string>();
       for (const block of rule.quintBlocks) {
-        const extracted = extractQuintDeclarations(block.code, block.startLine, file, issues, truths);
+        const extracted = extractQuintDeclarations(block.code, block.startLine, file, issues, truths, names);
         ruleDecls.push(...extracted.declarations);
         allImports.push(...extracted.imports);
         for (const m of extracted.mentions) mentionSet.add(m);
@@ -1026,7 +1120,7 @@ export function writtenDefinition(lines: ReadonlyArray<string>, line: number, co
 }
 
 /** What a definition is, by its name and by Quint's types. */
-function typedRole(def: QuintDefinition, head: DefinitionHead | undefined, truths: ReadonlySet<string>, stateType: string | undefined): QuintRole {
+function typedRole(def: QuintDefinition, head: DefinitionHead | undefined, truths: ReadonlySet<string>, names: TruthNames, stateType: string | undefined): QuintRole {
   const rule = ruleNamed(def.name);
   const value = valueRole(def.name).role;
   if (rule && head?.params !== undefined) return rule.role;
@@ -1035,7 +1129,7 @@ function typedRole(def: QuintDefinition, head: DefinitionHead | undefined, truth
   if (!named && /^can[A-Z]/u.test(def.name) && def.types.asksState) return "guard";
   if (!named && value === "helper" && def.types.movesState) return "transition";
   if (!head) return named?.role ?? value;
-  const { role } = definitionRole(head, truths);
+  const { role } = definitionRole(head, truths, names);
   return role === "helper" && isTransition(splitParams(head.params ?? ""), head.returnType, stateType) ? "transition" : role;
 }
 
@@ -1057,8 +1151,9 @@ export type UnreadDefinition = { readonly name: string; readonly role: QuintRole
 export function unreadDefinitions(spec: LiterateSpec, defined: ReadonlyArray<QuintDefinition>): UnreadDefinition[] {
   const blocks = spec.rules.flatMap((rule) => rule.quintBlocks.map((block) => block.code));
   const truths = truthTypes(blocks);
+  const names = truthNames(blocks, truths);
   return defined.flatMap((def) => {
-    const role = typedRole(def, definitionHead(def.text), truths, spec.stateType);
+    const role = typedRole(def, definitionHead(def.text), truths, names, spec.stateType);
     if (role === "helper") return [];
     const held = spec.declarations.some((decl) => decl.name === def.name && def.line >= decl.line && def.line < decl.line + decl.raw.split("\n").length && readsAs(decl, role, def.types.asksState, spec.stateType));
     return held ? [] : [{ name: def.name, role, line: def.line }];
