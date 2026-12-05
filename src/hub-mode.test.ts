@@ -4,6 +4,7 @@
 // and the container image's files, its entry point and its health check.
 // Every test key is made here, at random.
 
+import "./run-state.test.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";

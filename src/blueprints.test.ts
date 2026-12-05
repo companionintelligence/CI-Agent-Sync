@@ -6,6 +6,7 @@
 // ship, under names the tarball check accepts, and the package's documents may link only to
 // files it ships. Returns notes for what it could not run here.
 
+import "./run-state.test.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, sep } from "node:path";

@@ -5,6 +5,7 @@
 // tests derive. The checks follow keyboard focus, scrolling and the address through those
 // events, and read what Home, Setup, the left column and the palette draw.
 
+import "./run-state.test.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";

@@ -2,6 +2,7 @@
 // workflow plan, `agentctl review` and `agentctl accept` use: none through a symbolic link that
 // leads outside the repository or into .git, and the answer says which was left unused.
 
+import "./run-state.test.ts";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

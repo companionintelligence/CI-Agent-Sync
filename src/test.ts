@@ -1,3 +1,4 @@
+import "./run-state.test.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -1748,9 +1749,10 @@ function consoleStyleChecks(): void {
 }
 
 async function main(): Promise<void> {
-  // The checks the tests run log to a throwaway state folder, never the user's run log.
+  // The checks the tests run log to a fresh throwaway state folder, never the user's run log.
   const runState = mkdtempSync(join(tmpdir(), "agent-sync-run-state-"));
   process.env.CI_AGENT_SYNC_STATE = runState;
+  process.on("exit", () => rmSync(runState, { recursive: true, force: true }));
   // npm test puts this store's node_modules/.bin first on PATH. Do the same when this file runs
   // directly, as scripts/verify.sh runs it, so a check on a copied fixture finds the same Quint.
   process.env.PATH = [join(ROOT, "node_modules", ".bin"), process.env.PATH].filter(Boolean).join(process.platform === "win32" ? ";" : ":");

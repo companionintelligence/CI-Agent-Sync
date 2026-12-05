@@ -2,6 +2,7 @@
 // (src/run-log.ts), the follower that reads it, and GET /api/console/events, which streams it
 // to console tabs (src/run-events.ts).
 
+import "./run-state.test.ts";
 import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingHttpHeaders } from "node:http";

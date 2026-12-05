@@ -1,6 +1,7 @@
 // Managed files: the manifest that lets `skills upgrade` and `ci init` replace only what CI
 // Agent Sync wrote and nobody has edited since. Every check runs in a fresh temporary folder.
 
+import "./run-state.test.ts";
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";

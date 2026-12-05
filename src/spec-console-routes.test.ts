@@ -3,6 +3,7 @@
 // the new actions keep the token, confirmation and same-origin guards, that a body decodes whole
 // however it arrives, and that an error never shows a path of this machine.
 
+import "./run-state.test.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

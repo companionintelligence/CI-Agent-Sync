@@ -4,6 +4,7 @@
 // GET /api/console/simulate end to end. The checks that need Quint run when it is installed
 // and are reported as skipped otherwise.
 
+import "./run-state.test.ts";
 import { spawn } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";

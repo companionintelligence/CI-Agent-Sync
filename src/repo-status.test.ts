@@ -3,6 +3,7 @@
 // rule, what a check writes to the run log, the routes that serve it, and the CLI: what
 // `agentctl status` and `agentctl setup` print and the other commands the redesign added.
 
+import "./run-state.test.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
