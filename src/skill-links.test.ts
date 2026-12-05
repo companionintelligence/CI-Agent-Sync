@@ -210,6 +210,30 @@ export async function skillLinkChecks(): Promise<void> {
       assert(find(planLinks(repo, { agents: ["claude"], skills: [skill] }).ops, "claude-md", "CLAUDE.md")?.status === "create", "a CLAUDE.md without the spec block no longer gets the import");
     }
 
+    // No AGENTS.md: the plan names the commands that write the spec workflow, and they do. With no
+    // instruction file at all they create AGENTS.md, which CLAUDE.md then imports; beside a
+    // CLAUDE.md they write into CLAUDE.md, and no import is planned.
+    for (const own of [false, true]) {
+      const { repo } = fixture(dir, own ? "only-claude" : "no-instructions");
+      rmSync(join(repo, "AGENTS.md"));
+      if (own) writeFileSync(join(repo, "CLAUDE.md"), "# Claude\n");
+      const hint = find(planLinks(repo, { agents: ["claude"], skills: [skill] }).ops, "claude-md", "CLAUDE.md");
+      const commands = [...(hint?.detail ?? "").matchAll(/`agentctl ([^`]+)`/gu)].map((match) => match[1]);
+      assert(hint?.status === "skip" && commands.length === 2 && commands[0] === "spec init --repo . --apply" && commands[1] === "spec block --repo . --apply", `the plan without AGENTS.md says: ${JSON.stringify(hint)}`);
+      for (const command of commands) {
+        const run = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), ...command.split(" ")], { cwd: repo, timeoutMs: 60_000 });
+        assert(run.exitCode === 0, `agentctl ${command}, as the plan says, failed: ${run.stdout}${run.stderr}`);
+      }
+      const after = find(planLinks(repo, { agents: ["claude"], skills: [skill] }).ops, "claude-md", "CLAUDE.md");
+      if (own) {
+        assert(!present(join(repo, "AGENTS.md")) && readFileSync(join(repo, "CLAUDE.md"), "utf8").includes(BLOCK_BEGIN) && hint.detail.includes("into CLAUDE.md"), `the plan beside CLAUDE.md did not say where the workflow goes: ${hint.detail}`);
+        assert(after?.status === "skip" && !after.detail.includes("spec init"), `after the commands, the plan beside CLAUDE.md says: ${JSON.stringify(after)}`);
+      } else {
+        assert(readFileSync(join(repo, "AGENTS.md"), "utf8").includes(BLOCK_BEGIN) && hint.detail.includes("creates it"), `the commands the plan named did not create AGENTS.md: ${hint.detail}`);
+        assert(after?.status === "create" && after.detail.includes("claude-md"), `after AGENTS.md exists, CLAUDE.md is not planned to import it: ${JSON.stringify(after)}`);
+      }
+    }
+
     // A plan made before a symlink appeared is checked again when it is applied.
     {
       const { repo, outside } = fixture(dir, "stale");
