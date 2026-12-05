@@ -144,9 +144,9 @@ const BRANCH_FROM: Record<BranchSource, string> = {
   fallback: "there is no origin/HEAD here, so main",
 };
 
-function nextSteps(triggers: CiTriggers, branch: CiBranch | undefined): string[] {
+function nextSteps(triggers: CiTriggers, branch: CiBranch | undefined, changes: boolean): string[] {
   return [
-    `Commit ${CI_WORKFLOW} and ${MANIFEST_FILE} together.`,
+    ...(changes ? [`Commit ${CI_WORKFLOW} and ${MANIFEST_FILE} together.`] : []),
     "The check is frozen: it fails until a person signs off the specs (`agentctl spec accept --repo . --apply`) and commits spec/lock.json.",
     triggers === "pr" && branch
       ? `It runs on every pull request, on pushes to ${branch.branch} (${BRANCH_FROM[branch.source]}) and by hand; \`--branch NAME\` names another branch, and \`--triggers manual\` takes the automatic triggers away again.`
@@ -200,18 +200,21 @@ export function ciCommand(args: string[]): number {
   const refused = plan.ops.find(isRefused);
   const lost = ops.find((op, index) => op.status === "kept" && plan.ops[index].status !== "kept");
   const failed = Boolean(problem) || refused !== undefined || lost !== undefined;
-  // After a failure there is nothing to commit yet.
-  const steps = failed ? [] : nextSteps(plan.triggers, plan.branch);
+  // What this run wrote (the workflow, or only its record), or the plan would write.
+  const changes = (apply ? ops : plan.ops).some((op) => op.record && op.status !== "kept");
+  // After a failure there is nothing to commit yet, and after a run that changed nothing, nothing new.
+  const steps = failed ? [] : nextSteps(plan.triggers, plan.branch, changes);
   const wrote = apply && ops.some((op) => op.status === "create" || op.status === "upgrade");
   const stopped = refused ?? lost;
   const said = problem ?? (stopped ? refusalOf(stopped) : undefined);
   if (parsed.flags.has("--json")) {
     const view = ops.map((op) => ({ kind: "workflow", path: op.target.path, status: op.status, detail: op.detail, template: op.target.template, version: op.target.version }));
-    process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "ci-init", applied: apply && !failed, repo, triggers: plan.triggers, branch: plan.branch?.branch ?? null, ...(said ? { problem: said } : {}), ops: view, next_steps: steps }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "ci-init", applied: apply && !failed, changed: apply && changes, repo, triggers: plan.triggers, branch: plan.branch?.branch ?? null, ...(said ? { problem: said } : {}), ops: view, next_steps: steps }, null, 2)}\n`);
   } else {
     if (problem) console.error(`${problem}; fix it, then run the command again`);
     for (const op of ops) console.log(`${STATUS_ICON[op.status] ?? "·"} workflow ${op.target.path}: ${op.detail}`);
     if (failed) console.log(`${wrote ? "The workflow is written but not recorded." : "Nothing was written."} Fix what stands in the way, then run the command again.`);
+    else if (!changes) console.log(`${apply ? "Nothing changed" : "Nothing to change"}: ${ops.some((op) => op.status === "kept") ? "your edited workflow stays as it is" : "the workflow and its record are up to date"}. Next:`);
     else console.log(apply ? "Applied. Next:" : "Plan only (no changes); pass --apply to write. After that:");
     for (const step of steps) console.log(`  - ${step}`);
   }

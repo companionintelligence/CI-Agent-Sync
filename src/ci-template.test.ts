@@ -402,15 +402,22 @@ function ciInitChecks(repo: string): void {
   const plan = cli("--json");
   assert(plan.exitCode === 0 && plan.body.applied === false && plan.body.ops[0].status === "create" && plan.body.branch === null, `ci init did not plan a create: ${plan.stderr}`);
   const created = cli("--apply", "--json");
-  assert(created.exitCode === 0 && created.body.ops[0].status === "create" && readFileSync(path, "utf8") === template.content, "ci init --apply did not write the template");
+  assert(created.exitCode === 0 && created.body.ops[0].status === "create" && created.body.changed === true && readFileSync(path, "utf8") === template.content, "ci init --apply did not write the template");
   const record = readManifest(repo).manifest.managed[CI_WORKFLOW];
   assert(record?.template === "ci-spec-check" && record.version === template.version && record.sha256 === sha256Text(template.content), "ci init did not record the workflow it wrote");
   assert(cli("--json").body.ops[0].status === "present", "an installed workflow was not reported present");
+  // Applied again, it changes nothing and says so, with nothing new to commit.
+  const again = cli("--apply");
+  assert(again.exitCode === 0 && String(again.body).includes("Nothing changed: the workflow and its record are up to date. Next:") && !String(again.body).includes("Applied") && !String(again.body).includes("Commit "), `ci init --apply over an up-to-date workflow printed: ${again.body}`);
+  const againJson = cli("--apply", "--json");
+  assert(againJson.body.applied === true && againJson.body.changed === false && !againJson.body.next_steps.some((step: string) => step.startsWith("Commit ")), `ci init --apply --json over an up-to-date workflow answered ${JSON.stringify(againJson.body)}`);
+  assert(String(cli().body).includes("Nothing to change: the workflow and its record are up to date.") && !String(cli().body).includes("pass --apply"), "the plan for an up-to-date workflow offers to write it");
 
   // An edit is the repository's: kept, and --diff shows it.
   writeFileSync(path, `${template.content}# our own step\n`);
   const kept = cli("--apply", "--json");
-  assert(kept.exitCode === 0 && kept.body.ops[0].status === "kept" && readFileSync(path, "utf8").endsWith("# our own step\n"), "ci init overwrote an edited workflow");
+  assert(kept.exitCode === 0 && kept.body.ops[0].status === "kept" && kept.body.changed === false && readFileSync(path, "utf8").endsWith("# our own step\n"), "ci init overwrote an edited workflow");
+  assert(String(cli("--apply").body).includes("Nothing changed: your edited workflow stays as it is."), "ci init --apply over an edited workflow does not say it changed nothing");
   assert(String(cli("--diff").body).includes("-# our own step"), "ci init --diff does not show the edit");
 
   // Unedited since an older template wrote it: upgraded.
