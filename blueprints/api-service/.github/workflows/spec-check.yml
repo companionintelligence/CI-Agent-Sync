@@ -6,7 +6,9 @@
 # - a stage fails, or model, always or sometimes is skipped because Quint is missing
 #   (replay, proof and explore, which the check does not run, are skipped and do not fail it);
 # - a spec change has not been signed off: the check is frozen, so it fails until a person
-#   runs `agentctl spec accept --repo . --apply` and commits spec/lock.json.
+#   runs `agentctl spec accept --repo . --apply` and commits spec/lock.json;
+# - a frontmatter spec has no acceptance that covers it as it is (never accepted, or changed
+#   since), until a person runs `agentctl spec accept --repo . --only ID --apply` and commits it.
 # Everything else is only reported and leaves the job green: warnings, and a registry entry
 # with the default gate, "advisory", that fails or does not run (the check names it as the
 # next step, and `agentctl status` lists it as a problem).

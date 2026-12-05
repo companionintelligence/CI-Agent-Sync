@@ -182,7 +182,7 @@ function nextSteps(triggers: CiTriggers, branch: CiBranch | undefined, changes: 
   return [
     ...(wait ? [`${wait.why.charAt(0).toUpperCase()}${wait.why.slice(1)}. ${wait.first}`] : []),
     ...(changes ? [`Commit ${CI_WORKFLOW} and ${MANIFEST_FILE} together.`] : []),
-    "The check is frozen: it fails until a person signs off the specs (`agentctl spec accept --repo . --apply`) and commits spec/lock.json.",
+    "The check is frozen: it fails until a person signs off the specs (`agentctl spec accept --repo . --apply`, and `--only ID` for each frontmatter spec) and commits what that writes.",
     triggers === "pr" && branch
       ? `It runs on every pull request, on pushes to ${branch.branch} (${BRANCH_FROM[branch.source]}) and by hand; \`--branch NAME\` names another branch, and \`--triggers manual\` takes the automatic triggers away again.`
       : "It runs by hand (Actions > Spec check > Run workflow). Running it on every pull request is the repository owner's decision: `--triggers pr`.",
