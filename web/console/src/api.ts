@@ -167,7 +167,7 @@ export const api = {
   specNew: (repo: string, name: string) => act<ActionResult & { file?: string }>("spec-new", { repo, name }),
   /** `base` is the hash the text was loaded with; the server refuses the save (409) when the file changed since. */
   specSave: (repo: string, file: string, content: string, base: string) => act<ActionResult & { base?: string }>("spec-save", { repo, file, content, base }),
-  specAccept: (repo: string, allowUnproved = false) => act<ActionResult & { stages?: StageOutcome[] }>("spec-accept", { repo, allowUnproved }),
+  specAccept: (repo: string) => act<ActionResult & { stages?: StageOutcome[] }>("spec-accept", { repo }),
   linkPlan: (repo: string, agents: string[], guardrails: boolean) => get<LinkResult>(`/api/console/link-plan?repo=${encodeURIComponent(repo)}&agents=${encodeURIComponent(agents.join(","))}&guardrails=${guardrails ? "1" : "0"}`),
   link: (repo: string, agents: string[], guardrails: boolean) => act<LinkResult>("skills-link", { repo, agents, guardrails }),
   scaffoldPlan: (blueprint: string, name: string) => get<ScaffoldResult>(`/api/console/scaffold-plan?blueprint=${encodeURIComponent(blueprint)}&name=${encodeURIComponent(name)}`),

@@ -66,8 +66,8 @@ export function report(checks: ReadonlyArray<Check>, options: { json: boolean; t
 
 // ── arguments ───────────────────────────────────────────────────────────────────────
 
-const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write", "--vibe", "--unproved", "--frozen", "--fail-uncovered", "--save-counterexample", "--open"]);
-const VALUE_FLAGS = new Set(["--repo", "--only", "--tool", "--changed-from", "--timeout", "--name", "--id", "--n", "--steps", "--seed", "--samples", "--port", "--preview-url"]);
+const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write", "--vibe", "--frozen", "--fail-uncovered", "--save-counterexample", "--open"]);
+const VALUE_FLAGS = new Set(["--repo", "--only", "--tool", "--changed-from", "--timeout", "--name", "--id", "--n", "--steps", "--seed", "--samples", "--port", "--preview-url", "--unproved"]);
 
 export type SpecArgs = { flags: Set<string>; values: Map<string, string[]>; positional: string[]; problems: string[] };
 
@@ -834,7 +834,7 @@ Spec kit (spec/**/*.md with Quint models; docs/spec-format.md, docs/spec-gen.md)
   agentctl spec proof [--repo DIR] [--only IDS] [--timeout SECONDS] [--json]
   agentctl spec verify [--repo DIR] [--only IDS] [--samples N] [--steps K] [--seed S] [--timeout SECONDS] [--json]
   agentctl spec review [--repo DIR] [--only IDS] [--json]
-  agentctl spec accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]
+  agentctl spec accept [--repo DIR] [--only IDS] [--apply] [--unproved UNIT=REASON] [--json]
   agentctl spec new [--repo DIR] [--name AREA] [--json]
   agentctl spec studio [--repo DIR] [--port PORT] [--open]
 

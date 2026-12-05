@@ -484,4 +484,11 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
   name two definitions could stand for, which Quint reads as a clash, counts both and is a
   warning that names them; one an earlier sign-off found in a spec the module does not
   import is not a change while that spec still defines it as signed off.
+- An unproved exception records a `//@` contract that does not prove, with the reason it
+  is accepted unproved: `agentctl spec accept --apply --unproved "<file>#<function>=<reason>"`
+  for one function, or `--unproved "<file>=<reason>"` for every contract in the file;
+  the flag repeats. One that names a file with no `//@` contract, or a function its file
+  does not have, is refused. Every sign-off, from the command line or the console, keeps
+  the exceptions recorded. One whose file or function is gone is an obsolete exception in
+  `spec review` and `spec check`, and the next sign-off clears it and names it.
 - `agentctl spec studio` opens the loopback console's Spec screen for the repository: its problems, rules, coverage and sign-off.

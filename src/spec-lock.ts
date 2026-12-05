@@ -492,28 +492,80 @@ export function diffAgainstLock(
   }
 
   for (const unit of Object.keys(existing.unproved ?? {})) {
-    if (options.provedUnits?.has(unit)) {
-      findings.push({ kind: "obsolete-exception", key: unit, detail: `unproved exception "${unit}" is now proved or obsolete` });
-    }
+    const why = exceptionEnded(repo, unit, current.contracts, options.provedUnits);
+    if (why) findings.push({ kind: "obsolete-exception", key: unit, detail: `unproved exception "${unit}" ${why}; accept clears it` });
   }
 
   return { lockPresent: true, findings, ...unclear };
 }
 
-/** Write `spec/lock.json` atomically inside `repo`. */
+/**
+ * Why an unproved exception no longer applies, or nothing while it does. Its unit is a file
+ * with `//@` contracts, or `<file>#<name>` for one of its functions; one that is proved, or
+ * names a file that holds no contract or a name the file no longer has, has ended. Only a
+ * caller that ran the proof knows `proved`.
+ */
+export function exceptionEnded(repo: string, unit: string, contracts: Readonly<Record<string, string>>, proved?: ReadonlySet<string>): string | undefined {
+  if (proved?.has(unit)) return "is now proved";
+  const hash = unit.indexOf("#");
+  const file = hash === -1 ? unit : unit.slice(0, hash);
+  const name = hash === -1 ? "" : unit.slice(hash + 1);
+  if (file === "") return "names no file";
+  if (!Object.hasOwn(contracts, file)) return `names ${file}, which does not exist or holds no \`//@\` contract`;
+  if (name === "") return undefined;
+  let text = "";
+  try {
+    text = readFileSync(join(repo, file), "utf8");
+  } catch {
+    return `names ${file}, which cannot be read`;
+  }
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(`(?<![A-Za-z0-9_$])${escaped}(?![A-Za-z0-9_$])`, "u").test(text) ? undefined : `names ${name}, which ${file} does not have`;
+}
+
+/** Why one of these new unproved exceptions cannot be recorded, or nothing when each can. */
+export function exceptionRefusal(
+  repo: string,
+  units: Readonly<Record<string, string>>,
+  contracts?: Readonly<Record<string, string>>,
+  proved?: ReadonlySet<string>,
+): string | undefined {
+  if (Object.keys(units).length === 0) return undefined;
+  const known = contracts ?? computeSpecSnapshot(repo).lock.contracts;
+  for (const [unit, reason] of Object.entries(units)) {
+    const why = exceptionEnded(repo, unit, known, proved);
+    if (why) return `the unproved exception "${unit}" ${why}, so it would cover nothing; name a file with \`//@\` contracts, or <file>#<function> for one function in it`;
+    if (!reason.trim()) return `the unproved exception "${unit}" gives no reason`;
+  }
+  return undefined;
+}
+
+/**
+ * Write `spec/lock.json` atomically inside `repo`. The unproved exceptions it holds are kept,
+ * except those that have ended (see exceptionEnded), which it lists in `cleared`; `unprovedUnits`
+ * adds or replaces exceptions, each for a unit that holds a contract now.
+ */
 export function writeLockFile(
   repo: string,
-  options: { allowUnproved?: boolean; unprovedUnits?: Readonly<Record<string, string>> } = {},
-): { ok: boolean; path?: string; error?: string; lock?: SpecLockFile } {
+  options: { unprovedUnits?: Readonly<Record<string, string>>; provedUnits?: ReadonlySet<string> } = {},
+): { ok: boolean; path?: string; error?: string; lock?: SpecLockFile; cleared?: ReadonlyArray<{ readonly unit: string; readonly why: string }> } {
   const loaded = loadLiterateSpecs(repo);
   if (loaded.issues.length > 0) {
     return { ok: false, error: loaded.issues[0].message };
   }
   const existing = readLockFile(repo);
-  const unproved = options.allowUnproved
-    ? { ...(existing?.unproved ?? {}), ...(options.unprovedUnits ?? {}) }
-    : {};
-  const { lock } = computeSpecSnapshot(repo, unproved);
+  const { lock: current } = computeSpecSnapshot(repo);
+  const refused = exceptionRefusal(repo, options.unprovedUnits ?? {}, current.contracts, options.provedUnits);
+  if (refused) return { ok: false, error: refused };
+  const cleared: Array<{ unit: string; why: string }> = [];
+  const kept: Record<string, string> = {};
+  for (const [unit, reason] of Object.entries(existing?.unproved ?? {})) {
+    const why = exceptionEnded(repo, unit, current.contracts, options.provedUnits);
+    if (why) cleared.push({ unit, why });
+    else kept[unit] = reason;
+  }
+  const unproved = { ...kept, ...(options.unprovedUnits ?? {}) };
+  const lock: SpecLockFile = { ...current, unproved: Object.fromEntries(Object.entries(unproved).sort(([a], [b]) => a.localeCompare(b))) };
   const rel = lockFilePath(repo, loaded.config);
   const target = specTarget(repo, loaded.config.specDir, rel);
   if ("refused" in target) return { ok: false, error: target.refused };
@@ -522,5 +574,5 @@ export function writeLockFile(
   } catch (error) {
     return { ok: false, error: `${rel} could not be written (${(error as NodeJS.ErrnoException).code ?? "error"})` };
   }
-  return { ok: true, path: rel, lock };
+  return { ok: true, path: rel, lock, cleared };
 }

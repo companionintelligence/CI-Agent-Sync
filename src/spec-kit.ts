@@ -25,7 +25,7 @@ import { ACCEPTANCE_SCHEMA_VERSION, acceptanceFile, describeStaleness, fileHashe
 import { parseItfTrace } from "./itf.ts";
 import { findSpecFiles, loadSpecs, type SpecDocument, type SpecIssue } from "./spec-format.ts";
 import { isFrontmatterSpec, loadLiterateSpecs, loadXConfig, type LiterateSpec } from "./spec-literate.ts";
-import { ambiguityDetail, diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
+import { ambiguityDetail, computeSpecSnapshot, diffAgainstLock, exceptionEnded, exceptionRefusal, readLockFile, writeLockFile } from "./spec-lock.ts";
 import { notPassed, runSpecPipeline, unrunForTool } from "./spec-pipeline.ts";
 import { QUINT_MISSING, QUINT_PINNED, SEED, loadModelIr, quintEnv, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
 import { HEADER_PREFIX, SPEC_GEN_VERSION, generate, plannedOutputs, type GenFile, type GenSources } from "./spec-gen.ts";
@@ -1310,7 +1310,8 @@ export function reviewChecks(options: KitOptions): ReviewResult {
 
 export type AcceptOptions = KitOptions & {
   readonly apply: boolean;
-  readonly unproved?: boolean;
+  /** Unproved exceptions to record, each a `//@` contract unit and the reason it stays unproved. */
+  readonly unproved?: Readonly<Record<string, string>>;
   readonly now?: () => Date;
   /** Override the toolchains the entry's check probes (tests use this). */
   readonly toolchains?: ReadonlyArray<Toolchain>;
@@ -1324,11 +1325,15 @@ export type AcceptOptions = KitOptions & {
 export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Check[]; records: Record<string, unknown>[] }> {
   const only = options.only ?? [];
   const records: Record<string, unknown>[] = [];
+  const unproved = options.unproved ?? {};
+  if (only.length > 0 && Object.keys(unproved).length > 0) {
+    return { checks: [{ id: "accept.unproved", status: "error", detail: "an unproved exception is recorded in spec/lock.json, which --only does not write; run accept without --only" }], records };
+  }
   const lit = loadLiterateSpecs(options.repo);
   // The ledger path: literate specs, or changes the ledger holds in a repository without
   // frontmatter specs, such as `//@` contracts alone, which the console signs off the same way.
   const ledgerOnly = (): boolean => {
-    if (diffAgainstLock(options.repo).findings.length === 0) return false;
+    if (Object.keys(unproved).length === 0 && diffAgainstLock(options.repo).findings.length === 0) return false;
     const frontmatter = selectSpecs(options.repo);
     return frontmatter.specs.length === 0 && !frontmatter.checks.some((check) => check.status === "error");
   };
@@ -1349,20 +1354,33 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
     const also = unpassed ? `; ${unpassed}` : "";
     // Every rule no run checked, a line each: the sentence names only the first few.
     const notRun = pipeline.checks.filter((check) => check.id.startsWith("unrun."));
+    const refused = exceptionRefusal(options.repo, unproved);
+    if (refused) return { checks: [...notRun, { id: "accept.unproved", status: "error", detail: `${refused}; nothing was written` }], records };
     if (!options.apply) {
       const diff = diffAgainstLock(options.repo);
+      const lock = readLockFile(options.repo);
+      const { contracts } = computeSpecSnapshot(options.repo).lock;
+      const ending = Object.keys(lock?.unproved ?? {}).flatMap((unit) => {
+        const why = Object.hasOwn(unproved, unit) ? undefined : exceptionEnded(options.repo, unit, contracts);
+        return why ? [{ id: `accept.unproved.${unit}`, status: "info" as const, detail: `would clear the unproved exception: it ${why}` }] : [];
+      });
+      const adding = Object.entries(unproved).map(([unit, reason]) => ({ id: `accept.unproved.${unit}`, status: "info" as const, detail: `would record an unproved exception: ${reason}` }));
       return {
-        checks: [...notRun, { id: "accept.lock", status: "info", detail: `would record ${recorded} into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write${also}` }, ...unacceptedLines(options.repo)],
+        checks: [...notRun, ...adding, ...ending, { id: "accept.lock", status: "info", detail: `would record ${recorded} into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write${also}` }, ...unacceptedLines(options.repo)],
         records,
       };
     }
-    const saved = writeLockFile(options.repo, { allowUnproved: options.unproved === true });
+    const saved = writeLockFile(options.repo, { unprovedUnits: unproved });
     if (!saved.ok) {
       return { checks: [...notRun, { id: "accept.lock", status: "error", detail: saved.error ?? "failed to write spec/lock.json" }], records };
     }
     if (saved.lock) records.push(saved.lock as unknown as Record<string, unknown>);
+    const exceptions: Check[] = [
+      ...Object.entries(unproved).map(([unit, reason]) => ({ id: `accept.unproved.${unit}`, status: "ok" as const, detail: `recorded an unproved exception: ${reason}` })),
+      ...(saved.cleared ?? []).map(({ unit, why }) => ({ id: `accept.unproved.${unit}`, status: "info" as const, detail: `cleared the unproved exception: it ${why}` })),
+    ];
     return {
-      checks: [...notRun, { id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${recorded}${also}` }, ...unacceptedLines(options.repo)],
+      checks: [...notRun, ...exceptions, { id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${recorded}${also}` }, ...unacceptedLines(options.repo)],
       records,
     };
   }
@@ -1548,7 +1566,19 @@ export async function kitCommand(subcommand: string, args: SpecArgs, options: { 
       return kitReport(subcommand, checks, { json: options.json, title: "Spec review", extra: { diffs } });
     }
     case "accept": {
-      const { checks, records } = await acceptChecks({ repo: options.repo, only, apply: args.flags.has("--apply"), unproved: args.flags.has("--unproved") });
+      // Each `--unproved UNIT=REASON` records an exception; the reason runs to the end of the value.
+      const unproved: Record<string, string> = {};
+      for (const value of args.values.get("--unproved") ?? []) {
+        const equals = value.indexOf("=");
+        const unit = equals === -1 ? "" : value.slice(0, equals).trim();
+        const reason = equals === -1 ? "" : value.slice(equals + 1).trim();
+        if (unit === "" || reason === "") {
+          console.error(`--unproved ${value} is not UNIT=REASON, as --unproved "src/pay.ts#refund=the total is checked where it is read"`);
+          return 2;
+        }
+        unproved[unit] = reason;
+      }
+      const { checks, records } = await acceptChecks({ repo: options.repo, only, apply: args.flags.has("--apply"), unproved });
       return kitReport(subcommand, checks, { json: options.json, title: args.flags.has("--apply") ? "Spec accept" : "Spec accept (dry run)", extra: { records } });
     }
     case "gen": {

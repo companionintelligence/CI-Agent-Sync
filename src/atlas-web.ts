@@ -350,7 +350,7 @@ async function handle(request: IncomingMessage, boundary: Boundary, check: typeo
         : url.pathname.endsWith("/prototype-notes") ? savePrototypeNotes(repo, payload.notes, payload.base)
         : url.pathname.endsWith("/spec-new") ? await newSpec(repo, payload.name)
         : url.pathname.endsWith("/spec-save") ? await saveSpec(repo, payload.file, payload.content, payload.base)
-        : url.pathname.endsWith("/spec-accept") ? await signOff(repo, payload.allowUnproved === true)
+        : url.pathname.endsWith("/spec-accept") ? await signOff(repo)
         : url.pathname.endsWith("/skills-link") ? await skillLinks(repo, Array.isArray(payload.agents) ? payload.agents.map(String) : [], payload.guardrails === true, true)
         : url.pathname.endsWith("/scaffold") ? await scaffold(payload.blueprint, payload.name, true, hooks)
         : undefined;

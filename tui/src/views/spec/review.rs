@@ -390,7 +390,7 @@ impl ReviewPane {
                 SIGN_OFF,
                 ViewId::Spec,
                 move |api| {
-                    let result = api.spec_accept(confirmed, &repo, false);
+                    let result = api.spec_accept(confirmed, &repo);
                     Signed { repo, result }
                 },
                 |signed: &Signed| match &signed.result {

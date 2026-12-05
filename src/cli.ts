@@ -26,7 +26,7 @@ Usage:
   agentctl status [--repo DIR] [--json]           where the repository stands, and the next step
   agentctl setup [--repo DIR] [--json]            the setup checklist (read-only)
   agentctl review [--repo DIR] [--only IDS] [--json]
-  agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved] [--json]
+  agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved UNIT=REASON] [--json]
   agentctl open [--bind ADDRESS] [--port PORT]    the console in a browser
   agentctl atlas [--open] [--bind ADDRESS] [--port PORT]
   agentctl doctor [--json] [--strict]

@@ -1444,9 +1444,10 @@ impl Client {
         self.act(confirmed, "prototype-notes", serde_json::json!({ "repo": repo, "notes": notes, "base": base }), ACTION_TIMEOUT)
     }
 
-    /// Rerun every stage, then record `spec/lock.json`; refused (409, with the stages) when a stage fails.
-    pub fn spec_accept(&self, confirmed: Confirmed, repo: &str, allow_unproved: bool) -> ApiResult<ActionResult> {
-        self.act(confirmed, "spec-accept", serde_json::json!({ "repo": repo, "allowUnproved": allow_unproved }), CHECK_TIMEOUT)
+    /// Rerun every stage, then record `spec/lock.json`, keeping the unproved exceptions that still
+    /// apply; refused (409, with the stages) when a stage fails.
+    pub fn spec_accept(&self, confirmed: Confirmed, repo: &str) -> ApiResult<ActionResult> {
+        self.act(confirmed, "spec-accept", serde_json::json!({ "repo": repo }), CHECK_TIMEOUT)
     }
 
     /// Link skills, `CLAUDE.md` and a `.gitignore` block into a checkout.

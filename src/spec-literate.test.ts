@@ -433,6 +433,7 @@ pure val initial: BadState = { count: "wrong" }
   stepDomainChecks();
   await signedDependencyChecks();
   await importedDependencyChecks();
+  await unprovedExceptionChecks();
   await withoutQuintChecks();
   if (commandPath("quint")) await modelRunChecks();
   await idleTraceChecks();
@@ -692,6 +693,65 @@ async function importedDependencyChecks(): Promise<void> {
   });
 }
 
+/**
+ * A sign-off keeps the unproved exceptions recorded, from the command line or the console.
+ * `--unproved UNIT=REASON` records one only for a `//@` contract the repository has, and one
+ * whose function is gone is an obsolete exception that the next sign-off clears and names.
+ */
+async function unprovedExceptionChecks(): Promise<void> {
+  await withTemp(async (workspace) => {
+    const repo = join(workspace, "pay-app");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    writeRel(repo, "spec/counter.md", COUNTER_SPEC);
+    const contract = (name: string) => writeRel(repo, "src/pay.ts", `//@ ensures \\result >= 0\nexport function ${name}(total: number): number {\n  return Math.max(0, total);\n}\n`);
+    contract("refund");
+    const reason = "the total is checked where it is read";
+    const kept = JSON.stringify({ "src/pay.ts#refund": reason });
+    const exceptions = () => JSON.stringify(readLockFile(repo)?.unproved ?? {});
+    const line = (checks: ReadonlyArray<{ id: string; status: string; detail: string }>, id: string) => checks.find((check) => check.id === id);
+    let run = await acceptChecks({ repo, apply: true, unproved: { "src/pay.ts#refund": reason } });
+    assert(line(run.checks, "accept.unproved.src/pay.ts#refund")?.detail === `recorded an unproved exception: ${reason}` && exceptions() === kept, `an exception was not recorded: ${exceptions()} ${JSON.stringify(run.checks)}`);
+    // A sign-off without the flag keeps it.
+    run = await acceptChecks({ repo, apply: true });
+    assert(line(run.checks, "accept.lock")?.status === "ok" && exceptions() === kept, `a sign-off without --unproved left ${exceptions()}`);
+    // One that names no contract covers nothing, and nothing is written.
+    for (const [unit, says] of [["src/pay.ts#payout", "names payout, which src/pay.ts does not have"], ["src/gone.ts", "names src/gone.ts, which does not exist or holds no `//@` contract"]]) {
+      run = await acceptChecks({ repo, apply: true, unproved: { [unit]: reason } });
+      const refused = line(run.checks, "accept.unproved");
+      assert(refused?.status === "error" && refused.detail.startsWith(`the unproved exception "${unit}" ${says}, so it would cover nothing`) && refused.detail.endsWith("; nothing was written") && exceptions() === kept, `an exception for ${unit} reads ${JSON.stringify(run.checks)}`);
+    }
+    // A function that is gone leaves an obsolete exception: the check names it, and the next sign-off clears it.
+    contract("payout");
+    const obsolete = diffAgainstLock(repo).findings.filter((finding) => finding.kind === "obsolete-exception").map((finding) => finding.detail);
+    assert(obsolete.join() === 'unproved exception "src/pay.ts#refund" names refund, which src/pay.ts does not have; accept clears it', `the obsolete exception reads ${JSON.stringify(obsolete)}`);
+    const dry = await acceptChecks({ repo, apply: false });
+    assert(line(dry.checks, "accept.unproved.src/pay.ts#refund")?.detail === "would clear the unproved exception: it names refund, which src/pay.ts does not have" && exceptions() === kept, `the dry run reads ${JSON.stringify(dry.checks)}`);
+    run = await acceptChecks({ repo, apply: true });
+    assert(line(run.checks, "accept.unproved.src/pay.ts#refund")?.detail === "cleared the unproved exception: it names refund, which src/pay.ts does not have" && exceptions() === "{}", `the sign-off of an obsolete exception reads ${JSON.stringify(run.checks)} and left ${exceptions()}`);
+    // The console's sign-off keeps an exception that applies, and clears one that does not.
+    contract("refund");
+    assert((await acceptChecks({ repo, apply: true, unproved: { "src/pay.ts#refund": reason } })).checks.some((check) => check.id === "accept.lock" && check.status === "ok"), "the exception was not recorded again");
+    const saved = process.env.CI_ROOT;
+    process.env.CI_ROOT = workspace;
+    try {
+      const signed = await signOff("pay-app");
+      assert(signed.status === 200 && exceptions() === kept, `the console's sign-off left ${exceptions()}: ${JSON.stringify(signed)}`);
+      contract("payout");
+      const cleared = await signOff("pay-app");
+      assert(cleared.status === 200 && String(cleared.body.message).includes("; cleared 1 unproved exception(s) that no longer apply: src/pay.ts#refund") && exceptions() === "{}", `the console's sign-off of an obsolete exception answers ${JSON.stringify(cleared)} and left ${exceptions()}`);
+    } finally {
+      if (saved === undefined) delete process.env.CI_ROOT;
+      else process.env.CI_ROOT = saved;
+    }
+    // On the command line the flag takes UNIT=REASON.
+    const cli = (...flags: string[]) => runCommand("node", ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "spec", "accept", "--repo", repo, ...flags], { cwd: ROOT, timeoutMs: 120_000 });
+    const bare = cli("--unproved");
+    assert(bare.exitCode === 2 && bare.stderr.includes("--unproved needs a value"), `--unproved without a value exits ${bare.exitCode}: ${bare.stderr}`);
+    const unitOnly = cli("--unproved", "src/pay.ts");
+    assert(unitOnly.exitCode === 2 && unitOnly.stderr.includes("--unproved src/pay.ts is not UNIT=REASON"), `--unproved without a reason exits ${unitOnly.exitCode}: ${unitOnly.stderr}`);
+  });
+}
+
 /** A trace of the initial state alone shows no behaviour, so the traces stage does not pass on it. */
 async function idleTraceChecks(): Promise<void> {
   await withTemp(async (repo) => {
@@ -944,7 +1004,7 @@ async function modelRunChecks(): Promise<void> {
     const saved = process.env.CI_ROOT;
     process.env.CI_ROOT = workspace;
     try {
-      const answer = await signOff("probe-app", false);
+      const answer = await signOff("probe-app");
       assert(answer.status === 200 && String(answer.body.message).endsWith("`agentctl spec check` lists every rule not run"), `the console's sign-off answers ${JSON.stringify(answer)}`);
     } finally {
       if (saved === undefined) delete process.env.CI_ROOT;

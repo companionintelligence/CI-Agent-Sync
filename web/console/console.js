@@ -568,7 +568,7 @@
     specNew: (repo, name) => act("spec-new", { repo, name }),
     /** `base` is the hash the text was loaded with; the server refuses the save (409) when the file changed since. */
     specSave: (repo, file, content, base) => act("spec-save", { repo, file, content, base }),
-    specAccept: (repo, allowUnproved = false) => act("spec-accept", { repo, allowUnproved }),
+    specAccept: (repo) => act("spec-accept", { repo }),
     linkPlan: (repo, agents, guardrails) => get(`/api/console/link-plan?repo=${encodeURIComponent(repo)}&agents=${encodeURIComponent(agents.join(","))}&guardrails=${guardrails ? "1" : "0"}`),
     link: (repo, agents, guardrails) => act("skills-link", { repo, agents, guardrails }),
     scaffoldPlan: (blueprint, name) => get(`/api/console/scaffold-plan?blueprint=${encodeURIComponent(blueprint)}&name=${encodeURIComponent(name)}`),

@@ -523,7 +523,7 @@ export async function specSource(id: string | null, file: string | null): Promis
  * Human sign-off: rerun every stage, refuse while one fails, then record spec/lock.json. The
  * console asks the person first; an agent never calls this on their behalf.
  */
-export async function signOff(id: string | null, allowUnproved: boolean): Promise<{ status: number; body: Yaml }> {
+export async function signOff(id: string | null): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return NO_REPO;
   const [{ NAMED_NOT_RUN, notPassed, runSpecPipeline, unrunForTool }, { writeLockFile }, { loadXConfig }] = await Promise.all([import("./spec-pipeline.ts"), import("./spec-lock.ts"), import("./spec-literate.ts")]);
@@ -535,9 +535,11 @@ export async function signOff(id: string | null, allowUnproved: boolean): Promis
   }
   const unrun = unrunForTool(pipeline.stages);
   if (unrun) return { status: 409, body: { kind: "spec-accept", status: "error", message: `Sign-off refused: ${unrun}.`, stages: pipeline.stages } };
-  const saved = writeLockFile(path, { allowUnproved });
+  // The unproved exceptions recorded with `agentctl spec accept --unproved` stay, but for those that have ended.
+  const saved = writeLockFile(path);
   const rest = pipeline.unrun.length > NAMED_NOT_RUN ? "`agentctl spec check` lists every rule not run" : undefined;
-  const signed = ["Signed off: spec/lock.json records the reviewed specs", notPassed(pipeline.stages, pipeline.unrun), rest].filter(Boolean).join("; ");
+  const cleared = saved.cleared?.length ? `cleared ${saved.cleared.length} unproved exception(s) that no longer apply: ${saved.cleared.map((item) => item.unit).join(", ")}` : undefined;
+  const signed = ["Signed off: spec/lock.json records the reviewed specs", cleared, notPassed(pipeline.stages, pipeline.unrun), rest].filter(Boolean).join("; ");
   return { status: saved.ok ? 200 : 400, body: { kind: "spec-accept", status: saved.ok ? "ok" : "error", message: saved.ok ? signed : saved.error ?? "spec/lock.json was not written" } };
 }
 
