@@ -133,14 +133,19 @@ function scanContractFiles(repo: string, config: XConfig): Record<string, string
   return out;
 }
 
+/** The rule that holds a dependency's definition. */
+type DepSource = { readonly specFile: string; readonly ruleKey: string };
+
 // Build the current fingerprint snapshot from disk (`spec/**/*.md` + `//@` contracts).
 export function computeSpecSnapshot(
   repo: string,
   unproved: Readonly<Record<string, string>> = {},
-): { lock: SpecLockFile; specs: ReadonlyArray<LiterateSpec>; defIndex: Map<string, DefLocation> } {
+): { lock: SpecLockFile; specs: ReadonlyArray<LiterateSpec>; defIndex: Map<string, DefLocation>; depSources: Map<string, ReadonlyMap<string, DepSource>> } {
   const loaded = loadLiterateSpecs(repo);
   const defIndex = new Map<string, DefLocation>();
   const ruleQuintHashes = new Map<string, string>();
+  /** Where each dependency of a rule is defined, by `<file>\n<rule key>` and the dependency's label. */
+  const depSources = new Map<string, ReadonlyMap<string, DepSource>>();
 
   for (const spec of loaded.specs) {
     for (const rule of spec.rules) {
@@ -177,6 +182,7 @@ export function computeSpecSnapshot(
       entries[`## ${story.title}`] = sha256Hex(collapse(story.text));
       for (const rule of story.rules) {
         const deps: Record<string, string> = {};
+        const sources = new Map<string, DepSource>();
         const visited = new Set<string>();
         const queue = [...rule.mentions];
         while (queue.length > 0) {
@@ -188,10 +194,12 @@ export function computeSpecSnapshot(
           if (loc.specFile === spec.file && loc.ruleKey === rule.key) continue;
           const label = loc.specFile === spec.file ? `${loc.symbol} (${loc.ruleKey})` : `${loc.symbol} (${loc.specFile}: ${loc.ruleKey})`;
           deps[label] = loc.quintHash;
+          sources.set(label, { specFile: loc.specFile, ruleKey: loc.ruleKey });
           for (const nextSym of loc.mentions) {
             if (!visited.has(nextSym)) queue.push(nextSym);
           }
         }
+        depSources.set(`${spec.file}\n${rule.key}`, sources);
         const sortedDeps = Object.keys(deps).length > 0
           ? Object.fromEntries(Object.entries(deps).sort(([a], [b]) => a.localeCompare(b)))
           : undefined;
@@ -217,6 +225,7 @@ export function computeSpecSnapshot(
     },
     specs: loaded.specs,
     defIndex,
+    depSources,
   };
 }
 
@@ -243,7 +252,7 @@ export function diffAgainstLock(
   options: { provedUnits?: ReadonlySet<string> } = {},
 ): { lockPresent: boolean; findings: ReviewFinding[] } {
   const existing = readLockFile(repo);
-  const { lock: current, specs } = computeSpecSnapshot(repo);
+  const { lock: current, specs, depSources } = computeSpecSnapshot(repo);
   const findings: ReviewFinding[] = [];
   const specMap = new Map(specs.map((s) => [s.file, s]));
 
@@ -293,7 +302,14 @@ export function diffAgainstLock(
         } else {
           const curDeps = curVal.deps ?? {};
           const prevDeps = prevVal.deps ?? {};
-          const changedDep = Object.keys({ ...curDeps, ...prevDeps }).find((d) => curDeps[d] !== prevDeps[d]);
+          // A dependency the lock does not list, on a rule whose Quint it records as it is now, was
+          // signed off with that rule: the sign-off's reading of the specs listed fewer.
+          const signed = (dep: string): boolean => {
+            const source = depSources.get(`${file}\n${key}`)?.get(dep);
+            const defining = source && existing.specs[source.specFile]?.[source.ruleKey];
+            return typeof defining === "object" && defining.quint === curDeps[dep];
+          };
+          const changedDep = Object.keys({ ...curDeps, ...prevDeps }).find((d) => curDeps[d] !== prevDeps[d] && !(prevDeps[d] === undefined && signed(d)));
           if (changedDep) {
             findings.push({
               kind: "transitive-changed",

@@ -427,6 +427,7 @@ pure val initial: BadState = { count: "wrong" }
   });
 
   definitionShapeChecks();
+  await signedDependencyChecks();
   await withoutQuintChecks();
   if (commandPath("quint")) await modelRunChecks();
   await idleTraceChecks();
@@ -517,6 +518,35 @@ async function withoutQuintChecks(): Promise<void> {
     // The unsigned spec waits for review, which comes first; past that, the missing tool does.
     const next = nextStep(stages.map((stage) => (stage.stage === "review" ? { ...stage, status: "ok" as const } : stage)));
     assert(next.stage === "model" && next.action.startsWith("Install the pinned tool to stop skipping model"), `without Quint the next step reads ${JSON.stringify(next)}`);
+  });
+}
+
+/**
+ * A dependency the lock does not list counts as signed off while the lock records the rule that
+ * defines it as it reads now; a changed definition, or a listed one that is gone, is a change.
+ */
+async function signedDependencyChecks(): Promise<void> {
+  await withTemp((repo) => {
+    const spec = (limit: number) => writeRel(repo, "spec/probe.md", `# Probe\n\n## Story: Count\n\n### Limits\n\n\`\`\`quint\npure val limit: int = ${limit}\n\`\`\`\n\n### Counting\n\n\`\`\`quint\ntype State = { count: int }\npure def below(s: State): bool = s.count < limit\n\`\`\`\n`);
+    const counting = "Story: Count / Counting";
+    const findings = () => diffAgainstLock(repo).findings.map((finding) => `${finding.kind} ${finding.key}`).join("; ");
+    const relist = (deps: Record<string, string> | undefined) => {
+      const lock = JSON.parse(readFileSync(join(repo, "spec/lock.json"), "utf8"));
+      lock.specs["spec/probe.md"][counting].deps = deps;
+      writeRel(repo, "spec/lock.json", `${JSON.stringify(lock)}\n`);
+    };
+    spec(3);
+    assert(writeLockFile(repo).ok, "the probe was not signed off");
+    const listed = readLockFile(repo)!.specs["spec/probe.md"][counting];
+    assert(typeof listed === "object" && Object.keys(listed.deps ?? {}).join() === "limit (Story: Count / Limits)", `the dependency reads ${JSON.stringify(listed)}`);
+    // As an earlier reading of the same specs signed them off, without the dependency.
+    relist(undefined);
+    assert(findings() === "", `a dependency on an unchanged rule reads as a change: ${findings()}`);
+    spec(4);
+    assert(findings() === `model-changed Story: Count / Limits; transitive-changed ${counting}`, `a changed definition reads ${findings()}`);
+    spec(3);
+    relist({ "gone (Story: Count / Limits)": "0".repeat(64) });
+    assert(findings() === `transitive-changed ${counting}`, `a listed dependency that is gone reads ${findings() || "as signed off"}`);
   });
 }
 
