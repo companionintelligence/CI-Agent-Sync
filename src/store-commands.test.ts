@@ -118,6 +118,29 @@ function doctorGitChecks(folder: string): void {
   assert(locking.length === 0, `doctor ran Git without GIT_OPTIONAL_LOCKS=0, so it can take index.lock in a checkout someone works in: ${JSON.stringify(locking)}`);
 }
 
+// An endpoint doctor cannot reach is reported with what stopped it (fetch keeps that in
+// error.cause), not as "unreachable: TypeError". Only loopback addresses are tried.
+function doctorEndpointChecks(folder: string): void {
+  const shim = join(folder, "endpoint-probes");
+  mkdirSync(shim);
+  script(join(shim, "security"), ["#!/bin/sh", "exit 44"]);
+  script(join(shim, "secret-tool"), ["#!/bin/sh", "exit 1"]);
+  // A port nothing listens on: taken from the system, then let go.
+  const port = Number(spawnSync(process.execPath, ["-e", 'const server = require("node:net").createServer().listen(0, "127.0.0.1", () => { process.stdout.write(String(server.address().port)); server.close(); });'], { encoding: "utf8", timeout: 10_000 }).stdout);
+  assert(port > 0, "could not find a free port");
+  const env = { ...process.env, HOME: join(folder, "endpoint-home"), USER: "tester", CI_ROOT: join(folder, "endpoint-ci"), PATH: [shim, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter), AGENT_CONFIGS_SECRET_BACKEND: "native", AGENT_CONFIGS_OP_BINARY: join(folder, "no-op"), OLLAMA_HOST: `http://127.0.0.1:${port}`, OMLX_BASE_URL: `http://localhost:${port}`, OMNIROUTE_BASE_URL: "http://127.0.0.1:9", COMPANION_HUB_BASE_URL: `http://127.0.0.1:${port}`, COMPANION_MEMORY_BASE_URL: `http://127.0.0.1:${port}` };
+  const checked = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "doctor", "--json"], { env, input: "", encoding: "utf8", timeout: 60_000 });
+  const checks = (JSON.parse(checked.stdout || "{}").checks ?? []) as Array<{ id: string; detail: string }>;
+  const detail = (id: string) => checks.find((check) => check.id === id)?.detail ?? `no ${id} check: ${checked.stderr}`;
+  assert(new RegExp(`^/api/tags unreachable: connect ECONNREFUSED 127\\.0\\.0\\.1:${port} \\(2 attempts, \\d+ms\\)$`, "u").test(detail("runtime.ollama")), `doctor says of a refused connection: ${detail("runtime.ollama")}`);
+  // localhost may have two addresses, each refused on its own.
+  assert(detail("runtime.omlx").startsWith("/v1/models unreachable: connect ECONNREFUSED ") && detail("runtime.omlx").includes(`:${port}`), `doctor says of localhost refusing: ${detail("runtime.omlx")}`);
+  // A port fetch never connects to says so.
+  assert(detail("runtime.omniroute.models").startsWith("/v1/models unreachable: bad port ("), `doctor says of a port fetch refuses: ${detail("runtime.omniroute.models")}`);
+  assert(detail("runtime.companion-hub").startsWith("/health unreachable: connect ECONNREFUSED"), `doctor says of the Hub: ${detail("runtime.companion-hub")}`);
+  assert(!checks.some((check) => check.id.startsWith("runtime.") && check.detail.includes("TypeError")), `a runtime check still hides its cause: ${JSON.stringify(checks.filter((check) => check.id.startsWith("runtime.")))}`);
+}
+
 function hermesChecks(folder: string): void {
   const home = join(folder, "hermes");
   mkdirSync(join(home, "venv"), { recursive: true });
@@ -188,6 +211,8 @@ export function storeCommandChecks(): void {
     else console.log("store command checks: skipped the secret-store probes, which need a POSIX shell");
     if (process.platform !== "win32") doctorGitChecks(folder);
     else console.log("store command checks: skipped doctor's Git commands, which need a POSIX shell");
+    if (process.platform !== "win32") doctorEndpointChecks(folder);
+    else console.log("store command checks: skipped doctor's endpoints, which need a POSIX shell");
     if (process.platform !== "win32") hermesChecks(folder);
     renderChecks(folder);
     auditCheck();

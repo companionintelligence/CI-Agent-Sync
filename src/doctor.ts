@@ -54,6 +54,28 @@ function localProfileEndpoint(name: string): string {
 
 type HttpProbe = { status: number | string; path: string; attempts: number; durationMs: number };
 
+const HTTP_TIMEOUT_MS = 3_500;
+
+/**
+ * Why a request got no answer. fetch rejects with "fetch failed" and keeps the reason in
+ * error.cause: a code (ECONNREFUSED, ENOTFOUND, a certificate's) and a message. A name with
+ * more than one address fails with an AggregateError that holds one error for each.
+ */
+export function unreachableReason(error: unknown, timeoutMs: number = HTTP_TIMEOUT_MS): string {
+  if (error instanceof Error && error.name === "AbortError") return `no answer within ${timeoutMs}ms`;
+  const cause = error instanceof Error ? error.cause : undefined;
+  const reasons = (cause instanceof AggregateError && cause.errors.length > 0 ? cause.errors : [cause]).filter((reason): reason is Error => reason instanceof Error);
+  const said = [...new Set(reasons.map((reason) => {
+    const code = (reason as NodeJS.ErrnoException).code;
+    return code && !reason.message.includes(code) ? `${code}: ${reason.message || "no message"}` : reason.message || code || "";
+  }).filter(Boolean))];
+  if (said.length > 0) return said.join("; ");
+  return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+}
+
+/** "HTTP 200", or why there was no answer. */
+const answer = (probe: HttpProbe | null): string => (typeof probe?.status === "number" ? `HTTP ${probe.status}` : String(probe?.status));
+
 async function httpStatus(base: string, paths: string | string[], headers: Record<string, string> = {}): Promise<HttpProbe> {
   const candidates = Array.isArray(paths) ? paths : [paths];
   const startedAt = Date.now();
@@ -66,7 +88,7 @@ async function httpStatus(base: string, paths: string | string[], headers: Recor
       try {
         const url = new URL(path.replace(/^\//, ""), `${base.replace(/\/$/, "")}/`);
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 3_500);
+        const timeout = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
         try {
           const response = await fetch(url, { headers, signal: controller.signal });
           last = { status: response.status, path, attempts, durationMs: Date.now() - startedAt };
@@ -84,7 +106,7 @@ async function httpStatus(base: string, paths: string | string[], headers: Recor
           clearTimeout(timeout);
         }
       } catch (error) {
-        last = { status: error instanceof Error ? `unreachable: ${error.name}` : "unreachable", path, attempts, durationMs: Date.now() - startedAt };
+        last = { status: `unreachable: ${unreachableReason(error)}`, path, attempts, durationMs: Date.now() - startedAt };
         if (retry === 0) {
           await new Promise((resolve) => setTimeout(resolve, 100));
           continue;
@@ -244,23 +266,23 @@ export async function doctor(options: { json?: boolean; strict?: boolean; termin
   const omlx = (process.env.OMLX_BASE_URL || "http://127.0.0.1:8000").replace(/\/v1$/, "");
   const omniroute = process.env.OMNIROUTE_BASE_URL || "http://127.0.0.1:20128";
   const ollamaCode = await httpStatus(ollama, "/api/tags");
-  add(checks, "runtime.ollama", ollamaCode.status === 200 ? "ok" : "warn", `${ollamaCode.path} HTTP ${ollamaCode.status} (${ollamaCode.attempts} attempts, ${ollamaCode.durationMs}ms)`);
+  add(checks, "runtime.ollama", ollamaCode.status === 200 ? "ok" : "warn", `${ollamaCode.path} ${answer(ollamaCode)} (${ollamaCode.attempts} attempts, ${ollamaCode.durationMs}ms)`);
   const omlxCode = await httpStatus(omlx, "/v1/models");
-  add(checks, "runtime.omlx", omlxCode.status === 200 ? "ok" : "warn", omlxCode.status === 401 ? `${omlxCode.path} HTTP 401; local oMLX endpoint is reachable but needs its access key` : `${omlxCode.path} HTTP ${omlxCode.status} (${omlxCode.attempts} attempts, ${omlxCode.durationMs}ms)`);
+  add(checks, "runtime.omlx", omlxCode.status === 200 ? "ok" : "warn", omlxCode.status === 401 ? `${omlxCode.path} HTTP 401; local oMLX endpoint is reachable but needs its access key` : `${omlxCode.path} ${answer(omlxCode)} (${omlxCode.attempts} attempts, ${omlxCode.durationMs}ms)`);
   let gatewayHost = "";
   try { gatewayHost = new URL(omniroute).hostname; } catch { /* handled below */ }
   add(checks, "runtime.omniroute.binding", ["127.0.0.1", "localhost"].includes(gatewayHost) ? "ok" : "error", gatewayHost ? `bound to ${gatewayHost}` : "invalid endpoint");
   const gatewayCode = await httpStatus(omniroute, "/v1/models");
-  add(checks, "runtime.omniroute.models", gatewayCode.status === 200 ? "ok" : "warn", gatewayCode.status === 401 ? `${gatewayCode.path} HTTP 401; gateway is protected and needs its access key` : `${gatewayCode.path} HTTP ${gatewayCode.status} (${gatewayCode.attempts} attempts, ${gatewayCode.durationMs}ms)`);
+  add(checks, "runtime.omniroute.models", gatewayCode.status === 200 ? "ok" : "warn", gatewayCode.status === 401 ? `${gatewayCode.path} HTTP 401; gateway is protected and needs its access key` : `${gatewayCode.path} ${answer(gatewayCode)} (${gatewayCode.attempts} attempts, ${gatewayCode.durationMs}ms)`);
 
   // CI_SERVER_URL is the Memory CLI convention. Do not use it as a Hub
   // fallback or a healthy Memory API can be misreported as a healthy Hub.
   const hub = process.env.COMPANION_HUB_BASE_URL || localProfileEndpoint("companion_hub") || "http://127.0.0.1:5002";
   const hubCode = hub ? await httpStatus(hub, ["/api/health", "/health"]) : null;
-  add(checks, "runtime.companion-hub", hubCode?.status === 200 ? "ok" : "warn", `${hubCode?.path} HTTP ${hubCode?.status} (${hubCode?.attempts} attempts, ${hubCode?.durationMs}ms); endpoint ${hub}`);
+  add(checks, "runtime.companion-hub", hubCode?.status === 200 ? "ok" : "warn", `${hubCode?.path} ${answer(hubCode)} (${hubCode?.attempts} attempts, ${hubCode?.durationMs}ms); endpoint ${hub}`);
   const memory = process.env.COMPANION_MEMORY_BASE_URL || localProfileEndpoint("companion_memory") || process.env.CI_SERVER_URL || "http://127.0.0.1:3030";
   const memoryCode = memory ? await httpStatus(memory, ["/api/health", "/health"]) : null;
-  add(checks, "runtime.companion-memory", memoryCode?.status === 200 ? "ok" : "warn", `${memoryCode?.path} HTTP ${memoryCode?.status} (${memoryCode?.attempts} attempts, ${memoryCode?.durationMs}ms); endpoint ${memory}`);
+  add(checks, "runtime.companion-memory", memoryCode?.status === 200 ? "ok" : "warn", `${memoryCode?.path} ${answer(memoryCode)} (${memoryCode?.attempts} attempts, ${memoryCode?.durationMs}ms); endpoint ${memory}`);
   workspaceCheck(checks);
 
   const summary = Object.fromEntries(["ok", "warn", "error", "info"].map((status) => [status, checks.filter((check) => check.status === status).length]));
