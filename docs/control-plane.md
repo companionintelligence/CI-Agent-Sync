@@ -8,7 +8,8 @@ servers. It stores policy and reproducible recipes, not native app state.
 
 1. `agentctl inventory` discovers clients, apps, and config roots.
 2. `agentctl doctor --json` checks command availability, config presence,
-   secret-store presence, endpoint reachability, and workspace drift.
+   secret-store presence, endpoint reachability, and workspace drift. It asks
+   1Password only with `--1password`, since asking can bring up its unlock prompt.
 3. `agentctl harness-smoke --live-local` checks each harness, the OpenClaw
    gateway when present, and sends a harmless local coding request.
 4. `agentctl conformance --json` produces the current harness/provider

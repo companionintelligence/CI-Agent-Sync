@@ -29,7 +29,7 @@ Usage:
   agentctl accept [--repo DIR] [--only IDS] [--apply] [--unproved UNIT=REASON] [--json]
   agentctl open [--bind ADDRESS] [--port PORT]    the console in a browser
   agentctl atlas [--open] [--bind ADDRESS] [--port PORT]
-  agentctl doctor [--json] [--strict]
+  agentctl doctor [--json] [--strict] [--1password]
   agentctl validate [--json]
   agentctl contrast check [--json]
   agentctl docs check [--json]
@@ -124,8 +124,9 @@ function legacy(script: string, args: string[]): number {
 
 // A person at this keyboard can answer what a secret store's command line asks. Anything
 // else that runs a doctor (the console, a backup) gets probes with no terminal at all.
+// 1Password is asked only with --1password, since asking can bring up its unlock prompt.
 async function runDoctor(args: string[]): Promise<number> {
-  return (await doctor({ json: args.includes("--json"), strict: args.includes("--strict"), terminal: process.stdin.isTTY === true })).exitCode;
+  return (await doctor({ json: args.includes("--json"), strict: args.includes("--strict"), terminal: process.stdin.isTTY === true, onePassword: args.includes("--1password") })).exitCode;
 }
 
 async function storeCommand(args: string[]): Promise<number> {

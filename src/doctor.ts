@@ -127,8 +127,8 @@ async function listOnePasswordItems(terminal: boolean): Promise<Set<string> | nu
   }
 }
 
-async function secretPresence(provider: string, terminal: boolean): Promise<"1Password" | "native migration store" | "not set"> {
-  if ((await onePasswordItems(terminal))?.has(`agent-configs-${provider}`)) return "1Password";
+async function secretPresence(provider: string, terminal: boolean, onePassword: boolean): Promise<"1Password" | "native migration store" | "not set"> {
+  if (onePassword && (await onePasswordItems(terminal))?.has(`agent-configs-${provider}`)) return "1Password";
   if (platformName() === "macos" && commandPath("security")) {
     const result = await probe(terminal, "security", ["find-generic-password", "-a", process.env.USER || "", "-s", `agent-configs/${provider}`], 2_500);
     if (result.exitCode === 0) return "native migration store";
@@ -186,10 +186,15 @@ function workspaceCheck(checks: Check[]): void {
   }
 }
 
-/** `terminal`: a person is at this process's keyboard to answer what a secret store asks. */
-export async function doctor(options: { json?: boolean; strict?: boolean; terminal?: boolean } = {}): Promise<{ exitCode: number; result: any }> {
+/**
+ * `terminal`: a person is at this process's keyboard to answer what a secret store asks.
+ * `onePassword`: ask 1Password's command line too. It can show 1Password's unlock prompt, so it
+ * is asked only on request (`agentctl doctor --1password`).
+ */
+export async function doctor(options: { json?: boolean; strict?: boolean; terminal?: boolean; onePassword?: boolean } = {}): Promise<{ exitCode: number; result: any }> {
   const checks: Check[] = [];
   const terminal = options.terminal === true;
+  const askOnePassword = options.onePassword === true;
   const required = ["node", "npm", "git", "rg"];
   for (const command of required) {
     const path = commandPath(command);
@@ -212,14 +217,19 @@ export async function doctor(options: { json?: boolean; strict?: boolean; termin
   for (const [name, path] of Object.entries(configPaths())) add(checks, `config.${name}`, existsSync(path) ? "ok" : "warn", existsSync(path) ? "present" : "missing");
 
   const op = commandPath(process.env.AGENT_CONFIGS_OP_BINARY || "op");
-  if (op) {
+  if (!op) add(checks, "credential-backend.onepassword", "warn", "1Password CLI is not installed");
+  else if (!askOnePassword) add(checks, "credential-backend.onepassword", "info", "1Password CLI installed; not asked, because it can show 1Password's unlock prompt. `agentctl doctor --1password` asks it and looks for the credentials there");
+  else {
     const vault = await probe(terminal, op, ["vault", "list", "--format=json"], 3_000);
     add(checks, "credential-backend.onepassword", vault.exitCode === 0 ? "ok" : "warn", vault.exitCode === 0 ? "1Password CLI authenticated; values are never printed" : "1Password CLI installed but not authenticated");
-  } else add(checks, "credential-backend.onepassword", "warn", "1Password CLI is not installed");
+  }
 
+  // A credential that may be in the 1Password vault no one asked is not missing.
+  const unasked = Boolean(op) && !askOnePassword && process.env.AGENT_CONFIGS_SECRET_BACKEND !== "native";
   for (const provider of ["anthropic", "openai", "openrouter", "ollama", "omlx", "companion-hub", "companion-memory", "companion-memory-cli", "cloudflare"]) {
-    const source = await secretPresence(provider, terminal);
-    add(checks, `credential.${provider}`, source === "1Password" ? "ok" : "warn", source === "not set" ? "not set; values are never printed" : `present in ${source}`);
+    const source = await secretPresence(provider, terminal, askOnePassword);
+    if (source === "not set" && unasked) add(checks, `credential.${provider}`, "info", "not in the native migration store; 1Password was not asked (`agentctl doctor --1password` asks it)");
+    else add(checks, `credential.${provider}`, source === "1Password" ? "ok" : "warn", source === "not set" ? "not set; values are never printed" : `present in ${source}`);
   }
 
   try {

@@ -58,9 +58,10 @@ function shellChecks(folder: string): void {
   assert(inventory.status === 0 && inventory.stdout.includes("missing"), `repos inventory failed without a locale: ${inventory.stderr.slice(0, 300)}`);
 }
 
-// 1Password's command line asks its questions on the controlling terminal. A doctor that no one
-// at a keyboard runs (the console's, a backup's) gives the secret stores a session of their own,
-// where there is no terminal to paint over or to read keys from.
+// 1Password's command line asks its questions on the controlling terminal, and asking it can bring
+// up 1Password's unlock prompt, so doctor asks it only with --1password. A doctor that no one at a
+// keyboard runs (the console's, a backup's) gives the secret stores a session of their own, where
+// there is no terminal to paint over or to read keys from.
 function probeSessionChecks(folder: string): void {
   const shim = join(folder, "probes");
   const log = join(folder, "probes.log");
@@ -72,10 +73,23 @@ function probeSessionChecks(folder: string): void {
   script(join(shim, "secret-tool"), ["#!/bin/sh", record, "exit 1"]);
   const closed = "http://127.0.0.1:9";
   const env = { ...process.env, HOME: join(folder, "probe-home"), USER: "tester", CI_ROOT: join(folder, "probe-ci"), PATH: [shim, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter), AGENT_CONFIGS_SECRET_BACKEND: "", AGENT_CONFIGS_OP_BINARY: join(shim, "op"), OLLAMA_HOST: closed, OMLX_BASE_URL: closed, OMNIROUTE_BASE_URL: closed, COMPANION_HUB_BASE_URL: closed, COMPANION_MEMORY_BASE_URL: closed };
-  const checked = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "doctor", "--json"], { env, input: "", encoding: "utf8", timeout: 60_000 });
-  assert(JSON.parse(checked.stdout || "{}").checks?.some((check: { id: string }) => check.id === "credential-backend.onepassword"), `doctor did not report: ${checked.stderr}`);
-  const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => line.trim().split(/\s+/));
-  assert(calls.filter(([name]) => name === "op").length === 2 && calls.some(([name]) => name !== "op"), `doctor did not probe the secret stores: ${JSON.stringify(calls)}`);
+  const run = (...args: string[]) => {
+    writeFileSync(log, "");
+    const checked = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "doctor", "--json", ...args], { env, input: "", encoding: "utf8", timeout: 60_000 });
+    const checks = (JSON.parse(checked.stdout || "{}").checks ?? []) as Array<{ id: string; status: string; detail: string }>;
+    assert(checks.some((check) => check.id === "credential-backend.onepassword"), `doctor ${args.join(" ")} did not report: ${checked.stderr}`);
+    return { checks, calls: readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => line.trim().split(/\s+/)) };
+  };
+  // Not asked for: 1Password is left alone, and doctor says how to ask it.
+  const quiet = run();
+  const backend = quiet.checks.find((check) => check.id === "credential-backend.onepassword")!;
+  assert(!quiet.calls.some(([name]) => name === "op") && quiet.calls.some(([name]) => name === "security" || name === "secret-tool"), `doctor without --1password ran: ${JSON.stringify(quiet.calls)}`);
+  assert(backend.status === "info" && backend.detail.includes("agentctl doctor --1password"), `doctor without --1password says of 1Password: ${JSON.stringify(backend)}`);
+  const credential = quiet.checks.find((check) => check.id === "credential.openai")!;
+  assert(credential.status === "info" && credential.detail.includes("1Password was not asked"), `doctor without --1password calls a credential missing that may be in 1Password: ${JSON.stringify(credential)}`);
+  // Asked for: the vault and its items, each store in a session of its own.
+  const { calls } = run("--1password");
+  assert(calls.filter(([name]) => name === "op").length === 2 && calls.some(([name]) => name !== "op"), `doctor --1password did not probe the secret stores: ${JSON.stringify(calls)}`);
   const attached = calls.filter(([, pid, group]) => pid !== group);
   assert(attached.length === 0, `a doctor with no one at the keyboard ran a secret store in its own terminal session: ${JSON.stringify(attached)}`);
 }
