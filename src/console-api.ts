@@ -499,7 +499,7 @@ export async function specSource(id: string | null, file: string | null): Promis
 export async function signOff(id: string | null, allowUnproved: boolean): Promise<{ status: number; body: Yaml }> {
   const path = repoPath(id);
   if (!path) return NO_REPO;
-  const [{ notPassed, runSpecPipeline }, { writeLockFile }, { loadXConfig }] = await Promise.all([import("./spec-pipeline.ts"), import("./spec-lock.ts"), import("./spec-literate.ts")]);
+  const [{ NAMED_NOT_RUN, notPassed, runSpecPipeline }, { writeLockFile }, { loadXConfig }] = await Promise.all([import("./spec-pipeline.ts"), import("./spec-lock.ts"), import("./spec-literate.ts")]);
   const refused = readOnlyRefusal("spec-accept", path, loadXConfig(path).config.specDir);
   if (refused) return refused;
   const pipeline = await runSpecPipeline(path);
@@ -507,7 +507,8 @@ export async function signOff(id: string | null, allowUnproved: boolean): Promis
     return { status: 409, body: { kind: "spec-accept", status: "error", message: "Sign-off refused: a check stage fails", stages: pipeline.stages } };
   }
   const saved = writeLockFile(path, { allowUnproved });
-  const signed = ["Signed off: spec/lock.json records the reviewed specs", notPassed(pipeline.stages, pipeline.unrun)].filter(Boolean).join("; ");
+  const rest = pipeline.unrun.length > NAMED_NOT_RUN ? "`agentctl spec check` lists every rule not run" : undefined;
+  const signed = ["Signed off: spec/lock.json records the reviewed specs", notPassed(pipeline.stages, pipeline.unrun), rest].filter(Boolean).join("; ");
   return { status: saved.ok ? 200 : 400, body: { kind: "spec-accept", status: saved.ok ? "ok" : "error", message: saved.ok ? signed : saved.error ?? "spec/lock.json was not written" } };
 }
 

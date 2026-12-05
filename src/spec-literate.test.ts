@@ -10,6 +10,7 @@ import {
   parseLiterateSpec,
   scaffoldNewSpec,
 } from "./spec-literate.ts";
+import { signOff } from "./console-api.ts";
 import { acceptChecks, alwaysChecks, verifyChecks } from "./spec-kit.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
 import { STAGES, auditTestCitations, freezeStages, nextStep, notPassed, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, validateJsonlTrace } from "./spec-pipeline.ts";
@@ -575,12 +576,27 @@ async function modelRunChecks(): Promise<void> {
     assert(run.length === 1 && run[0].id === "always.probe" && run[0].status === "skipped", `spec always of a literate spec reads ${JSON.stringify(run)}`);
   });
 
-  // A sign-off names the rules no run checked, beside the stages that did not pass.
-  await withTemp(async (repo) => {
-    writeRel(repo, "spec/probe.md", "# Probe\n\n## Story: Count\n\n### Counting\n\n```quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def stepNeverShrinks(old: State, new: State): bool = new.count >= old.count\n```\n");
+  // A sign-off names the rules no run checked, beside the stages that did not pass: a line each,
+  // and in the console's one sentence where the rest are listed.
+  await withTemp(async (workspace) => {
+    const repo = join(workspace, "probe-app");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const steps = [1, 2, 3, 4, 5].map((n) => `pure def stepNeverShrinks${n}(old: State, new: State): bool = new.count >= old.count - ${n}`).join("\n");
+    writeRel(repo, "spec/probe.md", `# Probe\n\n## Story: Count\n\n### Counting\n\n\`\`\`quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\npure def bump(s: State): State = { count: s.count + 1 }\n${steps}\n\`\`\`\n`);
     const { checks } = await acceptChecks({ repo, apply: false });
     const said = checks.find((check) => check.id === "accept.lock")?.detail;
-    assert(said?.includes("; rules not run: probe.stepNeverShrinks (step)"), `a sign-off over a step rule reads: ${said ?? JSON.stringify(checks)}`);
+    assert(said?.includes("; rules not run: probe.stepNeverShrinks1 (step)") && said.includes(" and 1 more"), `a sign-off over step rules reads: ${said ?? JSON.stringify(checks)}`);
+    const lines = checks.filter((check) => check.id.startsWith("unrun.")).map((check) => check.id);
+    assert(lines.length === 5 && lines.includes("unrun.probe.stepNeverShrinks5"), `a sign-off lists ${JSON.stringify(lines)}`);
+    const saved = process.env.CI_ROOT;
+    process.env.CI_ROOT = workspace;
+    try {
+      const answer = await signOff("probe-app", false);
+      assert(answer.status === 200 && String(answer.body.message).endsWith("`agentctl spec check` lists every rule not run"), `the console's sign-off answers ${JSON.stringify(answer)}`);
+    } finally {
+      if (saved === undefined) delete process.env.CI_ROOT;
+      else process.env.CI_ROOT = saved;
+    }
   });
 
   // Nothing to run passes nothing, and the rules no run checks are named.

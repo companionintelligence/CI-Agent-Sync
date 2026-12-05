@@ -1289,20 +1289,22 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
     const recorded = lit.specs.length > 0 ? `${lit.specs.length} spec(s)` : "the repository's contracts and removals";
     const unpassed = notPassed(pipeline.stages, pipeline.unrun);
     const also = unpassed ? `; ${unpassed}` : "";
+    // Every rule no run checked, a line each: the sentence names only the first few.
+    const notRun = pipeline.checks.filter((check) => check.id.startsWith("unrun."));
     if (!options.apply) {
       const diff = diffAgainstLock(options.repo);
       return {
-        checks: [{ id: "accept.lock", status: "info", detail: `would record ${recorded} into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write${also}` }],
+        checks: [...notRun, { id: "accept.lock", status: "info", detail: `would record ${recorded} into spec/lock.json (${diff.findings.length} pending item(s)); pass --apply to write${also}` }],
         records,
       };
     }
     const saved = writeLockFile(options.repo, { allowUnproved: options.unproved === true });
     if (!saved.ok) {
-      return { checks: [{ id: "accept.lock", status: "error", detail: saved.error ?? "failed to write spec/lock.json" }], records };
+      return { checks: [...notRun, { id: "accept.lock", status: "error", detail: saved.error ?? "failed to write spec/lock.json" }], records };
     }
     if (saved.lock) records.push(saved.lock as unknown as Record<string, unknown>);
     return {
-      checks: [{ id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${recorded}${also}` }],
+      checks: [...notRun, { id: "accept.lock", status: "ok", detail: `wrote ${saved.path} for ${recorded}${also}` }],
       records,
     };
   }

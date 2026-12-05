@@ -1031,10 +1031,13 @@ async function quintDefinitions(quintBin: string, entry: LaidOutModule): Promise
 const UNREAD_AS: Partial<Record<QuintRole, string>> = { initial: "the initial state", transition: "an event", guard: "a guard", always: "an invariant", sometimes: "a goal", step: "a step property", leadsTo: "a liveness rule", law: "a law", refines: "a refinement" };
 const unreadAs = (role: QuintRole): string => UNREAD_AS[role] ?? `a ${role} definition`;
 
-/** The first few of the rules not run, for a stage's reason; the check lines name them all. */
+/** How many rules not run a sentence names; the check lines name them all. */
+export const NAMED_NOT_RUN = 4;
+
+/** The first few of the rules not run, for a stage's reason or a sign-off. */
 function namedNotRun(rules: ReadonlyArray<NotRun>): string | undefined {
   if (!rules.length) return undefined;
-  const named = rules.slice(0, 4).map((rule) => `${rule.module}.${rule.decl} (${rule.kind})`);
+  const named = rules.slice(0, NAMED_NOT_RUN).map((rule) => `${rule.module}.${rule.decl} (${rule.kind})`);
   return `not run: ${named.join(", ")}${rules.length > named.length ? ` and ${rules.length - named.length} more` : ""}`;
 }
 
