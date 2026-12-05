@@ -448,6 +448,26 @@ function guardrailUpgradeChecks(): void {
   }
 }
 
+/** A managed file whose place cannot be used: `skills upgrade` fails and does not say it applied. */
+function refusedUpgradeChecks(): void {
+  const repo = tempDir("managed-refused-");
+  try {
+    writeFileSync(join(repo, "AGENTS.md"), "# Agents\n");
+    applyLinks(planLinks(repo, { agents: ["claude"], skills: [firstPartySkillIds()[0]] }));
+    rmSync(join(repo, "CLAUDE.md"));
+    mkdirSync(join(repo, "CLAUDE.md"));
+    for (const args of [[], ["--apply"]]) {
+      const run = agentctl(ROOT, "skills", "upgrade", "--repo", repo, ...args);
+      assert(run.exitCode === 1 && run.stdout.includes("CLAUDE.md is not a regular file") && !run.stdout.includes("Applied."), `skills upgrade ${args.join(" ")} with a refused file answered ${run.exitCode}: ${run.stdout}${run.stderr}`);
+      assert(args.length === 0 || run.stdout.includes("Not everything was applied."), `skills upgrade --apply did not say so: ${run.stdout}`);
+    }
+    const json = agentctl(ROOT, "skills", "upgrade", "--repo", repo, "--apply", "--json");
+    assert(json.exitCode === 1 && (JSON.parse(json.stdout) as { problem?: string }).problem?.startsWith("CLAUDE.md is not a regular file") === true, `skills upgrade --json did not name the refused file: ${json.stdout}`);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
+
 /** What a committed manifest or a typo can make `skills link`, `skills upgrade` and `ci init` do. */
 function upgradeSafetyChecks(): string[] {
   const skills = firstPartySkillIds();
@@ -636,5 +656,6 @@ export function managedFileChecks(): string[] {
   signOffRuleChecks();
   guardrailUpgradeChecks();
   linksBlockUpgradeChecks();
+  refusedUpgradeChecks();
   return [...upgradeSafetyChecks(), ...storeChangeChecks()];
 }

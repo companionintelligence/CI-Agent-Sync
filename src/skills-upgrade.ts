@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "./core.ts";
 import { CI_WORKFLOW, ciTemplate, isCiTemplate, triggersOf } from "./ci-init.ts";
 import { readLinkRecord } from "./link-record.ts";
-import { MANIFEST_FILE, STATUS_ICON, applyManaged, diffManaged, planManaged, readManifest, writeManifest, type ManagedOp, type ManagedTarget, type Manifest } from "./managed-files.ts";
+import { MANIFEST_FILE, STATUS_ICON, applyManaged, diffManaged, isRefused, planManaged, readManifest, refusalOf, writeManifest, type ManagedOp, type ManagedTarget, type Manifest } from "./managed-files.ts";
 import { applyLinks, hasFirstGuardrails, hasFirstLinksBlock, isLinkTemplate, planLinks, type LinkOp, type LinkPlan } from "./skill-links.ts";
 
 export type UpgradePlan = {
@@ -152,10 +152,13 @@ function upgrade(repo: string, parsed: ReturnType<typeof parseArgs>): number {
   const apply = parsed.flags.has("--apply");
   const result = apply ? applyUpgrade(plan) : { ops: planned, problem: undefined };
   const kept = (ops: LinkOp[]) => ops.filter((op) => op.status === "kept").length;
-  // An edit kept on purpose is not a failure; a planned write that did not happen is.
-  const failed = Boolean(result.problem) || kept(result.ops) > kept(planned);
+  // A place a managed file cannot go, and a planned write that did not happen, are failures; an
+  // edit kept on purpose is not.
+  const refused = [...(plan.links?.managed ?? []), ...plan.managed].find(isRefused);
+  const failed = Boolean(result.problem) || refused !== undefined || kept(result.ops) > kept(planned);
   if (parsed.flags.has("--json")) {
-    process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "skills-upgrade", applied: apply, repo: plan.repo, selection: plan.manifest.skills_link ?? null, ...(result.problem ? { problem: result.problem } : {}), ops: result.ops }, null, 2)}\n`);
+    const said = result.problem ?? (refused ? refusalOf(refused) : undefined);
+    process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "skills-upgrade", applied: apply, repo: plan.repo, selection: plan.manifest.skills_link ?? null, ...(said ? { problem: said } : {}), ops: result.ops }, null, 2)}\n`);
     return failed ? 1 : 0;
   }
   if (!planned.length) {
@@ -169,6 +172,7 @@ function upgrade(repo: string, parsed: ReturnType<typeof parseArgs>): number {
   }
   if (linked) console.log(`✓ ${linked} skill link(s) already in place`);
   if (result.problem) console.error(result.problem);
-  console.log(apply ? "Applied." : "Plan only (no changes); pass --apply to write.");
+  if (!apply) console.log("Plan only (no changes); pass --apply to write.");
+  else console.log(failed ? "Not everything was applied. Fix what stands in the way above, then run the command again." : "Applied.");
   return failed ? 1 : 0;
 }
