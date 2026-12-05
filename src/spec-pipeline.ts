@@ -1144,11 +1144,13 @@ async function quintDefinitions(quintBin: string, entry: LaidOutModule): Promise
 const UNREAD_AS: Partial<Record<QuintRole, string>> = { initial: "the initial state", transition: "an event", guard: "a guard", always: "an invariant", sometimes: "a goal", step: "a step property", leadsTo: "a liveness rule", law: "a law", refines: "a refinement" };
 const unreadAs = (role: QuintRole): string => UNREAD_AS[role] ?? `a ${role} definition`;
 
-/** How to write a definition so the check reads it as what it is. */
-function writeAs(name: string, role: QuintRole, state: string): string {
+/** How to write a definition so the check reads it as what it is; `effects` when it is an event returning the state beside `out`. */
+function writeAs(name: string, role: QuintRole, state: string, effects: boolean): string {
   const start = "at the start of its line";
-  if (role === "transition" && /^can[A-Z0-9_]/u.test(name)) return `\`can\` names a guard, so give the event another name and declare it with \`pure def\` ${start}, taking and returning \`${state}\``;
-  if (role === "transition") return `declare it \`pure def ${name}(s: ${state}, ...): ${state}\` ${start}`;
+  const returned = effects ? `{ state: ${state}, out: ... }` : state;
+  const taking = effects ? `taking \`${state}\` and returning \`${returned}\`` : `taking and returning \`${state}\``;
+  if (role === "transition" && /^can[A-Z0-9_]/u.test(name)) return `\`can\` names a guard, so give the event another name and declare it with \`pure def\` ${start}, ${taking}`;
+  if (role === "transition") return `declare it \`pure def ${name}(s: ${state}, ...): ${returned}\` ${start}`;
   if (role === "guard") return `declare it \`pure def ${name}(s: ${state}, ...): bool\` ${start}`;
   if (role === "initial") return `declare it \`pure val initial: ${state}\` ${start}`;
   if (role === "always" || role === "sometimes") return `declare it \`pure def ${name}(s: ${state}): bool\` or \`pure val ${name}: bool\` ${start}`;
@@ -1247,7 +1249,7 @@ export async function runSpecPipeline(
         const asRead = defined.map((def) => ({ ...def, named: named.has(`${entry.spec.moduleName} ${def.name}`) }));
         unread.push(...unreadDefinitions(entry.spec, asRead).map((item) => ({ ...item, file: entry.spec.file, state: entry.synth.stateType ?? "State" })));
       }
-      for (const item of unread) checks.push({ id: `model.${item.file}:${item.line}`, status: "error", detail: `\`${item.name}\` is ${unreadAs(item.role)} written in a form the check does not read, so the check would leave it out; ${writeAs(item.name, item.role, item.state)}` });
+      for (const item of unread) checks.push({ id: `model.${item.file}:${item.line}`, status: "error", detail: `\`${item.name}\` is ${unreadAs(item.role)} written in a form the check does not read, so the check would leave it out; ${writeAs(item.name, item.role, item.state, item.effects)}` });
 
       if (typecheckFailures.length > 0) {
         modelValid = false;

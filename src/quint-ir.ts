@@ -331,6 +331,8 @@ export type DefinitionTypes = {
   readonly asksState: boolean;
   /** It takes the state first and returns it, alone or as the `state` beside `out`. */
   readonly movesState: boolean;
+  /** It moves the state and returns it as the `state` beside `out`, not alone. */
+  readonly effects: boolean;
   /** Its types are written, not inferred. */
   readonly written: boolean;
 };
@@ -436,9 +438,12 @@ export function definitionTypes(ir: ModelIr, module: QNode): (def: ModelDef) => 
     const inferred: any = ir.types[String(def.id)];
     const found = follow(written ?? inferred).type;
     const truth = (found?.kind === "oper" ? follow(found.res).type : found)?.kind === "bool";
-    if (found?.kind !== "oper" || declared === undefined || !found.args?.length) return { truth, asksState: false, movesState: false, written: written !== undefined };
+    if (found?.kind !== "oper" || declared === undefined || !found.args?.length) return { truth, asksState: false, movesState: false, effects: false, written: written !== undefined };
     const [first] = found.args;
-    if (written !== undefined) return { truth, asksState: truth && isState(first), movesState: isState(first) && returnsState(found.res), written: true };
+    if (written !== undefined) {
+      const movesState = isState(first) && returnsState(found.res);
+      return { truth, asksState: truth && isState(first), movesState, effects: movesState && !isState(found.res), written: true };
+    }
     // Inferred: the first argument can be the state, and so can what comes back, when it is more
     // than a variable. Only a state of its own shape tells an event from a helper over its type.
     const target = state.type!;
@@ -447,8 +452,9 @@ export function definitionTypes(ir: ModelIr, module: QNode): (def: ModelDef) => 
       const bound = new Map<string, QType>();
       return shaped && result !== undefined && result.kind !== "var" && fits(first, target, bound) && fits(result, target, bound);
     };
-    const effects = follow(found.res).type;
-    const beside = effects?.kind === "rec" ? rowFields(effects.fields, new Map()).fields : undefined;
-    return { truth, asksState: truth && fits(first, target, new Map()), movesState: moves(found.res) || Boolean(beside?.has("out") && moves(beside.get("state"))), written: false };
+    const result = follow(found.res).type;
+    const beside = result?.kind === "rec" ? rowFields(result.fields, new Map()).fields : undefined;
+    const effects = !moves(found.res) && Boolean(beside?.has("out") && moves(beside.get("state")));
+    return { truth, asksState: truth && fits(first, target, new Map()), movesState: moves(found.res) || effects, effects, written: false };
   };
 }

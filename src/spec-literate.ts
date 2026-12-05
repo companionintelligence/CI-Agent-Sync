@@ -1233,7 +1233,13 @@ function readsAs(decl: QuintDecl, role: QuintRole, asks: boolean, stateType: str
 }
 
 /** A definition Quint reads at the top of a spec's module that the check does not read as what it is. */
-export type UnreadDefinition = { readonly name: string; readonly role: QuintRole; readonly line: number };
+export type UnreadDefinition = {
+  readonly name: string;
+  readonly role: QuintRole;
+  readonly line: number;
+  /** An event Quint types as returning the state beside `out`, not alone. */
+  readonly effects: boolean;
+};
 
 /**
  * Those of `defined`, the definitions Quint reads in a spec's module, that the spec's
@@ -1249,7 +1255,7 @@ export function unreadDefinitions(spec: LiterateSpec, defined: ReadonlyArray<Qui
     const role = typedRole(def, definitionHead(def.text), truths, names, spec.stateType, guards.has(`can${def.name.charAt(0).toUpperCase()}${def.name.slice(1)}`));
     if (role === "helper") return [];
     const held = spec.declarations.some((decl) => decl.name === def.name && def.line >= decl.line && def.line < decl.line + decl.raw.split("\n").length && readsAs(decl, role, def.types.asksState, spec.stateType));
-    return held ? [] : [{ name: def.name, role, line: def.line }];
+    return held ? [] : [{ name: def.name, role, line: def.line, effects: role === "transition" && def.types.effects }];
   });
 }
 

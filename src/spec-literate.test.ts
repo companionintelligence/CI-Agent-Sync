@@ -689,10 +689,15 @@ async function modelRunChecks(): Promise<void> {
     "def canBump(s) = s.count < 2",
     "pure def canHalve(s: Next): bool = true",
     "pure def canReset(s: State): State = { count: 0 }",
+    "pure def canPayOut(s: State): { state: State, out: int } = { state: s, out: 1 }",
   ].join("\n"));
   const typedNames = typed.checks.filter((check) => check.id.startsWith("model.spec/probe.md:")).map((check) => check.detail.split(" written")[0].replaceAll("`", "")).sort().join("; ");
-  assert(typedNames === "canBump is a guard; canHalve is a guard; canReset is an event; fall is an event; halve is an event; leap is an event; lower is an event; pay is an event; sink is an event", `definitions read by their types are named ${typedNames || JSON.stringify(typed.stages[0])}`);
+  assert(typedNames === "canBump is a guard; canHalve is a guard; canPayOut is an event; canReset is an event; fall is an event; halve is an event; leap is an event; lower is an event; pay is an event; sink is an event", `definitions read by their types are named ${typedNames || JSON.stringify(typed.stages[0])}`);
   assert(typed.checks.some((check) => check.detail.endsWith("declare it `pure def sink(s: State, ...): State` at the start of its line")), `an unread event is not told how to be written: ${JSON.stringify(typed.checks)}`);
+  // One that returns the state beside `out` is told the form with `out`.
+  const advice = (name: string) => typed.checks.find((check) => check.detail.startsWith(`\`${name}\` is`))?.detail.split("; ").slice(1).join("; ");
+  assert(advice("pay") === "declare it `pure def pay(s: State, ...): { state: State, out: ... }` at the start of its line", `an unread event with effects is told ${advice("pay")}`);
+  assert(advice("canPayOut")?.endsWith("taking `State` and returning `{ state: State, out: ... }`") && advice("canReset")?.endsWith("taking and returning `State`"), `events named like guards are told ${advice("canPayOut")} and ${advice("canReset")}`);
   // One without types that another definition names is a helper, in its own spec or another, and
   // one with a guard named for it is an event wherever it is named.
   const helped = await pipelineOf("pure def clamp(s) = { count: if (s.count > 5) 5 else s.count }\npure def bump(s: State): State = clamp({ count: s.count + 1 })\npure def alwaysAtMostFive(s: State): bool = s.count <= 5");
