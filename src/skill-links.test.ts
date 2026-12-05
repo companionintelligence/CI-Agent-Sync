@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { ROOT, runCommand } from "./core.ts";
 import { skillLinks } from "./console-api.ts";
-import { LINKS_BEGIN, applyLinks, firstPartySkillIds, planLinks, type LinkOp } from "./skill-links.ts";
+import { LINKS_BEGIN, applyLinks, firstPartySkillIds, planLinks, projectLinkTargets, type LinkOp } from "./skill-links.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -77,7 +77,7 @@ export async function skillLinkChecks(): Promise<void> {
     {
       const { repo } = fixture(dir, "plain");
       const done = apply(repo);
-      assert(done.every((op) => op.status !== "conflict"), `a plain repository had a conflict: ${JSON.stringify(done)}`);
+      assert(done.every((op) => op.status !== "kept"), `a plain repository kept something back: ${JSON.stringify(done)}`);
       for (const folder of [".claude/skills", ".agents/skills"]) {
         assert(readlinkSync(join(repo, folder, skill)) === join(ROOT, "skills", skill), `${folder}/${skill} was not linked to the store`);
       }
@@ -105,9 +105,9 @@ export async function skillLinkChecks(): Promise<void> {
       const done = apply(repo);
       const moved = changes(before, snapshot(outside));
       assert(moved.length === 0, `skills link made something outside the repository through a symlinked ${item.rel}: ${moved.join("; ")}`);
-      assert(find(done, "link", item.refused)?.status === "conflict", `a symlinked ${item.rel} was not a conflict: ${JSON.stringify(done)}`);
+      assert(find(done, "link", `${item.refused}/${skill}`)?.status === "kept", `a symlinked ${item.rel} did not keep the link back: ${JSON.stringify(done)}`);
       assert(present(join(repo, item.other, skill)), `a symlinked ${item.rel} stopped ${item.other} being linked`);
-      if (item.rel === ".claude") assert(find(done, "guardrails", ".claude/settings.json")?.status === "conflict", "the guardrails were planned through a symlinked .claude");
+      if (item.rel === ".claude") assert(find(done, "guardrails", ".claude/settings.json")?.status === "kept", "the guardrails were planned through a symlinked .claude");
     }
     {
       // A chain of symlinks inside the repository that ends outside it.
@@ -116,7 +116,7 @@ export async function skillLinkChecks(): Promise<void> {
       link(repo, ".claude", "config");
       const before = snapshot(outside);
       const done = apply(repo);
-      assert(changes(before, snapshot(outside)).length === 0 && find(done, "link", ".claude/skills")?.status === "conflict", "a chain of symlinks took a link out of the repository");
+      assert(changes(before, snapshot(outside)).length === 0 && find(done, "link", `.claude/skills/${skill}`)?.status === "kept", "a chain of symlinks took a link out of the repository");
     }
 
     // CLAUDE.md, .gitignore and .claude/settings.json are never written through a symlink,
@@ -135,10 +135,10 @@ export async function skillLinkChecks(): Promise<void> {
         const moved = changes(before, snapshot(outside));
         assert(moved.length === 0, `skills link wrote through a symlinked ${rel} to a ${kind} outside the repository: ${moved.join("; ")}`);
         if (rel === ".gitignore") {
-          assert(find(done, "gitignore", ".gitignore")?.status === "conflict", "a symlinked .gitignore was not a conflict");
+          assert(find(done, "gitignore", ".gitignore")?.status === "kept", "a symlinked .gitignore was not kept back");
           assert(!present(join(repo, ".claude", "skills", skill)) && !present(join(repo, ".agents", "skills", skill)), "a link was made that a symlinked .gitignore cannot keep out of Git");
         } else {
-          assert(find(done, rel === "CLAUDE.md" ? "claude-md" : "guardrails", rel)?.status === "skip", `a symlinked ${rel} was not left alone`);
+          assert(find(done, rel === "CLAUDE.md" ? "claude-md" : "guardrails", rel)?.status === "kept", `a symlinked ${rel} was not left alone`);
         }
       }
     }
@@ -158,14 +158,14 @@ export async function skillLinkChecks(): Promise<void> {
       const before = snapshot(outside);
       const done = applyLinks(plan);
       assert(changes(before, snapshot(outside)).length === 0, "a stale plan was applied through a symlinked .claude");
-      assert(find(done, "link", `.claude/skills/${skill}`)?.status === "conflict" && find(done, "guardrails", ".claude/settings.json")?.status === "conflict", `a stale plan did not report the symlinked .claude: ${JSON.stringify(done)}`);
+      assert(find(done, "link", `.claude/skills/${skill}`)?.status === "kept" && find(done, "guardrails", ".claude/settings.json")?.status === "kept", `a stale plan did not report the symlinked .claude: ${JSON.stringify(done)}`);
     }
 
     // A repository that does not exist is refused, and nothing is created for it.
     {
       const missing = join(dir, "missing", "repo");
       const done = apply(missing);
-      assert(!present(join(dir, "missing")) && done.some((op) => op.status === "conflict"), "skills link created a repository that does not exist");
+      assert(!present(join(dir, "missing")) && done.some((op) => op.status === "kept"), "skills link created a repository that does not exist");
     }
 
     // The command fails and the console warns, and neither writes outside the repository.
@@ -192,7 +192,8 @@ export async function skillLinkChecks(): Promise<void> {
       process.env.CI_ROOT = workspace;
       try {
         const before = snapshot(outside);
-        const result = await skillLinks("linked", [], true, true);
+        // The console links only the agents someone chose; here, the store's default ones.
+        const result = await skillLinks("linked", projectLinkTargets().default_agents, true, true);
         assert(result.status === 200 && result.body.status === "warn" && changes(before, snapshot(outside)).length === 0, `the console's Link skills wrote outside the repository: ${JSON.stringify(result.body)}`);
       } finally {
         if (saved === undefined) delete process.env.CI_ROOT;
