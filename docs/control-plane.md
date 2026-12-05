@@ -31,7 +31,7 @@ servers. It stores policy and reproducible recipes, not native app state.
    envelope; attach fresh Fleet QA and Portal evidence separately.
 9. `agentctl ledger plan|approve|complete|cancel|list` records a short-lived,
    explicit approval before a downstream mutation. The ledger never performs
-   the mutation itself.
+   the mutation itself. Its rules are in [ledger.md](ledger.md).
 10. `agentctl profile list|show NAME --json` exposes the same CEO,
    engineering, and marketing policy bundles to any harness without copying
    native app state or credentials.

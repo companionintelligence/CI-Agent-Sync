@@ -362,6 +362,7 @@ portable recovery model are documented in
 tiers described by [docs/harness-parity.md](docs/harness-parity.md). The
 cross-surface readiness schema, portable evidence bundle, and approval ledger
 are defined in [integrations/operator-contract.yaml](integrations/operator-contract.yaml).
+The ledger's rules are described in [docs/ledger.md](docs/ledger.md).
 Workflow packs for CEO, engineering, and marketing work are in
 [integrations/workflow-packs.yaml](integrations/workflow-packs.yaml).
 

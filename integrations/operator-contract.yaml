@@ -37,6 +37,19 @@ action_ledger:
   receipt_forwarding: bounded_audit_fields_only
   credential_values_never_returned: true
   terminal_states: [completed, cancelled, expired]
+  id_format: ledger-<yyyymmddThhmmssZ>-<8 hex digits>
+  ids_must_match_plan_format: true
+  record_id_must_match_file_name: true
+  expired_when_approve_or_complete_is_late: true
+  # Status alone does not show expiry: a record no command touches after its
+  # window keeps its status.
+  callers_must_check_expires_at: true
+  ttl_default_seconds: 1800
+  # The default ceiling is a proposal for the owner; see CI-Agent-Sync:docs/ledger.md.
+  ttl_ceiling_seconds: 86400
+  ttl_ceiling_env: AGENT_CONFIGS_LEDGER_TTL_CEILING
+  writes_hold_exclusive_lock: true
+  rules: CI-Agent-Sync:docs/ledger.md
 
 verification_report:
   command: ./bin/agentctl spec check --repo . --json
