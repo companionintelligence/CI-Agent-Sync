@@ -454,6 +454,6 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
   run ([what each stage runs](verification.md#commands)).
 - `agentctl spec review` and `agentctl spec accept --apply` track per-document, per-story,
   per-rule (prose + Quint + transitive dependencies), and `//@` contract fingerprints in
-  `spec/lock.json`. A dependency the ledger does not list counts as signed off while the
-  ledger records the rule that defines it as that rule reads now.
+  `spec/lock.json`. A dependency the lock does not list counts as signed off while the
+  lock records the rule that defines it as that rule reads now.
 - `agentctl spec studio` launches the loopback-only Stories · Live Layout · States Graph UI.
