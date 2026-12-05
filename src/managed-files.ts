@@ -257,9 +257,10 @@ export function writeManifest(repo: string, manifest: Manifest): boolean {
  * repository, is inside .git, sits under a symlinked folder that leads out of it or into .git, or
  * is itself a symlink or a folder. The nearest existing ancestor is resolved, so a folder that
  * does not exist yet is fine. With `link`, the path itself may be a symlink (one `skills link`
- * made or will make); it is still never written through.
+ * made or will make); it is still never written through. With `direct`, no folder on the way may
+ * be a symlink, even one that stays inside the repository.
  */
-export function resolveInRepo(repo: string, rel: string, options: { link?: boolean } = {}): string | { problem: string; link?: boolean } {
+export function resolveInRepo(repo: string, rel: string, options: { link?: boolean; direct?: boolean } = {}): string | { problem: string; link?: boolean } {
   if (isAbsolute(rel) || rel.split(/[\\/]/u).some((part) => part === "..")) return { problem: `${rel} leaves the repository` };
   if (insideGit(rel)) return { problem: `${rel} is inside .git, which CI Agent Sync never writes` };
   const root = resolve(repo);
@@ -279,6 +280,21 @@ export function resolveInRepo(repo: string, rel: string, options: { link?: boole
     if (insideGit(relative(realRoot, real))) return { problem: `${rel} is under a symlinked folder that leads into .git` };
   } catch {
     return { problem: `${rel} could not be resolved` };
+  }
+  if (options.direct) {
+    // Git matches a .gitignore line against the path where it finds a file, never through a
+    // symlink, so the line naming a link made through a symlinked folder would not keep it out.
+    let at = root;
+    for (const part of relative(root, dirname(path)).split(sep).filter(Boolean)) {
+      at = join(at, part);
+      let stat;
+      try {
+        stat = lstatSync(at);
+      } catch {
+        break;
+      }
+      if (stat.isSymbolicLink()) return { problem: `${rel} is reached through the symlink ${relative(root, at)}, where Git would not match the .gitignore line that names it` };
+    }
   }
   if (options.link) return path;
   try {

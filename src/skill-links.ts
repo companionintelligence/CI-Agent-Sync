@@ -168,8 +168,9 @@ function planLinkAt(repo: string, rel: string, skill: string, wanted: boolean, k
   const step = (status: LinkStatus, detail: string, extra: Partial<LinkStep> = {}): LinkStep => ({ path: rel, skill, status, detail, to, ignore: false, ...extra });
   const dropped = recorded ? { entry: null } : {};
   const stale = `this store no longer has the ${skill} skill; remove the link when you are done with it (rm ${rel}), and .gitignore keeps listing it`;
-  // A folder that leads out of the repository or into .git is not looked into.
-  const where = resolveInRepo(repo, rel, { link: true });
+  // A folder that leads out of the repository or into .git is not looked into, and nothing is
+  // linked through any symlinked folder: .gitignore names a link by its plain path.
+  const where = resolveInRepo(repo, rel, { link: true, direct: true });
   if (typeof where !== "string") {
     if (wanted) return step("kept", `${where.problem}; nothing linked`);
     return recorded ? step("skip", `${where.problem}; left alone`) : undefined;
@@ -417,7 +418,7 @@ function repoint(path: string, from: string, to: string): { status: LinkStatus; 
 }
 
 function makeLink(repo: string, step: LinkStep): { status: LinkStatus; detail: string } {
-  const path = resolveInRepo(repo, step.path, { link: true });
+  const path = resolveInRepo(repo, step.path, { link: true, direct: true });
   if (typeof path !== "string") return { status: "kept", detail: `${path.problem}; nothing linked` };
   if (step.status === "upgrade") return repoint(path, step.from!, step.to);
   try {

@@ -136,7 +136,7 @@ export async function skillLinkChecks(): Promise<void> {
       { name: "claude-in-repo", setup: (repo) => { mkdirSync(join(repo, "shared")); link(repo, ".claude", "shared"); }, refused: ".claude/skills", other: ".agents/skills", guardrails: "create" },
       { name: "skills-to-root", setup: (repo) => link(repo, ".claude/skills", ".."), refused: ".claude/skills", other: ".agents/skills", guardrails: "create" },
       { name: "agents-share-claude", setup: (repo) => { mkdirSync(join(repo, ".claude", "skills"), { recursive: true }); link(repo, ".agents/skills", "../.claude/skills"); }, refused: ".agents/skills", other: ".claude/skills", guardrails: "create" },
-      { name: "claude-into-git", setup: (repo) => { mkdirSync(join(repo, ".git")); link(repo, ".claude", ".git"); }, refused: ".claude/skills", other: ".agents/skills", guardrails: "conflict" },
+      { name: "claude-into-git", setup: (repo) => { mkdirSync(join(repo, ".git")); link(repo, ".claude", ".git"); }, refused: ".claude/skills", other: ".agents/skills", guardrails: "kept" },
     ];
     for (const item of insideCases) {
       const { repo } = fixture(dir, item.name);
@@ -147,7 +147,7 @@ export async function skillLinkChecks(): Promise<void> {
       } catch (error) {
         assert(false, `skills link failed on ${item.name}: ${(error as Error).message}`);
       }
-      assert(find(done, "link", item.refused)?.status === "conflict", `${item.name}: ${item.refused} reached through a symlink was not a conflict: ${JSON.stringify(done)}`);
+      assert(find(done, "link", `${item.refused}/${skill}`)?.status === "kept", `${item.name}: ${item.refused} reached through a symlink did not keep the link back: ${JSON.stringify(done)}`);
       assert(present(join(repo, item.other, skill)), `${item.name}: ${item.other} was not linked`);
       const loose = unignored(repo);
       assert(loose.length === 0, `${item.name}: links were made where the .gitignore block does not name them: ${loose.join(", ")}`);
