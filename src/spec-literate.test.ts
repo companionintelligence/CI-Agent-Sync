@@ -693,6 +693,17 @@ async function modelRunChecks(): Promise<void> {
   const typedNames = typed.checks.filter((check) => check.id.startsWith("model.spec/probe.md:")).map((check) => check.detail.split(" written")[0].replaceAll("`", "")).sort().join("; ");
   assert(typedNames === "canBump is a guard; canHalve is a guard; canReset is an event; fall is an event; halve is an event; leap is an event; lower is an event; pay is an event; sink is an event", `definitions read by their types are named ${typedNames || JSON.stringify(typed.stages[0])}`);
   assert(typed.checks.some((check) => check.detail.endsWith("declare it `pure def sink(s: State, ...): State` at the start of its line")), `an unread event is not told how to be written: ${JSON.stringify(typed.checks)}`);
+  // One without types that another definition names is a helper, in its own spec or another, and
+  // one with a guard named for it is an event wherever it is named.
+  const helped = await pipelineOf("pure def clamp(s) = { count: if (s.count > 5) 5 else s.count }\npure def bump(s: State): State = clamp({ count: s.count + 1 })\npure def alwaysAtMostFive(s: State): bool = s.count <= 5");
+  assert(stage(helped, "model").status === "ok" && property(helped, "alwaysAtMostFive") === "holds", `a helper without types reads ${JSON.stringify([helped.stages[0], helped.checks])}`);
+  await withTemp(async (repo) => {
+    writeRel(repo, "spec/counter/index.md", "# Counter\n\n## Story: Count\n\n### Counting\n\n```quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\npure def bump(s: State): State = { count: s.count + 1 }\npure def clamp(s) = { count: if (s.count > 5) 5 else s.count }\npure def sink(s) = { count: -100 }\npure def canSink(s: State): bool = sink(s).count > 0\n```\n");
+    writeRel(repo, "spec/counter/limits.md", '# Limits\n\n## Story: Limit\n\n### Limiting\n\n```quint\nimport counter.* from "./index"\npure def leap(s: State): State = clamp({ count: s.count + 10 })\n```\n');
+    const { checks } = await runSpecPipeline(repo);
+    const unreadHere = checks.filter((check) => check.id.startsWith("model.spec/")).map((check) => `${check.id} ${check.detail.split(" written")[0]}`);
+    assert(JSON.stringify(unreadHere) === JSON.stringify(["model.spec/counter/index.md:12 `sink` is an event"]), `a helper another spec calls and a guarded event read ${JSON.stringify(unreadHere)}`);
+  });
 
   // Values named like rules run nothing, and a rule written as a function runs on the state. An
   // `if`, a `match` or a name that can only be a truth value is run without its type; a body

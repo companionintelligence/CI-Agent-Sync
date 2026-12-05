@@ -8,7 +8,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { homedir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
 import { commandPath, makeWorkFolder, removeWorkFolder, runCommandAsync, safeDetail } from "./core.ts";
-import { definitionTypes, loadModelIr, moduleDeclarations, QUINT_PINNED, SEED, quintEnv } from "./quint-ir.ts";
+import { definitionTypes, loadModelIr, moduleDeclarations, namedDefinitions, QUINT_PINNED, SEED, quintEnv } from "./quint-ir.ts";
 import { MISPLACED_WHY, misplaced } from "./repo-paths.ts";
 import { quintExecution, quintResultLine, stepsTaken } from "./spec-kit.ts";
 import { blankComments, isStepTransition, loadLiterateSpecs, loadXConfig, sha256Hex, unreadDefinitions, writtenDefinition, type LiterateRule, type LiterateSpec, type QuintDecl, type QuintDefinition, type QuintRole, type UnreadDefinition, type XConfig } from "./spec-literate.ts";
@@ -1119,20 +1119,25 @@ function rulesNotRun(entries: ReadonlyArray<LaidOutModule>): { readonly always: 
   return found;
 }
 
-/** The definitions the rule blocks write in a module, as Quint reads and types them, or undefined when it wrote no types. */
-async function quintDefinitions(quintBin: string, entry: LaidOutModule): Promise<QuintDefinition[] | undefined> {
+/**
+ * The definitions the rule blocks write in a module, as Quint reads and types them, without
+ * whether another names them, and the definitions of any module they name (namedDefinitions);
+ * undefined when Quint wrote no types.
+ */
+async function quintDefinitions(quintBin: string, entry: LaidOutModule): Promise<{ readonly defined: ReadonlyArray<Omit<QuintDefinition, "named">>; readonly names: ReadonlySet<string> } | undefined> {
   const read = await loadModelIr(dirname(entry.absQnt), basename(entry.absQnt), { quint: quintBin, version: QUINT_PINNED, timeoutMs: 60_000 });
   if (!read.ok) return undefined;
   const module = read.ir.modules.find((item) => item.name === entry.spec.moduleName);
   if (!module) return undefined;
   const types = definitionTypes(read.ir, module);
   const lines = blankComments(entry.synth.code).split("\n");
-  return moduleDeclarations(read.ir, module).flatMap((def) => {
+  const written = moduleDeclarations(read.ir, module).flatMap((def) => {
     const at = def.kind === "def" && def.loc?.file === read.ir.source ? def.loc : undefined;
     const line = at ? entry.synth.specLines[at.line - 1] : undefined;
     const text = at && line !== undefined ? writtenDefinition(lines, at.line, at.col) : undefined;
-    return line === undefined || text === undefined ? [] : [{ name: def.name, line, text, types: types(def) }];
+    return line === undefined || text === undefined ? [] : [{ def, line, text }];
   });
+  return { defined: written.map(({ def, line, text }) => ({ name: def.name, line, text, types: types(def) })), names: namedDefinitions(read.ir, written.map(({ def }) => def)) };
 }
 
 /** What a definition the check does not read is, in a check line. */
@@ -1213,6 +1218,9 @@ export async function runSpecPipeline(
       /** Definitions Quint reads that this check does not, so it would run nothing for them. */
       const unread: Array<UnreadDefinition & { file: string; state: string }> = [];
       let uncompared = false;
+      const typed: Array<{ readonly entry: LaidOutModule; readonly defined: ReadonlyArray<Omit<QuintDefinition, "named">> }> = [];
+      /** What the definitions of every spec name, so a helper one spec writes and another calls is known as one. */
+      const named = new Set<string>();
       for (const entry of synthesizedEntries) {
         const res = await runCommandAsync(quintBin, ["typecheck", entry.absQnt], {
           cwd: dirname(entry.absQnt),
@@ -1228,9 +1236,16 @@ export async function runSpecPipeline(
           checks.push({ id: `model.${entry.spec.file}`, status: "error", detail });
           continue;
         }
-        const defined = await quintDefinitions(quintBin, entry);
-        if (defined === undefined) uncompared = true;
-        else unread.push(...unreadDefinitions(entry.spec, defined).map((item) => ({ ...item, file: entry.spec.file, state: entry.synth.stateType ?? "State" })));
+        const read = await quintDefinitions(quintBin, entry);
+        if (read === undefined) uncompared = true;
+        else {
+          typed.push({ entry, defined: read.defined });
+          for (const name of read.names) named.add(name);
+        }
+      }
+      for (const { entry, defined } of typed) {
+        const asRead = defined.map((def) => ({ ...def, named: named.has(`${entry.spec.moduleName} ${def.name}`) }));
+        unread.push(...unreadDefinitions(entry.spec, asRead).map((item) => ({ ...item, file: entry.spec.file, state: entry.synth.stateType ?? "State" })));
       }
       for (const item of unread) checks.push({ id: `model.${item.file}:${item.line}`, status: "error", detail: `\`${item.name}\` is ${unreadAs(item.role)} written in a form the check does not read, so the check would leave it out; ${writeAs(item.name, item.role, item.state)}` });
 

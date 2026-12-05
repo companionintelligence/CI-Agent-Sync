@@ -331,7 +331,28 @@ export type DefinitionTypes = {
   readonly asksState: boolean;
   /** It takes the state first and returns it, alone or as the `state` beside `out`. */
   readonly movesState: boolean;
+  /** Its types are written, not inferred. */
+  readonly written: boolean;
 };
+
+/**
+ * The top-level definitions of `ir`'s modules that `from`, some of its definitions, name other
+ * than themselves: in a call, or as a value passed on. Each as its module's name and its own,
+ * with a space between.
+ */
+export function namedDefinitions(ir: ModelIr, from: ReadonlyArray<ModelDef>): Set<string> {
+  const owners = new Map<number, string>(ir.modules.flatMap((module) => (module.declarations ?? []).map((decl: QNode) => [decl.id, `${module.name} ${decl.name}`] as const)));
+  const named = new Set<string>();
+  for (const def of from) {
+    walkExpr(def.node.expr, (node) => {
+      if (node.kind !== "name" && node.kind !== "app") return;
+      const target = ir.table[String(node.id)]?.id;
+      const owner = target === undefined || target === def.id ? undefined : owners.get(target);
+      if (owner !== undefined) named.add(owner);
+    });
+  }
+  return named;
+}
 
 /** The fields of a record, tuple or sum row, and the variable that stands for any others. */
 function rowFields(row: any, bound: ReadonlyMap<string, QType>): { readonly fields: Map<string, QType>; readonly rest?: string } {
@@ -415,9 +436,9 @@ export function definitionTypes(ir: ModelIr, module: QNode): (def: ModelDef) => 
     const inferred: any = ir.types[String(def.id)];
     const found = follow(written ?? inferred).type;
     const truth = (found?.kind === "oper" ? follow(found.res).type : found)?.kind === "bool";
-    if (found?.kind !== "oper" || declared === undefined || !found.args?.length) return { truth, asksState: false, movesState: false };
+    if (found?.kind !== "oper" || declared === undefined || !found.args?.length) return { truth, asksState: false, movesState: false, written: written !== undefined };
     const [first] = found.args;
-    if (written !== undefined) return { truth, asksState: truth && isState(first), movesState: isState(first) && returnsState(found.res) };
+    if (written !== undefined) return { truth, asksState: truth && isState(first), movesState: isState(first) && returnsState(found.res), written: true };
     // Inferred: the first argument can be the state, and so can what comes back, when it is more
     // than a variable. Only a state of its own shape tells an event from a helper over its type.
     const target = state.type!;
@@ -428,6 +449,6 @@ export function definitionTypes(ir: ModelIr, module: QNode): (def: ModelDef) => 
     };
     const effects = follow(found.res).type;
     const beside = effects?.kind === "rec" ? rowFields(effects.fields, new Map()).fields : undefined;
-    return { truth, asksState: truth && fits(first, target, new Map()), movesState: moves(found.res) || Boolean(beside?.has("out") && moves(beside.get("state"))) };
+    return { truth, asksState: truth && fits(first, target, new Map()), movesState: moves(found.res) || Boolean(beside?.has("out") && moves(beside.get("state"))), written: false };
   };
 }

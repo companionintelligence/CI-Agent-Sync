@@ -1185,6 +1185,8 @@ export type QuintDefinition = {
   /** Its text from `val`, `def`, `temporal` or `run` on, with the lines after it. */
   readonly text: string;
   readonly types: DefinitionTypes;
+  /** Another definition a spec writes names it: calls it, or passes it on as a value. */
+  readonly named: boolean;
 };
 
 /**
@@ -1200,15 +1202,24 @@ export function writtenDefinition(lines: ReadonlyArray<string>, line: number, co
   return `${keyword.replace(/\s+/gu, " ")} ${[at.slice(column - 1), ...lines.slice(line, line + HEAD_LINES)].map((each) => each.trim()).join(" ")}`;
 }
 
-/** What a definition is, by its name and by Quint's types. */
-function typedRole(def: QuintDefinition, head: DefinitionHead | undefined, truths: ReadonlySet<string>, names: TruthNames, stateType: string | undefined): QuintRole {
+/**
+ * Whether a definition Quint types as taking the state first and returning it is an event: one
+ * with its types written always is, and one without them unless another definition names it,
+ * as a helper is named, and no guard is named for it.
+ */
+function movesAsEvent(def: QuintDefinition, guarded: boolean): boolean {
+  return def.types.movesState && (def.types.written || !def.named || guarded);
+}
+
+/** What a definition is, by its name and by Quint's types; `guarded` when a guard is named for it. */
+function typedRole(def: QuintDefinition, head: DefinitionHead | undefined, truths: ReadonlySet<string>, names: TruthNames, stateType: string | undefined, guarded: boolean): QuintRole {
   const rule = ruleNamed(def.name);
   const value = valueRole(def.name).role;
   if (rule && head?.params !== undefined) return rule.role;
   if (rule) return def.types.truth && (head?.returnType !== undefined || value === "helper") ? rule.role : value;
   const named = prefixRole(def.name, undefined);
   if (!named && /^can[A-Z]/u.test(def.name) && def.types.asksState) return "guard";
-  if (!named && value === "helper" && def.types.movesState) return "transition";
+  if (!named && value === "helper" && movesAsEvent(def, guarded)) return "transition";
   if (!head) return named?.role ?? value;
   const { role } = definitionRole(head, truths, names);
   return role === "helper" && isTransition(splitParams(head.params ?? ""), head.returnType, stateType) ? "transition" : role;
@@ -1233,8 +1244,9 @@ export function unreadDefinitions(spec: LiterateSpec, defined: ReadonlyArray<Qui
   const blocks = spec.rules.flatMap((rule) => rule.quintBlocks.map((block) => block.code));
   const truths = truthTypes(blocks);
   const names = truthNames(blocks, truths);
+  const guards = new Set(defined.map((def) => def.name).filter((name) => /^can[A-Z]/u.test(name)));
   return defined.flatMap((def) => {
-    const role = typedRole(def, definitionHead(def.text), truths, names, spec.stateType);
+    const role = typedRole(def, definitionHead(def.text), truths, names, spec.stateType, guards.has(`can${def.name.charAt(0).toUpperCase()}${def.name.slice(1)}`));
     if (role === "helper") return [];
     const held = spec.declarations.some((decl) => decl.name === def.name && def.line >= decl.line && def.line < decl.line + decl.raw.split("\n").length && readsAs(decl, role, def.types.asksState, spec.stateType));
     return held ? [] : [{ name: def.name, role, line: def.line }];
