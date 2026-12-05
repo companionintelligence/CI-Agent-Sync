@@ -23,6 +23,7 @@ import { ROOT, readYaml } from "./core.ts";
 import { LINK_RECORD_FILE, readLinkRecord, writeLinkRecord, type LinkEntry, type LinkRecord } from "./link-record.ts";
 import { MANIFEST_FILE, applyManaged, currentText, errorCode, findBlock, isRefused, planManaged, readManifest, resolveInRepo, unionSelection, writeManifest, type BlockTarget, type FileTarget, type ManagedOp, type ManagedTarget, type Manifest } from "./managed-files.ts";
 import { misplaced } from "./repo-paths.ts";
+import { BLOCK_BEGIN, BLOCK_END } from "./verification.ts";
 
 export const LINKS_BEGIN = "# agent-sync:links:begin";
 export const LINKS_END = "# agent-sync:links:end";
@@ -122,6 +123,12 @@ export function selectionProblem(options: { agents?: string[]; skills?: string[]
     if (!options.skills.length || unknown.length) return `${unknown.length ? `unknown skill: ${unknown.join(", ")}` : "no skill named"}; name first-party skills (agentctl skills plan lists them) or all`;
   }
   return undefined;
+}
+
+/** Whether an instruction file carries the managed spec workflow block, as `spec block` finds it. */
+function hasSpecBlock(text: string): boolean {
+  const begin = text.indexOf(BLOCK_BEGIN);
+  return begin >= 0 && text.indexOf(BLOCK_END, begin) > begin;
 }
 
 function readIfFile(path: string): string | null {
@@ -343,14 +350,18 @@ export function planLinks(repoDir: string, options: { agents?: string[]; skills?
 
   // CLAUDE.md imports AGENTS.md, so one instruction file serves every harness. A CLAUDE.md the
   // person wrote gets a marked import block appended, never a rewrite. Once recorded, it stays
-  // in the plan, so an upgrade reaches it.
+  // in the plan, so an upgrade reaches it. A CLAUDE.md that carries the spec workflow block
+  // (`spec block` writes it into AGENTS.md and CLAUDE.md alike) gets no new import: Claude would
+  // read that block twice.
   if (agents.includes("claude") || manifest.managed["CLAUDE.md"] || manifest.managed["CLAUDE.md#agent-sync:imports"]) {
     const text = readIfFile(join(repo, "CLAUDE.md"));
     const wholeFile = { kind: "file", path: "CLAUDE.md", template: LINK_TEMPLATES.claudeMd.id, version: LINK_TEMPLATES.claudeMd.version, content: "@AGENTS.md\n", ownSymlink: true } as const;
     const importBlock = { kind: "block", path: "CLAUDE.md", block: "agent-sync:imports", begin: IMPORTS_BEGIN, end: IMPORTS_END, template: LINK_TEMPLATES.claudeImport.id, version: LINK_TEMPLATES.claudeImport.version, content: [IMPORTS_BEGIN, "@AGENTS.md", IMPORTS_END].join("\n"), ownSymlink: true } as const;
+    const imported = Boolean(manifest.managed["CLAUDE.md#agent-sync:imports"]) || (text?.includes(IMPORTS_BEGIN) ?? false);
     if (!existsSync(join(repo, "AGENTS.md"))) ops.push({ kind: "claude-md", path: "CLAUDE.md", status: "skip", detail: "no AGENTS.md yet; `agentctl spec block --repo . --apply` writes the loop into it" });
     else if (text === null || text === wholeFile.content || manifest.managed["CLAUDE.md"]) manage("claude-md", wholeFile);
-    else if (manifest.managed["CLAUDE.md#agent-sync:imports"] || text.includes(IMPORTS_BEGIN) || !/^@AGENTS\.md\s*$/mu.test(text)) manage("claude-md", importBlock);
+    else if (!imported && hasSpecBlock(text) && inspect(join(repo, "CLAUDE.md")).kind !== "link") ops.push({ kind: "claude-md", path: "CLAUDE.md", status: "skip", detail: "already carries the spec workflow block that AGENTS.md holds (`agentctl spec block` writes it into both), so an @AGENTS.md import would give Claude those instructions twice; nothing added" });
+    else if (imported || !/^@AGENTS\.md\s*$/mu.test(text)) manage("claude-md", importBlock);
     else ops.push({ kind: "claude-md", path: "CLAUDE.md", status: "present", detail: "already imports @AGENTS.md (your own line; not managed)" });
   }
 

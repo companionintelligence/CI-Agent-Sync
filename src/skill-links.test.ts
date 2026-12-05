@@ -9,7 +9,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { ROOT, runCommand } from "./core.ts";
 import { skillLinks } from "./console-api.ts";
+import { readManifest } from "./managed-files.ts";
 import { LINKS_BEGIN, applyLinks, firstPartySkillIds, planLinks, projectLinkTargets, type LinkOp } from "./skill-links.ts";
+import { BLOCK_BEGIN } from "./verification.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -185,6 +187,27 @@ export async function skillLinkChecks(): Promise<void> {
       link(repo, "CLAUDE.md", "AGENTS.md");
       apply(repo);
       assert(readFileSync(join(repo, "AGENTS.md"), "utf8") === "# Agents\n", "skills link wrote through CLAUDE.md into AGENTS.md");
+    }
+
+    // CLAUDE.md and AGENTS.md as `spec block` leaves them, each with the spec workflow block: an
+    // import would make Claude read the block twice, so none is added, and the plan says why.
+    {
+      const { repo } = fixture(dir, "claude-has-block");
+      writeFileSync(join(repo, "CLAUDE.md"), "# Claude\n");
+      for (const args of [["spec", "init", "--repo", repo, "--apply"], ["spec", "block", "--repo", repo, "--apply"]]) {
+        const run = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), ...args], { cwd: ROOT, timeoutMs: 60_000 });
+        assert(run.exitCode === 0, `agentctl ${args.join(" ")} failed: ${run.stdout}${run.stderr}`);
+      }
+      const claude = readFileSync(join(repo, "CLAUDE.md"), "utf8");
+      assert(claude.includes(BLOCK_BEGIN) && readFileSync(join(repo, "AGENTS.md"), "utf8").includes(BLOCK_BEGIN), "spec block did not write the block into both files");
+      const plan = planLinks(repo, { agents: ["claude"], skills: [skill] });
+      const op = find(plan.ops, "claude-md", "CLAUDE.md");
+      assert(op?.status === "skip" && op.detail.includes("the spec workflow block") && op.detail.includes("twice"), `skills link plans an import into a CLAUDE.md that has the spec block: ${JSON.stringify(op)}`);
+      applyLinks(plan);
+      assert(readFileSync(join(repo, "CLAUDE.md"), "utf8") === claude && !readManifest(repo).manifest.managed["CLAUDE.md#agent-sync:imports"], "skills link --apply added an import to a CLAUDE.md that has the spec block");
+      // Without the block, the person's CLAUDE.md gets the import.
+      writeFileSync(join(repo, "CLAUDE.md"), "# Claude\n");
+      assert(find(planLinks(repo, { agents: ["claude"], skills: [skill] }).ops, "claude-md", "CLAUDE.md")?.status === "create", "a CLAUDE.md without the spec block no longer gets the import");
     }
 
     // A plan made before a symlink appeared is checked again when it is applied.
