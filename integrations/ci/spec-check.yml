@@ -51,12 +51,12 @@ env:
   DAFNY_VERSION: "4.11.0"
   # CI Agent Sync is not published to npm yet (`npm view @companionintelligence/agent-sync
   # version` answers 404), so this job runs agentctl from source: the public repository at
-  # this full commit, checked after the fetch. The pin must be a commit on main (here #60), so
+  # this full commit, checked after the fetch. The pin must be a commit on main (here #66), so
   # it stays fetchable; move it deliberately, to another commit on main. Once the package is
   # published, the "Fetch CI Agent Sync" and "Run the frozen spec check" steps become one:
   # npx --yes @companionintelligence/agent-sync@<version> spec check --repo . --frozen
   AGENT_SYNC_REPOSITORY: https://github.com/companionintelligence/CI-Agent-Sync.git
-  AGENT_SYNC_COMMIT: 12c0c905fc04fafba494caff352f61cd6dd42fe5
+  AGENT_SYNC_COMMIT: f11070328693448224c90c17bdbd6a8ae647f9c8
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
   # Corepack fetches the pnpm or Yarn that package.json names without asking, and never
