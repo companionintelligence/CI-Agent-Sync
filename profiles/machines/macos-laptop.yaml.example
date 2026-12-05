@@ -32,5 +32,17 @@ credential_store:
   vault_env: AGENT_CONFIGS_OP_VAULT
   fallback: macos-keychain-during-migration-only
 
+# What `agentctl mcp status` selects when this file is copied to local.yaml.
+# core and development only. mobile and nanokvm stay off until a session needs them.
+bundles: [core, development]
+
+quint:
+  package: "@informalsystems/quint@0.34.0"
+  home: "${HOME}/.cache/quint-0.34.0"
+  java: "21"
+  # Install the dev dependency and pre-seed QUINT_HOME from the checksums in
+  # integrations/verification/toolchains.yaml. Do not use a global npm install,
+  # Homebrew, or a fetched shell script, and do not let another app replace QUINT_HOME.
+
 # Copy to profiles/machines/local.yaml and adjust locally. Never commit the
 # resulting file; it may contain private paths and capability choices.

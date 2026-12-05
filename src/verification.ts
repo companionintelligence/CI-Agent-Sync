@@ -66,7 +66,7 @@ export function report(checks: ReadonlyArray<Check>, options: { json: boolean; t
 
 // ── arguments ───────────────────────────────────────────────────────────────────────
 
-const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write", "--vibe", "--unproved", "--frozen"]);
+const BOOLEAN_FLAGS = new Set(["--json", "--apply", "--check", "--write", "--vibe", "--unproved", "--frozen", "--fail-uncovered", "--save-counterexample"]);
 const VALUE_FLAGS = new Set(["--repo", "--only", "--tool", "--changed-from", "--timeout", "--name", "--id", "--n", "--steps", "--seed", "--samples", "--port", "--preview-url"]);
 
 export type SpecArgs = { flags: Set<string>; values: Map<string, string[]>; positional: string[]; problems: string[] };
@@ -288,6 +288,16 @@ function normalDir(path: string): string {
  * file matches its covers or artefacts, or, for an entry with a check, the package manifest
  * or a lockfile at the root or in its workdir.
  */
+const UNCOVERED_SKIP = new Set([".agent-configs/specs.toml", "spec/lock.json"]);
+
+/** Changed files no entry's covers or artefacts match. The registry and the lock are not behavior. */
+export function uncoveredFiles(entries: ReadonlyArray<SpecEntry>, files: ReadonlyArray<string>): string[] {
+  return files.filter((file) => {
+    if (UNCOVERED_SKIP.has(file) || file.startsWith(".agent-configs/")) return false;
+    return !entries.some((entry) => [...(entry.covers ?? []), ...(entry.artefacts ?? [])].some((pattern) => matchesPattern(file, pattern)));
+  });
+}
+
 export function entriesTouchedBy(entries: ReadonlyArray<SpecEntry>, files: ReadonlyArray<string>): SpecEntry[] {
   if (files.includes(REGISTRY_FILE)) return [...entries];
   return entries.filter((entry) => {
@@ -441,6 +451,11 @@ export type CheckOptions = {
   probeTimeoutMs?: number;
   /** Extra environment for the checks themselves (accept passes AGENT_SYNC_SPEC_REPORTS). */
   env?: Readonly<Record<string, string>>;
+  /** Fail when a changed file matches no covers. The registry's fail_uncovered does this too. */
+  failUncovered?: boolean;
+  /** Run typecheck, a seeded quint run, and quint verify for quint entries that have a .qnt artefact. */
+  runQuint?: boolean;
+  saveCounterexample?: boolean;
 };
 
 function fails(entry: SpecEntry): "error" | "warn" {
@@ -471,10 +486,35 @@ export async function checkEntries(options: CheckOptions): Promise<{ checks: Che
       return { checks, selection: { ...selection, changed_from: options.changedFrom } };
     }
     selected = entriesTouchedBy(selected, changed.files);
-    Object.assign(selection, { changed_from: options.changedFrom, changed_files: changed.files.length, ...(changed.files.includes(REGISTRY_FILE) ? { registry_changed: true } : {}) });
+    const uncovered = uncoveredFiles(entries, changed.files);
+    Object.assign(selection, { changed_from: options.changedFrom, changed_files: changed.files.length, uncovered, ...(changed.files.includes(REGISTRY_FILE) ? { registry_changed: true } : {}) });
+    if (uncovered.length > 0) {
+      const fail = options.failUncovered === true || registry.fail_uncovered === true;
+      checks.push({
+        id: "covers.uncovered",
+        status: fail ? "error" : "info",
+        detail: `${uncovered.length} changed file(s) match no spec covers or artefacts: ${uncovered.slice(0, 12).join(", ")}${uncovered.length > 12 ? ", …" : ""}`,
+      });
+    }
   }
   if (selected.length === 0) checks.push({ id: "selection", status: "info", detail: entries.length === 0 ? "the registry has no entries" : "no entry matches the selection" });
   selection.selected = selected.map((entry) => entry.id);
+
+  if (options.runQuint) {
+    const { findQuint, quintGate } = await import("./quint-gate.ts");
+    const { runCommandAsync } = await import("./core.ts");
+    checks.push(...await quintGate({
+      repo: options.repo,
+      entries: selected,
+      quint: findQuint(options.repo),
+      saveCounterexample: options.saveCounterexample,
+      run: async (argv) => {
+        const bin = findQuint(options.repo);
+        const result = await runCommandAsync(bin ?? "quint", [...argv], { cwd: options.repo, timeoutMs: 120_000, maxBuffer: 4 * 1024 * 1024 });
+        return { exitCode: result.exitCode ?? 1, stdout: result.stdout, stderr: result.stderr };
+      },
+    }));
+  }
 
   const toolchainsById = new Map(loaded.toolchains.map((toolchain) => [toolchain.id, toolchain]));
   // An entry's toolchains are looked for from its own directories (probeDirs). Entries that
@@ -744,7 +784,7 @@ const USAGE = `Usage:
   agentctl spec toolchains [--repo DIR] [--only IDS] [--timeout SECONDS] [--json]
   agentctl spec validate [--repo DIR] [--json]
   agentctl spec list [--repo DIR] [--json]
-  agentctl spec check [--repo DIR] [--only IDS] [--tool NAMES] [--changed-from REF] [--frozen] [--json]
+  agentctl spec check [--repo DIR] [--only IDS] [--tool NAMES] [--changed-from REF] [--frozen] [--fail-uncovered] [--save-counterexample] [--json]
   agentctl spec init [--repo DIR] [--name REPO] [--apply] [--json]
   agentctl spec block [--repo DIR] [--check | --apply] [--json]
   agentctl spec schema [--check | --write] [--json]
@@ -772,7 +812,7 @@ const ALLOWED: Record<string, ReadonlyArray<string>> = {
   toolchains: ["--json", "--repo", "--only", "--timeout"],
   validate: ["--json", "--repo"],
   list: ["--json", "--repo"],
-  check: ["--json", "--repo", "--only", "--tool", "--changed-from", "--frozen"],
+  check: ["--json", "--repo", "--only", "--tool", "--changed-from", "--frozen", "--fail-uncovered", "--save-counterexample"],
   init: ["--json", "--repo", "--name", "--apply"],
   block: ["--json", "--repo", "--check", "--apply"],
   schema: ["--json", "--check", "--write"],
@@ -844,7 +884,15 @@ export async function specCommand(argv: ReadonlyArray<string>): Promise<number> 
       const only = listValue(args, "--only");
       const tools = listValue(args, "--tool");
       const changedFrom = lastValue(args, "--changed-from");
-      const { checks, selection } = await checkEntries({ repo, only, tools, changedFrom });
+      const { checks, selection } = await checkEntries({
+        repo,
+        only,
+        tools,
+        changedFrom,
+        failUncovered: args.flags.has("--fail-uncovered"),
+        runQuint: true,
+        saveCounterexample: args.flags.has("--save-counterexample"),
+      });
       // Only a check of the whole registry says how every entry stands. A filtered one says how
       // those it ran stand, until a whole one runs again.
       const results = recordedChecks(repo, checks);

@@ -198,6 +198,30 @@ target can copy `.agent-configs/sync.yml.example` to `sync.yml` in the same
 folder to disable sync or select a narrower set of groups. Deletions require
 both an explicit manifest entry and `--prune --apply`.
 
+## Skills and Quint on this Mac
+
+Copy `profiles/machines/macos-laptop.yaml.example` to `profiles/machines/local.yaml`
+and keep `bundles: [core, development]`. Then, from this checkout:
+
+```sh
+./bin/agentctl skills link --repo ~/devel/ci/CI-Hub --apply
+./bin/agentctl skills status --repo ~/devel/ci/CI-Hub
+./bin/agentctl mcp status
+./bin/agentctl mcp apply
+./bin/agentctl spec toolchains
+```
+
+`skills status` is read-only. `mcp apply` is a plan until you pass `--apply`.
+It writes server names and the registry's `${...}` placeholders, not secret values.
+
+Install Quint as the dev dependency `@informalsystems/quint@0.34.0` and set
+`QUINT_HOME` to `~/.cache/quint-0.34.0`. Unpack the Apple silicon evaluator and
+Apalache only after their sha256 lines in `integrations/verification/toolchains.yaml`
+match. `quint verify` needs Java 21; `agentctl spec toolchains` should show it
+before a verify result is trusted. Do not install Quint with a global npm
+command or a fetched shell script, and do not let another app replace
+`QUINT_HOME`. One worktree per agent task: `agentctl worktrees add`.
+
 ## MCP safety
 
 Start with the registry in `integrations/mcp/registry.yaml`. Keep network

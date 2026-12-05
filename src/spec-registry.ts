@@ -19,16 +19,20 @@ export const SCHEMA_FILE = "integrations/verification/specs.schema.json";
 export const SCHEMA_URL = "https://raw.githubusercontent.com/companionintelligence/CI-Agent-Sync/main/integrations/verification/specs.schema.json";
 export const DEFAULT_TIMEOUT_SECONDS = 300;
 export const MAX_TIMEOUT_SECONDS = 86_400;
+/** Quint's own default bound for `quint verify`. A result names the bound it used. */
+export const DEFAULT_QUINT_STEPS = 10;
+export const DEFAULT_QUINT_SEED = "1";
+export const MAX_QUINT_STEPS = 10_000;
 
 export const SPEC_KINDS = ["protocol", "state-machine", "invariant", "algorithm", "data-contract", "ui-flow", "component", "agent-step", "doc-claims"] as const;
 export const SPEC_TOOLS = ["quint", "lemmascript", "dafny", "effect-schema", "storybook", "bombadil", "property", "other"] as const;
 export const SPEC_STATUSES = ["planned", "draft", "checked", "conformance"] as const;
 export const SPEC_GATES = ["advisory", "required"] as const;
 
-const REGISTRY_KEYS = ["version", "repo", "spec"] as const;
+const REGISTRY_KEYS = ["version", "repo", "fail_uncovered", "spec"] as const;
 const ENTRY_KEYS = [
   "id", "title", "kind", "tool", "status", "gate", "artefacts", "covers", "docs", "requires", "check",
-  "workdir", "timeout_seconds", "properties", "conformance", "target", "owner", "notes",
+  "workdir", "timeout_seconds", "max_steps", "seed", "properties", "conformance", "target", "owner", "notes",
 ] as const;
 
 // Every pattern carries the `u` flag: Effect exports a pattern to JSON Schema only then.
@@ -120,6 +124,10 @@ export function entryRuleIssues(entry: Loose): RuleIssue[] {
   if (entry.tool === "other" && (typeof entry.notes !== "string" || entry.notes.trim() === "")) {
     issues.push({ path: ["notes"], message: `notes are required when tool is "other"` });
   }
+  // A required Quint check is a bounded one. The bound is part of the result, so it has to be written down.
+  const requiredQuint = entry.tool === "quint" && entry.gate === "required" && (entry.status === "checked" || entry.status === "conformance");
+  if (requiredQuint && entry.max_steps === undefined) issues.push({ path: ["max_steps"], message: "a required quint entry names max_steps, the bound quint verify ran" });
+  if (requiredQuint && (typeof entry.seed !== "string" || entry.seed.trim() === "")) issues.push({ path: ["seed"], message: "a required quint entry names seed, so the run can be repeated" });
   return issues;
 }
 
@@ -161,6 +169,17 @@ const SpecEntrySchema = Schema.Struct({
   ),
   owner: Schema.optionalKey(text("Who reviews changes to this spec.")),
   notes: Schema.optionalKey(text("Assumptions, limits, or the reason for tool other.")),
+  max_steps: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_QUINT_STEPS })).annotate({
+      description: "Step bound for quint run and quint verify. Required on a required quint entry. The check output repeats it.",
+    }),
+  ),
+  seed: Schema.optionalKey(
+    Schema.String.annotate({ description: "Seed for quint run. Required on a required quint entry, so a failing run can be repeated." }).check(
+      Schema.isMinLength(1),
+      Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u, { expected: "a seed of letters, digits, _ or -" }),
+    ),
+  ),
 }).check(
   Schema.makeFilter((entry) => toFilterIssues(entryRuleIssues(entry as Loose)), {
     expected: "an entry that follows the cross-field rules",
@@ -178,6 +197,7 @@ const SpecEntrySchema = Schema.Struct({
 export const SpecRegistrySchema = Schema.Struct({
   version: Schema.Literal(1).annotate({ description: "Format version. Always 1." }),
   repo: Schema.String.check(Schema.isPattern(REPO_NAME, { expected: "a GitHub repository name" })).annotate({ description: "The GitHub repository name." }),
+  fail_uncovered: Schema.optionalKey(Schema.Boolean.annotate({ description: "When true, spec check --changed-from fails if a changed file matches no entry's covers or artefacts. A planned entry still covers its paths." })),
   spec: Schema.optionalKey(
     Schema.Array(SpecEntrySchema)
       .check(Schema.makeFilter((entries) => toFilterIssues(duplicateIdIssues(entries)), { expected: "unique ids", toJsonSchema: () => [{}, true] }))

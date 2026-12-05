@@ -15,6 +15,10 @@
       "pattern": "^[A-Za-z0-9._-]+$",
       "description": "The GitHub repository name."
     },
+    "fail_uncovered": {
+      "type": "boolean",
+      "description": "When true, spec check --changed-from fails if a changed file matches no entry's covers or artefacts. A planned entry still covers its paths."
+    },
     "spec": {
       "type": "array",
       "items": {
@@ -220,6 +224,18 @@
             "type": "string",
             "description": "Assumptions, limits, or the reason for tool other.",
             "minLength": 1
+          },
+          "max_steps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000,
+            "description": "Step bound for quint run and quint verify. Required on a required quint entry. The check output repeats it."
+          },
+          "seed": {
+            "type": "string",
+            "description": "Seed for quint run. Required on a required quint entry, so a failing run can be repeated.",
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
           }
         },
         "required": [

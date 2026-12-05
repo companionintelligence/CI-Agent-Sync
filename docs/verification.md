@@ -566,9 +566,10 @@ writes when the tests should replay them without Quint.
    review the plan before `--apply`. The files land in
    `../Some-Repo/.agent-configs/verification/`. The sync never writes the
    target's own `.agent-configs/specs.toml`.
-5. When CI Agent Sync carries `skills/`, install them with
-   `npx skills add companionintelligence/CI-Agent-Sync`. The managed section
-   links to them only then.
+5. Link this store's skills into the repo instead of copying them:
+   `agentctl skills link --repo ../Some-Repo --apply`. Claude, Codex, and
+   Cursor then read the checkout. `agentctl skills status --repo ../Some-Repo`
+   reports a missing link or a link that points somewhere else.
 6. Add the frozen check to CI: `./bin/agentctl ci init --repo ../Some-Repo --apply`
    (see [The frozen check in CI](#the-frozen-check-in-ci)).
 
@@ -589,7 +590,23 @@ repository's contents.
 A fresh project fails the frozen check until a person has read the review
 (`agentctl spec review --repo .`), signed off with `agentctl spec accept --repo . --apply`
 and committed `spec/lock.json`. Agents never sign off. A skipped stage does not
-fail the frozen check, so read which stages ran ([what each stage runs](#commands)).
+fail the frozen check. `replay`, `proof`, and `explore` are skipped on purpose
+by `spec check`, so a green frozen run is not a proof and not a trace replay.
+Read which stages ran ([what each stage runs](#commands)).
+
+A required `tool = "quint"` entry names `max_steps` and `seed`. `spec check`
+runs `quint typecheck`, a seeded `quint run`, and `quint verify` at that bound
+when the entry has a `.qnt` artefact. `--save-counterexample` writes a failing
+run to `test/traces/<id>/`; the next check fails if that file is removed.
+`fail_uncovered = true` in the registry, or `--fail-uncovered`, fails
+`--changed-from` when a changed file matches no entry. A planned entry still
+covers the paths it names.
+
+For the org, start with Companion Hub, Companion Memory, and one lifecycle
+those two share. Those registries set `fail_uncovered = true`. Their skills
+come from one commit of this store (`agentctl skills link`), not a vendored
+copy. LemmaScript stays on the small pure functions that already opt into it.
+It is not the gate for those three repositories.
 
 The workflow starts only by hand (`workflow_dispatch`), because the cost rule leaves
 automatic triggers to the owner. `ci init --triggers pr --apply` adds pull requests and

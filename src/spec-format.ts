@@ -39,7 +39,7 @@ export const SECTION_NAMES = ["Stories", "Rules", "Notes"] as const;
 export const DEFAULT_GEN_DIR = "gen";
 export const DEFAULT_TRACES_ROOT = "test/traces";
 export const FRONTMATTER_KEYS = [
-  "id", "title", "kind", "status", "gate", "model", "gen", "gen_dir", "traces", "covers", "docs", "target", "proof", "check", "timeout_seconds", "owner", "notes",
+  "id", "title", "kind", "status", "gate", "model", "gen", "gen_dir", "traces", "covers", "docs", "target", "proof", "check", "timeout_seconds", "max_steps", "seed", "owner", "notes",
 ] as const;
 
 export type GenTarget = (typeof GEN_TARGETS)[number];
@@ -103,6 +103,8 @@ export const SpecFrontmatterSchema = Schema.Struct({
   proof: Schema.optionalKey(Schema.Boolean.annotate({ description: "Whether <gen_dir>/<id>.ts is proved with LemmaScript. Default false." })),
   check: Schema.optionalKey(Argv.annotate({ description: "The registry check, as an argv. Default: agentctl spec verify --only <id>." })),
   timeout_seconds: Schema.optionalKey(Timeout.annotate({ description: "Seconds before the registry check is stopped, 1 to 86400. Default: a budget for what the default check runs." })),
+  max_steps: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10_000 })).annotate({ description: "Step bound recorded on a required quint registry entry. Default 10." })),
+  seed: Schema.optionalKey(Schema.String.annotate({ description: "Seed recorded on a required quint registry entry. Default 1." }).check(Schema.isMinLength(1), Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u, { expected: "a seed of letters, digits, _ or -" }))),
   owner: Schema.optionalKey(text("Who reviews changes to this spec.")),
   notes: Schema.optionalKey(text("Assumptions and limits.")),
 }).check(

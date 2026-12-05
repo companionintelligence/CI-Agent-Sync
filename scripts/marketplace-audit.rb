@@ -63,6 +63,16 @@ def environment_keys(service)
   end
 end
 
+def known_bundles
+  path = File.join(STORE_ROOT, "integrations/capability-bundles.yaml")
+  data = YAML.safe_load_file(path, aliases: false) || {}
+  Array(data.dig("bundles")&.keys)
+rescue StandardError
+  []
+end
+
+HIGH_RISK_BUNDLES = %w[mobile nanokvm].freeze
+
 def pinned_image?(image)
   image.to_s.match?(/@sha256:[0-9a-f]{64}\z/i)
 end
@@ -129,6 +139,26 @@ contract.fetch("harnesses").each do |harness, expected|
 
     version = config.fetch("version").to_s
     add_check(checks, "#{base_id}.version", version.empty? ? "error" : "ok", version.empty? ? "version is empty" : "catalog version #{version}")
+
+    bundle_names = Array(expected["capability_bundles"]).map(&:to_s)
+    unknown_bundles = bundle_names.reject { |name| known_bundles.include?(name) }
+    risky_bundles = bundle_names.select { |name| HIGH_RISK_BUNDLES.include?(name) }
+    if unknown_bundles.empty?
+      add_check(checks, "#{base_id}.bundles", "ok", bundle_names.empty? ? "no bundles declared" : "bundles #{bundle_names.join(", ")}")
+    else
+      add_check(checks, "#{base_id}.bundles", "error", "unknown bundle #{unknown_bundles.join(", ")}")
+    end
+    if risky_bundles.any?
+      add_check(checks, "#{base_id}.bundles.risk", "error", "high-risk bundle on a harness image: #{risky_bundles.join(", ")}")
+    end
+    skills_commit = expected["skills_commit"].to_s
+    if skills_commit.empty?
+      add_check(checks, "#{base_id}.skills", "warn", "no skills_commit; the image is not pinned to a CI Agent Sync skill SHA")
+    elsif skills_commit.match?(/\A[0-9a-f]{40}\z/)
+      add_check(checks, "#{base_id}.skills", "ok", "skills_commit is a 40-character SHA")
+    else
+      add_check(checks, "#{base_id}.skills", "error", "skills_commit must be a 40-character SHA")
+    end
 
     if hub["mcp_client"] == expected_hub["mcp_client"]
       add_check(checks, "#{base_id}.hub.mcp", "ok", "Hub MCP client enabled")

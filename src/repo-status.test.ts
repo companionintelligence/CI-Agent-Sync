@@ -709,7 +709,7 @@ async function routeChecks(ws: string, workspace: { readonly root: string; reado
 
     const setup = await get(port, "/api/console/setup?repo=demo-notes");
     const read = setup.body as SetupStatus;
-    assert(setup.status === 200 && read.steps.map((step) => step.id).join() === "tools,agents,ci" && read.steps[1].detail === "23 skills to link for Claude Code and Codex" && read.steps[2].state === "done" && read.label === `${read.done} of 3`, `the setup route answers ${setup.status}: ${setup.text.slice(0, 400)}`);
+    assert(setup.status === 200 && read.steps.map((step) => step.id).join() === "tools,agents,ci" && read.steps[1].detail === "23 skills to link for Claude Code, Codex and Cursor" && read.steps[2].state === "done" && read.label === `${read.done} of 3`, `the setup route answers ${setup.status}: ${setup.text.slice(0, 400)}`);
     const fresh = (await get(port, "/api/console/setup?repo=demo-notes&fresh=1")).body as SetupStatus;
     const kept = (await get(port, "/api/console/setup?repo=demo-notes")).body as SetupStatus;
     assert(fresh.probed_at !== read.probed_at && kept.probed_at === fresh.probed_at, `the tool probe is not kept until it is asked again: ${read.probed_at}, ${fresh.probed_at}, ${kept.probed_at}`);
@@ -842,7 +842,7 @@ const SETUP_TEXT = `Setup for demo-notes: 2 of 3 done
   ✓ Install the verification tools            this machine
     Node 22.22.3, Quint 0.34.0, Dafny 4.11.0, Bombadil 0.8.0
   ○ Connect your agents (optional)            this repository
-    23 skills to link for Claude Code and Codex
+    23 skills to link for Claude Code, Codex and Cursor
     agentctl skills link --repo . --apply
   ✓ Add the CI check (optional)               this repository
     The spec check workflow is up to date.
@@ -1551,12 +1551,12 @@ async function readOnlyChecks(ws: string): Promise<string[]> {
     const bare = repoStatus(empty, ref("empty-app"), options);
     assert(bare.read_only === READ_ONLY && bare.next.label === "New app" && bare.next.route === "#/new" && !bare.next.action && !bare.next.command && bare.steps[2].detail === "Read-only here", `a read-only repository without specs asks ${JSON.stringify([bare.next, bare.steps[2]])}`);
     const agents = (await setupStatus(repo, ref("demo-notes"), { ...options, probe: async () => [] })).steps[1];
-    assert(agents.state === "todo" && agents.detail === "23 skills to link for Claude Code and Codex, but this repository is read-only here", `the agents step says ${agents.detail}`);
+    assert(agents.state === "todo" && agents.detail === "23 skills to link for Claude Code, Codex and Cursor, but this repository is read-only here", `the agents step says ${agents.detail}`);
     // With only its top folder shut, a checkout is not read-only: linking, which starts there, is
     // refused in words about linking, and nothing says the rest cannot be written.
     assert(!("read_only" in repoStatus(topShut, ref("top-shut"), options)), "a checkout with only its top folder shut reads as read-only");
     const linking = (await setupStatus(topShut, ref("top-shut"), { ...options, probe: async () => [] })).steps[1];
-    assert(linking.state === "todo" && linking.detail === "23 skills to link for Claude Code and Codex, but the top folder of this repository takes no writes", `the agents step of a checkout with only its top folder shut says ${linking.detail}`);
+    assert(linking.state === "todo" && linking.detail === "23 skills to link for Claude Code, Codex and Cursor, but the top folder of this repository takes no writes", `the agents step of a checkout with only its top folder shut says ${linking.detail}`);
 
     const server = await startConsole({ CI_ROOT: root, CI_AGENT_SYNC_STATE: state });
     try {

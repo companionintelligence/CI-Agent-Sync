@@ -33,9 +33,11 @@ export const entry = (fields: Record<string, string | number | string[]>): strin
 export function registryDecodeChecks(): void {
   const minimal = 'version = 1\nrepo = "Some-Repo"\n';
   assert(parseRegistry(minimal).ok, "an empty registry must decode");
-  const valid = minimal + entry({ id: "ledger", title: "Ledger", kind: "state-machine", tool: "quint", status: "checked", gate: "required", artefacts: ["spec/quint/ledger.qnt"], covers: ["scripts/**"], docs: ["docs/a.md", "Other-Repo:docs/b.md#c"], requires: ["node", "quint"], check: ["npm", "run", "spec:ledger"], timeout_seconds: 120, target: "AS-LEDGER-1" });
+  const valid = minimal + entry({ id: "ledger", title: "Ledger", kind: "state-machine", tool: "quint", status: "checked", gate: "required", artefacts: ["spec/quint/ledger.qnt"], covers: ["scripts/**"], docs: ["docs/a.md", "Other-Repo:docs/b.md#c"], requires: ["node", "quint"], check: ["npm", "run", "spec:ledger"], timeout_seconds: 120, max_steps: 10, seed: "1", target: "AS-LEDGER-1" });
   const decoded = parseRegistry(valid);
-  assert(decoded.ok && decoded.registry.spec?.[0].id === "ledger" && decoded.registry.spec[0].timeout_seconds === 120, `a valid registry did not decode: ${JSON.stringify(decoded.issues)}`);
+  assert(decoded.ok && decoded.registry.spec?.[0].id === "ledger" && decoded.registry.spec[0].timeout_seconds === 120 && decoded.registry.spec[0].max_steps === 10, `a valid registry did not decode: ${JSON.stringify(decoded.issues)}`);
+  const unbound = parseRegistry(minimal + entry({ id: "ledger", title: "Ledger", kind: "state-machine", tool: "quint", status: "checked", gate: "required", artefacts: ["spec/a.qnt"], check: ["npm", "test"] }));
+  assert(!unbound.ok && unbound.issues.some((issue) => issue.path === "spec[0].max_steps"), `a required quint entry without a bound decoded: ${JSON.stringify(unbound.issues)}`);
   assert(parseRegistry(readText("integrations/verification/specs.toml.example")).ok, "the shipped template does not decode");
   assert(parseRegistry(readText(".agent-configs/specs.toml")).ok, "this repository's registry does not decode");
 
@@ -111,7 +113,7 @@ export function registryJsonSchemaChecks(): void {
     template: parseToml(readText("integrations/verification/specs.toml.example")),
     repository: parseToml(readText(".agent-configs/specs.toml")),
     empty: { version: 1, repo: "Some-Repo" },
-    required: registry(spec({ ...checked, gate: "required", covers: ["src/**"], docs: ["docs/a.md", "Other-Repo:docs/b.md#c"], requires: ["node"], workdir: "app", timeout_seconds: 60, target: "AS-X-1" })),
+    required: registry(spec({ ...checked, gate: "required", max_steps: 10, seed: "1", covers: ["src/**"], docs: ["docs/a.md", "Other-Repo:docs/b.md#c"], requires: ["node"], workdir: "app", timeout_seconds: 60, target: "AS-X-1" })),
     other: registry(spec({ tool: "other", notes: "Checked by hand." })),
   };
   const bad: Record<string, unknown> = {
@@ -144,6 +146,7 @@ export function registryJsonSchemaChecks(): void {
   // JSON Schema cannot say that ids are unique, and this one also accepts a drive-letter
   // doc and notes made of spaces. The decoder is the authority and rejects all three.
   const gaps: Record<string, unknown> = {
+    "required quint without a bound": registry(spec({ ...checked, gate: "required" })),
     "duplicate ids": registry(spec({}), spec({})),
     "drive-letter doc": registry(spec({ docs: ["C:/x.md"] })),
     "blank notes for tool other": registry(spec({ tool: "other", notes: "  " })),
