@@ -62,12 +62,14 @@ export function planCiInit(repoDir: string, triggers?: CiTriggers): CiPlan {
 }
 
 /**
- * Write the workflow and its record. With a manifest problem nothing is written; a manifest
- * that cannot be saved comes back as the problem (the next run adopts the unedited file).
+ * Write the workflow and its record. With a manifest problem nothing is written, and with
+ * nothing to record the manifest is left alone; a manifest that cannot be saved comes back as
+ * the problem (the next run adopts the unedited file).
  */
 export function applyCiInit(plan: CiPlan): { ops: ManagedOp[]; problem?: string } {
   if (plan.problem) return { ops: plan.ops.map((op) => (op.status === "create" || op.status === "upgrade" ? { ...op, status: "kept" as const, record: false, detail: `${plan.problem}; nothing written` } : op)), problem: plan.problem };
   const ops = applyManaged(plan.repo, plan.ops, plan.manifest);
+  if (!ops.some((op) => op.status !== "kept" && op.record)) return { ops };
   try {
     writeManifest(plan.repo, plan.manifest);
     return { ops };
@@ -121,14 +123,16 @@ export function ciCommand(args: string[]): number {
   // A place the workflow cannot go, such as a folder that leads out of the repository, and a
   // write that was planned but did not happen are failures; a kept edit is not.
   const refused = plan.ops.find(isRefused);
-  const failed = Boolean(problem) || refused !== undefined || ops.some((op, index) => op.status === "kept" && plan.ops[index].status !== "kept");
+  const lost = ops.find((op, index) => op.status === "kept" && plan.ops[index].status !== "kept");
+  const failed = Boolean(problem) || refused !== undefined || lost !== undefined;
   // After a failure there is nothing to commit yet.
   const steps = failed ? [] : nextSteps(plan.triggers);
   const wrote = apply && ops.some((op) => op.status === "create" || op.status === "upgrade");
-  const said = problem ?? (refused ? refusalOf(refused) : undefined);
+  const stopped = refused ?? lost;
+  const said = problem ?? (stopped ? refusalOf(stopped) : undefined);
   if (parsed.flags.has("--json")) {
     const view = ops.map((op) => ({ kind: "workflow", path: op.target.path, status: op.status, detail: op.detail, template: op.target.template, version: op.target.version }));
-    process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "ci-init", applied: apply, repo, triggers: plan.triggers, ...(said ? { problem: said } : {}), ops: view, next_steps: steps }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "ci-init", applied: apply && !failed, repo, triggers: plan.triggers, ...(said ? { problem: said } : {}), ops: view, next_steps: steps }, null, 2)}\n`);
   } else {
     if (problem) console.error(`${problem}; fix it, then run the command again`);
     for (const op of ops) console.log(`${STATUS_ICON[op.status] ?? "·"} workflow ${op.target.path}: ${op.detail}`);

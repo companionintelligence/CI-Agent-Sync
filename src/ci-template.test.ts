@@ -266,8 +266,27 @@ function ciFailureChecks(dir: string): void {
     const result = run(damaged, ...args);
     assert(result.exitCode === 1 && result.stdout.includes("Nothing was written.") && noSteps(result.stdout), `ci init ${args.join(" ")} with a damaged record answered ${result.exitCode}: ${result.stdout}${result.stderr}`);
   }
+  // Something else where the workflow's folder goes: refused, and no manifest is created.
+  const occupied = join(dir, "occupied");
+  mkdirSync(occupied);
+  writeFileSync(join(occupied, ".github"), "x\n");
+  const refused = run(occupied, "--apply", "--json");
+  const answer = JSON.parse(refused.stdout) as { applied: boolean; problem?: string; next_steps: string[] };
+  assert(refused.exitCode === 1 && answer.applied === false && answer.problem?.startsWith(CI_WORKFLOW) === true && answer.next_steps.length === 0 && !existsSync(join(occupied, MANIFEST_FILE)), `ci init --apply into a file answered ${refused.exitCode}: ${refused.stdout}${refused.stderr}`);
   // Root writes into a read-only folder, and Windows has no such mode.
   if (process.platform === "win32" || process.getuid?.() === 0) return;
+  const shut = join(dir, "shut");
+  mkdirSync(join(shut, ".github", "workflows"), { recursive: true });
+  chmodSync(join(shut, ".github", "workflows"), 0o555);
+  try {
+    const result = run(shut, "--apply", "--json");
+    const view = JSON.parse(result.stdout) as { applied: boolean; problem?: string };
+    assert(result.exitCode === 1 && view.applied === false && view.problem?.includes("EACCES") === true && !existsSync(join(shut, MANIFEST_FILE)), `ci init --apply into a read-only folder answered ${result.exitCode}: ${result.stdout}${result.stderr}`);
+    const text = run(shut, "--apply");
+    assert(text.exitCode === 1 && text.stdout.includes("Nothing was written.") && !existsSync(join(shut, MANIFEST_FILE)), `ci init --apply into a read-only folder printed: ${text.stdout}${text.stderr}`);
+  } finally {
+    chmodSync(join(shut, ".github", "workflows"), 0o755);
+  }
   const locked = join(dir, "locked");
   mkdirSync(join(locked, ".agent-configs"), { recursive: true });
   chmodSync(join(locked, ".agent-configs"), 0o555);
@@ -290,8 +309,9 @@ async function ciPlaceChecks(dir: string): Promise<string[]> {
     const run = cli(...args);
     assert(run.exitCode === 1 && run.stdout.includes("leads into .git") && run.stdout.includes("Nothing was written.") && !run.stdout.includes("Applied") && !run.stdout.includes("Commit "), `ci init ${args.join(" ")} answered ${run.exitCode}: ${run.stdout}${run.stderr}`);
   }
-  const json = JSON.parse(cli("--apply", "--json").stdout) as { problem?: string; next_steps: string[] };
-  assert(json.problem?.startsWith(`${CI_WORKFLOW} is under`) && json.problem.includes("leads into .git") && json.next_steps.length === 0 && readdirSync(join(repo, ".git", "hooks")).length === 0, `ci init --json answered ${JSON.stringify(json)}`);
+  const json = JSON.parse(cli("--apply", "--json").stdout) as { applied: boolean; problem?: string; next_steps: string[] };
+  assert(json.applied === false && json.problem?.startsWith(`${CI_WORKFLOW} is under`) && json.problem.includes("leads into .git") && json.next_steps.length === 0 && readdirSync(join(repo, ".git", "hooks")).length === 0, `ci init --json answered ${JSON.stringify(json)}`);
+  assert(!existsSync(join(repo, MANIFEST_FILE)), "a refused ci init created a manifest");
   const step = (await setupStatus(repo, { id: "r", name: "r", display: "~/r" }, { probe: () => Promise.resolve([]) })).steps.find((item) => item.label === "Add the CI check")!;
   assert(step.state === "error" && step.detail.includes("leads into .git"), `the setup says of the workflow: ${JSON.stringify(step)}`);
   return [];
