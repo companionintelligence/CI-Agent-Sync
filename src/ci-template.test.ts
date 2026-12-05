@@ -325,7 +325,7 @@ function installChecks(dir: string): string[] {
   const named = (packageManager: string) => JSON.stringify({ name: "fixture", packageManager });
   const npmCi = "npm ci --ignore-scripts --no-audit --no-fund";
   const pnpm = ["corepack enable pnpm", "pnpm install --frozen-lockfile --ignore-scripts"];
-  const cases: Array<{ name: string; files: Record<string, string>; yarn?: string; calls: string[]; bun?: string; fails?: string; says?: string }> = [
+  const cases: Array<{ name: string; files: Record<string, string>; yarn?: string; calls: string[]; bun?: string; fails?: string; says?: string; hides?: string }> = [
     { name: "npm", files: { "package.json": "{}", "package-lock.json": "{}" }, calls: [npmCi] },
     { name: "pnpm 11 named by packageManager", files: { "package.json": named("pnpm@11.5.1+sha512.0123"), "pnpm-lock.yaml": "" }, calls: pnpm },
     { name: "Yarn 4", files: { "package.json": named("yarn@4.9.1"), "yarn.lock": "" }, yarn: "4.9.1", calls: ["corepack enable yarn", "yarn install --immutable --mode=skip-build"] },
@@ -338,15 +338,26 @@ function installChecks(dir: string): string[] {
     { name: "two lockfiles and no packageManager", files: { "package-lock.json": "{}", "yarn.lock": "" }, calls: [], fails: "::error::There are lockfiles for npm yarn, and no packageManager field in package.json says which one to install." },
     { name: "packageManager without its lockfile", files: { "package.json": named("yarn@4.9.1"), "package-lock.json": "{}" }, calls: [], fails: "::error::package.json names yarn@4.9.1 (packageManager), but the lockfile here is for npm." },
     { name: "packageManager and no lockfile", files: { "package.json": named("pnpm@11.5.1") }, calls: [], says: "package.json names pnpm@11.5.1, but there is no lockfile for it; nothing to install." },
+    // Only a plain <name>@<version> reaches the log and the step's outputs: a line of its own
+    // there would be a workflow command or another output.
+    { name: "a packageManager with a workflow command on a line of its own", files: { "package.json": named("bun@1.3.11\n::error::injected"), "bun.lock": "" }, calls: [], fails: "::error::package.json's packageManager is not <name>@<version>.", hides: "injected" },
+    { name: "a packageManager that adds a step output", files: { "package.json": named("bun@1.3.11\njs=npm"), "bun.lock": "" }, calls: [], fails: "::error::package.json's packageManager is not <name>@<version>.", hides: "js=npm" },
+    { name: "a packageManager that is not text", files: { "package.json": JSON.stringify({ packageManager: { pnpm: "11.5.1" } }), "pnpm-lock.yaml": "" }, calls: [], fails: "::error::package.json's packageManager is not <name>@<version>." },
+    { name: "a package.json that is not JSON", files: { "package.json": "x\n::error::injected\n", "package-lock.json": "{}" }, calls: [], fails: "::error::package.json cannot be read as JSON.", hides: "injected" },
     { name: "no lockfile", files: { "README.md": "x\n" }, calls: [], says: "No JavaScript lockfile to install from." },
   ];
   for (const item of cases) {
     const result = run(item.name, item.files, item.yarn);
     const seen = `exit ${result.exitCode}, calls ${JSON.stringify(result.calls)}, outputs ${JSON.stringify(result.outputs)}: ${result.said}`;
     assert(JSON.stringify(result.calls) === JSON.stringify(item.calls), `the install steps for ${item.name} ran the wrong commands (${seen})`);
-    if (item.fails) assert(result.exitCode === 1 && result.said.includes(item.fails), `the install steps for ${item.name} did not stop with an error (${seen})`);
-    else assert(result.exitCode === 0 && (!item.says || result.said.includes(item.says)), `the install steps for ${item.name} failed or did not say why nothing was installed (${seen})`);
-    if (!item.fails) assert((result.outputs.bun_version ?? "") === (item.bun ?? ""), `the install steps for ${item.name} set up Bun ${result.outputs.bun_version || "not at all"} (${seen})`);
+    if (item.fails) {
+      assert(result.exitCode === 1 && result.said.includes(item.fails), `the install steps for ${item.name} did not stop with an error (${seen})`);
+      assert(Object.keys(result.outputs).length === 0, `the install steps for ${item.name} stopped, but set outputs (${seen})`);
+    } else {
+      assert(result.exitCode === 0 && (!item.says || result.said.includes(item.says)), `the install steps for ${item.name} failed or did not say why nothing was installed (${seen})`);
+      assert((result.outputs.bun_version ?? "") === (item.bun ?? ""), `the install steps for ${item.name} set up Bun ${result.outputs.bun_version || "not at all"} (${seen})`);
+    }
+    if (item.hides) assert(!seen.includes(item.hides), `the install steps for ${item.name} repeated what package.json holds (${seen})`);
   }
   return [];
 }

@@ -135,17 +135,41 @@ jobs:
       # repository locks, each lockfile frozen and install scripts off: the JavaScript package
       # manager that package.json's packageManager field names, or else the one whose lockfile
       # is here (npm, pnpm, Yarn or Bun); Cargo.lock's crates; and spec/package-lock.json, for
-      # specs that keep their own tools. pnpm and Yarn come through corepack at the version
-      # package.json names. Remove --ignore-scripts (--mode=skip-build for Yarn 2 and later) if
-      # a dependency needs its install script.
+      # specs that keep their own tools. pnpm and Yarn come through corepack, and Bun through
+      # setup-bun, at the version package.json names; Bun with no packageManager field installs
+      # the latest Bun. A packageManager that is not a plain <name>@<version> stops the job, so
+      # nothing else from package.json reaches the log or the step's outputs. Remove
+      # --ignore-scripts (--mode=skip-build for Yarn 2 and later) if a dependency needs its
+      # install script.
       - name: Find the repository's lockfiles
         id: locks
         run: |
           set -euo pipefail
+          # packageManager only when it reads <name>@<version> (pnpm and Yarn add
+          # +sha512.<hex>); for anything else a marker, so the error does not repeat the file.
           declared=""
           if [ -f package.json ]; then
-            declared="$(node -e 'const field = JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager; process.stdout.write(typeof field === "string" ? field : "")')"
+            declared="$(node -e '
+              let said;
+              try {
+                const field = JSON.parse(require("node:fs").readFileSync("package.json", "utf8"))?.packageManager;
+                said = field === undefined ? "" : typeof field === "string" && /^[a-z]+@[0-9A-Za-z.+_-]+$/.test(field) ? field : "!form";
+              } catch {
+                said = "!json";
+              }
+              process.stdout.write(said);
+            ')"
           fi
+          case "$declared" in
+            "!json")
+              echo "::error::package.json cannot be read as JSON."
+              exit 1
+              ;;
+            "!form")
+              echo "::error::package.json's packageManager is not <name>@<version>."
+              exit 1
+              ;;
+          esac
           name="${declared%%@*}"
           locked=""
           if [ -f package-lock.json ]; then locked="$locked npm"; fi

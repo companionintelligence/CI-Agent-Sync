@@ -632,9 +632,10 @@ its evaluator, LemmaScript, Bombadil and Dafny at the versions `toolchains.yaml`
 (checking the npm integrity and the evaluator's sha256, with install scripts off), and sets
 `QUINT_HOME` to the folder it seeded the evaluator in. It installs what the repository locks,
 each lockfile frozen and install scripts off: npm, pnpm, Yarn or Bun (the `packageManager`
-field in `package.json` chooses when there are lockfiles for more than one; pnpm and Yarn come
-through corepack, Bun through its pinned setup action), the crates in `Cargo.lock`, and
-`spec/package-lock.json` when the specs keep their own tools. It then
+field in `package.json` chooses when there are lockfiles for more than one, and stops the job
+unless it reads `<name>@<version>`; pnpm and Yarn come through corepack, Bun through its pinned
+setup action, the latest Bun when there is no `packageManager` field), the crates in
+`Cargo.lock`, and `spec/package-lock.json` when the specs keep their own tools. It then
 fetches CI Agent Sync at a pinned commit on `main` (the tests check it is there, so it
 stays fetchable) and runs `spec check --repo . --frozen`. Its
 actions are pinned to full commits, it reads no secrets, and it can only read the
