@@ -360,6 +360,45 @@ function signOffRuleChecks(): void {
   }
 }
 
+/** A links block version 1 wrote, with no manifest: upgraded, so later links need no hand edits. */
+function linksBlockUpgradeChecks(): void {
+  const repo = tempDir("managed-links-early-");
+  try {
+    const gitignore = join(repo, ".gitignore");
+    const [skill] = firstPartySkillIds();
+    const first = [LINKS_BEGIN, "# Machine-specific links to a CI Agent Sync checkout (agentctl skills link).", `/.claude/skills/${skill}`, LINKS_END].join("\n");
+    writeFileSync(gitignore, `node_modules/\n\n${first}\n`);
+    writeFileSync(join(repo, "AGENTS.md"), "# Agents\n");
+    const linked = agentctl(ROOT, "skills", "link", "--repo", repo, "--apply", "--json");
+    const text = readFileSync(gitignore, "utf8");
+    assert(linked.exitCode === 0 && opsOf(linked).find((op) => op.path === ".gitignore")?.status === "upgrade", `a version 1 links block was not upgraded: ${linked.stdout}${linked.stderr}`);
+    assert(text.startsWith("node_modules/\n\n") && text.includes(`\n/.claude/skills/${skill}\n`) && text.includes(`\n/${LINK_RECORD_FILE}\n`), "the upgraded block lost a line or misses the link record");
+    assert(readManifest(repo).manifest.managed[".gitignore#agent-sync:links"] !== undefined, "the upgraded block was not recorded");
+
+    // A line someone added makes it theirs: kept.
+    rmSync(join(repo, MANIFEST_FILE));
+    writeFileSync(gitignore, `${first.replace(LINKS_END, `scratch/\n${LINKS_END}`)}\n`);
+    assert(planLinks(repo).ops.find((op) => op.path === ".gitignore")?.status === "kept", "an edited version 1 block was taken for the original");
+
+    // Version 1 on Windows wrote backslashes: upgraded, and listed with slashes.
+    writeFileSync(gitignore, `${first.replace(`/.claude/skills/${skill}`, `/.claude\\skills\\${skill}`)}\n`);
+    applyLinks(planLinks(repo, { agents: ["claude"], skills: [skill] }));
+    const windows = readFileSync(gitignore, "utf8");
+    assert(windows.includes(`\n/.claude/skills/${skill}\n`) && !windows.includes("\\"), `a version 1 block with backslashes was not rewritten: ${windows}`);
+
+    // As version 1 linked with --guardrails, no record at all: `skills upgrade` reaches both.
+    for (const name of [MANIFEST_FILE, LINK_RECORD_FILE, ".claude/settings.json"]) rmSync(join(repo, name), { force: true });
+    writeFileSync(join(repo, ".claude", "settings.json"), `${JSON.stringify({ permissions: { deny: GUARDRAILS.permissions.deny, ask: ["Bash(agentctl spec accept:*)", "Bash(./bin/agentctl spec accept:*)"] } }, null, 2)}\n`);
+    writeFileSync(gitignore, `${first}\n`);
+    assert(lstatSync(join(repo, ".claude", "skills", skill)).isSymbolicLink(), "the fixture has no link");
+    const upgraded = agentctl(ROOT, "skills", "upgrade", "--repo", repo, "--apply");
+    assert(upgraded.exitCode === 0 && upgraded.stdout.includes("upgraded to gitignore-links") && upgraded.stdout.includes("upgraded to claude-guardrails"), `skills upgrade did not reach a version 1 block and guardrails: ${upgraded.stdout}${upgraded.stderr}`);
+    assert(readManifest(repo).manifest.skills_link?.guardrails === true && readManifest(repo).manifest.skills_link?.agents.length === 0, "the upgrade did not record the guardrails with no agent");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
+
 /** Unedited version 1 guardrails become version 2 with `skills upgrade`. */
 function guardrailUpgradeChecks(): void {
   const repo = tempDir("managed-guardrails-");
@@ -590,5 +629,6 @@ export function managedFileChecks(): string[] {
   }
   signOffRuleChecks();
   guardrailUpgradeChecks();
+  linksBlockUpgradeChecks();
   return [...upgradeSafetyChecks(), ...storeChangeChecks()];
 }

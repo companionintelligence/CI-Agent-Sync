@@ -7,7 +7,7 @@
 //   - equal to the current template      -> present (recorded, if it was not)
 //   - hashes to the recorded value       -> upgrade: untouched since it was written
 //   - unrecorded, as an earlier version  -> upgrade: written before the manifest recorded it
-//     wrote the whole file
+//     wrote the file or block
 //   - anything else                      -> kept: a local edit, or a file never recorded
 //
 // Kept means nothing is written, ever; the caller's hint says how to see the difference.
@@ -49,7 +49,14 @@ export type FileTarget = TargetBase & {
   /** Whole files earlier versions wrote without a record: one still unrecorded is upgraded. */
   readonly earlier?: ReadonlyArray<string>;
 };
-export type BlockTarget = TargetBase & { readonly kind: "block"; readonly block: string; readonly begin: string; readonly end: string };
+export type BlockTarget = TargetBase & {
+  readonly kind: "block";
+  readonly block: string;
+  readonly begin: string;
+  readonly end: string;
+  /** Whether a block is as an earlier version wrote it without a record: one still unrecorded is upgraded. */
+  readonly earlier?: (current: string) => boolean;
+};
 export type ManagedTarget = FileTarget | BlockTarget;
 
 export type ManagedRecord = { readonly kind: "file" | "block"; readonly template: string; readonly version: number; readonly sha256: string };
@@ -396,8 +403,8 @@ function planOne(repo: string, target: ManagedTarget, manifest: Manifest, option
     const from = recorded.template === target.template ? `v${recorded.version}` : `${recorded.template} v${recorded.version}`;
     return op("upgrade", `unchanged since CI Agent Sync wrote ${from}; replace ${what} with ${label}`, observed, true);
   }
-  if (!recorded && target.kind === "file" && target.earlier?.includes(lf)) {
-    return op("upgrade", `as an earlier CI Agent Sync wrote it, with no entry in ${MANIFEST_FILE}; replace the file with ${label}`, observed, true);
+  if (!recorded && (target.kind === "file" ? target.earlier?.includes(lf) : target.earlier?.(lf))) {
+    return op("upgrade", `as an earlier CI Agent Sync wrote it, with no entry in ${MANIFEST_FILE}; replace ${what} with ${label}`, observed, true);
   }
   const why = recorded
     ? `edited since CI Agent Sync wrote ${recorded.template} v${recorded.version}`

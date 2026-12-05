@@ -241,18 +241,39 @@ export function gitignoreBlock(ignorePaths: ReadonlyArray<string>): string {
 }
 
 function linksBlock(content: string): BlockTarget {
-  return { kind: "block", path: ".gitignore", block: "agent-sync:links", begin: LINKS_BEGIN, end: LINKS_END, template: LINK_TEMPLATES.gitignore.id, version: LINK_TEMPLATES.gitignore.version, content };
+  return { kind: "block", path: ".gitignore", block: "agent-sync:links", begin: LINKS_BEGIN, end: LINKS_END, template: LINK_TEMPLATES.gitignore.id, version: LINK_TEMPLATES.gitignore.version, content, earlier: isFirstLinksBlock };
 }
+
+/** The line version 1 of the links block opened with, before there was a record of links. */
+const LINKS_V1_COMMENT = "# Machine-specific links to a CI Agent Sync checkout (agentctl skills link).";
 
 const unique = (items: ReadonlyArray<string>): string[] => [...new Set(items)];
 const ignoreLine = (path: string): string => `/${path.split("\\").join("/")}`;
 
-/** The paths the .gitignore links block lists now, as lines. */
+/**
+ * Whether a links block is as version 1 wrote it: its comment, then only paths of skill links.
+ * On Windows version 1 wrote those paths with backslashes.
+ */
+function isFirstLinksBlock(block: string): boolean {
+  const lines = block.split("\n");
+  const dirs = unique(Object.values(projectLinkTargets().agents).map((config) => config.dir));
+  const isLink = (line: string) => dirs.some((dir) => line.startsWith(`/${dir}/`) && /^[a-z0-9][a-z0-9-]*$/u.test(line.slice(dir.length + 2)));
+  return lines[0] === LINKS_BEGIN && lines[1] === LINKS_V1_COMMENT && lines.at(-1) === LINKS_END && lines.slice(2, -1).every((line) => isLink(line.split("\\").join("/")));
+}
+
+/** Whether the project's .gitignore links block is still exactly as version 1 wrote it. */
+export function hasFirstLinksBlock(repo: string): boolean {
+  const text = currentText(repo, linksBlock(""));
+  return typeof text === "string" && isFirstLinksBlock(text.replace(/\r\n/gu, "\n"));
+}
+
+/** The paths the .gitignore links block lists now, as lines (version 1's with forward slashes). */
 function listedPaths(repo: string): string[] {
   const text = readIfFile(join(repo, ".gitignore"));
   const found = text === null ? "absent" : findBlock(text, linksBlock(""));
   if (typeof found !== "object") return [];
-  return found.text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => /^\/[^\s#]/u.test(line));
+  const paths = found.text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => /^\/[^\s#]/u.test(line));
+  return isFirstLinksBlock(found.text.replace(/\r\n/gu, "\n")) ? paths.map((line) => ignoreLine(line.slice(1))) : paths;
 }
 
 function gitignoreLines(repo: string): Set<string> {

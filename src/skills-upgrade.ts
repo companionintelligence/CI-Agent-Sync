@@ -3,7 +3,8 @@
 // made (new skills in the store included, and links made from another checkout of the store),
 // CLAUDE.md, the .gitignore links block, the Claude Code guardrails and the CI workflow.
 // Plan-first: without --apply it only reports. Content is replaced only while it still matches
-// .agent-configs/managed.json; an edit is kept, and --diff shows what the template would change.
+// .agent-configs/managed.json, or is exactly as version 1 wrote it before there was a record;
+// an edit is kept, and --diff shows what the template would change.
 
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -11,7 +12,7 @@ import { parseArgs } from "./core.ts";
 import { CI_WORKFLOW, ciTemplate, isCiTemplate, triggersOf } from "./ci-init.ts";
 import { readLinkRecord } from "./link-record.ts";
 import { MANIFEST_FILE, STATUS_ICON, applyManaged, diffManaged, planManaged, readManifest, writeManifest, type ManagedOp, type ManagedTarget, type Manifest } from "./managed-files.ts";
-import { applyLinks, hasFirstGuardrails, isLinkTemplate, planLinks, type LinkOp, type LinkPlan } from "./skill-links.ts";
+import { applyLinks, hasFirstGuardrails, hasFirstLinksBlock, isLinkTemplate, planLinks, type LinkOp, type LinkPlan } from "./skill-links.ts";
 
 export type UpgradePlan = {
   readonly repo: string;
@@ -38,8 +39,9 @@ export function planUpgrade(repoDir: string): UpgradePlan {
   const selection = read.manifest.skills_link;
   const linked = Object.keys(readLinkRecord(repo).record.links).length > 0;
   // The recorded selection as it is: an empty list links nothing, and no selection at all
-  // plans only the files and links already recorded, and guardrails as version 1 wrote them.
-  const links = selection || linked || records.some(([, record]) => isLinkTemplate(record.template)) || hasFirstGuardrails(repo)
+  // plans only the files and links already recorded, and the guardrails and .gitignore links
+  // block as version 1 wrote them.
+  const links = selection || linked || records.some(([, record]) => isLinkTemplate(record.template)) || hasFirstGuardrails(repo) || hasFirstLinksBlock(repo)
     ? planLinks(repo, { agents: selection?.agents ?? [], skills: selection?.skills ?? [], guardrails: selection?.guardrails ?? false })
     : undefined;
   if (links?.problem) return { repo, links, managed: [], others: [], manifest: links.manifest, problem: links.problem };
