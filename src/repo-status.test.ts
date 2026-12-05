@@ -1363,6 +1363,11 @@ function frozenAcceptanceChecks(ws: string): string[] {
   assert(plain.code === 0 && acceptance(plain) === undefined, `a check that is not frozen failed on a spec never accepted: exit ${plain.code} ${plain.out.slice(-800)}`);
   const unnamed = run("spec", "accept");
   assert(unnamed.code === 1 && unnamed.out.includes("name the spec to accept with --only ID; not accepted: jobs"), `accept without --only did not name the spec to accept: ${unnamed.out}${unnamed.err}`);
+  // spec/lock.json keeps unproved exceptions, and accept writes none here: neither run sends the person to the other.
+  for (const args of [["--unproved", "spec/jobs.md=checked by hand"], ["--only", "jobs", "--unproved", "spec/jobs.md=checked by hand"]]) {
+    const exception = run("spec", "accept", ...args);
+    assert(exception.code === 1 && exception.out.includes("accept writes no spec/lock.json in a repository whose specs have frontmatter; accept each of them with --only ID, without --unproved"), `accept ${args.join(" ")} in a repository of frontmatter specs said: exit ${exception.code} ${exception.out}${exception.err}`);
+  }
 
   // The record spec accept writes: the frozen check passes.
   const [jobs] = selectSpecs(repo, ["jobs"]).specs;

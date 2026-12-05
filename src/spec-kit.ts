@@ -1326,18 +1326,24 @@ export async function acceptChecks(options: AcceptOptions): Promise<{ checks: Ch
   const only = options.only ?? [];
   const records: Record<string, unknown>[] = [];
   const unproved = options.unproved ?? {};
-  if (only.length > 0 && Object.keys(unproved).length > 0) {
-    return { checks: [{ id: "accept.unproved", status: "error", detail: "an unproved exception is recorded in spec/lock.json, which --only does not write; run accept without --only" }], records };
-  }
+  const exceptions = Object.keys(unproved).length > 0;
   const lit = loadLiterateSpecs(options.repo);
   // The ledger path: literate specs, or changes the ledger holds in a repository without
   // frontmatter specs, such as `//@` contracts alone, which the console signs off the same way.
   const ledgerOnly = (): boolean => {
-    if (Object.keys(unproved).length === 0 && diffAgainstLock(options.repo).findings.length === 0) return false;
+    if (!exceptions && diffAgainstLock(options.repo).findings.length === 0) return false;
     const frontmatter = selectSpecs(options.repo);
     return frontmatter.specs.length === 0 && !frontmatter.checks.some((check) => check.status === "error");
   };
-  if (only.length === 0 && (lit.specs.length > 0 || lit.issues.length > 0 || ledgerOnly())) {
+  const ledger = (): boolean => lit.specs.length > 0 || lit.issues.length > 0 || ledgerOnly();
+  // An unproved exception is kept in spec/lock.json, which only the ledger path writes, and whole.
+  if (exceptions && !ledger()) {
+    return { checks: [{ id: "accept.unproved", status: "error", detail: "--unproved records an exception in spec/lock.json, and accept writes no spec/lock.json in a repository whose specs have frontmatter; accept each of them with --only ID, without --unproved" }], records };
+  }
+  if (exceptions && only.length > 0) {
+    return { checks: [{ id: "accept.unproved", status: "error", detail: "an unproved exception is recorded in spec/lock.json, which --only does not write; run accept without --only" }], records };
+  }
+  if (only.length === 0 && ledger()) {
     if (lit.issues.length > 0) {
       return { checks: lit.issues.map((i) => ({ id: `accept.${i.file}`, status: "error", detail: i.message })), records };
     }
