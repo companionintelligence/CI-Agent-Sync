@@ -3,11 +3,12 @@
 // plan-first like `sync`: without --apply it only reports. It never replaces a real file or
 // folder, never follows a link it did not make, and keeps every link out of Git.
 //
-// Everything it makes stays inside the repository. An agent folder, or `.claude` for the
-// guardrails, that resolves through a symlink to a place outside the repository (or nowhere)
-// is a conflict, and nothing is linked or written there. CLAUDE.md, .gitignore and
-// .claude/settings.json are never written through a symlink. Git does not read a symlinked
-// .gitignore, so while .gitignore is one no link is made.
+// Everything it makes stays inside the repository, where the .gitignore block names it. An
+// agent folder reached through any symlink is a conflict, and nothing is linked there: the block
+// names each link by its plain path, which Git does not match through a symlink. `.claude` for
+// the guardrails may be a symlink inside the repository, but not one that leads out of it, into
+// .git or nowhere. CLAUDE.md, .gitignore and .claude/settings.json are never written through a
+// symlink. Git does not read a symlinked .gitignore, so while .gitignore is one no link is made.
 
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -60,13 +61,25 @@ function entryKind(path: string): "absent" | "file" | "symlink" | "other" {
   }
 }
 
+/** Whether two paths name the same file or folder. */
+function sameEntry(a: string, b: string): boolean {
+  try {
+    const first = statSync(a);
+    const second = statSync(b);
+    return first.dev === second.dev && first.ino === second.ino;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The real path of a folder in the repository (`.claude/skills`, `.agents/skills`, `.claude`),
  * or why nothing may be made in it: the nearest part of it that exists is a symlink that leads
- * out of the repository or nowhere, or is not a folder. A folder that does not exist yet is
- * fine; applying creates it inside the repository.
+ * out of the repository, into .git or nowhere, or is not a folder. With `direct`, a folder
+ * reached through any symlink is refused too. A folder that does not exist yet is fine;
+ * applying creates it inside the repository.
  */
-export function repoFolder(repo: string, rel: string): { real: string } | { refused: string } {
+export function repoFolder(repo: string, rel: string, direct = false): { real: string } | { refused: string } {
   let root: string;
   try {
     root = realpathSync(repo);
@@ -85,6 +98,9 @@ export function repoFolder(repo: string, rel: string): { real: string } | { refu
     return { refused: `${shown} is a symlink that leads nowhere; nothing is linked or written through it` };
   }
   if (!childWithin(root, real, sep)) return { refused: `${shown} is a symlink that leads out of the repository; nothing is linked or written through it` };
+  const first = relative(root, real).split(sep)[0];
+  if (first && sameEntry(join(root, first), join(root, ".git"))) return { refused: `${shown} leads into .git through a symlink; nothing is linked or written there` };
+  if (direct && real !== probe) return { refused: `${shown} is reached through a symlink; links made there would not be kept out of Git, so nothing is linked there` };
   if (!statSync(real).isDirectory()) return { refused: `${shown} is not a folder; nothing is linked or written in it` };
   return { real: join(real, relative(probe, folder)) };
 }
@@ -119,7 +135,7 @@ export function planLinks(repoDir: string, options: { agents?: string[]; skills?
   const ops: LinkOp[] = [];
   const dirs = [...new Set(agents.map((agent) => targets.agents[agent].dir))];
   for (const dir of dirs) {
-    const folder = repoFolder(repo, dir);
+    const folder = repoFolder(repo, dir, true);
     if ("refused" in folder) {
       ops.push({ kind: "link", path: dir, status: "conflict", detail: folder.refused });
       continue;
@@ -199,7 +215,7 @@ export function applyLinks(plan: LinkPlan): LinkOp[] {
   for (const op of plan.ops) {
     const path = join(plan.repo, op.path);
     if (op.kind === "link" && op.status === "create" && op.target) {
-      const folder = repoFolder(plan.repo, dirname(op.path));
+      const folder = repoFolder(plan.repo, dirname(op.path), true);
       if ("refused" in folder) {
         done.push({ ...op, status: "conflict", detail: folder.refused });
         continue;
