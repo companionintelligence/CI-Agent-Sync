@@ -1,0 +1,205 @@
+// `agentctl skills link` and the console's Link skills action keep everything they make inside
+// the repository. Each case builds a repository whose agent folders or managed files are
+// symlinks, plans and applies the links, and checks that nothing outside the repository changed.
+// src/test.ts runs these checks.
+
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
+import { ROOT, runCommand } from "./core.ts";
+import { skillLinks } from "./console-api.ts";
+import { LINKS_BEGIN, applyLinks, firstPartySkillIds, planLinks, type LinkOp } from "./skill-links.ts";
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+/** Whether anything, a dangling symlink included, is at the path. */
+function present(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Every entry under a folder, without following symlinks: path to kind and content. */
+function snapshot(root: string): Map<string, string> {
+  const entries = new Map<string, string>();
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir).sort()) {
+      const path = join(dir, name);
+      const stat = lstatSync(path);
+      const key = relative(root, path);
+      if (stat.isSymbolicLink()) entries.set(key, `link ${readlinkSync(path)}`);
+      else if (stat.isDirectory()) {
+        entries.set(key, "folder");
+        walk(path);
+      } else entries.set(key, `file ${createHash("sha256").update(readFileSync(path)).digest("hex")}`);
+    }
+  };
+  walk(root);
+  return entries;
+}
+
+function changes(before: Map<string, string>, after: Map<string, string>): string[] {
+  const keys = new Set([...before.keys(), ...after.keys()]);
+  return [...keys].filter((key) => before.get(key) !== after.get(key)).map((key) => `${key}: ${before.get(key) ?? "absent"} -> ${after.get(key) ?? "absent"}`);
+}
+
+/** A repository with AGENTS.md, beside a folder outside it that holds a file and empty folders. */
+function fixture(dir: string, name: string): { repo: string; outside: string } {
+  const repo = join(dir, name, "repo");
+  const outside = join(dir, name, "outside");
+  mkdirSync(repo, { recursive: true });
+  for (const folder of ["claude", "skills", "agents"]) mkdirSync(join(outside, folder), { recursive: true });
+  writeFileSync(join(outside, "notes.txt"), "a file outside the repository\n");
+  writeFileSync(join(repo, "AGENTS.md"), "# Agents\n");
+  return { repo, outside };
+}
+
+function link(repo: string, rel: string, target: string): void {
+  mkdirSync(dirname(join(repo, rel)), { recursive: true });
+  symlinkSync(target, join(repo, rel));
+}
+
+const find = (ops: LinkOp[], kind: LinkOp["kind"], path: string) => ops.find((op) => op.kind === kind && op.path === path);
+
+export async function skillLinkChecks(): Promise<void> {
+  const skill = firstPartySkillIds()[0];
+  assert(skill, "the store lists no first-party skill to link");
+  const dir = mkdtempSync(join(tmpdir(), "agent-sync-skill-links-"));
+  const apply = (repo: string) => applyLinks(planLinks(repo, { skills: [skill], guardrails: true }));
+  try {
+    // A plain repository: everything is made inside it, and a second plan has nothing to do.
+    {
+      const { repo } = fixture(dir, "plain");
+      const done = apply(repo);
+      assert(done.every((op) => op.status !== "conflict"), `a plain repository had a conflict: ${JSON.stringify(done)}`);
+      for (const folder of [".claude/skills", ".agents/skills"]) {
+        assert(readlinkSync(join(repo, folder, skill)) === join(ROOT, "skills", skill), `${folder}/${skill} was not linked to the store`);
+      }
+      const ignore = readFileSync(join(repo, ".gitignore"), "utf8");
+      assert(ignore.includes(LINKS_BEGIN) && ignore.includes(`/.claude/skills/${skill}`) && ignore.includes(`/.agents/skills/${skill}`), "the links were not kept out of Git");
+      assert(readFileSync(join(repo, "CLAUDE.md"), "utf8") === "@AGENTS.md\n" && present(join(repo, ".claude", "settings.json")), "CLAUDE.md or the guardrails were not created");
+      const again = planLinks(repo, { skills: [skill], guardrails: true }).ops;
+      assert(again.every((op) => op.status === "present" || op.status === "skip"), `a second plan wanted changes: ${JSON.stringify(again)}`);
+    }
+
+    // A symlinked agent folder that leads out of the repository, relative or absolute, or
+    // through another symlink: nothing is made there, and the other agent folder still is.
+    const folderCases: Array<{ name: string; rel: string; target: (outside: string) => string; refused: string; other: string }> = [
+      { name: "claude-dir", rel: ".claude", target: () => "../outside/claude", refused: ".claude/skills", other: ".agents/skills" },
+      { name: "claude-skills", rel: ".claude/skills", target: () => "../../outside/skills", refused: ".claude/skills", other: ".agents/skills" },
+      { name: "agents-dir", rel: ".agents", target: () => "../outside/agents", refused: ".agents/skills", other: ".claude/skills" },
+      { name: "agents-skills", rel: ".agents/skills", target: () => "../../outside/skills", refused: ".agents/skills", other: ".claude/skills" },
+      { name: "claude-absolute", rel: ".claude", target: (outside) => join(outside, "claude"), refused: ".claude/skills", other: ".agents/skills" },
+      { name: "claude-dangling", rel: ".claude", target: () => "../outside/missing", refused: ".claude/skills", other: ".agents/skills" },
+    ];
+    for (const item of folderCases) {
+      const { repo, outside } = fixture(dir, item.name);
+      link(repo, item.rel, item.target(outside));
+      const before = snapshot(outside);
+      const done = apply(repo);
+      const moved = changes(before, snapshot(outside));
+      assert(moved.length === 0, `skills link made something outside the repository through a symlinked ${item.rel}: ${moved.join("; ")}`);
+      assert(find(done, "link", item.refused)?.status === "conflict", `a symlinked ${item.rel} was not a conflict: ${JSON.stringify(done)}`);
+      assert(present(join(repo, item.other, skill)), `a symlinked ${item.rel} stopped ${item.other} being linked`);
+      if (item.rel === ".claude") assert(find(done, "guardrails", ".claude/settings.json")?.status === "conflict", "the guardrails were planned through a symlinked .claude");
+    }
+    {
+      // A chain of symlinks inside the repository that ends outside it.
+      const { repo, outside } = fixture(dir, "chain");
+      link(repo, "config", "../outside/claude");
+      link(repo, ".claude", "config");
+      const before = snapshot(outside);
+      const done = apply(repo);
+      assert(changes(before, snapshot(outside)).length === 0 && find(done, "link", ".claude/skills")?.status === "conflict", "a chain of symlinks took a link out of the repository");
+    }
+
+    // CLAUDE.md, .gitignore and .claude/settings.json are never written through a symlink,
+    // to a file outside the repository or to one that is not there yet.
+    for (const rel of ["CLAUDE.md", ".gitignore", ".claude/settings.json"]) {
+      for (const [kind, name] of [["file", "notes.txt"], ["missing file", "created.txt"]]) {
+        const { repo, outside } = fixture(dir, `${rel.replace(/[^A-Za-z]/gu, "-")}-${name}`);
+        link(repo, rel, join(relative(dirname(join(repo, rel)), outside), name));
+        const before = snapshot(outside);
+        let done: LinkOp[] = [];
+        try {
+          done = apply(repo);
+        } catch (error) {
+          assert(false, `skills link failed on a symlinked ${rel}: ${(error as Error).message}`);
+        }
+        const moved = changes(before, snapshot(outside));
+        assert(moved.length === 0, `skills link wrote through a symlinked ${rel} to a ${kind} outside the repository: ${moved.join("; ")}`);
+        if (rel === ".gitignore") {
+          assert(find(done, "gitignore", ".gitignore")?.status === "conflict", "a symlinked .gitignore was not a conflict");
+          assert(!present(join(repo, ".claude", "skills", skill)) && !present(join(repo, ".agents", "skills", skill)), "a link was made that a symlinked .gitignore cannot keep out of Git");
+        } else {
+          assert(find(done, rel === "CLAUDE.md" ? "claude-md" : "guardrails", rel)?.status === "skip", `a symlinked ${rel} was not left alone`);
+        }
+      }
+    }
+    {
+      // CLAUDE.md linked to AGENTS.md stays as it is: AGENTS.md does not import itself.
+      const { repo } = fixture(dir, "claude-to-agents");
+      link(repo, "CLAUDE.md", "AGENTS.md");
+      apply(repo);
+      assert(readFileSync(join(repo, "AGENTS.md"), "utf8") === "# Agents\n", "skills link wrote through CLAUDE.md into AGENTS.md");
+    }
+
+    // A plan made before a symlink appeared is checked again when it is applied.
+    {
+      const { repo, outside } = fixture(dir, "stale");
+      const plan = planLinks(repo, { skills: [skill], guardrails: true });
+      link(repo, ".claude", "../outside/claude");
+      const before = snapshot(outside);
+      const done = applyLinks(plan);
+      assert(changes(before, snapshot(outside)).length === 0, "a stale plan was applied through a symlinked .claude");
+      assert(find(done, "link", `.claude/skills/${skill}`)?.status === "conflict" && find(done, "guardrails", ".claude/settings.json")?.status === "conflict", `a stale plan did not report the symlinked .claude: ${JSON.stringify(done)}`);
+    }
+
+    // A repository that does not exist is refused, and nothing is created for it.
+    {
+      const missing = join(dir, "missing", "repo");
+      const done = apply(missing);
+      assert(!present(join(dir, "missing")) && done.some((op) => op.status === "conflict"), "skills link created a repository that does not exist");
+    }
+
+    // The command fails and the console warns, and neither writes outside the repository.
+    {
+      const { repo, outside } = fixture(dir, "cli");
+      link(repo, ".claude", "../outside/claude");
+      link(repo, "CLAUDE.md", "../outside/notes.txt");
+      link(repo, ".gitignore", "../outside/notes.txt");
+      const before = snapshot(outside);
+      const run = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "skills", "link", "--repo", repo, "--skills", skill, "--guardrails", "--apply", "--json"], { cwd: ROOT, timeoutMs: 60_000 });
+      assert(run.exitCode === 1 && changes(before, snapshot(outside)).length === 0, `skills link --apply did not fail closed: exit ${run.exitCode} ${run.stderr}`);
+    }
+    {
+      const workspace = join(dir, "workspace");
+      const repo = join(workspace, "linked");
+      const outside = join(dir, "console-outside");
+      mkdirSync(join(repo, ".git"), { recursive: true });
+      mkdirSync(join(outside, "claude"), { recursive: true });
+      writeFileSync(join(outside, "notes.txt"), "a file outside the repository\n");
+      writeFileSync(join(repo, "AGENTS.md"), "# Agents\n");
+      link(repo, ".claude", join(outside, "claude"));
+      link(repo, "CLAUDE.md", join(outside, "notes.txt"));
+      const saved = process.env.CI_ROOT;
+      process.env.CI_ROOT = workspace;
+      try {
+        const before = snapshot(outside);
+        const result = await skillLinks("linked", [], true, true);
+        assert(result.status === 200 && result.body.status === "warn" && changes(before, snapshot(outside)).length === 0, `the console's Link skills wrote outside the repository: ${JSON.stringify(result.body)}`);
+      } finally {
+        if (saved === undefined) delete process.env.CI_ROOT;
+        else process.env.CI_ROOT = saved;
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
