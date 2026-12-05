@@ -67,6 +67,15 @@ function link(repo: string, rel: string, target: string): void {
 
 const find = (ops: LinkOp[], kind: LinkOp["kind"], path: string) => ops.find((op) => op.kind === kind && op.path === path);
 
+/** Links to this store's skills in the repository, outside .git, that the .gitignore block does not name. */
+function unignored(repo: string): string[] {
+  const file = join(repo, ".gitignore");
+  const listed = new Set(present(file) && lstatSync(file).isFile() ? readFileSync(file, "utf8").split("\n") : []);
+  return [...snapshot(repo)]
+    .filter(([key, value]) => key !== ".git" && !key.startsWith(".git/") && value.startsWith(`link ${join(ROOT, "skills")}`) && !listed.has(`/${key}`))
+    .map(([key]) => key);
+}
+
 export async function skillLinkChecks(): Promise<void> {
   const skill = firstPartySkillIds()[0];
   assert(skill, "the store lists no first-party skill to link");
@@ -117,6 +126,34 @@ export async function skillLinkChecks(): Promise<void> {
       const before = snapshot(outside);
       const done = apply(repo);
       assert(changes(before, snapshot(outside)).length === 0 && find(done, "link", `.claude/skills/${skill}`)?.status === "kept", "a chain of symlinks took a link out of the repository");
+    }
+
+    // An agent folder reached through a symlink that stays inside the repository: the
+    // .gitignore block names each link by its plain path, which Git would not match there, so
+    // nothing is linked through it. The guardrails may follow `.claude` inside the repository,
+    // but nothing is made inside .git.
+    const insideCases: Array<{ name: string; setup: (repo: string) => void; refused: string; other: string; guardrails: LinkOp["status"] }> = [
+      { name: "claude-in-repo", setup: (repo) => { mkdirSync(join(repo, "shared")); link(repo, ".claude", "shared"); }, refused: ".claude/skills", other: ".agents/skills", guardrails: "create" },
+      { name: "skills-to-root", setup: (repo) => link(repo, ".claude/skills", ".."), refused: ".claude/skills", other: ".agents/skills", guardrails: "create" },
+      { name: "agents-share-claude", setup: (repo) => { mkdirSync(join(repo, ".claude", "skills"), { recursive: true }); link(repo, ".agents/skills", "../.claude/skills"); }, refused: ".agents/skills", other: ".claude/skills", guardrails: "create" },
+      { name: "claude-into-git", setup: (repo) => { mkdirSync(join(repo, ".git")); link(repo, ".claude", ".git"); }, refused: ".claude/skills", other: ".agents/skills", guardrails: "conflict" },
+    ];
+    for (const item of insideCases) {
+      const { repo } = fixture(dir, item.name);
+      item.setup(repo);
+      let done: LinkOp[] = [];
+      try {
+        done = apply(repo);
+      } catch (error) {
+        assert(false, `skills link failed on ${item.name}: ${(error as Error).message}`);
+      }
+      assert(find(done, "link", item.refused)?.status === "conflict", `${item.name}: ${item.refused} reached through a symlink was not a conflict: ${JSON.stringify(done)}`);
+      assert(present(join(repo, item.other, skill)), `${item.name}: ${item.other} was not linked`);
+      const loose = unignored(repo);
+      assert(loose.length === 0, `${item.name}: links were made where the .gitignore block does not name them: ${loose.join(", ")}`);
+      const guardrails = find(done, "guardrails", ".claude/settings.json")?.status;
+      assert(guardrails === item.guardrails, `${item.name}: the guardrails were ${guardrails}, not ${item.guardrails}`);
+      assert(!present(join(repo, ".git", "skills")) && !present(join(repo, ".git", "settings.json")), `${item.name}: something was made inside .git`);
     }
 
     // CLAUDE.md, .gitignore and .claude/settings.json are never written through a symlink,
