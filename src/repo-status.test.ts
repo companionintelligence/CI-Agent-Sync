@@ -300,7 +300,16 @@ function fixtureChecks(ws: string): void {
   record(state("stale"), notesRepo, { ...DEMO_CHECK, extra: { ...DEMO_CHECK.extra, fingerprint: "0000000000000000" } });
   same(derive(notesRepo, "stale"), "status-stale");
 
+  // Changes waiting for sign-off come before stories still to test: the frozen check CI runs fails on them.
+  const both = copy("both");
+  record(state("both"), both, DEMO_CHECK);
+  edit(join(both, "test", "notes.test.ts"), `// spec/notes/index.md, "Some run archives a note"\n`, "");
+  const waitingFirst = derive(both, "both");
+  const checkStep = waitingFirst.steps.find((step) => step.id === "check");
+  assert(waitingFirst.state === "changes-waiting" && waitingFirst.next.label === "Review 9 changes" && checkStep?.state === "current" && checkStep.detail === "1 of 2 stories tested", `untested stories came before waiting changes: ${waitingFirst.state} ${JSON.stringify(checkStep)}`);
+
   const untested = copy("untested");
+  assert(writeLockFile(untested).ok, "the untested demo spec was not signed off");
   record(state("untested"), untested, DEMO_CHECK);
   edit(join(untested, "test", "notes.test.ts"), `// spec/notes/index.md, "Some run archives a note"\n`, "");
   same(derive(untested, "untested"), "status-untested");

@@ -228,7 +228,10 @@ definition" holds because its model typechecks, not because a run found it true.
 A stage the last check failed or warned on is a problem unless a rule's problem
 already says it, so a warning alone reads as Failing in `status` and both
 consoles although the check exited 0; review's changes wait under Sign off and a
-tests warning shows as untested stories instead. A skipped stage is not a pass:
+tests warning shows as untested stories instead. Changes waiting for sign-off
+come before untested stories, because the frozen check CI runs fails on them.
+An advisory registry entry that failed or did not run is a problem as well,
+though it did not fail the check. A skipped stage is not a pass:
 with one skipped, the best a repository shows is "No failures", never "All
 green". For citations it reads at most 20,000 test files, those under `test/`
 and `tests/` first; when some are left unread it says how many it read and asks

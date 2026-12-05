@@ -28,8 +28,8 @@
     {
       "id": "signoff",
       "label": "Sign off",
-      "state": "current",
-      "detail": "9 changes waiting"
+      "state": "done",
+      "detail": "Signed off"
     }
   ],
   "counts": {
@@ -48,10 +48,9 @@
       "tested": 1
     },
     "signoff": {
-      "label": "9 changes waiting",
-      "sub": "Never signed off",
-      "waiting": 9,
-      "lock": false
+      "label": "Signed off",
+      "waiting": 0,
+      "lock": true
     },
     "notes": {
       "label": "1 open on the prototype",
@@ -147,7 +146,7 @@
         "Traces",
         "Explore"
       ],
-      "agent_next": "Unaccepted spec changes. Run `agentctl spec review --repo .`, read each finding, then sign off with `agentctl spec accept --repo . --apply`."
+      "agent_next": "No stage failed; 5 skipped (replay, types, proof, traces, explore), and a skipped stage never counts as passed. Each reason says why; then move on to the hardening loop: bug-review, make-it-secure, make-it-faster, make-it-better, make-it-complete."
     },
     "tests": {
       "at": "2026-12-03T21:44:59.049Z",
@@ -169,7 +168,7 @@
       "title": "Notes",
       "module": "notes",
       "state": "attention",
-      "label": "6 of 6 hold · 1 of 2 tested · 9 changes waiting",
+      "label": "6 of 6 hold · 1 of 2 tested",
       "rules": {
         "label": "6 of 6 hold",
         "sub": "2 by definition",
@@ -184,7 +183,7 @@
         "total": 2,
         "tested": 1
       },
-      "waiting": 9,
+      "waiting": 0,
       "problems": 0,
       "route": "#/spec?spec=spec%2Fnotes%2Findex.md&tab=rules",
       "rule_status": [

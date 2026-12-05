@@ -689,20 +689,22 @@ function decide(facts: Facts): Row {
       check: { state: "todo", detail: "Model not checked" },
     };
   }
-  // A story that reads as untested may be cited in a file the scan did not read.
-  if (untested > 0 && facts.cut === undefined) {
-    return {
-      state: "untested",
-      next: { id: "test", label: `Test ${plural(untested, "story", "stories")}`, detail: "Cite each rule in a test that checks it.", route: specRoute({ ...(facts.untestedSpec ? { spec: facts.untestedSpec } : {}), tab: "coverage" }) },
-      check: { state: "current", detail: `${counts.stories.tested} of ${counts.stories.total} stories tested` },
-    };
-  }
-  // Nothing can be signed off or resolved in a repository the console cannot write into.
+  // A change waiting for sign-off fails the frozen check CI runs, so it comes before the stories
+  // still to test. Nothing can be signed off or resolved in a repository the console cannot write into.
+  const testing = untested > 0 && facts.cut === undefined ? { state: "current" as const, detail: `${counts.stories.tested} of ${counts.stories.total} stories tested` } : undefined;
   if (counts.signoff.waiting > 0 && !facts.readOnly) {
     return {
       state: "changes-waiting",
       next: { id: "review", label: `Review ${plural(counts.signoff.waiting, "change")}`, detail: "Read each change, then sign off.", route: specRoute({ ...(facts.waitingSpec ? { spec: facts.waitingSpec } : {}), view: "review" }), command: "agentctl review" },
-      check: done,
+      check: testing ?? done,
+    };
+  }
+  // A story that reads as untested may be cited in a file the scan did not read.
+  if (testing) {
+    return {
+      state: "untested",
+      next: { id: "test", label: `Test ${plural(untested, "story", "stories")}`, detail: "Cite each rule in a test that checks it.", route: specRoute({ ...(facts.untestedSpec ? { spec: facts.untestedSpec } : {}), tab: "coverage" }) },
+      check: testing,
     };
   }
   if (counts.notes.open > 0 && !facts.readOnly) {
