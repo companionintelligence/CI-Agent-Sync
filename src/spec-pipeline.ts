@@ -649,6 +649,12 @@ export function citationsIn(text: string): { readonly specs: string[]; readonly 
 
 /** A comment citing a heading of a file, as `// <file>.md, "<heading>"`: the file, up to where the heading opens. */
 const HEADING_CITATION = /\/\/[ \t]*(?:@spec[ \t]+)?([A-Za-z0-9_@./-]+\.md)[ \t]*,[ \t]*"/gu;
+/** The same, as a rule's own citations are counted: `// <file>.md, "`. */
+const RULE_CITATION = /\/\/ ([A-Za-z0-9_@./-]+\.md), "/gu;
+/** What opens a further heading in the same citation: a comma, "and" or "&" after the last one. */
+const FURTHER_HEADING = /^[ \t]*(?:,[ \t]*(?:(?:and|&)[ \t]*)?|and[ \t]*|&[ \t]*)"/u;
+/** What may follow a further heading. Before a word, the quotes were part of a sentence. */
+const AFTER_HEADING = /^[ \t]*(?:$|[,.;:)\]]|(?:and|&)[ \t]*")/u;
 
 /** A heading without markdown's closing hashes. */
 const unclosed = (heading: string): string => heading.replace(/[ \t]+#+[ \t]*$/u, "");
@@ -672,20 +678,50 @@ function citableHeadings(spec: LiterateSpec): string[] {
     }
   }
   const all = found.flatMap((heading) => [heading, unclosed(heading)].flatMap((item) => [item, item.replace(/^Story:\s*/u, "")]));
-  return [...new Set(all.filter(Boolean))];
+  // The longest first, so a heading that holds quotes is tried before one it starts with.
+  return [...new Set(all.filter(Boolean))].sort((a, b) => b.length - a.length);
+}
+
+type Cited = { readonly spec: string; readonly heading: string; readonly known: boolean };
+
+/** The headings a line's citation comments name: the one after each file, and each further one quoted after it. */
+function citedHeadings(line: string, headings: ReadonlyMap<string, ReadonlyArray<string>>, opener: RegExp = HEADING_CITATION): Cited[] {
+  return [...line.matchAll(opener)].flatMap((match) => {
+    const spec = match[1];
+    const known = headings.get(spec);
+    if (!known) return [];
+    const cited: Cited[] = [];
+    let rest = line.slice(match.index + match[0].length);
+    for (;;) {
+      // A heading may hold quotes of its own, so each is tried as it is written.
+      const heading = known.find((item) => rest.startsWith(`${item}"`));
+      let after: string;
+      if (heading !== undefined) {
+        cited.push({ spec, heading, known: true });
+        after = rest.slice(heading.length + 1);
+      } else if (cited.length === 0) {
+        const written = rest.trimEnd();
+        const end = written.endsWith('"') && !written.includes('",') ? written.length - 1 : written.indexOf('"');
+        cited.push({ spec, heading: end < 0 ? written : written.slice(0, end), known: false });
+        if (end < 0) break;
+        after = rest.slice(end + 1);
+      } else {
+        const end = rest.indexOf('"');
+        if (end < 0 || !AFTER_HEADING.test(rest.slice(end + 1))) break;
+        cited.push({ spec, heading: rest.slice(0, end), known: false });
+        after = rest.slice(end + 1);
+      }
+      const next = FURTHER_HEADING.exec(after);
+      if (!next) break;
+      rest = after.slice(next[0].length);
+    }
+    return cited;
+  });
 }
 
 /** The headings a test's comments cite that the spec they name does not have. */
-function missingHeadings(text: string, headings: ReadonlyMap<string, ReadonlyArray<string>>): Array<{ spec: string; heading: string }> {
-  return text.split(/\r?\n/u).flatMap((line) => [...line.matchAll(HEADING_CITATION)].flatMap((match) => {
-    const known = headings.get(match[1]);
-    const rest = line.slice(match.index + match[0].length);
-    // A heading may hold quotes of its own, so each is tried as it is written.
-    if (!known || known.some((heading) => rest.startsWith(`${heading}"`))) return [];
-    const written = rest.trimEnd();
-    const end = written.endsWith('"') && !written.includes('",') ? written.length - 1 : written.indexOf('"');
-    return [{ spec: match[1], heading: end < 0 ? written : written.slice(0, end) }];
-  }));
+function missingHeadings(text: string, headings: ReadonlyMap<string, ReadonlyArray<string>>): Cited[] {
+  return text.split(/\r?\n/u).flatMap((line) => citedHeadings(line, headings).filter((cited) => !cited.known));
 }
 
 /** Audit test files and drivers for spec/story citations and type-only `gen/` imports in drivers. */
@@ -777,22 +813,23 @@ export type Citations = { readonly cited: Map<LiterateRule, string[]>; readonly 
 
 /**
  * The test files, from the repository root, that cite each rule as
- * `// <spec file>, "<rule heading>"`, at most 10 per rule. Drivers are not tests. At most
- * `limit` files are read, in the order testFiles lists them, test/ and tests/ first, found
- * in at most `entries` directory entries.
+ * `// <spec file>, "<rule heading>"`, or as a further heading after that, at most 10 per rule.
+ * Drivers are not tests. At most `limit` files are read, in the order testFiles lists them,
+ * test/ and tests/ first, found in at most `entries` directory entries.
  */
 export function ruleCitations(repo: string, specs: ReadonlyArray<LiterateSpec>, config?: XConfig, limit: number = CITATION_FILES, entries: number = CITATION_ENTRIES): Citations {
   const cited = new Map<LiterateRule, string[]>();
-  const wanted = specs.flatMap((spec) => spec.rules.map((rule) => ({ rule, comments: [rule.heading, unclosed(rule.heading)].map((heading) => `// ${spec.file}, "${heading}"`) })));
+  const wanted = specs.flatMap((spec) => spec.rules.map((rule) => ({ rule, file: spec.file, names: [rule.heading, unclosed(rule.heading)] })));
   if (wanted.length === 0) return { cited };
+  const headings = new Map(specs.map((spec) => [spec.file, citableHeadings(spec)]));
   const walk: WalkBudget = { entries };
   const listed = testFiles(repo, config, walk).filter((file) => !file.driver).map((file) => file.rel);
   const files = listed.slice(0, limit).sort();
   for (const rel of files) {
-    const lines = citingLines(join(repo, rel));
-    if (lines.length === 0) continue;
-    for (const { rule, comments } of wanted) {
-      if (!lines.some((line) => comments.some((comment) => line.includes(comment)))) continue;
+    const named = citingLines(join(repo, rel)).flatMap((line) => citedHeadings(line, headings, RULE_CITATION));
+    if (named.length === 0) continue;
+    for (const { rule, file, names } of wanted) {
+      if (!named.some((item) => item.spec === file && names.includes(item.heading))) continue;
       const known = cited.get(rule) ?? [];
       if (known.length < CITED_BY) cited.set(rule, [...known, rel]);
     }
