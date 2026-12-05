@@ -625,7 +625,12 @@ This repository keeps its own registry in `.agent-configs/specs.toml`.
 from `integrations/ci/spec-check.yml`; `--apply` writes it and records its sha256 in
 `../Some-Repo/.agent-configs/managed.json`. Commit the two together. The workflow installs Quint,
 its evaluator, LemmaScript, Bombadil and Dafny at the versions `toolchains.yaml` pins
-(checking the npm integrity and the evaluator's sha256, with install scripts off),
+(checking the npm integrity and the evaluator's sha256, with install scripts off), and sets
+`QUINT_HOME` to the folder it seeded the evaluator in. It installs what the repository locks,
+each lockfile frozen and install scripts off: npm, pnpm, Yarn or Bun (the `packageManager`
+field in `package.json` chooses when there are lockfiles for more than one; pnpm and Yarn come
+through corepack, Bun through its pinned setup action), the crates in `Cargo.lock`, and
+`spec/package-lock.json` when the specs keep their own tools. It then
 fetches CI Agent Sync at a pinned commit on `main` (the tests check it is there, so it
 stays fetchable) and runs `spec check --repo . --frozen`. Its
 actions are pinned to full commits, it reads no secrets, and it can only read the

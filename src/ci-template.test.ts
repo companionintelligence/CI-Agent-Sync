@@ -42,10 +42,14 @@ function templateChecks(): void {
   const env = workflow.env as Record<string, string>;
   assert(/^[0-9a-f]{40}$/u.test(env.AGENT_SYNC_COMMIT) && env.AGENT_SYNC_REPOSITORY.startsWith("https://github.com/"), "CI Agent Sync is not fetched at a full commit");
 
-  // Installs: npm scripts off; the exact versions, integrity and checksum toolchains.yaml pins.
+  // Installs: scripts off, and every lockfile frozen; the exact versions, integrity and checksum
+  // toolchains.yaml pins.
   for (const step of steps.filter((item) => typeof item.run === "string")) {
-    const installs = (step.run as string).split("\n").filter((item) => !item.trim().startsWith("#") && /\bnpm (install|ci)\b/u.test(item));
-    for (const line of installs) assert(line.includes("--ignore-scripts"), `an npm install runs package scripts: ${line.trim()}`);
+    const lines = (step.run as string).split("\n").filter((item) => !item.trim().startsWith("#"));
+    for (const line of lines.filter((item) => /\bnpm (install|ci)\b/u.test(item))) assert(line.includes("--ignore-scripts"), `an npm install runs package scripts: ${line.trim()}`);
+    for (const line of lines.filter((item) => /\b(pnpm|yarn|bun) install\b/u.test(item))) {
+      assert(/ --(frozen-lockfile|immutable)\b/u.test(line) && / --(ignore-scripts|mode=skip-build)\b/u.test(line), `an install may change its lockfile or runs package scripts: ${line.trim()}`);
+    }
   }
   const toolchains = (parseYaml(readFileSync(join(ROOT, "integrations", "verification", "toolchains.yaml"), "utf8")) as { toolchains: Toolchain[] }).toolchains;
   const pin = (id: string) => toolchains.find((item) => item.id === id)!;
@@ -247,6 +251,123 @@ function lineEndingChecks(): string[] {
   return [];
 }
 
+/** The steps of the workflow template, in order. */
+function templateSteps(): any[] {
+  const workflow = parseYaml(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8")) as any;
+  return (Object.values(workflow.jobs) as any[]).flatMap((job) => job.steps as any[]);
+}
+
+/** A folder of stand-ins that record how they were called, and the real node. */
+function stubTools(dir: string, tools: Record<string, string>): string {
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  for (const [tool, body] of Object.entries(tools)) writeFileSync(join(bin, tool), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  symlinkSync(process.execPath, join(bin, "node"));
+  return bin;
+}
+
+const lines = (text: string): string[] => text.split("\n").filter(Boolean);
+
+/**
+ * The steps that install the repository's dependencies, run by bash in folders with one kind of
+ * lockfile each. Every package manager is a stand-in that records its arguments, so nothing is
+ * downloaded or installed.
+ */
+function installChecks(dir: string): string[] {
+  const bash = commandPath("bash");
+  if (!bash || process.platform === "win32") return ["the workflow's install steps against lockfile fixtures (bash is not installed)"];
+  const steps = templateSteps();
+  const at = (name: string) => steps.findIndex((step) => step.name === name);
+  const [node, locks, bun, install] = ["Set up Node 22", "Find the repository's lockfiles", "Set up Bun", "Install the repository's dependencies"].map(at);
+  assert(node >= 0 && node < locks && locks < bun && bun < install && steps[locks].id === "locks", "the lockfile step must follow Node's set-up, and Bun's set-up come before the install");
+  assert(steps[bun].if === "steps.locks.outputs.js == 'bun'" && steps[bun].with?.["bun-version"] === "${{ steps.locks.outputs.bun_version }}", "Bun is not set up at the version package.json names, or not only when Bun installs");
+  assert(steps[install].env?.JS_MANAGER === "${{ steps.locks.outputs.js }}", "the install step does not get the package manager the lockfile step chose");
+  const calls = join(dir, "calls.txt");
+  const record = (tool: string) => `echo "${tool} $*" >> "$CALLS"`;
+  const bin = stubTools(join(dir, "installs"), {
+    npm: record("npm"),
+    corepack: record("corepack"),
+    pnpm: record("pnpm"),
+    yarn: `if [ "$1" = --version ]; then echo "$YARN_VERSION"; exit 0; fi\n${record("yarn")}`,
+    bun: record("bun"),
+    cargo: record("cargo"),
+  });
+  const run = (name: string, files: Record<string, string>, yarnVersion = "1.22.22") => {
+    const repo = join(dir, "installs", name.replace(/\W+/gu, "-"));
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(repo, file)), { recursive: true });
+      writeFileSync(join(repo, file), text);
+    }
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(calls, "");
+    const output = join(dir, "installs", "github-output");
+    writeFileSync(output, "");
+    const env = { PATH: `${bin}:/usr/bin:/bin`, CALLS: calls, YARN_VERSION: yarnVersion, GITHUB_OUTPUT: output, JS_MANAGER: "" };
+    const script = (step: any) => {
+      writeFileSync(join(dir, "installs", "step.sh"), step.run);
+      return runCommand(bash, ["--noprofile", "--norc", "-e", join(dir, "installs", "step.sh")], { cwd: repo, env, timeoutMs: 30_000 });
+    };
+    const found = script(steps[locks]);
+    const outputs = Object.fromEntries(lines(readFileSync(output, "utf8")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+    if (found.exitCode !== 0) return { exitCode: found.exitCode, said: found.stdout + found.stderr, outputs, calls: lines(readFileSync(calls, "utf8")) };
+    env.JS_MANAGER = outputs.js ?? "";
+    const installed = script(steps[install]);
+    return { exitCode: installed.exitCode, said: found.stdout + installed.stdout + installed.stderr, outputs, calls: lines(readFileSync(calls, "utf8")) };
+  };
+  const named = (packageManager: string) => JSON.stringify({ name: "fixture", packageManager });
+  const npmCi = "npm ci --ignore-scripts --no-audit --no-fund";
+  const pnpm = ["corepack enable pnpm", "pnpm install --frozen-lockfile --ignore-scripts"];
+  const cases: Array<{ name: string; files: Record<string, string>; yarn?: string; calls: string[]; bun?: string; fails?: string; says?: string }> = [
+    { name: "npm", files: { "package.json": "{}", "package-lock.json": "{}" }, calls: [npmCi] },
+    { name: "pnpm 11 named by packageManager", files: { "package.json": named("pnpm@11.5.1+sha512.0123"), "pnpm-lock.yaml": "" }, calls: pnpm },
+    { name: "Yarn 4", files: { "package.json": named("yarn@4.9.1"), "yarn.lock": "" }, yarn: "4.9.1", calls: ["corepack enable yarn", "yarn install --immutable --mode=skip-build"] },
+    { name: "Yarn 1", files: { "package.json": "{}", "yarn.lock": "" }, calls: ["corepack enable yarn", "yarn install --frozen-lockfile --ignore-scripts --non-interactive"] },
+    { name: "Bun named by packageManager", files: { "package.json": named("bun@1.3.11"), "bun.lock": "" }, bun: "1.3.11", calls: ["bun install --frozen-lockfile --ignore-scripts"] },
+    { name: "Bun's binary lockfile", files: { "bun.lockb": "" }, bun: "latest", calls: ["bun install --frozen-lockfile --ignore-scripts"] },
+    { name: "Cargo", files: { "Cargo.toml": "", "Cargo.lock": "" }, calls: ["cargo fetch --locked"] },
+    { name: "spec tools of their own", files: { "package.json": "{}", "package-lock.json": "{}", "spec/package-lock.json": "{}" }, calls: [npmCi, "npm ci --prefix spec --ignore-scripts --no-audit --no-fund"] },
+    { name: "packageManager chooses between lockfiles", files: { "package.json": named("pnpm@10.32.1"), "package-lock.json": "{}", "pnpm-lock.yaml": "" }, calls: pnpm },
+    { name: "two lockfiles and no packageManager", files: { "package-lock.json": "{}", "yarn.lock": "" }, calls: [], fails: "::error::There are lockfiles for npm yarn, and no packageManager field in package.json says which one to install." },
+    { name: "packageManager without its lockfile", files: { "package.json": named("yarn@4.9.1"), "package-lock.json": "{}" }, calls: [], fails: "::error::package.json names yarn@4.9.1 (packageManager), but the lockfile here is for npm." },
+    { name: "packageManager and no lockfile", files: { "package.json": named("pnpm@11.5.1") }, calls: [], says: "package.json names pnpm@11.5.1, but there is no lockfile for it; nothing to install." },
+    { name: "no lockfile", files: { "README.md": "x\n" }, calls: [], says: "No JavaScript lockfile to install from." },
+  ];
+  for (const item of cases) {
+    const result = run(item.name, item.files, item.yarn);
+    const seen = `exit ${result.exitCode}, calls ${JSON.stringify(result.calls)}, outputs ${JSON.stringify(result.outputs)}: ${result.said}`;
+    assert(JSON.stringify(result.calls) === JSON.stringify(item.calls), `the install steps for ${item.name} ran the wrong commands (${seen})`);
+    if (item.fails) assert(result.exitCode === 1 && result.said.includes(item.fails), `the install steps for ${item.name} did not stop with an error (${seen})`);
+    else assert(result.exitCode === 0 && (!item.says || result.said.includes(item.says)), `the install steps for ${item.name} failed or did not say why nothing was installed (${seen})`);
+    if (!item.fails) assert((result.outputs.bun_version ?? "") === (item.bun ?? ""), `the install steps for ${item.name} set up Bun ${result.outputs.bun_version || "not at all"} (${seen})`);
+  }
+  return [];
+}
+
+/** QUINT_HOME is where the seed step put the evaluator, for the steps after it. */
+function quintHomeChecks(dir: string): string[] {
+  const bash = commandPath("bash");
+  if (!bash || process.platform === "win32") return ["the workflow's QUINT_HOME against a seeded evaluator (bash is not installed)"];
+  const seed = templateSteps().find((step) => step.name === "Seed the Quint evaluator from its checksummed release");
+  assert(typeof seed?.run === "string", "the workflow lost the step that seeds the Quint evaluator");
+  const home = join(dir, "seed-home");
+  mkdirSync(home, { recursive: true });
+  const bin = stubTools(join(dir, "seed"), {
+    curl: "exit 0",
+    sha256sum: "cat > /dev/null",
+    tar: 'while [ "$#" -gt 0 ]; do if [ "$1" = -C ]; then : > "$2/quint_evaluator"; chmod +x "$2/quint_evaluator"; fi; shift; done',
+  });
+  const env = join(dir, "seed", "github-env");
+  writeFileSync(env, "");
+  writeFileSync(join(dir, "seed", "step.sh"), seed.run);
+  const version = (parseYaml(readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8")) as any).env.QUINT_EVALUATOR_VERSION as string;
+  const result = runCommand(bash, ["--noprofile", "--norc", "-e", join(dir, "seed", "step.sh")], { cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, RUNNER_TEMP: join(dir, "seed"), GITHUB_ENV: env, QUINT_EVALUATOR_VERSION: version }, timeoutMs: 30_000 });
+  assert(result.exitCode === 0, `the seed step failed with its downloads stood in for: ${result.stdout}${result.stderr}`);
+  const set = lines(readFileSync(env, "utf8")).find((line) => line.startsWith("QUINT_HOME="))?.slice("QUINT_HOME=".length);
+  assert(set === join(home, ".quint"), `the seed step sets QUINT_HOME to ${set ?? "nothing"}, not ${join(home, ".quint")}`);
+  assert(existsSync(join(set, `rust-evaluator-${version}`, "quint_evaluator")), `QUINT_HOME (${set}) does not hold the evaluator the step seeded, at rust-evaluator-${version}/quint_evaluator`);
+  return [];
+}
+
 /** shellcheck every run script, when it is installed. */
 function shellChecks(dir: string): string[] {
   if (!commandPath("shellcheck")) return ["the workflow's run scripts against shellcheck (shellcheck is not installed)"];
@@ -376,7 +497,7 @@ export async function ciTemplateChecks(): Promise<string[]> {
   storeWorkflowChecks();
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ci-template-")));
   try {
-    const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir), ...storeQuintChecks(dir)];
+    const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir), ...storeQuintChecks(dir), ...installChecks(dir), ...quintHomeChecks(dir)];
     ciInitChecks(dir);
     ciFailureChecks(dir);
     return [...notes, ...(await ciPlaceChecks(dir))];

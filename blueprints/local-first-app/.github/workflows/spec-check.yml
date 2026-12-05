@@ -1,4 +1,4 @@
-# agent-sync-template: ci-spec-check 2
+# agent-sync-template: ci-spec-check 3
 #
 # Spec check: runs `agentctl spec check --repo . --frozen`. The run fails when any of the ten
 # stages fails, and, because it is frozen, when a spec change has not been signed off in
@@ -16,7 +16,7 @@
 # takes them away again; either way the file stays managed and upgradable.
 #
 # Least privilege: read-only contents, no secrets, no credentials left in the checkout, every
-# action pinned to a full commit SHA (tag in the comment), npm install scripts off.
+# action pinned to a full commit SHA (tag in the comment), install scripts off.
 
 name: Spec check
 
@@ -47,6 +47,10 @@ env:
   AGENT_SYNC_COMMIT: 12c0c905fc04fafba494caff352f61cd6dd42fe5
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
+  # Corepack fetches the pnpm or Yarn that package.json names without asking, and never
+  # writes a packageManager field into the checkout.
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+  COREPACK_ENABLE_AUTO_PIN: "0"
 
 jobs:
   spec-check:
@@ -93,11 +97,13 @@ jobs:
           echo "$RUNNER_TEMP/spec-tools/node_modules/.bin" >> "$GITHUB_PATH"
 
       # Quint fetches its evaluator on first use without checking a checksum; seed it from the
-      # release archive whose sha256 toolchains.yaml pins.
+      # release archive whose sha256 toolchains.yaml pins. QUINT_HOME names the folder for the
+      # later steps, since some repositories' own checks refuse to run Quint without it.
       - name: Seed the Quint evaluator from its checksummed release
         run: |
           set -euo pipefail
-          dir="$HOME/.quint/rust-evaluator-${QUINT_EVALUATOR_VERSION}"
+          home="$HOME/.quint"
+          dir="$home/rust-evaluator-${QUINT_EVALUATOR_VERSION}"
           archive="$RUNNER_TEMP/quint-evaluator.tar.gz"
           mkdir -p "$dir"
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output "$archive" \
@@ -105,6 +111,7 @@ jobs:
           echo "774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51  $archive" | sha256sum --check -
           tar -xzf "$archive" -C "$dir"
           test -x "$dir/quint_evaluator"
+          echo "QUINT_HOME=$home" >> "$GITHUB_ENV"
 
       - name: Show the toolchain versions
         run: |
@@ -116,13 +123,93 @@ jobs:
           test "$(node -p 'require(process.argv[1]).version' "$RUNNER_TEMP/spec-tools/node_modules/lemmascript/package.json")" = "$LEMMASCRIPT_VERSION"
 
       # The registry entries run their own checks (often `npm test`), so install what the
-      # repository locks. Remove --ignore-scripts if a dependency needs its install script.
-      - name: Install the repository's dependencies
+      # repository locks, each lockfile frozen and install scripts off: the JavaScript package
+      # manager that package.json's packageManager field names, or else the one whose lockfile
+      # is here (npm, pnpm, Yarn or Bun); Cargo.lock's crates; and spec/package-lock.json, for
+      # specs that keep their own tools. pnpm and Yarn come through corepack at the version
+      # package.json names. Remove --ignore-scripts (--mode=skip-build for Yarn 2 and later) if
+      # a dependency needs its install script.
+      - name: Find the repository's lockfiles
+        id: locks
         run: |
-          if [ -f package-lock.json ]; then
-            npm ci --ignore-scripts --no-audit --no-fund
-          else
-            echo "No package-lock.json; nothing to install."
+          set -euo pipefail
+          declared=""
+          if [ -f package.json ]; then
+            declared="$(node -e 'const field = JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager; process.stdout.write(typeof field === "string" ? field : "")')"
+          fi
+          name="${declared%%@*}"
+          locked=""
+          if [ -f package-lock.json ]; then locked="$locked npm"; fi
+          if [ -f pnpm-lock.yaml ]; then locked="$locked pnpm"; fi
+          if [ -f yarn.lock ]; then locked="$locked yarn"; fi
+          if [ -f bun.lock ] || [ -f bun.lockb ]; then locked="$locked bun"; fi
+          locked="${locked# }"
+          js=""
+          case "$name" in
+            npm | pnpm | yarn | bun)
+              case " $locked " in
+                *" $name "*) js="$name" ;;
+                "  ") echo "package.json names $declared, but there is no lockfile for it; nothing to install." ;;
+                *)
+                  echo "::error::package.json names $declared (packageManager), but the lockfile here is for $locked."
+                  exit 1
+                  ;;
+              esac
+              ;;
+            *)
+              case "$locked" in
+                *" "*)
+                  echo "::error::There are lockfiles for $locked, and no packageManager field in package.json says which one to install."
+                  exit 1
+                  ;;
+                *) js="$locked" ;;
+              esac
+              ;;
+          esac
+          bun_version=""
+          if [ "$js" = bun ]; then
+            bun_version=latest
+            if [ "$name" = bun ]; then
+              bun_version="${declared#bun@}"
+              bun_version="${bun_version%%+*}"
+            fi
+          fi
+          echo "js=$js" >> "$GITHUB_OUTPUT"
+          echo "bun_version=$bun_version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Bun
+        if: steps.locks.outputs.js == 'bun'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ steps.locks.outputs.bun_version }}
+
+      - name: Install the repository's dependencies
+        env:
+          JS_MANAGER: ${{ steps.locks.outputs.js }}
+        run: |
+          set -euo pipefail
+          case "$JS_MANAGER" in
+            npm) npm ci --ignore-scripts --no-audit --no-fund ;;
+            pnpm)
+              corepack enable pnpm
+              pnpm install --frozen-lockfile --ignore-scripts
+              ;;
+            yarn)
+              corepack enable yarn
+              if [ "$(yarn --version | cut -d . -f 1)" -ge 2 ]; then
+                yarn install --immutable --mode=skip-build
+              else
+                yarn install --frozen-lockfile --ignore-scripts --non-interactive
+              fi
+              ;;
+            bun) bun install --frozen-lockfile --ignore-scripts ;;
+            *) echo "No JavaScript lockfile to install from." ;;
+          esac
+          if [ -f Cargo.lock ]; then
+            cargo fetch --locked
+          fi
+          if [ -f spec/package-lock.json ]; then
+            npm ci --prefix spec --ignore-scripts --no-audit --no-fund
           fi
 
       - name: Fetch CI Agent Sync at the pinned commit
