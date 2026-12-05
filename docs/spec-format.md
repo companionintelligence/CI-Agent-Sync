@@ -477,5 +477,11 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
 - `agentctl spec review` and `agentctl spec accept --apply` track per-document, per-story,
   per-rule (prose + Quint + transitive dependencies), and `//@` contract fingerprints in
   `spec/lock.json`. A dependency the lock does not list counts as signed off while the
-  lock records the rule that defines it as that rule reads now.
+  lock records the rule that defines it as that rule reads now. A name a rule uses stands
+  for its own module's definition, else for the one its module imports (`import m.* from`,
+  `import m.Name from`, `M::Name` after `import m as M from`, or a name a module passes on
+  with `export`), and a dependency's own names are read in the module that defines it. A
+  name two definitions could stand for, which Quint reads as a clash, counts both and is a
+  warning that names them; one an earlier sign-off found in a spec the module does not
+  import is not a change while that spec still defines it as signed off.
 - `agentctl spec studio` opens the loopback console's Spec screen for the repository: its problems, rules, coverage and sign-off.

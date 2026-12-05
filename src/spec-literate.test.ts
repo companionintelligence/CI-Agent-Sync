@@ -12,7 +12,7 @@ import {
   scaffoldNewSpec,
 } from "./spec-literate.ts";
 import { signOff } from "./console-api.ts";
-import { acceptChecks, alwaysChecks, verifyChecks } from "./spec-kit.ts";
+import { acceptChecks, alwaysChecks, reviewChecks, verifyChecks } from "./spec-kit.ts";
 import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
 import { STAGES, analyzeAndSynthesizeQuintModule, auditTestCitations, freezeStages, nextStep, notPassed, ruleCitations, runSpecPipeline, type StageOutcome, saveCounterexample, synthesizeLiterateQuintModule, unrunForTool, validateJsonlTrace } from "./spec-pipeline.ts";
 import { openStudio, sendRaw } from "./console-spec.test.ts";
@@ -432,6 +432,7 @@ pure val initial: BadState = { count: "wrong" }
   definitionShapeChecks();
   stepDomainChecks();
   await signedDependencyChecks();
+  await importedDependencyChecks();
   await withoutQuintChecks();
   if (commandPath("quint")) await modelRunChecks();
   await idleTraceChecks();
@@ -640,6 +641,56 @@ async function signedDependencyChecks(): Promise<void> {
 
 /** A counter with one transition, `bump`, and one rule, "Counting". */
 const COUNTER_SPEC = "# Counter\n\n## Story: Count\n\n### Counting\n\n```quint\ntype State = { count: int }\npure val initial: State = { count: 0 }\npure def bump(s: State): State = { count: s.count + 1 }\n```\n";
+
+/**
+ * A name a rule uses stands for its own module's definition, else for the one its module's
+ * imports bring in, directly or passed on with `export`, and a dependency's own names are read
+ * where it is defined: a definition of the same name in a spec the module does not import is
+ * none of the rule's. A name two imports bring in is counted from both, and named.
+ */
+async function importedDependencyChecks(): Promise<void> {
+  await withTemp(async (repo) => {
+    const block = (quint: string) => `\`\`\`quint\n${quint}\n\`\`\``;
+    writeRel(repo, "spec/alpha.md", `# Alpha\n\n## Story: Alpha\n\n### Alpha cash\n\n${block("type Cents = str\ntype Money = { cents: Cents }")}\n`);
+    const money = (cents: string) => writeRel(repo, "spec/money.md", `# Money\n\n## Story: Money\n\n### Cents\n\n${block(`type Cents = ${cents}`)}\n\n### Money holds cents\n\n${block("type Money = { amount: Cents }")}\n`);
+    money("int");
+    writeRel(repo, "spec/shop.md", `# Shop\n\n## Story: Shop\n\n### The till\n\n${block('import money.* from "./money"\ntype Shop = { till: Money }')}\n`);
+    writeRel(repo, "spec/kiosk.md", `# Kiosk\n\n## Story: Kiosk\n\n### The drawer\n\n${block('import money as M from "./money"\ntype Drawer = { cash: M::Money }')}\n`);
+    // A module passes on what it imports with `export`.
+    writeRel(repo, "spec/relay.md", `# Relay\n\n## Story: Relay\n\n### Passing money on\n\n${block('import money.* from "./money"\nexport money.*')}\n`);
+    writeRel(repo, "spec/stall.md", `# Stall\n\n## Story: Stall\n\n### The stall\n\n${block('import relay.* from "./relay"\ntype Stall = { cash: Money }')}\n`);
+    assert(writeLockFile(repo).ok, "the shop was not signed off");
+    const deps = (file: string, key: string) => {
+      const entry = readLockFile(repo)!.specs[file][key];
+      return typeof entry === "object" ? Object.keys(entry.deps ?? {}).join("; ") : "";
+    };
+    const fromMoney = "Cents (spec/money.md: Story: Money / Cents); Money (spec/money.md: Story: Money / Money holds cents)";
+    assert(deps("spec/shop.md", "Story: Shop / The till") === fromMoney, `a rule that imports money depends on ${deps("spec/shop.md", "Story: Shop / The till")}`);
+    assert(deps("spec/kiosk.md", "Story: Kiosk / The drawer") === fromMoney, `a rule that names money's Money through an alias depends on ${deps("spec/kiosk.md", "Story: Kiosk / The drawer")}`);
+    assert(deps("spec/stall.md", "Story: Stall / The stall") === fromMoney, `a rule that imports a module that passes money on depends on ${deps("spec/stall.md", "Story: Stall / The stall")}`);
+    const findings = () => diffAgainstLock(repo).findings.map((finding) => `${finding.kind} ${finding.specFile}: ${finding.key}`).sort().join("; ");
+    // As an earlier reading signed the till off, with the same names found in the first spec that has them.
+    const lock = JSON.parse(readFileSync(join(repo, "spec/lock.json"), "utf8"));
+    const alpha = lock.specs["spec/alpha.md"]["Story: Alpha / Alpha cash"].quint;
+    lock.specs["spec/shop.md"]["Story: Shop / The till"].deps = { "Cents (spec/alpha.md: Story: Alpha / Alpha cash)": alpha, "Money (spec/alpha.md: Story: Alpha / Alpha cash)": alpha };
+    writeRel(repo, "spec/lock.json", `${JSON.stringify(lock)}\n`);
+    assert(findings() === "", `a dependency an earlier reading found in a spec the rule does not import reads as a change: ${findings()}`);
+    // A change to the imported type is a change to the rules that use it.
+    money("bool");
+    assert(findings() === "model-changed spec/money.md: Story: Money / Cents; transitive-changed spec/kiosk.md: Story: Kiosk / The drawer; transitive-changed spec/money.md: Story: Money / Money holds cents; transitive-changed spec/shop.md: Story: Shop / The till; transitive-changed spec/stall.md: Story: Stall / The stall", `a changed imported type reads ${findings()}`);
+    money("int");
+    // A name two imports bring in is counted from both, and named: Quint reads it as a clash.
+    writeRel(repo, "spec/both.md", `# Both\n\n## Story: Both\n\n### Either till\n\n${block('import alpha.* from "./alpha"\nimport money.* from "./money"\ntype Till = { till: Money }')}\n`);
+    assert(writeLockFile(repo).ok, "the specs were not signed off again");
+    assert(deps("spec/both.md", "Story: Both / Either till") === "Cents (spec/alpha.md: Story: Alpha / Alpha cash); Cents (spec/money.md: Story: Money / Cents); Money (spec/alpha.md: Story: Alpha / Alpha cash); Money (spec/money.md: Story: Money / Money holds cents)", `a name two imports bring in is counted as ${deps("spec/both.md", "Story: Both / Either till")}`);
+    const unclear = diffAgainstLock(repo).ambiguous ?? [];
+    assert(unclear.length === 1 && unclear[0].specFile === "spec/both.md" && unclear[0].symbol === "Money" && unclear[0].definedIn.join() === 'spec/alpha.md ("Story: Alpha / Alpha cash"),spec/money.md ("Story: Money / Money holds cents")', `the ambiguous name reads ${JSON.stringify(unclear)}`);
+    const said = (await runSpecPipeline(repo)).checks.filter((check) => check.id.startsWith("review.ambiguous"));
+    assert(said.length === 1 && said[0].status === "warn" && said[0].detail.startsWith("spec/both.md: `Money` could be the definition in spec/alpha.md") && said[0].detail.endsWith("import only the module that should define it"), `the check says of the ambiguous name ${JSON.stringify(said)}`);
+    const reviewed = reviewChecks({ repo }).checks.filter((check) => check.id === "review.lock.ambiguous");
+    assert(reviewed.length === 1 && reviewed[0].status === "warn", `spec review says of the ambiguous name ${JSON.stringify(reviewed)}`);
+  });
+}
 
 /** A trace of the initial state alone shows no behaviour, so the traces stage does not pass on it. */
 async function idleTraceChecks(): Promise<void> {

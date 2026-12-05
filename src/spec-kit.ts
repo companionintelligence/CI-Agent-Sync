@@ -25,7 +25,7 @@ import { ACCEPTANCE_SCHEMA_VERSION, acceptanceFile, describeStaleness, fileHashe
 import { parseItfTrace } from "./itf.ts";
 import { findSpecFiles, loadSpecs, type SpecDocument, type SpecIssue } from "./spec-format.ts";
 import { isFrontmatterSpec, loadLiterateSpecs, loadXConfig, type LiterateSpec } from "./spec-literate.ts";
-import { diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
+import { ambiguityDetail, diffAgainstLock, readLockFile, writeLockFile } from "./spec-lock.ts";
 import { notPassed, runSpecPipeline, unrunForTool } from "./spec-pipeline.ts";
 import { QUINT_MISSING, QUINT_PINNED, SEED, loadModelIr, quintEnv, quintVersion, resolveQuint, sha256, type QuintRun } from "./quint-ir.ts";
 import { HEADER_PREFIX, SPEC_GEN_VERSION, generate, plannedOutputs, type GenFile, type GenSources } from "./spec-gen.ts";
@@ -1303,6 +1303,7 @@ export function reviewChecks(options: KitOptions): ReviewResult {
         checks.push({ id: `review.lock.${finding.kind}`, status: "warn", detail: finding.detail });
       }
     }
+    for (const item of lockDiff.ambiguous ?? []) checks.push({ id: "review.lock.ambiguous", status: "warn", detail: ambiguityDetail(item) });
   }
   return { checks, diffs };
 }

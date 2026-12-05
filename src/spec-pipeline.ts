@@ -12,7 +12,7 @@ import { definitionNames, definitionTypes, loadModelIr, moduleDeclarations, QUIN
 import { MISPLACED_WHY, misplaced } from "./repo-paths.ts";
 import { quintExecution, quintResultLine, stepsTaken } from "./spec-kit.ts";
 import { blankComments, isStepTransition, loadLiterateSpecs, loadXConfig, modelHelpers, sha256Hex, unreadDefinitions, writtenDefinition, type LiterateRule, type LiterateSpec, type QuintDecl, type QuintDefinition, type QuintRole, type UnreadDefinition, type XConfig } from "./spec-literate.ts";
-import { diffAgainstLock, readLockFile } from "./spec-lock.ts";
+import { ambiguityDetail, diffAgainstLock, readLockFile } from "./spec-lock.ts";
 import { replaceFile, repoReadProblem, specTarget } from "./spec-paths.ts";
 import { hideHome } from "./toolchains.ts";
 import type { Check } from "./verification.ts";
@@ -1707,6 +1707,8 @@ export async function runSpecPipeline(
       reason: `${diff.findings.length} unaccepted change(s) since spec/lock.json; run \`agentctl spec accept --apply\``,
     });
   }
+  // A name two definitions could stand for is counted from both; Quint reads it as a clash.
+  for (const item of diff.ambiguous ?? []) checks.push({ id: `review.ambiguous.${item.specFile}.${item.symbol}`, status: "warn", detail: ambiguityDetail(item) });
 
   for (const s of stages) {
     checks.push({ id: `stage.${s.stage}`, status: s.status, detail: s.reason });
