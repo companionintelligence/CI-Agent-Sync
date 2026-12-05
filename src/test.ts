@@ -1654,7 +1654,11 @@ function consoleStyleChecks(): void {
   assert(declared(".view", "grid-template-columns").includes("minmax(0, 1fr)"), `.view does not give its items one column that may shrink: ${JSON.stringify(declared(".view", "grid-template-columns"))}`);
   // A dialog's one column may shrink too, and its names and next steps wrap: a long path there
   // never pushes the title and the buttons out of view.
-  for (const selector of [".dialog", ".dialog-body"]) assert(declared(selector, "grid-template-columns").includes("minmax(0, 1fr)"), `${selector} does not give its items one column that may shrink: ${JSON.stringify(declared(selector, "grid-template-columns"))}`);
+  assert(declared(".dialog", "flex-direction").includes("column"), `.dialog does not stack its title, body and buttons: ${JSON.stringify(declared(".dialog", "flex-direction"))}`);
+  assert(declared(".dialog-body", "grid-template-columns").includes("minmax(0, 1fr)"), `.dialog-body does not give its items one column that may shrink: ${JSON.stringify(declared(".dialog-body", "grid-template-columns"))}`);
+  // A long body (a sign-off with many changes) scrolls on its own: the dialog opens at its title,
+  // and the focused confirm button stays in view.
+  assert(declared(".dialog-body", "min-height").includes("0") && declared(".dialog-body", "overflow-y").includes("auto"), "a long dialog body pushes the title or the buttons out of view");
   assert(declared(".dialog-body", "overflow-wrap").includes("anywhere"), "long names in a dialog do not wrap");
   assert(declared(".dialog .command pre", "white-space").includes("pre-wrap") && declared(".dialog .command pre", "overflow-wrap").includes("anywhere"), "a dialog's commands do not wrap");
   // A folder, spec or rule name with no break in it wraps, and the box around it may shrink.

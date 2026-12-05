@@ -601,10 +601,11 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .plain li { border-bottom: 1px solid var(--border); padding: .45rem 0; font-size: .84rem; }
 
 /* ---- dialogs, palette, toasts ---- */
+/* A long dialog scrolls its body only: the title and the buttons stay in view, and focusing the confirm button scrolls nothing. */
 .dialog-backdrop, .palette-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 1rem; background: color-mix(in srgb, var(--teal-950) 45%, transparent); }
-.dialog { display: grid; grid-template-columns: minmax(0, 1fr); gap: .8rem; width: min(34rem, 100%); max-height: 86vh; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-card); padding: 1.2rem 1.25rem; background: var(--popover); box-shadow: var(--shadow-lg); }
+.dialog { display: flex; flex-direction: column; gap: .8rem; width: min(34rem, 100%); max-height: 86vh; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-card); padding: 1.2rem 1.25rem; background: var(--popover); box-shadow: var(--shadow-lg); }
 .dialog h2 { font-size: 1.1rem; }
-.dialog-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: .6rem; overflow-wrap: anywhere; color: var(--foreground); font-size: .88rem; }
+.dialog-body { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: .6rem; min-height: 0; overflow-y: auto; margin: -.25rem; padding: .25rem; overflow-wrap: anywhere; color: var(--foreground); font-size: .88rem; }
 .dialog-body p { margin: 0; }
 .dialog-body p + p { margin-top: .5rem; }
 .dialog .command pre { white-space: pre-wrap; overflow-wrap: anywhere; }
