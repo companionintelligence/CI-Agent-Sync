@@ -80,6 +80,30 @@ function probeSessionChecks(folder: string): void {
   assert(attached.length === 0, `a doctor with no one at the keyboard ran a secret store in its own terminal session: ${JSON.stringify(attached)}`);
 }
 
+// doctor looks at every workspace checkout with `git status`, which takes index.lock and rewrites
+// .git/index when it can. Agents work in those checkouts, so every Git command doctor runs only
+// reads: GIT_OPTIONAL_LOCKS=0.
+function doctorGitChecks(folder: string): void {
+  const shim = join(folder, "git-probes");
+  const log = join(folder, "git.log");
+  mkdirSync(shim);
+  script(join(shim, "git"), ["#!/bin/sh", `echo "GIT_OPTIONAL_LOCKS=\${GIT_OPTIONAL_LOCKS:-unset} $*" >> '${log}'`, 'if [ "$1" = --version ]; then echo "git version 2.99.0"; fi']);
+  // The keychain stays out of it.
+  script(join(shim, "security"), ["#!/bin/sh", "exit 44"]);
+  script(join(shim, "secret-tool"), ["#!/bin/sh", "exit 1"]);
+  const ciRoot = join(folder, "git-ci");
+  mkdirSync(join(ciRoot, "CI-Common", ".git"), { recursive: true });
+  const closed = "http://127.0.0.1:9";
+  const env = { ...process.env, HOME: join(folder, "git-home"), USER: "tester", CI_ROOT: ciRoot, PATH: [shim, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter), AGENT_CONFIGS_SECRET_BACKEND: "native", AGENT_CONFIGS_OP_BINARY: join(folder, "no-op"), OLLAMA_HOST: closed, OMLX_BASE_URL: closed, OMNIROUTE_BASE_URL: closed, COMPANION_HUB_BASE_URL: closed, COMPANION_MEMORY_BASE_URL: closed };
+  const checked = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "doctor", "--json"], { env, input: "", encoding: "utf8", timeout: 60_000 });
+  const repos = JSON.parse(checked.stdout || "{}").checks?.find((check: { id: string }) => check.id === "workspace.repositories");
+  assert(repos?.detail?.startsWith("1 present"), `doctor did not find the one workspace checkout: ${JSON.stringify(repos)} ${checked.stderr}`);
+  const calls = readFileSync(log, "utf8").trim().split("\n");
+  assert(calls.some((line) => line.endsWith(`-C ${join(ciRoot, "CI-Common")} status --porcelain`)), `doctor did not look at the workspace checkout: ${JSON.stringify(calls)}`);
+  const locking = calls.filter((line) => !line.startsWith("GIT_OPTIONAL_LOCKS=0 "));
+  assert(locking.length === 0, `doctor ran Git without GIT_OPTIONAL_LOCKS=0, so it can take index.lock in a checkout someone works in: ${JSON.stringify(locking)}`);
+}
+
 function hermesChecks(folder: string): void {
   const home = join(folder, "hermes");
   mkdirSync(join(home, "venv"), { recursive: true });
@@ -148,6 +172,8 @@ export function storeCommandChecks(): void {
     else console.log("store command checks: skipped the shell commands, which need zsh");
     if (process.platform !== "win32") probeSessionChecks(folder);
     else console.log("store command checks: skipped the secret-store probes, which need a POSIX shell");
+    if (process.platform !== "win32") doctorGitChecks(folder);
+    else console.log("store command checks: skipped doctor's Git commands, which need a POSIX shell");
     if (process.platform !== "win32") hermesChecks(folder);
     renderChecks(folder);
     auditCheck();

@@ -23,6 +23,12 @@ function add(checks: Check[], id: string, status: Check["status"], detail: strin
   checks.push({ id, status, detail, ...extra });
 }
 
+/**
+ * For every Git command doctor runs: they only read, so they must not take index.lock or
+ * rewrite .git/index (a refresh that `git status` does when it can) while someone works there.
+ */
+const READ_ONLY_GIT = { GIT_OPTIONAL_LOCKS: "0" };
+
 function commandVersionText(command: string): string | null {
   const probe: [string, string[]] | null = command === "hermes"
     ? hermesMetadataCommand(process.env.AGENT_CONFIGS_HERMES_BIN?.trim() || commandPath("hermes"))
@@ -31,7 +37,7 @@ function commandVersionText(command: string): string | null {
       ? [join(ROOT, "bin", "openclaw-runtime"), ["--version"]]
       : [command, ["--version"]];
   if (!probe) return null;
-  const result = runCommand(probe[0], probe[1], { timeoutMs: command === "openclaw" ? 10_000 : 2_500 });
+  const result = runCommand(probe[0], probe[1], { timeoutMs: command === "openclaw" ? 10_000 : 2_500, ...(command === "git" ? { env: READ_ONLY_GIT } : {}) });
   return result.exitCode === 0 ? result.stdout.split(/\r?\n/).find((line) => line.trim())?.trim() || null : null;
 }
 
@@ -171,7 +177,7 @@ function workspaceCheck(checks: Check[]): void {
         continue;
       }
       present += 1;
-      const status = runCommand("git", ["-C", path, "status", "--porcelain"], { timeoutMs: 5_000 });
+      const status = runCommand("git", ["-C", path, "status", "--porcelain"], { timeoutMs: 5_000, env: READ_ONLY_GIT });
       if (status.exitCode === 0 && status.stdout.trim()) dirty += 1;
     }
     add(checks, "workspace.repositories", dirty === 0 ? "ok" : "warn", `${present} present, ${dirty} dirty, ${missing} missing`);
