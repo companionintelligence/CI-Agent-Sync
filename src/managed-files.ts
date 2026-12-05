@@ -73,6 +73,8 @@ export type ManagedOp = {
   readonly observed: string | null;
   /** Record the target in the manifest when applied: a create, an upgrade, or content that already matches. */
   readonly record: boolean;
+  /** Kept because the path is a symlink, the person's own: never written through, and not a failure of `skills link` or `skills upgrade`. */
+  readonly ownLink?: boolean;
 };
 
 /** Kept because its place cannot be read or written at all, whatever is in it. */
@@ -248,7 +250,7 @@ export function writeManifest(repo: string, manifest: Manifest): boolean {
  * does not exist yet is fine. With `link`, the path itself may be a symlink (one `skills link`
  * made or will make); it is still never written through.
  */
-export function resolveInRepo(repo: string, rel: string, options: { link?: boolean } = {}): string | { problem: string } {
+export function resolveInRepo(repo: string, rel: string, options: { link?: boolean } = {}): string | { problem: string; link?: boolean } {
   if (isAbsolute(rel) || rel.split(/[\\/]/u).some((part) => part === "..")) return { problem: `${rel} leaves the repository` };
   if (insideGit(rel)) return { problem: `${rel} is inside .git, which CI Agent Sync never writes` };
   const root = resolve(repo);
@@ -272,7 +274,7 @@ export function resolveInRepo(repo: string, rel: string, options: { link?: boole
   if (options.link) return path;
   try {
     const stat = lstatSync(path);
-    if (stat.isSymbolicLink()) return { problem: `${rel} is a symlink; it is never written through` };
+    if (stat.isSymbolicLink()) return { problem: `${rel} is a symlink; it is never written through`, link: true };
     if (!stat.isFile()) return { problem: `${rel} is not a regular file` };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { problem: `${rel} could not be read` };
@@ -371,7 +373,8 @@ function planOne(repo: string, target: ManagedTarget, manifest: Manifest, option
   const recorded = manifest.managed[key];
   const op = (status: ManagedStatus, detail: string, observed: string | null, record: boolean): ManagedOp => ({ key, target, status, detail, observed, record });
   const path = resolveInRepo(repo, target.path);
-  if (typeof path !== "string") return op("kept", `${path.problem}; nothing written`, null, false);
+  // A symlink at the path is the person's own (CLAUDE.md linked to AGENTS.md, a shared settings file).
+  if (typeof path !== "string") return path.link ? { ...op("kept", `${path.problem}, so it is left as it is`, null, false), ownLink: true } : op("kept", `${path.problem}; nothing written`, null, false);
   let text: string | null;
   try {
     text = readIfPresent(path);

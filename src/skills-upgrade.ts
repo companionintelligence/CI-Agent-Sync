@@ -67,8 +67,9 @@ export function planUpgrade(repoDir: string): UpgradePlan {
         ? `recorded as ${record.template} v${record.version} but outside the recorded selection; left alone`
         : `written by ${record.template} v${record.version}, a template this CI Agent Sync does not know; left alone`,
   }));
-  // Links with no recorded agent are kept current, and no new skill is added to them.
-  if (links && !selection?.agents.length && links.steps.length) {
+  // Links with no recorded agent are kept current, and no new skill is added to them; a fresh
+  // clone of a repository an upgrade recorded that way gets no link until agents are chosen.
+  if (links && !selection?.agents.length) {
     others.push({ kind: "managed", path: MANIFEST_FILE, status: "skip", detail: "no agent is recorded here, so no new skill is linked; run `agentctl skills link --repo . --apply` with your --agents and --skills to record them" });
   }
   return { repo, links, managed, others, manifest };
@@ -151,14 +152,15 @@ function upgrade(repo: string, parsed: ReturnType<typeof parseArgs>): number {
   }
   const apply = parsed.flags.has("--apply");
   const result = apply ? applyUpgrade(plan) : { ops: planned, problem: undefined };
-  const kept = (ops: LinkOp[]) => ops.filter((op) => op.status === "kept").length;
   // A place a managed file cannot go, and a planned write that did not happen, are failures; an
-  // edit kept on purpose is not.
-  const refused = [...(plan.links?.managed ?? []), ...plan.managed].find(isRefused);
-  const failed = Boolean(result.problem) || refused !== undefined || kept(result.ops) > kept(planned);
+  // edit kept on purpose is not, and neither is a symlink of the person's own.
+  const refused = [...(plan.links?.managed ?? []), ...plan.managed].find((op) => isRefused(op) && !op.ownLink);
+  const wasKept = new Set(planned.filter((op) => op.status === "kept").map((op) => `${op.kind} ${op.path}`));
+  const lost = result.ops.find((op) => op.status === "kept" && !wasKept.has(`${op.kind} ${op.path}`));
+  const failed = Boolean(result.problem) || refused !== undefined || lost !== undefined;
   if (parsed.flags.has("--json")) {
-    const said = result.problem ?? (refused ? refusalOf(refused) : undefined);
-    process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "skills-upgrade", applied: apply, repo: plan.repo, selection: plan.manifest.skills_link ?? null, ...(said ? { problem: said } : {}), ops: result.ops }, null, 2)}\n`);
+    const said = result.problem ?? (refused ? refusalOf(refused) : lost ? `${lost.path}: ${lost.detail}` : undefined);
+    process.stdout.write(`${JSON.stringify({ schema_version: 1, kind: "skills-upgrade", applied: apply && !failed, repo: plan.repo, selection: plan.manifest.skills_link ?? null, ...(said ? { problem: said } : {}), ops: result.ops }, null, 2)}\n`);
     return failed ? 1 : 0;
   }
   if (!planned.length) {

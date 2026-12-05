@@ -81,14 +81,17 @@ function linkCommand(args: string[]): number {
   const plan = planLinks(repo, { ...selection, guardrails: parsed.flags.has("--guardrails") });
   const apply = parsed.flags.has("--apply");
   const ops = apply ? applyLinks(plan) : plan.ops;
-  if (parsed.flags.has("--json")) process.stdout.write(`${JSON.stringify({ schema_version: 1, applied: apply, repo: plan.repo, agents: plan.agents, skills: plan.skills, ops }, null, 2)}\n`);
-  else {
-    for (const op of ops) console.log(`${STATUS_ICON[op.status] ?? "·"} ${op.kind} ${op.path}: ${op.detail}`);
-    console.log(apply ? `Applied for ${plan.agents.join(", ")}` : `Plan for ${plan.agents.join(", ")} (no changes; pass --apply to write)`);
-  }
   // A link that could not be made (something else is in its place) or a manifest that cannot
   // be read or saved fails the run; a managed file kept because it was edited does not.
-  return ops.some((op) => op.status === "kept" && (op.kind === "link" || op.kind === "managed")) ? 1 : 0;
+  const failed = ops.some((op) => op.status === "kept" && (op.kind === "link" || op.kind === "managed"));
+  if (parsed.flags.has("--json")) process.stdout.write(`${JSON.stringify({ schema_version: 1, applied: apply && !failed, repo: plan.repo, agents: plan.agents, skills: plan.skills, ops }, null, 2)}\n`);
+  else {
+    for (const op of ops) console.log(`${STATUS_ICON[op.status] ?? "·"} ${op.kind} ${op.path}: ${op.detail}`);
+    const agents = plan.agents.join(", ");
+    if (!apply) console.log(`Plan for ${agents} (no changes; pass --apply to write)`);
+    else console.log(failed ? `Not everything was applied for ${agents}. Fix what stands in the way above, then run the command again.` : `Applied for ${agents}`);
+  }
+  return failed ? 1 : 0;
 }
 
 export async function skillsCommand(args: string[]): Promise<number> {

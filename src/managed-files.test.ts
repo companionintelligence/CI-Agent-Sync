@@ -289,6 +289,9 @@ function linkChecks(repo: string): void {
     assert(cli.exitCode === 1 && parsed.ops.find((op) => op.path.endsWith(skills[1]))?.status === "kept", "skills link did not fail on a link that points elsewhere");
     const upgradeCli = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "skills", "upgrade", "--repo", own, "--json"], { cwd: ROOT, timeoutMs: 60_000 });
     assert(upgradeCli.exitCode === 0 && JSON.parse(upgradeCli.stdout).kind === "skills-upgrade", `skills upgrade --json failed: ${upgradeCli.stderr}`);
+    // Applied, the same refusal never reads as applied.
+    const applied = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "skills", "link", "--repo", own, "--agents", "claude", "--skills", `${skills[0]},${skills[1]}`, "--apply"], { cwd: ROOT, timeoutMs: 60_000 });
+    assert(applied.exitCode === 1 && applied.stdout.includes("Not everything was applied for claude.") && !applied.stdout.includes("Applied for"), `skills link --apply said it applied around a refused link: ${applied.stdout}`);
   } finally {
     rmSync(own, { recursive: true, force: true });
   }
@@ -466,6 +469,64 @@ function refusedUpgradeChecks(): void {
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
+}
+
+/** The guardrails as version 1 wrote them, asking before `agentctl spec accept` alone. */
+const firstGuardrails = (): string => `${JSON.stringify({ permissions: { deny: GUARDRAILS.permissions.deny, ask: ["Bash(agentctl spec accept:*)", "Bash(./bin/agentctl spec accept:*)"] } }, null, 2)}\n`;
+
+/** A symlink of the person's own at a managed path, as CLAUDE.md linked to AGENTS.md, is left as it is, and no run fails on it. */
+function ownLinkUpgradeChecks(): void {
+  const repo = tempDir("managed-own-link-");
+  try {
+    writeFileSync(join(repo, "AGENTS.md"), "# Agents\n");
+    symlinkSync("AGENTS.md", join(repo, "CLAUDE.md"));
+    const linked = agentctl(ROOT, "skills", "link", "--repo", repo, "--agents", "claude", "--skills", firstPartySkillIds()[0], "--apply");
+    assert(linked.exitCode === 0 && linked.stdout.includes("Applied for claude"), `skills link failed on a CLAUDE.md symlink: ${linked.stdout}${linked.stderr}`);
+    for (const args of [[], ["--apply"]]) {
+      const run = agentctl(ROOT, "skills", "upgrade", "--repo", repo, ...args);
+      assert(run.exitCode === 0 && run.stdout.includes("CLAUDE.md is a symlink; it is never written through, so it is left as it is") && !run.stdout.includes("Not everything was applied"), `skills upgrade ${args.join(" ")} failed on a CLAUDE.md symlink: ${run.exitCode} ${run.stdout}${run.stderr}`);
+    }
+    const json = agentctl(ROOT, "skills", "upgrade", "--repo", repo, "--apply", "--json");
+    const said = JSON.parse(json.stdout) as { applied: boolean; problem?: string };
+    assert(json.exitCode === 0 && said.applied && said.problem === undefined, `skills upgrade --json on a CLAUDE.md symlink: ${json.stdout}`);
+    assert(readlinkSync(join(repo, "CLAUDE.md")) === "AGENTS.md" && readFileSync(join(repo, "AGENTS.md"), "utf8") === "# Agents\n", "the CLAUDE.md symlink or AGENTS.md changed");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
+
+/** With no agent recorded, every upgrade says how to record them, with links or without (a fresh clone has none). */
+function noAgentNoteChecks(): void {
+  const repo = tempDir("managed-no-agent-");
+  try {
+    mkdirSync(join(repo, ".claude"));
+    writeFileSync(join(repo, ".claude", "settings.json"), firstGuardrails());
+    const upgraded = agentctl(ROOT, "skills", "upgrade", "--repo", repo, "--apply");
+    assert(upgraded.exitCode === 0 && readManifest(repo).manifest.skills_link?.agents.length === 0, `version 1 guardrails alone did not upgrade: ${upgraded.stdout}${upgraded.stderr}`);
+    const again = agentctl(ROOT, "skills", "upgrade", "--repo", repo);
+    assert(again.exitCode === 0 && again.stdout.includes("no agent is recorded here, so no new skill is linked"), `an upgrade with no agent recorded and no link said nothing about it: ${again.stdout}`);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
+
+/** A planned write that fails: `skills upgrade --json` answers applied false and names it. */
+function lostWriteUpgradeChecks(uid: number | undefined = process.getuid?.()): string[] {
+  if (process.platform === "win32" || uid === 0) return ["skills upgrade --json after a write that fails (root and Windows can write there)"];
+  const repo = tempDir("managed-lost-write-");
+  const claude = join(repo, ".claude");
+  try {
+    mkdirSync(claude);
+    writeFileSync(join(claude, "settings.json"), firstGuardrails());
+    chmodSync(claude, 0o555);
+    const run = agentctl(ROOT, "skills", "upgrade", "--repo", repo, "--apply", "--json");
+    const said = JSON.parse(run.stdout) as { applied: boolean; problem?: string };
+    assert(run.exitCode === 1 && !said.applied && said.problem?.startsWith(".claude/settings.json: not written") === true, `a write that failed read as applied: ${run.stdout}${run.stderr}`);
+  } finally {
+    chmodSync(claude, 0o755);
+    rmSync(repo, { recursive: true, force: true });
+  }
+  return [];
 }
 
 /** What a committed manifest or a typo can make `skills link`, `skills upgrade` and `ci init` do. */
@@ -657,5 +718,7 @@ export function managedFileChecks(): string[] {
   guardrailUpgradeChecks();
   linksBlockUpgradeChecks();
   refusedUpgradeChecks();
-  return [...upgradeSafetyChecks(), ...storeChangeChecks()];
+  ownLinkUpgradeChecks();
+  noAgentNoteChecks();
+  return [...upgradeSafetyChecks(), ...storeChangeChecks(), ...lostWriteUpgradeChecks()];
 }
