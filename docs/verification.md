@@ -652,6 +652,32 @@ value. Yarn 2 and later, and Bun, read it only where `.yarnrc.yml` or `bunfig.to
 time it plans, so the workflow follows them, and `github_packages` in its `--json` lists the
 files that name the registry.
 
+The workflow sets up Node 22 unless the repository names its own Node at its root. `ci init`
+reads `.node-version`, or `.nvmrc` when there is no `.node-version`, and takes the file's first
+line that is not blank, trimmed, with an optional leading `v`. White space around the version
+counts only when no other line follows, because `actions/setup-node` reads the first line that
+holds a version alone, or else the whole file, trimmed. When that line is a plain version such
+as `26.13.1`, `24.11` or `24`, at 22.6.0 or later, the setup-node step reads the Node version
+from that file (`node-version-file`) instead of `node-version: "22"`, and that is the only line
+that changes. 22.6.0 is the oldest Node the spec check runs on: the workflow starts agentctl
+with type stripping (`node --experimental-strip-types`), which Node 22.6.0 was the first to
+have, and it is the minimum `toolchains.yaml` gives for `node`. A minor or patch left out
+counts as the newest release, as `actions/setup-node` installs it, so `22` is used and `22.5`
+is not. An alias (`lts/*`, `lts/<name>`, `node`, `latest`), a range, an older release, an empty
+file, a comment on the first line, or a padded version with more lines after it keeps Node 22,
+and `ci init` says why in its next steps. A file that is a link leading out of the repository,
+or that cannot be read, counts as absent. Like the GitHub Packages variant, this is read each
+time `ci init` or `skills upgrade` plans and is not recorded, and `node_version_file` in
+`ci init --json` names the file, or is null. The workflow reads the file on every run, so a new
+version there needs no new workflow. When the file stops naming a Node the check runs on, the
+next `ci init --apply` or `skills upgrade --apply` writes `node-version: "22"` back.
+
+Node 25 and later ship without Corepack, which the install step uses for pnpm and Yarn. For a
+repository that installs with either, one with `pnpm-lock.yaml` or `yarn.lock` at its root,
+`corepack enable` there relies on a Corepack from elsewhere on the runner's PATH, so check the
+first run. `ci init` says so in its next steps when the file it uses names Node 25 or later and
+one of those lockfiles is there.
+
 The check needs a registry and a spec it can run first: without a registry it fails on every
 run, and with planned entries alone it has nothing to run. Until then `ci init` says so before
 its other next steps (`waits_for` in its `--json`), and `agentctl setup` names those commands
