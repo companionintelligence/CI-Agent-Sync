@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { CI_TEMPLATE_FILE, CI_WORKFLOW, ciTemplate, ciTemplateFrom, planCiInit } from "./ci-init.ts";
+import { CI_TEMPLATE_FILE, CI_WORKFLOW, NODE_FLOOR, NODE_VERSION_FILES, ciTemplate, ciTemplateFrom, planCiInit } from "./ci-init.ts";
 import { ROOT, commandPath, runCommand } from "./core.ts";
 import { MANIFEST_FILE, readManifest, sha256Text } from "./managed-files.ts";
 import { setupStatus } from "./repo-status.ts";
@@ -488,6 +488,164 @@ function githubPackagesChecks(dir: string): string[] {
 }
 
 /**
+ * The Node version variant. A repository whose .node-version, or else .nvmrc, names a plain
+ * version the spec check runs on gets a workflow that sets Node up from that file, and only the
+ * setup-node step's version line changes, with either triggers and with or without GitHub
+ * Packages. An alias, a range, an older release, a link that leads out of the repository and a
+ * file that cannot be read leave the workflow byte for byte as it is without a file, and
+ * `ci init` says why. It also says when a repository that installs with pnpm or Yarn names a
+ * Node that ships without Corepack.
+ */
+function nodeVersionChecks(dir: string): string[] {
+  const minimum = toolchainPin("node").minimum;
+  assert(NODE_FLOOR === minimum, `ci init takes ${NODE_FLOOR} as the oldest Node the spec check runs on, but toolchains.yaml gives node the minimum ${minimum}`);
+  const plain = ciTemplate().content;
+  assert(plain === readFileSync(join(ROOT, CI_TEMPLATE_FILE), "utf8").replace(/\r\n/gu, "\n"), "the workflow for a repository with no Node version file is not the template byte for byte");
+
+  for (const triggers of ["manual", "pr"] as const) {
+    for (const packages of [false, true]) {
+      const base = ciTemplate(CI_WORKFLOW, triggers, "main", packages);
+      const before = base.content.split("\n");
+      for (const file of NODE_VERSION_FILES) {
+        const variant = ciTemplate(CI_WORKFLOW, triggers, "main", packages, file);
+        const name = `the ${triggers}${packages ? " GitHub Packages" : ""} workflow with ${file}`;
+        const after = variant.content.split("\n");
+        const changed = after.flatMap((line, index) => (line === before[index] ? [] : [`${before[index]} => ${line}`]));
+        assert(after.length === before.length && JSON.stringify(changed) === JSON.stringify([`          node-version: "22" =>           node-version-file: ${file}`]), `${name} changes more than the setup-node step's version line: ${JSON.stringify(changed)}`);
+        assert(variant.template === base.template && variant.version === base.version, `${name} is recorded as another template`);
+        const steps = (Object.values((parseYaml(variant.content) as any).jobs) as any[]).flatMap((job) => job.steps as any[]);
+        const setup = steps.filter((step) => String(step.uses ?? "").startsWith("actions/setup-node@"));
+        assert(setup.length === 1 && JSON.stringify(setup[0].with) === JSON.stringify({ "node-version-file": file, "package-manager-cache": false }), `${name} does not set Node up from ${file} alone: ${JSON.stringify(setup.map((step) => step.with))}`);
+      }
+    }
+  }
+
+  const fixture = (name: string, files: Record<string, string>) => {
+    const repo = join(dir, "node-version-repos", name.replace(/\W+/gu, "-"));
+    mkdirSync(repo, { recursive: true });
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(repo, file)), { recursive: true });
+      writeFileSync(join(repo, file), text);
+    }
+    return repo;
+  };
+  const used = (repo: string): string | null => {
+    const plan = planCiInit(repo);
+    const target = plan.ops[0].target;
+    const file = plan.node?.use ? plan.node.file : null;
+    assert(target.kind === "file" && target.content === (file === null ? plain : ciTemplate(CI_WORKFLOW, "manual", "main", false, file).content), `ci init plans a workflow that does not match the Node version file it read (${JSON.stringify(plan.node)})`);
+    return file;
+  };
+  const cases: Array<{ name: string; files: Record<string, string>; used: string | null }> = [
+    { name: "a .node-version", files: { ".node-version": "26.13.1\n" }, used: ".node-version" },
+    { name: "an .nvmrc", files: { ".nvmrc": "22.15.1\n" }, used: ".nvmrc" },
+    { name: "both files", files: { ".node-version": "24\n", ".nvmrc": "22.15.1\n" }, used: ".node-version" },
+    { name: "both files, .node-version an alias", files: { ".node-version": "lts/*\n", ".nvmrc": "24\n" }, used: null },
+    { name: "a v prefix", files: { ".nvmrc": "v24.11.1\n" }, used: ".nvmrc" },
+    { name: "blank lines, spaces and CRLF", files: { ".node-version": "\r\n  \r\n 24.11 \r\n" }, used: ".node-version" },
+    // actions/setup-node reads the first line that holds a version alone, so it skips a padded one.
+    { name: "a padded version and a second line", files: { ".nvmrc": " 24.11\n20\n" }, used: null },
+    { name: "a trailing space and a comment line", files: { ".nvmrc": "24.11 \n# pinned for tests\n" }, used: null },
+    { name: "a major alone", files: { ".nvmrc": "22\n" }, used: ".nvmrc" },
+    { name: "22.6, the first with type stripping", files: { ".nvmrc": "22.6\n" }, used: ".nvmrc" },
+    { name: "22.5.1, before type stripping", files: { ".nvmrc": "22.5.1\n" }, used: null },
+    { name: "the 22.5 line", files: { ".nvmrc": "22.5\n" }, used: null },
+    { name: "a lower major", files: { ".nvmrc": "20.19.0\n" }, used: null },
+    ...["lts/*", "lts/jod", "node", "latest"].map((alias) => ({ name: `the alias ${alias}`, files: { ".nvmrc": `${alias}\n` }, used: null })),
+    ...[">=22", "^24.1.0", "22.x", "24 || 26", "~26.13"].map((range) => ({ name: `the range ${range}`, files: { ".node-version": `${range}\n` }, used: null })),
+    { name: "a comment first", files: { ".nvmrc": "# Node for the spec check\n24\n" }, used: null },
+    { name: "an empty file", files: { ".nvmrc": "\n" }, used: null },
+    { name: "no Node version file", files: {}, used: null },
+  ];
+  for (const item of cases) {
+    const found = used(fixture(item.name, item.files));
+    assert(found === item.used, `ci init sets Node up from ${found ?? "no file"} for ${item.name}, not from ${item.used ?? "no file"}`);
+  }
+  // A file that cannot be read counts as absent, so the next one decides.
+  const folder = fixture("a .node-version folder", { ".nvmrc": "22.15.1\n" });
+  mkdirSync(join(folder, ".node-version"));
+  assert(used(folder) === ".nvmrc", "ci init did not pass over a .node-version it cannot read");
+
+  const notes: string[] = [];
+  if (process.platform === "win32") notes.push("Node version files reached through a link (Windows needs a privilege to make one)");
+  else {
+    // A link that leads out of the repository counts as absent, as GitHub's checkout would not have its target.
+    const outside = join(dir, "node-version-outside");
+    writeFileSync(outside, "26.13.1\n");
+    const linked = fixture("a .node-version that leads out", { ".nvmrc": "24\n" });
+    symlinkSync(outside, join(linked, ".node-version"));
+    assert(used(linked) === ".nvmrc", "ci init read .node-version through a link that leads out of the repository");
+    const alone = fixture("an .nvmrc that leads out", {});
+    symlinkSync(outside, join(alone, ".nvmrc"));
+    assert(used(alone) === null && planCiInit(alone).node === undefined, "ci init read .nvmrc through a link that leads out of the repository");
+    // A link to a file inside the repository is read; one that leads nowhere is absent.
+    const inside = fixture("a .node-version linked inside", { "tools/node-version": "24.11.1\n" });
+    symlinkSync(join("tools", "node-version"), join(inside, ".node-version"));
+    assert(used(inside) === ".node-version", "ci init did not read a .node-version linked to a file inside the repository");
+    const dangling = fixture("a .node-version that leads nowhere", { ".nvmrc": "22.15.1\n" });
+    symlinkSync("missing", join(dangling, ".node-version"));
+    assert(used(dangling) === ".nvmrc", "ci init did not pass over a .node-version that leads nowhere");
+  }
+
+  // Through the CLI: a repository that adds the file gets the variant, `skills upgrade` keeps it,
+  // and one that stops naming a Node the check runs on, or removes the file, gets Node 22 back.
+  const cli = (repo: string, ...args: string[]) => {
+    const result = runCommand(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "ci", "init", "--repo", repo, ...args], { cwd: ROOT, timeoutMs: 60_000 });
+    return { exitCode: result.exitCode, said: `${result.exitCode}: ${result.stdout}${result.stderr}`, body: JSON.parse(result.stdout) };
+  };
+  const says = (body: any, text: string) => (body.next_steps as string[]).some((step) => step.includes(text));
+  const written = (repo: string) => readFileSync(join(repo, CI_WORKFLOW), "utf8");
+  const adopter = fixture("node adopter", {});
+  const first = cli(adopter, "--apply", "--json");
+  assert(first.exitCode === 0 && first.body.ops[0].status === "create" && first.body.node_version_file === null && written(adopter) === plain && !says(first.body, ".node-version") && !says(first.body, ".nvmrc"), `ci init without a Node version file did not write the plain workflow: ${first.said}`);
+  writeFileSync(join(adopter, ".node-version"), "26.13.1\n");
+  const variant = ciTemplate(CI_WORKFLOW, "manual", "main", false, ".node-version").content;
+  const upgrade = planUpgrade(adopter).managed[0];
+  assert(upgrade?.status === "upgrade" && upgrade.target.kind === "file" && upgrade.target.content === variant, `skills upgrade does not set Node up from a .node-version the repository adds: ${upgrade?.status} ${upgrade?.detail}`);
+  const added = cli(adopter, "--apply", "--json");
+  assert(added.exitCode === 0 && added.body.ops[0].status === "upgrade" && added.body.node_version_file === ".node-version" && written(adopter) === variant && says(added.body, '.node-version names Node 26.13.1, so the workflow sets up Node from that file (`node-version-file`) instead of the fixed `node-version: "22"`.') && !says(added.body, "Corepack"), `ci init --apply did not set Node up from the .node-version the repository added, or spoke of Corepack with no pnpm or Yarn lockfile: ${added.said}`);
+  assert(planUpgrade(adopter).managed[0]?.status === "present" && cli(adopter, "--json").body.ops[0].status === "present", "skills upgrade or a later ci init would change the workflow ci init wrote from .node-version");
+  // Node 25 and later ship without the Corepack that the install step enables pnpm and Yarn with:
+  // ci init says so where the repository installs with either, and not for Node 24.
+  const corepack = (lockfile: string) => `Node 25 and later ship without Corepack, which the install step uses for pnpm and Yarn. With ${lockfile} here, \`corepack enable\` relies on a Corepack from elsewhere on the runner's PATH, so check the first run.`;
+  writeFileSync(join(adopter, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  const pnpm = cli(adopter, "--json");
+  assert(pnpm.body.ops[0].status === "present" && says(pnpm.body, corepack("pnpm-lock.yaml")), `ci init does not say that Node 26.13.1 ships without the Corepack pnpm needs: ${pnpm.said}`);
+  writeFileSync(join(adopter, ".node-version"), "24\n");
+  const node24 = cli(adopter, "--json");
+  assert(node24.body.ops[0].status === "present" && node24.body.node_version_file === ".node-version" && !says(node24.body, "Corepack"), `ci init says Node 24 ships without Corepack: ${node24.said}`);
+  rmSync(join(adopter, "pnpm-lock.yaml"));
+  // Only the first line that is not blank counts, so a comment there keeps Node 22.
+  writeFileSync(join(adopter, ".node-version"), "# Node for the spec check\n24\n");
+  const comment = cli(adopter, "--json");
+  assert(comment.body.ops[0].status === "upgrade" && comment.body.node_version_file === null && says(comment.body, ".node-version has no plain version such as 22.15.1 on its first line that is not blank (an alias such as lts/* or node, a range or a comment is not one), so the workflow sets up Node 22."), `ci init does not say why a comment on the first line keeps Node 22: ${comment.said}`);
+  writeFileSync(join(adopter, ".node-version"), "lts/*\n");
+  const alias = cli(adopter, "--json");
+  assert(alias.body.ops[0].status === "upgrade" && alias.body.node_version_file === null && says(alias.body, ".node-version has no plain version such as 22.15.1 on its first line that is not blank (an alias such as lts/* or node, a range or a comment is not one), so the workflow sets up Node 22."), `ci init does not say why an alias keeps Node 22: ${alias.said}`);
+  writeFileSync(join(adopter, ".node-version"), "20.19.0\n");
+  const older = cli(adopter, "--json");
+  assert(older.body.ops[0].status === "upgrade" && older.body.node_version_file === null && says(older.body, `.node-version names Node 20.19.0, older than ${NODE_FLOOR}, the oldest Node the spec check runs on, so the workflow sets up Node 22.`), `ci init does not say why an older Node keeps Node 22: ${older.said}`);
+  // White space around the version counts only on the file's one line: setup-node would read 20.
+  writeFileSync(join(adopter, ".node-version"), " 24.11\n20\n");
+  const padded = cli(adopter, "--json");
+  assert(padded.body.ops[0].status === "upgrade" && padded.body.node_version_file === null && says(padded.body, ".node-version has white space around 24.11 and more lines after it, and actions/setup-node reads the first line that holds a version alone, or else the whole file, so the workflow sets up Node 22."), `ci init does not say why a padded version with more lines keeps Node 22: ${padded.said}`);
+  rmSync(join(adopter, ".node-version"));
+  const removed = cli(adopter, "--apply", "--json");
+  assert(removed.exitCode === 0 && removed.body.ops[0].status === "upgrade" && removed.body.node_version_file === null && written(adopter) === plain, `ci init kept Node from a .node-version the repository removed: ${removed.said}`);
+
+  // With the owner's triggers and GitHub Packages as well, either way round. The repository
+  // installs with Yarn: Node 22.15.1 brings Corepack, and Node 25 does not.
+  const both = fixture("node with pr triggers and GitHub Packages", { ".nvmrc": "22.15.1\n", ".npmrc": "@companionintelligence:registry=https://npm.pkg.github.com\n", "yarn.lock": "" });
+  const pr = cli(both, "--triggers", "pr", "--apply", "--json");
+  assert(pr.exitCode === 0 && pr.body.node_version_file === ".nvmrc" && JSON.stringify(pr.body.github_packages) === '[".npmrc"]' && written(both) === ciTemplate(CI_WORKFLOW, "pr", pr.body.branch, true, ".nvmrc").content && !says(pr.body, "Corepack"), `ci init --triggers pr did not keep GitHub Packages and Node from .nvmrc together, or says Node 22.15.1 ships without Corepack: ${pr.said}`);
+  assert(planUpgrade(both).managed[0]?.status === "present", "skills upgrade would change the pr workflow with GitHub Packages and Node from .nvmrc");
+  writeFileSync(join(both, ".nvmrc"), "v25\n");
+  const manual = cli(both, "--triggers", "manual", "--apply", "--json");
+  assert(manual.exitCode === 0 && manual.body.ops[0].status === "upgrade" && written(both) === ciTemplate(CI_WORKFLOW, "manual", "main", true, ".nvmrc").content && planUpgrade(both).managed[0]?.status === "present" && says(manual.body, corepack("yarn.lock")), `ci init --triggers manual did not keep GitHub Packages and Node from .nvmrc together, or does not say that Node 25 ships without the Corepack Yarn needs: ${manual.said}`);
+  return notes;
+}
+
+/**
  * QUINT_HOME is where the seed step put the evaluator and Apalache, for the steps after it, and
  * each archive is checked against its pinned sha256 before it is unpacked.
  */
@@ -766,7 +924,7 @@ export async function ciTemplateChecks(): Promise<string[]> {
   storeWorkflowChecks();
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "ci-template-")));
   try {
-    const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir), ...storeQuintChecks(dir), ...installChecks(dir), ...githubPackagesChecks(dir), ...quintHomeChecks(dir), ...ciBranchChecks(dir)];
+    const notes = [...pinChecks(), ...pinFixtureChecks(), ...lineEndingChecks(), ...shellChecks(dir), ...storeQuintChecks(dir), ...installChecks(dir), ...githubPackagesChecks(dir), ...nodeVersionChecks(dir), ...quintHomeChecks(dir), ...ciBranchChecks(dir)];
     ciInitChecks(dir);
     ciWaitChecks(dir);
     ciFailureChecks(dir);
