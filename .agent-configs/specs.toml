@@ -25,11 +25,18 @@ id = "sync-plan-model"
 title = "Sync plan and apply: selection, skipped targets, backups and prune"
 kind = "state-machine"
 tool = "quint"
-status = "planned"
+status = "checked"
 covers = ["scripts/sync.rb", "sync/manifest.yaml"]
 docs = ["sync/README.md"]
 requires = ["node", "quint"]
 target = "AS-SYNC-2"
+gate = "advisory"
+artefacts = ["spec/quint/syncPlan.qnt", "spec/quint/check.mjs", "spec/quint/syncPlan.md"]
+check = ["node", "spec/quint/check.mjs", "syncPlan.qnt", "8"]
+timeout_seconds = 180
+max_steps = 8
+seed = "1"
+properties = ["pruneFollowsCopy", "pruneWasAsked"]
 
 [[spec]]
 id = "store-schemas"
