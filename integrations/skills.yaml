@@ -140,6 +140,9 @@ first_party_skills:
     - id: privacy-review
       path: skills/privacy-review/SKILL.md
       purpose: Check a change against the privacy-first defaults. Data stays local, no telemetry, no secrets in URLs or logs, declassify only on purpose.
+    - id: pico-cli
+      path: skills/pico-cli/SKILL.md
+      purpose: Set up PICO CLI and configure PICO Spatial or PICO Unity projects from the official guide. Each command that changes state waits for the owner's approval, and PICO's own platform Skills are not copied.
 
 # Project links: `agentctl skills link --repo DIR` symlinks the first-party skills above into
 # these folders of a project, so each harness there reads one reviewed copy from this store.
