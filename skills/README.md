@@ -31,6 +31,7 @@ read. They are registered in [integrations/skills.yaml](../integrations/skills.y
 | [prototype](prototype/SKILL.md) | Agreeing a flow in throwaway single-file HTML before the spec | `prototype/` |
 | [worktrees](worktrees/SKILL.md) | Working beside other agents: one worktree per task, recorded with who made it and why, no destructive git | `agentctl worktrees`, `git worktree` |
 | [privacy-review](privacy-review/SKILL.md) | Checking data, network, telemetry and secrets against the privacy-first defaults | The privacy defaults table |
+| [pico-cli](pico-cli/SKILL.md) | Setting up, checking or repairing PICO CLI, or configuring a PICO Spatial or Unity project | `@picoxr/pico-cli` from npm, unpinned; the installed `--help` is the authority |
 
 Start with `spec-first`; it routes to the others by the kind of rule. After a green check, the
 hardening loop runs `bug-review`, `make-it-secure`, `make-it-faster`, `make-it-better` and
