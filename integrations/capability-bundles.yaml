@@ -16,7 +16,7 @@ bundles:
   development:
     description: Core development, documentation, browser, and GitHub tools
     extends: [core]
-    servers: [ci-common, markitdown, playwright, github]
+    servers: [ci-common, markitdown, playwright, github, sentry]
     clients: [claude, codex, opencode, vscode]
   marketing:
     description: Brand Studio to CI-Common to CI-Engineering to Metricool

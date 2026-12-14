@@ -73,13 +73,17 @@ function clientWants(server: Server, harness: string): boolean {
   return (server.clients ?? []).includes(harness) || (server.optional_clients ?? []).includes(harness);
 }
 
-export function serverEntry(server: Server): Record<string, unknown> {
+// Claude Code reads a remote entry without a type as stdio, so these harnesses get one; the others keep the shape they read.
+const TYPED_HARNESSES = ["claude", "vscode"];
+
+export function serverEntry(server: Server, harness: string): Record<string, unknown> {
   if (server.transport === "stdio") {
     return { command: server.command, args: server.args ?? [], ...(server.env ? { env: server.env } : {}) };
   }
   const headers = { ...(server.headers ?? {}) };
   if (server.auth?.header && server.auth.format) headers[server.auth.header] = server.auth.format;
-  return { url: server.url, ...(Object.keys(headers).length ? { headers } : {}) };
+  const type = server.transport === "sse" ? "sse" : "http";
+  return { ...(TYPED_HARNESSES.includes(harness) ? { type } : {}), url: server.url, ...(Object.keys(headers).length ? { headers } : {}) };
 }
 
 function readJson(path: string): { ok: true; value: Record<string, unknown> } | { ok: false; detail: string } {
@@ -153,7 +157,7 @@ export function mcpApply(options: {
     const block = { ...(typeof value[file.key] === "object" && value[file.key] !== null ? value[file.key] as Record<string, unknown> : {}) };
     for (const row of missing) {
       const server = options.servers[row.server];
-      if (server) block[row.server] = serverEntry(server);
+      if (server) block[row.server] = serverEntry(server, file.harness);
     }
     if (options.prune) for (const row of extras) delete block[row.server];
     value[file.key] = block;

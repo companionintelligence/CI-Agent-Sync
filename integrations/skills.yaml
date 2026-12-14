@@ -381,6 +381,46 @@ upstream_skill_packs:
         reason: >-
           Agent-directed instructions and installers. The plugin marketplace is unpinned, caches the whole repository
           per bundle and installs the Meta and Unity copies; install.sh --user --force would replace hardened skills.
+  - id: sentry-cli-skills
+    repository: getsentry/cli
+    pinned_commit: 03f636f8d1fe6553acf22595eb029ddc8efc79eb
+    reviewed: "2026-12-13"
+    license: FSL-1.1-Apache-2.0 (the LICENSE.md at the pinned commit; the repository is archived, and the skill has moved to getsentry/toolkit)
+    purpose: Sentry CLI guide for the sentry command at 0.45.0 (issues, events, traces, projects, releases, the API and sign-in)
+    review: >-
+      Read at the getsentry/cli 0.45.0 tag. All 37 files (SKILL.md and 36 references) are byte-identical to the copy the
+      installed sentry 0.45.0 CLI put on this Mac, so the skill matches the CLI. The upstream skill has moved to
+      getsentry/toolkit at CLI 4.x; move the pin only after upgrading the CLI and reading that diff. The one install-time
+      edit replaces the two curl-to-shell installer lines in SKILL.md; the forbid rule stops the install if a pipe to a
+      shell survives. A local note keeps sign-in, token display, CLI installs, feedback and data changes with the owner.
+    install:
+      claude: node scripts/install-skill-pack.mjs sentry-cli-skills --agent claude
+      codex: node scripts/install-skill-pack.mjs sentry-cli-skills --agent codex
+      opencode: node scripts/install-skill-pack.mjs sentry-cli-skills --agent opencode
+      hermes: node scripts/install-skill-pack.mjs sentry-cli-skills --agent hermes
+      openclaw: node scripts/install-skill-pack.mjs sentry-cli-skills --agent openclaw
+    targets:
+      claude: ~/.claude/skills
+      codex: ~/.agents/skills
+      opencode: ~/.config/opencode/skills
+      hermes: ~/.hermes/skills
+      openclaw: ~/.openclaw/skills
+    edits:
+      replace:
+        - find: |-
+            curl https://cli.sentry.dev/install -fsS | bash
+            curl https://cli.sentry.dev/install -fsS | bash -s -- --version nightly
+          with: |-
+            # Install or upgrade only when the owner approves. The owner runs the upstream installer (https://cli.sentry.dev/install); an agent does not pipe it into a shell.
+      forbid:
+        - 'curl[^\n]*\|\s*(sh|bash)\b'
+    include:
+      - path: packages/cli/plugins/sentry-cli/skills/sentry-cli
+        note: >-
+          Owner rules for this Mac. Never run `sentry auth login` or `sentry auth token` yourself, and never print a token; when a command needs
+          sign-in, ask the owner first. Installing or upgrading the CLI (`npm install -g sentry`, the installer) and sending `sentry cli feedback`
+          need the owner's approval. Before a command that creates, changes or deletes Sentry data (for example `project delete`,
+          `release delete`, `issue merge` or `trial start`), confirm with the owner.
 
 sources:
   - id: companion-hub-agent-skills

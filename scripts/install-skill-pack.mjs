@@ -49,7 +49,7 @@ const dest = resolve(expandHome(target));
 const include = (pack.include || []).map((item) => (typeof item === "string" ? { path: item } : item));
 if (include.length === 0) usage(`${packId} lists no skills to install`);
 for (const item of include) {
-  if (!/^skills\/[A-Za-z0-9_./-]+$/.test(item.path) || item.path.includes("..")) usage(`${packId}: bad include path ${item.path}`);
+  if (!/^(?:[A-Za-z0-9_.-]+\/)*skills\/[A-Za-z0-9_./-]+$/.test(item.path) || item.path.includes("..")) usage(`${packId}: bad include path ${item.path}`);
 }
 const strip = new Set((pack.edits && pack.edits.strip_front_matter) || []);
 const removeNames = new Set(((pack.edits && pack.edits.remove) || []).filter((r) => !r.includes("*")));
