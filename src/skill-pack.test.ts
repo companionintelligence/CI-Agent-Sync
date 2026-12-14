@@ -68,6 +68,9 @@ export function skillPackChecks(): void {
     assert(plain.status === 0 && existsSync(join(plain.dest, "demo", "tool.py")) && !existsSync(join(plain.dest, "demo", "__pycache__")), `a plain pack did not install: ${plain.output}`);
     assert(readFileSync(join(plain.dest, "demo", "PROVENANCE.md"), "utf8").includes("pack: synthetic-pack"), "the install has no provenance");
 
+    const nested = installPack(scratch, "nested", ["vendor/upstream/skills/demo"], { "vendor/upstream/skills/demo/SKILL.md": skill("demo"), "vendor/upstream/skills/demo/references/a.md": "# a\n" });
+    assert(nested.status === 0 && existsSync(join(nested.dest, "demo", "references", "a.md")), `a skill folder below another folder did not install: ${nested.output}`);
+
     const cases: Array<[string, ReadonlyArray<string>, Record<string, string>, Record<string, string>]> = [
       ["folder-link", ["skills/demo"], { "skills/demo/SKILL.md": skill("demo") }, { "skills/demo/refs": victim }],
       ["nested-link", ["skills/demo"], { "skills/demo/SKILL.md": skill("demo") }, { "skills/demo/a/b/data": join(victim, "data.pyc") }],

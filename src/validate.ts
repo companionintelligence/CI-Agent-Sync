@@ -129,9 +129,9 @@ export async function validateStore(options: { json?: boolean } = {}): Promise<{
       add(checks, `skill-pack.${pack.id}.pin`, /^[0-9a-f]{40}$/.test(String(pack.pinned_commit || "")) ? "ok" : "error", "pinned to a full commit SHA");
       const paths: string[] = (pack.include || []).map((item: any) => String(typeof item === "string" ? item : item?.path || ""));
       const names = paths.map((path) => path.split("/").pop());
-      const pathsOk = paths.length > 0 && paths.every((path) => /^skills\/[A-Za-z0-9_./-]+$/.test(path) && !path.includes(".."));
+      const pathsOk = paths.length > 0 && paths.every((path) => /^(?:[A-Za-z0-9_.-]+\/)*skills\/[A-Za-z0-9_./-]+$/.test(path) && !path.includes(".."));
       const unique = new Set(names).size === names.length;
-      add(checks, `skill-pack.${pack.id}.include`, pathsOk && unique ? "ok" : "error", !pathsOk ? "include lists only skills/ paths, without .." : unique ? `${paths.length} skills with unique folder names` : "two included skills share a folder name");
+      add(checks, `skill-pack.${pack.id}.include`, pathsOk && unique ? "ok" : "error", !pathsOk ? "include lists only skills folders (.../skills/<name>), without .." : unique ? `${paths.length} skills with unique folder names` : "two included skills share a folder name");
       const reasons = (pack.exclude || []).every((item: any) => String(item?.reason || "").trim().length > 0);
       add(checks, `skill-pack.${pack.id}.exclude`, reasons ? "ok" : "error", reasons ? "every exclusion gives a reason" : "an exclusion gives no reason");
       const installs = Object.keys(pack.install || {});

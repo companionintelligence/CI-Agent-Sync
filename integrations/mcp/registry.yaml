@@ -90,6 +90,16 @@ servers:
     optional_clients: [hermes]
     notes: "Use the URL/OAuth flow for supported clients and authorize only trusted tools. Metricool grants broad account access within plan limits; publishing and scheduling remain approval-gated."
 
+  sentry:
+    owner: getsentry
+    source_repository: https://github.com/getsentry/toolkit/tree/main/packages/mcp-server
+    transport: streamable-http
+    url: https://mcp.sentry.dev/mcp
+    auth: host_oauth
+    setup_guide: https://docs.sentry.io/product/sentry-mcp/
+    clients: [claude, codex, opencode, vscode]
+    notes: "Official remote Sentry MCP, hosted by Sentry, with no local process and no token in any config. Each client signs in to Sentry with OAuth on first use. A client can be limited to one organization or project with /mcp/{org} or /mcp/{org}/{project}. Tools that change Sentry data, such as creating projects or teams, keep the client's approval on."
+
   android-remote-control:
     owner: danielealbano/android-remote-control-mcp
     transport: streamable-http

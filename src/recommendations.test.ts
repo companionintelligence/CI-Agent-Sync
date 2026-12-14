@@ -59,7 +59,7 @@ export async function recommendationChecks(): Promise<void> {
     assert(JSON.parse(readFileSync(claude, "utf8")).history[0] === "keep" && dry.written.length === 0, "a dry run wrote");
     mcpApply({ home: mcpHome, bundles, servers, selected: ["core"], apply: true, prune: false, files });
     const written = JSON.parse(readFileSync(claude, "utf8"));
-    assert(written.history[0] === "keep" && written.mcpServers.hub.url === "${HUB}/mcp" && written.mcpServers.hub.headers.Authorization === "Bearer ${HUB_KEY}" && written.mcpServers.extra.command === "nope", "apply dropped history, expanded a secret, or removed an extra");
+    assert(written.history[0] === "keep" && written.mcpServers.hub.type === "http" && written.mcpServers.hub.url === "${HUB}/mcp" && written.mcpServers.hub.headers.Authorization === "Bearer ${HUB_KEY}" && written.mcpServers.extra.command === "nope", "apply dropped history, expanded a secret, or removed an extra, or left out the remote type");
   } finally {
     rmSync(mcpHome, { recursive: true, force: true });
   }
