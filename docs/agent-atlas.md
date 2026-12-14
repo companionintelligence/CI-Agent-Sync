@@ -178,7 +178,7 @@ your text.
 **Review diffs.** Review lists what changed since sign-off by section, with every
 kind of finding for it, and shows each section once as a line diff: `-` lines
 are the signed-off text, `+` lines the text now. The signed-off side is the file
-as it was in the last commit that changed `spec/lock.json`, cut to the same
+as it was in the last commit that changed `<repo>/spec/lock.json`, cut to the same
 story, rule or `//@` contract lines. When git cannot supply it (no lock yet, not
 a git checkout, a lock never committed or with uncommitted changes, a file added
 since), the current text shows as added and Review says why. A section whose own
@@ -392,7 +392,7 @@ arbitrary shell command.
 | `/api/action/spec-save` | Save an existing spec's Markdown; 409 when the file changed since it was loaded | Yes, in the checkout |
 | `/api/action/spec-rule-save` | Save one rule's section of a spec | Yes, in the checkout |
 | `/api/action/prototype-notes` | Save `prototype/notes.json` | Yes, in the checkout |
-| `/api/action/spec-accept` | Rerun the check, then record `spec/lock.json` if no stage fails | Yes, in the checkout |
+| `/api/action/spec-accept` | Rerun the check, then record `<repo>/spec/lock.json` if no stage fails | Yes, in the checkout |
 | `/api/action/skills-link` | Link skills, `CLAUDE.md` and a `.gitignore` block into a checkout, recording the file and blocks in its `<checkout>/.agent-configs/managed.json` and each link in its `<checkout>/.agent-configs/managed.local.json`, so an upgrade never replaces a local edit | Yes, in the checkout |
 | `/api/action/scaffold` | Copy a blueprint into a new folder under the workspace root | Yes, a new folder |
 | `/docs/portable-setup.md` | Local setup guide | No |

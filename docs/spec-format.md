@@ -18,7 +18,7 @@ test/traces/door  ITF traces from `quint run --mbt`, replayed against the code
 
 ## A complete example
 
-`spec/door.md`:
+`<repo>/spec/door.md`:
 
 ```markdown
 ---
@@ -66,7 +66,7 @@ The lock checks the code in the event's guard, so the generated `lock` rejects a
 unknown code at run time; the proof then covers every parameter value.
 ```
 
-`spec/door.qnt`:
+`<repo>/spec/door.qnt`:
 
 ```quint
 module door {
@@ -424,7 +424,7 @@ for (const name of readdirSync("test/traces/door").filter((file) => file.endsWit
 }
 ```
 
-## Literate `spec/**/*.md` (v2), `x.json`, and `spec/lock.json`
+## Literate `spec/**/*.md` (v2), `x.json`, and `<repo>/spec/lock.json`
 
 Alongside frontmatter+`.qnt` specs, repositories can write literate `spec/**/*.md` files
 with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` headings:
@@ -476,7 +476,7 @@ with inline ```` ```quint ```` blocks under `## Story:` and `### <rule>` heading
   run ([what each stage runs](verification.md#commands)).
 - `agentctl spec review` and `agentctl spec accept --apply` track per-document, per-story,
   per-rule (prose + Quint + transitive dependencies), and `//@` contract fingerprints in
-  `spec/lock.json`. A dependency the lock does not list counts as signed off while the
+  `<repo>/spec/lock.json`. A dependency the lock does not list counts as signed off while the
   lock records the rule that defines it as that rule reads now. A name a rule uses stands
   for its own module's definition, else for the one its module imports (`import m.* from`,
   `import m.Name from`, `M::Name` after `import m as M from`, or a name a module passes on

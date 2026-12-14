@@ -16,12 +16,12 @@ read. They are registered in [integrations/skills.yaml](../integrations/skills.y
 | [storybook-contract](storybook-contract/SKILL.md) | Component states, play functions, accessibility | Storybook 10.6.9 with the Vitest addon |
 | [bombadil-property](bombadil-property/SKILL.md) | What a web UI may and must do over time | Bombadil 0.8.0 |
 | [doc-claim-binding](doc-claim-binding/SKILL.md) | Writing docs or PR text that states a product fact | Spec ids, claim ids and tests |
-| [sync](sync/SKILL.md) | Iterating on literate `spec/**/*.md`, 10-stage `check`, `spec/lock.json` | Literate specs, `x.json`, `agentctl spec` |
+| [sync](sync/SKILL.md) | Iterating on literate `spec/**/*.md`, 10-stage `check`, `<repo>/spec/lock.json` | Literate specs, `x.json`, `agentctl spec` |
 | [shell](shell/SKILL.md) | Wiring `gen/` state machines into `src/` HTTP/storage/I/O | `mode: "typescript"` / `vibelang` sandbox |
 | [spec-studio](spec-studio/SKILL.md) | Reviewing stories, state graphs and pending changes, and signing them off | `agentctl spec studio` |
 | [architect](architect/SKILL.md) | Planning a change across spec, core, shell, UI and data | `agentctl spec check` |
 | [arena](arena/SKILL.md) | Comparing several candidate implementations by the same checks | `agentctl worktrees`, `agentctl spec check` |
-| [why](why/SKILL.md) | Tracing a behaviour to the rule, story, test and commit behind it | Spec citations, `spec/lock.json` |
+| [why](why/SKILL.md) | Tracing a behaviour to the rule, story, test and commit behind it | Spec citations, `<repo>/spec/lock.json` |
 | [bug-review](bug-review/SKILL.md) | Hardening pass 1: real defects, each proved by a test or counterexample | Tests, `agentctl spec check` |
 | [make-it-secure](make-it-secure/SKILL.md) | Hardening pass 2: senders, boundaries, egress, loopback guards | Tests that fail closed |
 | [make-it-faster](make-it-faster/SKILL.md) | Hardening pass 3: measure, change one thing, measure again | Profilers, the same checks |
