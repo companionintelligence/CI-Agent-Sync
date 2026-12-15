@@ -19,10 +19,13 @@ import { decoderLoadProblem, validateStore } from "./validate.ts";
 import { contrastCommand } from "./contrast.ts";
 import { docsCommand } from "./docs-check.ts";
 
+import { changeCommand } from "./change.ts";
+
 function usage(): void {
   console.log(`CI Agent Sync — portable Companion Intelligence control plane
 
 Usage:
+  agentctl change [--repo DIR] [--github] [--json] worktree, pull request and checks
   agentctl status [--repo DIR] [--json]           where the repository stands, and the next step
   agentctl setup [--repo DIR] [--json]            the setup checklist (read-only)
   agentctl review [--repo DIR] [--only IDS] [--json]
@@ -158,6 +161,7 @@ async function agentctlCommand(args: string[]): Promise<number> {
     case "companion": return companionCommand(args);
     case "kvm": return kvmCommand(args);
     case "tui": return companionCommand(["tui", ...args]);
+    case "change": return changeCommand(args);
     case "backup": return parseBackup(args);
     case "render": return parseRender(args);
     case "redact": return redactStream();

@@ -17,7 +17,7 @@ import {
 } from "./core.ts";
 import { backupPlan, createBackup, renderArtifacts } from "./operations.ts";
 import { doctor } from "./doctor.ts";
-import { consoleCatalog, hidePaths, newSpec, runStageCheck, saveSpec, scaffold, signOff, simulateSpec, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos, type ActionHooks } from "./console-api.ts";
+import { consoleCatalog, hidePaths, newSpec, runStageCheck, saveSpec, scaffold, signOff, simulateSpec, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos, repoPath, type ActionHooks } from "./console-api.ts";
 import { skillsPlan } from "./skills.ts";
 import { saveSpecRule, specRule } from "./spec-rule-edit.ts";
 import { reviewDiff } from "./spec-review-diff.ts";
@@ -93,7 +93,7 @@ const TOKEN_META = '<meta name="agent-atlas-token" content="" />';
 const LOOPBACK_NAMES = new Set(["127.0.0.1", "localhost", "::1"]);
 const OWN_FETCH_SITES = new Set(["same-origin", "none"]);
 /** Reads that run a tool, so only the page may start them: they need its token, as an action does. */
-const TOKEN_READS = new Set(["/api/console/simulate", "/api/console/replay"]);
+const TOKEN_READS = new Set(["/api/console/simulate", "/api/console/replay", "/api/console/change"]);
 
 /** What a request must match to count as this wizard's own. */
 export type Boundary = { port: number; bind: string; allowRemote: boolean; token: string };
@@ -221,6 +221,12 @@ async function consoleRoute(url: URL): Promise<{ status: number; type: string; b
       const { repoDots } = await import("./repo-status.ts");
       return { status: 200, type: JSON_TYPE, body: json({ status: "ok", root, repos: repoDots(repos).map(({ path: _path, ...repo }) => repo) }) };
     }
+    if (name === "change") {
+      const path = repoPath(url.searchParams.get("repo"));
+      if (!path) return { status: 404, type: JSON_TYPE, body: json({ status: "error", message: "Choose a repository from the sidebar." }) };
+      const { summarizeChange } = await import("./change.ts");
+      return { status: 200, type: JSON_TYPE, body: json(await summarizeChange(path, url.searchParams.get("github") === "1")) };
+    }
     if (name === "specs") {
       const result = await specsPayload(url.searchParams.get("repo"));
       return { status: result.status, type: JSON_TYPE, body: json(result.body) };
@@ -330,6 +336,10 @@ async function handle(request: IncomingMessage, boundary: Boundary, check: typeo
   if (refused) {
     request.resume();
     return { status: refused.status, type: "application/json; charset=utf-8", body: json({ status: "error", message: refused.message }) };
+  }
+  if (boundary.allowRemote && url.pathname === "/api/console/change" && url.searchParams.get("github") === "1") {
+    request.resume();
+    return { status: 403, type: JSON_TYPE, body: json({ status: "error", message: "Load GitHub checks in a local Atlas session." }) };
   }
   if (LOCAL_ACTIONS.has(url.pathname)) {
     if (method !== "POST") return { status: 405, type: "application/json; charset=utf-8", body: json({ status: "error", message: "Use POST for local actions" }) };

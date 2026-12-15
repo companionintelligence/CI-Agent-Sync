@@ -48,6 +48,13 @@ packs:
     writes: true
     requires: [explicit_target, explicit_confirmation, action_ledger]
     output: publication-record
+  change-evidence:
+    profile: engineering
+    bundle: development
+    sequence: [read-acceptance, inspect-worktree, run-repository-checks, link-pull-request-evidence]
+    command: ./bin/agentctl change --github
+    writes: false
+    output: change-evidence
   spec-first-change:
     profile: engineering
     bundle: development

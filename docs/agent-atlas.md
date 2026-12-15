@@ -33,11 +33,12 @@ any git checkout under the workspace root (`CI_ROOT`, by default `~/devel/ci`).
 The browser only ever sends a checkout's name; the server resolves it from its
 own scan of the workspace and never accepts a path.
 
-It has four screens:
+The main screens cover the selected repository and its current change.
 
 | Screen | What it shows | What it can change |
 | --- | --- | --- |
 | Home (`#/home`) | The checkout's three steps (Write, Check, Sign off), one button for the next step, four counts (rules, stories, sign-off and notes), its specs and the last check, which opens into the ten check stages | A starter spec. A check run writes only the tools' caches and the run log |
+| Change (`#/change`) | Worktree branch and commit, linked pull request and issues, GitHub checks, and the repository verification guide | Copies worktree details for an agent handoff |
 | Spec (`#/spec`) | One spec's problems, rules and coverage, with a simulator and the state graph, its Markdown source and every change since sign-off | A spec's Markdown, one rule's section, the sign-off, `prototype/notes.json` |
 | Setup (`#/setup`) | A checklist with its progress (the verification tools; agents and the CI check, both optional) and one section at a time: Toolchains, Connect your agents, Skills, Harnesses & MCP, CI check, and under More the Workflows, Operate and Worktrees sections and the portable config wizard | Skill links in the checkout; portable config and a redacted backup under `local/` |
 | New app (`#/new`) | Privacy-first blueprints and a prompt to paste into an agent | A new project folder under the workspace root |

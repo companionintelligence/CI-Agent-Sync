@@ -745,3 +745,10 @@ a.step-link:hover strong { color: var(--link-hover); text-decoration: underline;
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+.change-workbench .panel { grid-template-columns: minmax(0, 1fr); }
+.change-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .45rem 1rem; margin: 0; }
+.change-facts dt { color: var(--muted-foreground); }
+.change-facts dd { margin: 0; overflow-wrap: anywhere; }
+.change-checks { display: grid; gap: .55rem; }
+.change-checks:empty { display: none; }
