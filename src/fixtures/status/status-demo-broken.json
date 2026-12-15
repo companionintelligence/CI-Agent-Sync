@@ -116,13 +116,13 @@
         },
         {
           "stage": "tests",
-          "title": "Tests",
+          "title": "Test citations",
           "status": "ok",
           "reason": "1 test file(s) audited (1 citing specs)"
         },
         {
           "stage": "traces",
-          "title": "Traces",
+          "title": "Trace format",
           "status": "skipped",
           "reason": "no test/traces/*.jsonl files"
         },
@@ -144,7 +144,7 @@
         "Replay",
         "Types",
         "Proof",
-        "Traces",
+        "Trace format",
         "Explore"
       ],
       "agent_next": "An invariant broke on a simulated run. Read the counterexample: fix the transition, or, if the run is legal, add the behaviour as a rule (\"Discovered by simulation: ...\")."

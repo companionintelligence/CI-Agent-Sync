@@ -1009,6 +1009,7 @@ async function jsonChecks(port: number, workspace: { readonly root: string; read
 }
 
 const USAGE = `Usage:
+  agentctl change [--repo DIR] [--github] [--json] worktree, pull request and checks
   agentctl status [--repo DIR] [--json]           where the repository stands, and the next step
   agentctl setup [--repo DIR] [--json]            the setup checklist (read-only)
   agentctl review [--repo DIR] [--only IDS] [--json]
@@ -1022,7 +1023,7 @@ function cliChecks(ws: string, workspace: { readonly root: string; readonly stat
   const notesRepo = join(workspace.root, "demo-notes");
 
   const known = cliCommands(readFileSync(join(ROOT, "src", "cli.ts"), "utf8"));
-  const unknown = ["status", "setup", "review", "accept", "open"].filter((command) => !known.has(command));
+  const unknown = ["change", "status", "setup", "review", "accept", "open"].filter((command) => !known.has(command));
   assert(unknown.length === 0, `the docs check does not know ${unknown.join(", ")}`);
 
   const bare = agentctl([], notesRepo, env);

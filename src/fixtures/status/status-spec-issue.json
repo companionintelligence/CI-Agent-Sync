@@ -116,13 +116,13 @@
         },
         {
           "stage": "tests",
-          "title": "Tests",
+          "title": "Test citations",
           "status": "skipped",
           "reason": "model stage failed"
         },
         {
           "stage": "traces",
-          "title": "Traces",
+          "title": "Trace format",
           "status": "skipped",
           "reason": "model stage failed"
         },
@@ -146,8 +146,8 @@
         "Replay",
         "Types",
         "Proof",
-        "Tests",
-        "Traces",
+        "Test citations",
+        "Trace format",
         "Explore"
       ],
       "agent_next": "Fix the first spec issue: run `agentctl spec stories --repo .` and correct the heading, frontmatter or Quint it names."

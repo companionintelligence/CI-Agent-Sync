@@ -7,7 +7,7 @@
       "name": "CI-Agent-Sync (this store)",
       "display": "~/devel/ci/CI-Agent-Sync",
       "self": true,
-      "specs": false,
+      "specs": true,
       "gen": false,
       "registry": true,
       "x": false,

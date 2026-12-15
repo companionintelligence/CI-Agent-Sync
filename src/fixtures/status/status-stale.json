@@ -117,13 +117,13 @@
         },
         {
           "stage": "tests",
-          "title": "Tests",
+          "title": "Test citations",
           "status": "ok",
           "reason": "1 test file(s) audited (1 citing specs)"
         },
         {
           "stage": "traces",
-          "title": "Traces",
+          "title": "Trace format",
           "status": "skipped",
           "reason": "no test/traces/*.jsonl files"
         },
@@ -145,7 +145,7 @@
         "Replay",
         "Types",
         "Proof",
-        "Traces",
+        "Trace format",
         "Explore"
       ],
       "agent_next": "Unaccepted spec changes. Run `agentctl spec review --repo .`, read each finding, then sign off with `agentctl spec accept --repo . --apply`."

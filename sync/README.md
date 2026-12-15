@@ -57,3 +57,5 @@ Breaking changes should receive a new `version`, while the prior source is
 archived before the manifest is updated. Renames and removals belong in the
 manifest's `deletions` list. Deletion is never automatic: use `--prune` only
 after reviewing the plan.
+
+The [sync plan model](../docs/sync-plan-spec.md) checks the prune rules.
