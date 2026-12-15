@@ -164,7 +164,7 @@ async function runCheck(kind: string): Promise<CheckResult> {
 
 export const api = {
   catalog: () => get<Catalog>("/api/console/catalog"),
-  repos: () => get<{ status: string; root: string; repos: Repo[] }>("/api/console/repos"),
+  repos: (dots = true) => get<{ status: string; root: string; repos: Repo[] }>(dots ? "/api/console/repos" : "/api/console/repos?dots=0"),
   specs: (repo: string) => get<SpecsPayload>(`/api/console/specs?repo=${encodeURIComponent(repo)}`),
   toolchains: () => get<{ status: string; checks: ToolchainCheck[] }>("/api/console/toolchains"),
   skillsPlan: () => get<{ status: string; rows: PlanRow[] }>("/api/console/skills-plan"),

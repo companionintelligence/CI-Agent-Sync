@@ -564,7 +564,7 @@
   }
   var api = {
     catalog: () => get("/api/console/catalog"),
-    repos: () => get("/api/console/repos"),
+    repos: (dots = true) => get(dots ? "/api/console/repos" : "/api/console/repos?dots=0"),
     specs: (repo) => get(`/api/console/specs?repo=${encodeURIComponent(repo)}`),
     toolchains: () => get("/api/console/toolchains"),
     skillsPlan: () => get("/api/console/skills-plan"),
@@ -770,22 +770,29 @@
   function takeRepos(payload) {
     store.repos = payload.repos;
     store.workspaceRoot = payload.root;
-    store.dots = dotsOf(payload.repos);
+    const dots = dotsOf(payload.repos);
+    for (const repo of payload.repos) {
+      const previous = store.dots.get(repo.id);
+      if (previous && !dots.has(repo.id)) dots.set(repo.id, previous);
+    }
+    store.dots = dots;
   }
   async function boot() {
     const noted = api.runtime().then((runtime2) => {
       noteRuntime(runtime2);
       return runtime2;
     }).catch(() => void 0);
-    const [catalog, repos, runtime] = await Promise.all([api.catalog(), api.repos(), noted]);
+    const [catalog, repos, runtime] = await Promise.all([api.catalog(), api.repos(false), noted]);
     store.catalog = catalog;
     store.runtime = runtime;
     takeRepos(repos);
     if (!store.repos.some((repo) => repo.id === store.repo)) store.repo = "self";
     emit();
+    if (store.dots.size < store.repos.length) refreshDots();
   }
   async function reloadRepos() {
-    takeRepos(await api.repos());
+    takeRepos(await api.repos(false));
+    refreshDots();
   }
   var dotsPending = false;
   var dotsAsked = 0;
@@ -2667,6 +2674,12 @@ ${href2}`;
   function external(label, url) {
     return h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, label);
   }
+  function checkList(checks) {
+    return h("ul", { class: "op-list" }, checks.map((check2) => {
+      const name = [check2.workflow, check2.name].filter(Boolean).join(" / ");
+      return h("li", null, pill(check2.status, tones[check2.status]), check2.url ? external(name, check2.url) : h("span", null, name));
+    }));
+  }
   function checksView(evidence) {
     if (evidence.state !== "found") return h("p", { class: "muted", role: "status" }, evidence.message);
     return h(
@@ -2685,10 +2698,20 @@ ${href2}`;
         evidence.issues.map((issue) => h("li", null, external(issue.title, issue.url)))
       ) : null,
       h("h3", null, "Checks"),
-      evidence.checks.length ? h("ul", { class: "op-list" }, evidence.checks.map((check2) => {
-        const name = [check2.workflow, check2.name].filter(Boolean).join(" / ");
-        return h("li", null, pill(check2.status, tones[check2.status]), check2.url ? external(name, check2.url) : h("span", null, name));
-      })) : h("p", { class: "muted" }, "GitHub has no check results for this pull request yet.")
+      evidence.checks.length ? checkList(evidence.checks) : h("p", { class: "muted" }, "GitHub has no check results for this pull request yet.")
+    );
+  }
+  function manualRunsView(runs) {
+    return h(
+      "div",
+      null,
+      h("h3", null, "Manual workflow runs"),
+      h("p", { class: "muted small" }, "Runs dispatched on the worktree commit ", h("code", null, runs.commit.slice(0, 12))),
+      runs.checks?.length ? checkList(runs.checks) : h(
+        "p",
+        { class: "muted" },
+        runs.checks === null ? "Manual workflow runs could not be loaded." : "No manual workflow runs for this commit."
+      )
     );
   }
   function localView(change, repo, title) {
@@ -2704,10 +2727,10 @@ ${href2}`;
     const evidence = h("div", { class: "change-checks", "aria-live": "polite" });
     const load2 = h("button", { class: "secondary-button", type: "button", onclick: async () => {
       load2.disabled = true;
-      mount(evidence, h("p", { class: "muted" }, "Loading pull request checks\u2026"));
+      mount(evidence, h("p", { class: "muted" }, "Loading GitHub evidence\u2026"));
       try {
         const result = await changeEvidence(repo, true);
-        if (result.pullRequest) mount(evidence, checksView(result.pullRequest));
+        mount(evidence, result.pullRequest ? checksView(result.pullRequest) : null, result.manualRuns ? manualRunsView(result.manualRuns) : null);
       } catch (error) {
         mount(evidence, h("p", { role: "alert" }, error instanceof Error ? error.message : String(error)));
       } finally {
@@ -2738,7 +2761,7 @@ ${href2}`;
         "section",
         { class: "panel" },
         h("header", { class: "panel-head" }, h("h2", null, "Pull request and checks")),
-        !inHub() && change.actions && change.branch ? h("div", null, load2) : null,
+        !inHub() && change.actions ? h("div", null, load2) : null,
         evidence,
         h(
           "div",
@@ -5296,7 +5319,7 @@ ${spec.file}`, spec.intro) : null)
   function repoLook(id) {
     const picked = id === store.repo ? peekStatus(id) : void 0;
     const dot = store.running.has(id) ? "running" : picked ? dotOf(picked.state) : store.dots.get(id)?.dot ?? "none";
-    const word = !store.running.has(id) && !picked ? store.dots.get(id)?.dot_label ?? DOT_LABELS[dot] : DOT_LABELS[dot];
+    const word = !store.running.has(id) && !picked ? store.dots.get(id)?.dot_label ?? "Status unavailable" : DOT_LABELS[dot];
     return { ...DOT_LOOKS[dot], word };
   }
   function pickedSpecs() {

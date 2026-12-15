@@ -16,4 +16,5 @@ export type ChangeSummary = {
   actions: string | null;
   playbook: string | null;
   pullRequest: PullRequestEvidence | null;
+  manualRuns: { commit: string; checks: ChangeCheck[] | null } | null;
 };

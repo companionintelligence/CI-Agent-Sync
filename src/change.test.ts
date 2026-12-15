@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { githubRepository, parsePullRequest, summarizeChange } from "./change.ts";
+import { githubRepository, parseManualRuns, parsePullRequest, summarizeChange } from "./change.ts";
 import { refusal } from "./atlas-web.ts";
 
 export async function changeChecks(): Promise<void> {
@@ -36,6 +36,16 @@ export async function changeChecks(): Promise<void> {
   }
   assert.equal(parsePullRequest({ url: "file:///tmp/pr", headRefOid: a }, a).state, "unavailable");
 
+  const manual = { event: "workflow_dispatch", headSha: a, workflowName: "CI", status: "completed", conclusion: "success",
+    url: "https://github.com/owner/app/actions/runs/10" };
+  assert.deepEqual(parseManualRuns([
+    manual,
+    { ...manual, headSha: b },
+    { ...manual, event: "push" },
+    { ...manual, url: "https://github.com/owner/other/actions/runs/10" },
+  ], "owner/app", a), [{ name: "CI", workflow: null, status: "Passed", url: manual.url }]);
+  assert.equal(parseManualRuns({}, "owner/app", a), null);
+
   const boundary = { bind: "127.0.0.1", port: 8787, allowRemote: false, token: "test-token" };
   const headers = { host: "127.0.0.1:8787" };
   assert.equal(refusal("GET", "/api/console/change", headers, boundary)?.status, 403);
@@ -59,6 +69,7 @@ export async function changeChecks(): Promise<void> {
     const clean = await summarizeChange(repo);
     assert.equal(clean.branch, "pilot");
     assert.equal(clean.dirty, false);
+    assert.equal(clean.manualRuns, null);
     assert.equal(clean.playbook, `https://github.com/owner/app/blob/${clean.commit}/docs/change-evidence.md`);
     writeFileSync(join(repo, "untracked.txt"), "in progress\n");
     assert.equal((await summarizeChange(repo)).dirty, true);

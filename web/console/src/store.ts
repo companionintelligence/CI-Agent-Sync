@@ -72,23 +72,30 @@ function dotsOf(repos: Repo[]): Map<string, RepoDotFields> {
 function takeRepos(payload: { root: string; repos: Repo[] }): void {
   store.repos = payload.repos;
   store.workspaceRoot = payload.root;
-  store.dots = dotsOf(payload.repos);
+  const dots = dotsOf(payload.repos);
+  for (const repo of payload.repos) {
+    const previous = store.dots.get(repo.id);
+    if (previous && !dots.has(repo.id)) dots.set(repo.id, previous);
+  }
+  store.dots = dots;
 }
 
 export async function boot(): Promise<void> {
   // Noted before the sidebar draws the runtime, so it already knows whether this is Hub mode.
   const noted = api.runtime().then((runtime) => { noteRuntime(runtime); return runtime; }).catch(() => undefined);
-  const [catalog, repos, runtime] = await Promise.all([api.catalog(), api.repos(), noted]);
+  const [catalog, repos, runtime] = await Promise.all([api.catalog(), api.repos(false), noted]);
   store.catalog = catalog;
   store.runtime = runtime;
   takeRepos(repos);
   if (!store.repos.some((repo) => repo.id === store.repo)) store.repo = "self";
   emit();
+  if (store.dots.size < store.repos.length) refreshDots();
 }
 
 /** Read the repository list again, after a new app. */
 export async function reloadRepos(): Promise<void> {
-  takeRepos(await api.repos());
+  takeRepos(await api.repos(false));
+  refreshDots();
 }
 
 let dotsPending = false;
