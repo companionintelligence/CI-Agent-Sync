@@ -143,7 +143,7 @@
         "Replay",
         "Types",
         "Proof",
-        "Traces",
+        "Trace format",
         "Explore"
       ],
       "agent_next": "No stage failed; 5 skipped (replay, types, proof, traces, explore), and a skipped stage never counts as passed. Each reason says why; then move on to the hardening loop: bug-review, make-it-secure, make-it-faster, make-it-better, make-it-complete."

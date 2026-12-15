@@ -144,7 +144,7 @@
         "Replay",
         "Types",
         "Proof",
-        "Traces",
+        "Trace format",
         "Explore"
       ],
       "agent_next": "Unaccepted spec changes. Run `agentctl spec review --repo .`, read each finding, then sign off with `agentctl spec accept --repo . --apply`."

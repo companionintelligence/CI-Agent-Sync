@@ -144,7 +144,7 @@
         "Replay",
         "Types",
         "Proof",
-        "Traces",
+        "Trace format",
         "Explore"
       ],
       "agent_next": "failed with exit 1"
