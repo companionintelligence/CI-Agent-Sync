@@ -86,7 +86,7 @@ const DOT_LOOKS: Readonly<Record<RepoDot, { glyph: string; tone: Tone }>> = {
 function repoLook(id: string): Look {
   const picked = id === store.repo ? peekStatus(id) : undefined;
   const dot: RepoDot = store.running.has(id) ? "running" : picked ? dotOf(picked.state) : store.dots.get(id)?.dot ?? "none";
-  const word = !store.running.has(id) && !picked ? store.dots.get(id)?.dot_label ?? DOT_LABELS[dot] : DOT_LABELS[dot];
+  const word = !store.running.has(id) && !picked ? store.dots.get(id)?.dot_label ?? "Status unavailable" : DOT_LABELS[dot];
   return { ...DOT_LOOKS[dot], word };
 }
 

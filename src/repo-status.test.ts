@@ -792,6 +792,11 @@ async function routeChecks(ws: string, workspace: { readonly root: string; reado
     const withoutRoot = ({ root: _root, ...rest }: Record<string, unknown>): unknown => settled(rest);
     const dots = difference(withoutRoot(repos.body), withoutRoot(fixture("repos-dots")));
     assert(repos.status === 200 && dots === undefined, `repos-dots: ${dots}`);
+    const inventory = await get(port, "/api/console/repos?dots=0");
+    const withDots = repos.body.repos as Array<Record<string, unknown>>;
+    const withoutDots = withDots.map(({ dot: _dot, dot_label: _label, ...row }) => row);
+    const inventoryDifference = difference(inventory.body.repos, withoutDots);
+    assert(inventory.status === 200 && inventoryDifference === undefined, `lightweight inventory: ${inventoryDifference}`);
 
     const status = await get(port, "/api/console/status?repo=demo-notes");
     assert(status.status === 200, `the status route answers ${status.status}: ${status.text.slice(0, 300)}`);

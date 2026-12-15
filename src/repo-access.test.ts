@@ -76,7 +76,8 @@ async function readChecks(root: string): Promise<void> {
   for (const [repo, reason] of [[outer, "x.json leads outside the repository"], [inner, "package.json leads into .git"]] as const) {
     const seen = status(repo);
     assert(seen.specs.length === 0 && seen.state === "failing" && seen.counts.signoff.label === "Not read" && titles(repo).includes(`${reason}, so no spec here is read`), `the status reads through the settings: ${JSON.stringify([seen.specs.length, titles(repo)])}`);
-    const dot = repoDots([{ id: "r", path: repo }], { stateDir, now })[0].dot;
+    const [row] = await repoDots([{ id: "r", path: repo }], { stateDir, now });
+    const dot = row.dot;
     assert(dot === "none", `the dot reads through the settings: ${dot}`);
     const setup = await setupStatus(repo, { id: "r", name: "r", display: "~/r" }, { probe: () => Promise.resolve([]) });
     assert(setup.steps.length === 3, "the setup checklist did not answer");

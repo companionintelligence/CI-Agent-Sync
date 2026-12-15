@@ -218,8 +218,8 @@ async function consoleRoute(url: URL): Promise<{ status: number; type: string; b
     if (name === "catalog") return { status: 200, type: JSON_TYPE, body: json(consoleCatalog(overviewPayload())) };
     if (name === "repos") {
       const { root, repos } = workspaceRepos();
-      const { repoDots } = await import("./repo-status.ts");
-      return { status: 200, type: JSON_TYPE, body: json({ status: "ok", root, repos: repoDots(repos).map(({ path: _path, ...repo }) => repo) }) };
+      const rows = url.searchParams.get("dots") === "0" ? repos : await (await import("./repo-status.ts")).repoDots(repos);
+      return { status: 200, type: JSON_TYPE, body: json({ status: "ok", root, repos: rows.map(({ path: _path, ...repo }) => repo) }) };
     }
     if (name === "change") {
       const path = repoPath(url.searchParams.get("repo"));

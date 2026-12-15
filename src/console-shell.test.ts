@@ -1145,7 +1145,7 @@ async function dotRepaintChecks(): Promise<void> {
   const label = entry.querySelector(".dot-label");
   assert(dot && label, "the entry has no dot and word");
   const reads = () => `${dot.className} ${dot.textContent}${label.textContent}`;
-  assert(reads() === "dot glyph tone-muted ○, Not checked", `before: ${reads()}`);
+  assert(reads() === "dot glyph tone-muted ○, Status unavailable", `before: ${reads()}`);
   const listed = page.asked("GET /api/console/repos");
   failing = true;
   page.stream().send("check.finished", finished("other", "run-1"));
