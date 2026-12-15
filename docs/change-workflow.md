@@ -12,7 +12,7 @@ The worktree view reads local Git metadata. **Load GitHub checks** uses the
 signed-in GitHub CLI on request. It shows the PR's head, linked closing issues,
 and check results. Results for a different commit are identified, and a dirty
 worktree shows uncommitted changes separately. A repo can add a committed
-`docs/change-evidence.md` for its own commands, preview and release process.
+`<repo>/docs/change-evidence.md` for its own commands, preview and release process.
 
 ## Verification by change
 
