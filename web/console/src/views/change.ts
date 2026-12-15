@@ -14,6 +14,13 @@ function external(label: string, url: string): HTMLAnchorElement {
   return h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, label);
 }
 
+function checkList(checks: ChangeCheck[]): HTMLElement {
+  return h("ul", { class: "op-list" }, checks.map((check) => {
+    const name = [check.workflow, check.name].filter(Boolean).join(" / ");
+    return h("li", null, pill(check.status, tones[check.status]), check.url ? external(name, check.url) : h("span", null, name));
+  }));
+}
+
 function checksView(evidence: PullRequestEvidence): HTMLElement {
   if (evidence.state !== "found") return h("p", { class: "muted", role: "status" }, evidence.message);
   return h("div", { class: "change-checks" },
@@ -23,10 +30,14 @@ function checksView(evidence: PullRequestEvidence): HTMLElement {
     evidence.issues.length ? h("ul", { class: "op-list", "aria-label": "Linked issues" },
       evidence.issues.map((issue) => h("li", null, external(issue.title, issue.url)))) : null,
     h("h3", null, "Checks"),
-    evidence.checks.length ? h("ul", { class: "op-list" }, evidence.checks.map((check) => {
-      const name = [check.workflow, check.name].filter(Boolean).join(" / ");
-      return h("li", null, pill(check.status, tones[check.status]), check.url ? external(name, check.url) : h("span", null, name));
-    })) : h("p", { class: "muted" }, "GitHub has no check results for this pull request yet."));
+    evidence.checks.length ? checkList(evidence.checks) : h("p", { class: "muted" }, "GitHub has no check results for this pull request yet."));
+}
+
+function manualRunsView(runs: NonNullable<ChangeSummary["manualRuns"]>): HTMLElement {
+  return h("div", null, h("h3", null, "Manual workflow runs"),
+    h("p", { class: "muted small" }, "Runs dispatched on the worktree commit ", h("code", null, runs.commit.slice(0, 12))),
+    runs.checks?.length ? checkList(runs.checks) : h("p", { class: "muted" },
+      runs.checks === null ? "Manual workflow runs could not be loaded." : "No manual workflow runs for this commit."));
 }
 
 function localView(change: ChangeSummary, repo: string, title: string): HTMLElement {
@@ -39,10 +50,10 @@ function localView(change: ChangeSummary, repo: string, title: string): HTMLElem
   const evidence = h("div", { class: "change-checks", "aria-live": "polite" });
   const load = h("button", { class: "secondary-button", type: "button", onclick: async () => {
     load.disabled = true;
-    mount(evidence, h("p", { class: "muted" }, "Loading pull request checks…"));
+    mount(evidence, h("p", { class: "muted" }, "Loading GitHub evidence…"));
     try {
       const result = await changeEvidence(repo, true);
-      if (result.pullRequest) mount(evidence, checksView(result.pullRequest));
+      mount(evidence, result.pullRequest ? checksView(result.pullRequest) : null, result.manualRuns ? manualRunsView(result.manualRuns) : null);
     } catch (error) {
       mount(evidence, h("p", { role: "alert" }, error instanceof Error ? error.message : String(error)));
     } finally {
@@ -61,7 +72,7 @@ function localView(change: ChangeSummary, repo: string, title: string): HTMLElem
       h("div", { class: "row wrap" }, copyButton, h("a", { class: "link-button", href: href("setup", { section: "worktrees" }) }, "Manage worktrees"))),
     h("section", { class: "panel" },
       h("header", { class: "panel-head" }, h("h2", null, "Pull request and checks")),
-      !inHub() && change.actions && change.branch ? h("div", null, load) : null,
+      !inHub() && change.actions ? h("div", null, load) : null,
       evidence,
       h("div", { class: "row wrap" }, change.actions ? external("GitHub Actions", change.actions) : null,
         change.playbook ? external("Repository verification guide", change.playbook) : null,

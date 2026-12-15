@@ -7,6 +7,7 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { CI_WAITS, ciWaitsFor, planCiInit } from "./ci-init.ts";
 import { CHECK_STAGES, isRepoId, linkRefusal, readOnlyReason, repoPath, repoRef, toolchainProbe, workspaceRepos } from "./console-api.ts";
 import { ROOT, labelFor, parseArgs } from "./core.ts";
@@ -939,18 +940,22 @@ function checkInfo(history: History, stale: boolean, lines: ReadonlyArray<StageL
  * Each repository with its dot: dotOf its status for one with literate specs or a registry,
  * else none without deriving anything. One whose settings are not read keeps none.
  */
-export function repoDots<T extends { readonly id: string; readonly path: string }>(rows: ReadonlyArray<T>, options: StatusOptions = {}): Array<T & RepoDotFields> {
+export async function repoDots<T extends { readonly id: string; readonly path: string }>(rows: ReadonlyArray<T>, options: StatusOptions = {}): Promise<Array<T & RepoDotFields>> {
   const now = options.now ?? new Date();
   const log = readRunLog(options.stateDir ?? stateDir());
-  return rows.map((row) => {
+  const results: Array<T & RepoDotFields> = [];
+  for (const row of rows) {
+    // A status can read a large checkout. Let requests through between repositories.
+    await setImmediate();
     let dot: RepoDot = "none";
     try {
       if (!unreadable(row.path, SPEC_CONFIG_FILES) && (existsSync(join(row.path, REGISTRY_FILE)) || findLiterateSpecFiles(row.path).length > 0)) dot = dotOf(derive(row.path, repoRef(row.id, row.path), now, log).state);
     } catch {
       // A repository that cannot be read keeps an empty dot; opening it says why.
     }
-    return { ...row, dot, dot_label: DOT_LABELS[dot] };
-  });
+    results.push({ ...row, dot, dot_label: DOT_LABELS[dot] });
+  }
+  return results;
 }
 
 // ── setup ───────────────────────────────────────────────────────────────────────────
