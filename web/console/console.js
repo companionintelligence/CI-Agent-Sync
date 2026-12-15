@@ -195,7 +195,7 @@
 
   // web/console/src/routes.ts
   function isScreen(path) {
-    return path === "home" || path === "spec" || path === "setup" || path === "new";
+    return path === "home" || path === "spec" || path === "setup" || path === "new" || path === "change";
   }
   function search(values) {
     const query = new URLSearchParams();
@@ -531,6 +531,14 @@
   }
   async function get(path) {
     const response = await fetch(path, { headers: asRequest({ accept: "application/json" }), cache: "no-store" });
+    return readJson(response);
+  }
+  async function changeEvidence(repo, github = false) {
+    const query = new URLSearchParams({ repo, ...github ? { github: "1" } : {} });
+    const response = await fetch(`/api/console/change?${query}`, {
+      headers: asRequest({ accept: "application/json", "x-agent-atlas-token": TOKEN }),
+      cache: "no-store"
+    });
     return readJson(response);
   }
   async function act(name, body = {}) {
@@ -1493,6 +1501,7 @@ ${href2}`;
     if (current) list.push(go("Edit source", about, scoped({ view: "source" })), go("Side by side", about, scoped({ view: "split" })));
     const waiting2 = waitingCount();
     if (waiting2) list.push(go(`Review ${plural2(waiting2, "change")}`, peekStatus(store.repo)?.read_only ? "Read each change" : "Read each change, then sign off", reviewRoute()));
+    list.push(go("Change", "Worktree, pull request and checks", href("change")));
     const section = (label, name, detail = "Setup") => go(label, detail, href("setup", { section: name }));
     list.push(
       go("Setup", "Get this machine and the repository ready", href("setup")),
@@ -2642,6 +2651,108 @@ ${href2}`;
       body,
       h("div", { class: "quiet-note" }, h("strong", null, "Privacy boundary. "), inHub() ? HUB_PRIVACY_NOTE : "This console listens on loopback only. Credential values stay in 1Password, native sessions stay in each app, and every write needs your confirmation and the page token.")
     );
+  }
+
+  // web/console/src/views/change.ts
+  var tones = {
+    Passed: "ok",
+    Failed: "error",
+    Running: "info",
+    Queued: "info",
+    Skipped: "muted",
+    Neutral: "muted",
+    Cancelled: "warn",
+    Unknown: "warn"
+  };
+  function external(label, url) {
+    return h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, label);
+  }
+  function checksView(evidence) {
+    if (evidence.state !== "found") return h("p", { class: "muted", role: "status" }, evidence.message);
+    return h(
+      "div",
+      { class: "change-checks" },
+      h("p", null, external(evidence.title, evidence.url)),
+      h(
+        "p",
+        { class: "muted small" },
+        evidence.matches ? "Checks for this commit " : "Checks for a different commit ",
+        h("code", null, evidence.commit.slice(0, 12))
+      ),
+      evidence.issues.length ? h(
+        "ul",
+        { class: "op-list", "aria-label": "Linked issues" },
+        evidence.issues.map((issue) => h("li", null, external(issue.title, issue.url)))
+      ) : null,
+      h("h3", null, "Checks"),
+      evidence.checks.length ? h("ul", { class: "op-list" }, evidence.checks.map((check2) => {
+        const name = [check2.workflow, check2.name].filter(Boolean).join(" / ");
+        return h("li", null, pill(check2.status, tones[check2.status]), check2.url ? external(name, check2.url) : h("span", null, name));
+      })) : h("p", { class: "muted" }, "GitHub has no check results for this pull request yet.")
+    );
+  }
+  function localView(change, repo, title) {
+    const dirty2 = change.dirty === null ? "Worktree status unavailable" : change.dirty ? "Uncommitted changes" : "Clean worktree";
+    const handoff = [
+      `Repository: ${title}`,
+      `Branch: ${change.branch ?? "Detached HEAD"}`,
+      `Commit: ${change.commit}`,
+      `Worktree: ${dirty2}`,
+      ...change.playbook ? [`Verification: ${change.playbook}`] : []
+    ].join("\n");
+    const copyButton = h("button", { class: "secondary-button", type: "button", onclick: () => copy(handoff, copyButton) }, "Copy worktree details");
+    const evidence = h("div", { class: "change-checks", "aria-live": "polite" });
+    const load2 = h("button", { class: "secondary-button", type: "button", onclick: async () => {
+      load2.disabled = true;
+      mount(evidence, h("p", { class: "muted" }, "Loading pull request checks\u2026"));
+      try {
+        const result = await changeEvidence(repo, true);
+        if (result.pullRequest) mount(evidence, checksView(result.pullRequest));
+      } catch (error) {
+        mount(evidence, h("p", { role: "alert" }, error instanceof Error ? error.message : String(error)));
+      } finally {
+        load2.disabled = false;
+      }
+    } }, "Load GitHub checks");
+    return h(
+      "div",
+      { class: "view change-workbench" },
+      h("header", { class: "view-head" }, h("div", null, h("h1", null, "Change"), h("p", { class: "muted" }, title))),
+      h(
+        "section",
+        { class: "panel" },
+        h("header", { class: "panel-head" }, h("h2", null, "Worktree")),
+        h(
+          "dl",
+          { class: "change-facts" },
+          h("dt", null, "Branch"),
+          h("dd", null, change.branch ?? "Detached HEAD"),
+          h("dt", null, "Commit"),
+          h("dd", null, h("code", null, change.commit)),
+          h("dt", null, "Status"),
+          h("dd", null, dirty2)
+        ),
+        h("div", { class: "row wrap" }, copyButton, h("a", { class: "link-button", href: href("setup", { section: "worktrees" }) }, "Manage worktrees"))
+      ),
+      h(
+        "section",
+        { class: "panel" },
+        h("header", { class: "panel-head" }, h("h2", null, "Pull request and checks")),
+        !inHub() && change.actions && change.branch ? h("div", null, load2) : null,
+        evidence,
+        h(
+          "div",
+          { class: "row wrap" },
+          change.actions ? external("GitHub Actions", change.actions) : null,
+          change.playbook ? external("Repository verification guide", change.playbook) : null,
+          h("a", { class: "link-button", href: href("home") }, "Specification checks")
+        )
+      )
+    );
+  }
+  async function changeView() {
+    const repo = store.repo;
+    return localView(await changeEvidence(repo), repo, currentRepo()?.name ?? "This repository");
   }
 
   // web/console/src/views/blueprints.ts
@@ -5148,6 +5259,7 @@ ${spec.file}`, spec.intro) : null)
   // web/console/src/main.ts
   var SCREENS = {
     home: { title: "Home", render: homeView, pending: homePending },
+    change: { title: "Change", render: changeView },
     spec: { title: "Spec", render: specView, pending: () => h("div", { class: "view spec-screen" }, h("div", { class: "loading" }, "Loading\u2026")) },
     setup: { title: "Setup", render: setupView, pending: setupPending },
     new: { title: "New app", render: () => newAppView() }
@@ -5256,6 +5368,7 @@ ${spec.file}`, spec.intro) : null)
       h(
         "div",
         { class: "side-bottom" },
+        h("a", { class: "side-link", href: href("change"), "data-focus": "nav:change", "aria-current": current("change") }, "Change"),
         h("a", { class: "side-link", href: href("new"), "data-focus": "nav:new", "aria-current": current("new") }, "New app"),
         h("a", { class: "side-link", href: href("setup"), "data-focus": "nav:setup", "aria-current": current("setup") }, h("span", null, "Setup"), " ", h("span", { class: "side-count" }, setupCount())),
         h("button", { class: "palette-trigger", type: "button", "data-focus": "nav:search", onclick: () => openPalette() }, h("span", null, "Search"), h("kbd", null, navigator.platform.includes("Mac") ? "\u2318K" : "Ctrl K")),
@@ -5316,15 +5429,15 @@ ${spec.title}`).join("\n\n");
     const last = status?.check.last;
     const signedOff = status?.counts.signoff.waiting === 0;
     const failing = last?.stages.filter((stage) => (stage.status === "error" || stage.status === "warn") && !(signedOff && stage.stage === "review")) ?? [];
-    const report = !last ? "2. Fix the first failing stage, then run the check again." : failing.length ? `2. The last check reported:
-${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`).join("\n")}` : "2. The last check had no failing stage. This check never runs replay, types, proof or explore; for any other skipped stage, add what its reason says is missing, then run it again.";
+    const focus = last?.agent_next ? `Resolve the next spec check finding: ${last.agent_next}` : "Run the checks that cover this change using the repository verification guide.";
     return [
-      "Bring the code and the literate specs of this repository back in line, using CI Agent Sync.",
-      "1. Run `agentctl spec check --repo .` and read the `next:` line it prints.",
-      report,
-      last?.agent_next ? `3. Start with: ${last.agent_next}` : "3. Work through the stages in order: model, always, sometimes, replay, types, proof, tests, traces, explore, review.",
-      "4. When behaviour changes, change spec/**/*.md first. Never edit gen/**, spec/lock.json or .spec-cache/**.",
-      "5. Repeat until no stage fails, then stop, tell me which stages were skipped or warned, and ask me to review. Never sign off yourself: run no `accept` command, however it is spelled."
+      "Start with the issue or PR acceptance criteria and record the worktree and commit.",
+      "For a behavior change covered by the spec registry, update the relevant spec rule before the implementation.",
+      focus,
+      ...failing.map((stage) => `- ${stage.stage}: ${stage.status}, ${stage.reason}`),
+      "Run the implementation tests for the changed behavior and record their results at the checked commit.",
+      "Report skipped checks with the reason. Leave spec acceptance and release approval to the reviewer.",
+      "Keep generated files and spec locks managed by their commands. Never sign off yourself."
     ].join("\n");
   }
   function claudeCommand(repo, prompt) {

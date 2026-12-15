@@ -1,4 +1,4 @@
-// CI Agent Sync console: one shell and four screens (Home, Spec, Setup, New app), addressed
+// CI Agent Sync console: one shell and five screens (Home, Change, Spec, Setup, New app), addressed
 // by the hash (routes.ts). The same bundle runs in a browser tab and inside the desktop
 // shell's window.
 //
@@ -21,6 +21,7 @@ import { askRunCheck, homePending, homeView, SPEC_MARKS } from "./views/home.ts"
 import { askNewSpec } from "./views/new-spec.ts";
 import { setupPending, setupView } from "./views/setup.ts";
 import { askLinkSkills } from "./views/skills.ts";
+import { changeView } from "./views/change.ts";
 import { newAppView } from "./views/blueprints.ts";
 import { specView } from "./views/spec-screen.ts";
 import { DOT_LABELS, dotOf, type RepoDot, type SpecState } from "../../../src/status-contract.ts";
@@ -34,6 +35,7 @@ type Screen = {
 
 const SCREENS: Readonly<Record<ScreenId, Screen>> = {
   home: { title: "Home", render: homeView, pending: homePending },
+  change: { title: "Change", render: changeView },
   spec: { title: "Spec", render: specView, pending: () => h("div", { class: "view spec-screen" }, h("div", { class: "loading" }, "Loading…")) },
   setup: { title: "Setup", render: setupView, pending: setupPending },
   new: { title: "New app", render: () => newAppView() },
@@ -172,6 +174,7 @@ function sidebarContent(id: ScreenId): Child[] {
     h(
       "div",
       { class: "side-bottom" },
+      h("a", { class: "side-link", href: href("change"), "data-focus": "nav:change", "aria-current": current("change") }, "Change"),
       h("a", { class: "side-link", href: href("new"), "data-focus": "nav:new", "aria-current": current("new") }, "New app"),
       h("a", { class: "side-link", href: href("setup"), "data-focus": "nav:setup", "aria-current": current("setup") }, h("span", null, "Setup"), " ", h("span", { class: "side-count" }, setupCount())),
       h("button", { class: "palette-trigger", type: "button", "data-focus": "nav:search", onclick: () => openPalette() }, h("span", null, "Search"), h("kbd", null, navigator.platform.includes("Mac") ? "⌘K" : "Ctrl K")),
@@ -244,18 +247,16 @@ function syncPrompt(status: RepoStatus | undefined): string {
   // A sign-off writes no run record, so once nothing waits the review stage is old news.
   const signedOff = status?.counts.signoff.waiting === 0;
   const failing = last?.stages.filter((stage) => (stage.status === "error" || stage.status === "warn") && !(signedOff && stage.stage === "review")) ?? [];
-  const report = !last
-    ? "2. Fix the first failing stage, then run the check again."
-    : failing.length
-      ? `2. The last check reported:\n${failing.map((stage) => `   - ${stage.stage}: ${stage.status}, ${stage.reason}`).join("\n")}`
-      : "2. The last check had no failing stage. This check never runs replay, types, proof or explore; for any other skipped stage, add what its reason says is missing, then run it again.";
+  const focus = last?.agent_next ? `Resolve the next spec check finding: ${last.agent_next}`
+    : "Run the checks that cover this change using the repository verification guide.";
   return [
-    "Bring the code and the literate specs of this repository back in line, using CI Agent Sync.",
-    "1. Run `agentctl spec check --repo .` and read the `next:` line it prints.",
-    report,
-    last?.agent_next ? `3. Start with: ${last.agent_next}` : "3. Work through the stages in order: model, always, sometimes, replay, types, proof, tests, traces, explore, review.",
-    "4. When behaviour changes, change spec/**/*.md first. Never edit gen/**, spec/lock.json or .spec-cache/**.",
-    "5. Repeat until no stage fails, then stop, tell me which stages were skipped or warned, and ask me to review. Never sign off yourself: run no `accept` command, however it is spelled.",
+    "Start with the issue or PR acceptance criteria and record the worktree and commit.",
+    "For a behavior change covered by the spec registry, update the relevant spec rule before the implementation.",
+    focus,
+    ...failing.map((stage) => `- ${stage.stage}: ${stage.status}, ${stage.reason}`),
+    "Run the implementation tests for the changed behavior and record their results at the checked commit.",
+    "Report skipped checks with the reason. Leave spec acceptance and release approval to the reviewer.",
+    "Keep generated files and spec locks managed by their commands. Never sign off yourself.",
   ].join("\n");
 }
 

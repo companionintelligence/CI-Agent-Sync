@@ -111,6 +111,7 @@ function goItems(): Item[] {
   if (current) list.push(go("Edit source", about, scoped({ view: "source" })), go("Side by side", about, scoped({ view: "split" })));
   const waiting = waitingCount();
   if (waiting) list.push(go(`Review ${plural(waiting, "change")}`, peekStatus(store.repo)?.read_only ? "Read each change" : "Read each change, then sign off", reviewRoute()));
+  list.push(go("Change", "Worktree, pull request and checks", href("change")));
   const section = (label: string, name: string, detail = "Setup") => go(label, detail, href("setup", { section: name }));
   list.push(
     go("Setup", "Get this machine and the repository ready", href("setup")),

@@ -1,3 +1,4 @@
+import type { ChangeSummary } from "../../../src/change-contract.ts";
 // The console's only door to the control plane: same-origin fetches to the console server.
 // Reads are plain GETs; a local action carries the page token and an explicit confirmation. In
 // Hub mode an ended session leaves for sign-in, a request the page makes by itself is marked so,
@@ -123,6 +124,14 @@ async function readJson<T>(response: Response): Promise<T> {
 export async function get<T>(path: string): Promise<T> {
   const response = await fetch(path, { headers: asRequest({ accept: "application/json" }), cache: "no-store" });
   return readJson<T>(response);
+}
+
+export async function changeEvidence(repo: string, github = false): Promise<ChangeSummary> {
+  const query = new URLSearchParams({ repo, ...(github ? { github: "1" } : {}) });
+  const response = await fetch(`/api/console/change?${query}`, {
+    headers: asRequest({ accept: "application/json", "x-agent-atlas-token": TOKEN }), cache: "no-store",
+  });
+  return readJson<ChangeSummary>(response);
 }
 
 /** A confirmed local action. The server refuses it without the token and `confirm: true`. */
