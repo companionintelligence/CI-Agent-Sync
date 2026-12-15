@@ -117,13 +117,13 @@
         },
         {
           "stage": "tests",
-          "title": "Tests",
+          "title": "Test citations",
           "status": "ok",
           "reason": "1 test file(s) audited (1 citing specs)"
         },
         {
           "stage": "traces",
-          "title": "Traces",
+          "title": "Trace format",
           "status": "skipped",
           "reason": "no test/traces/*.jsonl files"
         },
