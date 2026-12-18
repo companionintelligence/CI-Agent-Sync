@@ -2701,16 +2701,16 @@ ${href2}`;
       evidence.checks.length ? checkList(evidence.checks) : h("p", { class: "muted" }, "GitHub has no check results for this pull request yet.")
     );
   }
-  function manualRunsView(runs) {
+  function workflowRunsView(runs, title) {
     return h(
       "div",
       null,
-      h("h3", null, "Manual workflow runs"),
-      h("p", { class: "muted small" }, "Runs dispatched on the worktree commit ", h("code", null, runs.commit.slice(0, 12))),
+      h("h3", null, `${title} workflow runs`),
+      h("p", { class: "muted small" }, "Runs on the worktree commit ", h("code", null, runs.commit.slice(0, 12))),
       runs.checks?.length ? checkList(runs.checks) : h(
         "p",
         { class: "muted" },
-        runs.checks === null ? "Manual workflow runs could not be loaded." : "No manual workflow runs for this commit."
+        runs.checks === null ? `${title} workflow runs could not be loaded.` : `No ${title.toLowerCase()} workflow runs for this commit.`
       )
     );
   }
@@ -2730,7 +2730,12 @@ ${href2}`;
       mount(evidence, h("p", { class: "muted" }, "Loading GitHub evidence\u2026"));
       try {
         const result = await changeEvidence(repo, true);
-        mount(evidence, result.pullRequest ? checksView(result.pullRequest) : null, result.manualRuns ? manualRunsView(result.manualRuns) : null);
+        mount(
+          evidence,
+          result.pullRequest ? checksView(result.pullRequest) : null,
+          result.manualRuns ? workflowRunsView(result.manualRuns, "Manual") : null,
+          result.scheduledRuns ? workflowRunsView(result.scheduledRuns, "Scheduled") : null
+        );
       } catch (error) {
         mount(evidence, h("p", { role: "alert" }, error instanceof Error ? error.message : String(error)));
       } finally {

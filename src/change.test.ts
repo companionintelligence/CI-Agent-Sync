@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { githubRepository, parseManualRuns, parsePullRequest, summarizeChange } from "./change.ts";
+import { githubRepository, parseWorkflowRuns, parsePullRequest, summarizeChange } from "./change.ts";
 import { refusal } from "./atlas-web.ts";
 
 export async function changeChecks(): Promise<void> {
@@ -38,13 +38,17 @@ export async function changeChecks(): Promise<void> {
 
   const manual = { event: "workflow_dispatch", headSha: a, workflowName: "CI", status: "completed", conclusion: "success",
     url: "https://github.com/owner/app/actions/runs/10" };
-  assert.deepEqual(parseManualRuns([
+  assert.deepEqual(parseWorkflowRuns([
     manual,
     { ...manual, headSha: b },
     { ...manual, event: "push" },
     { ...manual, url: "https://github.com/owner/other/actions/runs/10" },
-  ], "owner/app", a), [{ name: "CI", workflow: null, status: "Passed", url: manual.url }]);
-  assert.equal(parseManualRuns({}, "owner/app", a), null);
+    { ...manual, event: "schedule" },
+  ], "owner/app", a, "workflow_dispatch"), [{ name: "CI", workflow: null, status: "Passed", url: manual.url }]);
+  assert.equal(parseWorkflowRuns({}, "owner/app", a, "workflow_dispatch"), null);
+
+  assert.deepEqual(parseWorkflowRuns([manual, { ...manual, event: "schedule" }, { ...manual, event: "schedule", headSha: b }], "owner/app", a, "schedule"),
+    [{ name: "CI", workflow: null, status: "Passed", url: manual.url }]);
 
   const boundary = { bind: "127.0.0.1", port: 8787, allowRemote: false, token: "test-token" };
   const headers = { host: "127.0.0.1:8787" };
@@ -70,6 +74,7 @@ export async function changeChecks(): Promise<void> {
     assert.equal(clean.branch, "pilot");
     assert.equal(clean.dirty, false);
     assert.equal(clean.manualRuns, null);
+    assert.equal(clean.scheduledRuns, null);
     assert.equal(clean.playbook, `https://github.com/owner/app/blob/${clean.commit}/docs/change-evidence.md`);
     writeFileSync(join(repo, "untracked.txt"), "in progress\n");
     assert.equal((await summarizeChange(repo)).dirty, true);
