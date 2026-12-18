@@ -93,6 +93,23 @@ async function readWorkflowRuns(repo: string, repository: string, commit: string
   }
 }
 
+async function canonicalRepository(repo: string, remote: string): Promise<string> {
+  // GitHub redirects renamed repositories, but workflow URLs name the current repository.
+  // Resolve the canonical identity before checking the path of each evidence link.
+  const result = await runCommandAsync("gh", ["repo", "view", remote, "--json", "nameWithOwner"], {
+    cwd: repo, timeoutMs: 10_000, maxBuffer: 512_000, env: { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
+  });
+  try {
+    if (result.exitCode === 0) {
+      const name = record(JSON.parse(result.stdout)).nameWithOwner;
+      if (typeof name === "string") return githubRepository(`https://github.com/${name}`) ?? remote;
+    }
+  } catch {
+    // Use the configured repository if GitHub cannot resolve it.
+  }
+  return remote;
+}
+
 async function readPullRequest(repo: string, github: string | null, branch: string | null, commit: string): Promise<PullRequestEvidence> {
   if (!github) return { state: "disabled", message: "Set a GitHub.com origin to load pull request checks." };
   if (!branch || branch.startsWith("-")) return { state: "disabled", message: "Switch to a named branch to load its pull request." };
@@ -123,7 +140,8 @@ export async function summarizeChange(repo: string, github = false): Promise<Cha
   const commit = head.stdout.trim();
   const name = branch.exitCode === 0 ? branch.stdout.trim() || null : null;
   if (head.exitCode !== 0 || !COMMIT.test(commit)) throw new Error("Open a Git worktree with a commit to see its change evidence.");
-  const remote = origin.exitCode === 0 ? githubRepository(origin.stdout) : null;
+  const configuredRemote = origin.exitCode === 0 ? githubRepository(origin.stdout) : null;
+  const remote = github && configuredRemote ? await canonicalRepository(repo, configuredRemote) : configuredRemote;
   const [pullRequest, manualRuns, scheduledRuns, pushRuns] = await Promise.all([
     github ? readPullRequest(repo, remote, name, commit) : null,
     github && remote ? readWorkflowRuns(repo, remote, commit, "workflow_dispatch") : null,
