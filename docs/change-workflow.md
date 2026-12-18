@@ -10,8 +10,8 @@ agentctl change --repo ../my-app --github --json
 
 The worktree view reads local Git metadata. **Load GitHub checks** uses the
 signed-in GitHub CLI on request. It shows the PR's head, linked closing issues,
-and check results. The same lookup also lists manual workflow runs for the
-exact worktree commit. Results for a different PR commit are identified, and a dirty
+and check results. The same lookup also lists manually dispatched, scheduled, and branch-push
+workflow runs for the exact worktree commit. Results for a different PR commit are identified, and a dirty
 worktree shows uncommitted changes separately. A repo can add a committed
 `<repo>/docs/change-evidence.md` for its own commands, preview and release process.
 
