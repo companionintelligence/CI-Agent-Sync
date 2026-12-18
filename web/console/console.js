@@ -2734,7 +2734,8 @@ ${href2}`;
           evidence,
           result.pullRequest ? checksView(result.pullRequest) : null,
           result.manualRuns ? workflowRunsView(result.manualRuns, "Manual") : null,
-          result.scheduledRuns ? workflowRunsView(result.scheduledRuns, "Scheduled") : null
+          result.scheduledRuns ? workflowRunsView(result.scheduledRuns, "Scheduled") : null,
+          result.pushRuns ? workflowRunsView(result.pushRuns, "Branch push") : null
         );
       } catch (error) {
         mount(evidence, h("p", { role: "alert" }, error instanceof Error ? error.message : String(error)));

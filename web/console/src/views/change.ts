@@ -33,7 +33,7 @@ function checksView(evidence: PullRequestEvidence): HTMLElement {
     evidence.checks.length ? checkList(evidence.checks) : h("p", { class: "muted" }, "GitHub has no check results for this pull request yet."));
 }
 
-function workflowRunsView(runs: NonNullable<ChangeSummary["manualRuns"]>, title: "Manual" | "Scheduled"): HTMLElement {
+function workflowRunsView(runs: NonNullable<ChangeSummary["manualRuns"]>, title: "Manual" | "Scheduled" | "Branch push"): HTMLElement {
   return h("div", null, h("h3", null, `${title} workflow runs`),
     h("p", { class: "muted small" }, "Runs on the worktree commit ", h("code", null, runs.commit.slice(0, 12))),
     runs.checks?.length ? checkList(runs.checks) : h("p", { class: "muted" },
@@ -54,7 +54,8 @@ function localView(change: ChangeSummary, repo: string, title: string): HTMLElem
     try {
       const result = await changeEvidence(repo, true);
       mount(evidence, result.pullRequest ? checksView(result.pullRequest) : null, result.manualRuns ? workflowRunsView(result.manualRuns, "Manual") : null,
-        result.scheduledRuns ? workflowRunsView(result.scheduledRuns, "Scheduled") : null);
+        result.scheduledRuns ? workflowRunsView(result.scheduledRuns, "Scheduled") : null,
+        result.pushRuns ? workflowRunsView(result.pushRuns, "Branch push") : null);
     } catch (error) {
       mount(evidence, h("p", { role: "alert" }, error instanceof Error ? error.message : String(error)));
     } finally {

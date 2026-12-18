@@ -50,6 +50,9 @@ export async function changeChecks(): Promise<void> {
   assert.deepEqual(parseWorkflowRuns([manual, { ...manual, event: "schedule" }, { ...manual, event: "schedule", headSha: b }], "owner/app", a, "schedule"),
     [{ name: "CI", workflow: null, status: "Passed", url: manual.url }]);
 
+  assert.deepEqual(parseWorkflowRuns([manual, { ...manual, event: "push" }, { ...manual, event: "push", headSha: b }], "owner/app", a, "push"),
+    [{ name: "CI", workflow: null, status: "Passed", url: manual.url }]);
+
   const boundary = { bind: "127.0.0.1", port: 8787, allowRemote: false, token: "test-token" };
   const headers = { host: "127.0.0.1:8787" };
   assert.equal(refusal("GET", "/api/console/change", headers, boundary)?.status, 403);
@@ -75,6 +78,7 @@ export async function changeChecks(): Promise<void> {
     assert.equal(clean.dirty, false);
     assert.equal(clean.manualRuns, null);
     assert.equal(clean.scheduledRuns, null);
+    assert.equal(clean.pushRuns, null);
     assert.equal(clean.playbook, `https://github.com/owner/app/blob/${clean.commit}/docs/change-evidence.md`);
     writeFileSync(join(repo, "untracked.txt"), "in progress\n");
     assert.equal((await summarizeChange(repo)).dirty, true);

@@ -18,4 +18,5 @@ export type ChangeSummary = {
   pullRequest: PullRequestEvidence | null;
   manualRuns: { commit: string; checks: ChangeCheck[] | null } | null;
   scheduledRuns?: { commit: string; checks: ChangeCheck[] | null } | null;
+  pushRuns?: { commit: string; checks: ChangeCheck[] | null } | null;
 };

@@ -67,7 +67,7 @@ export function parsePullRequest(value: unknown, commit: string): PullRequestEvi
   return { state: "found", url, title: label(row.title, "Pull request"), commit: head, matches: head.toLowerCase() === commit.toLowerCase(), checks, issues };
 }
 
-export function parseWorkflowRuns(value: unknown, repository: string, commit: string, event: "workflow_dispatch" | "schedule"): ChangeCheck[] | null {
+export function parseWorkflowRuns(value: unknown, repository: string, commit: string, event: "workflow_dispatch" | "schedule" | "push"): ChangeCheck[] | null {
   if (!Array.isArray(value)) return null;
   return value.slice(0, 20).flatMap((entry) => {
     const run = record(entry);
@@ -77,11 +77,11 @@ export function parseWorkflowRuns(value: unknown, repository: string, commit: st
     const path = new URL(url).pathname.toLowerCase();
     const prefix = `/${repository.toLowerCase()}/actions/runs/`;
     if (!path.startsWith(prefix) || !/^\d+$/.test(path.slice(prefix.length))) return [];
-    return [{ name: label(run.workflowName, event === "schedule" ? "Scheduled workflow" : "Manual workflow"), workflow: null, status: checkStatus(run), url }];
+    return [{ name: label(run.workflowName, "Workflow"), workflow: null, status: checkStatus(run), url }];
   });
 }
 
-async function readWorkflowRuns(repo: string, repository: string, commit: string, event: "workflow_dispatch" | "schedule"): Promise<NonNullable<ChangeSummary["manualRuns"]>> {
+async function readWorkflowRuns(repo: string, repository: string, commit: string, event: "workflow_dispatch" | "schedule" | "push"): Promise<NonNullable<ChangeSummary["manualRuns"]>> {
   const result = await runCommandAsync("gh", ["run", "list", "--repo", repository, "--commit", commit,
     "--event", event, "--limit", "20", "--json", "event,headSha,workflowName,status,conclusion,url"], {
     cwd: repo, timeoutMs: 10_000, maxBuffer: 512_000, env: { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
@@ -124,10 +124,11 @@ export async function summarizeChange(repo: string, github = false): Promise<Cha
   const name = branch.exitCode === 0 ? branch.stdout.trim() || null : null;
   if (head.exitCode !== 0 || !COMMIT.test(commit)) throw new Error("Open a Git worktree with a commit to see its change evidence.");
   const remote = origin.exitCode === 0 ? githubRepository(origin.stdout) : null;
-  const [pullRequest, manualRuns, scheduledRuns] = await Promise.all([
+  const [pullRequest, manualRuns, scheduledRuns, pushRuns] = await Promise.all([
     github ? readPullRequest(repo, remote, name, commit) : null,
     github && remote ? readWorkflowRuns(repo, remote, commit, "workflow_dispatch") : null,
     github && remote ? readWorkflowRuns(repo, remote, commit, "schedule") : null,
+    github && remote ? readWorkflowRuns(repo, remote, commit, "push") : null,
   ]);
   return {
     branch: name,
@@ -138,6 +139,7 @@ export async function summarizeChange(repo: string, github = false): Promise<Cha
     pullRequest,
     manualRuns,
     scheduledRuns,
+    pushRuns,
   };
 }
 
@@ -165,7 +167,7 @@ export async function changeCommand(args: string[]): Promise<number> {
       console.log(`Checks for ${result.commit}${result.matches ? "" : " (different from local HEAD)"}`);
       for (const check of result.checks) console.log(`  ${check.status}  ${check.workflow ? check.workflow + " / " : ""}${check.name}`);
     } else if (change.pullRequest) console.log(change.pullRequest.message);
-    for (const [title, runs] of [["Manual", change.manualRuns], ["Scheduled", change.scheduledRuns]] as const) {
+    for (const [title, runs] of [["Manual", change.manualRuns], ["Scheduled", change.scheduledRuns], ["Branch push", change.pushRuns]] as const) {
       if (!runs) continue;
       console.log(`${title} workflow runs for ${runs.commit}`);
       if (runs.checks === null) console.log(`${title} workflow runs could not be loaded.`);
