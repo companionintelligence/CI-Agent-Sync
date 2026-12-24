@@ -6,7 +6,7 @@
 // square of its length.
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { COMMON_SCHEMES, HOME, NOT_A_TOKEN, OTHER_SCHEMES, SCHEMES, SENSITIVE_KEY, redactSecrets, redactText, tokenLike } from "./core.ts";
+import { COMMON_SCHEMES, HOME, NOT_A_TOKEN, OTHER_SCHEMES, SCHEMES, SENSITIVE_KEY, TOKEN_RUN, redactSecrets, redactText, tokenLike } from "./core.ts";
 
 /** "json" covers JSONC. */
 export type ConfigKind = "json" | "yaml" | "toml";
@@ -290,8 +290,6 @@ const PRINTED = /(?:(?<![A-Za-z0-9_.-])(?:echo|printf|print)(?=[ \t])|<<<)[^\n;|
 
 // A query parameter whose name says its value is a key.
 const SECRET_PARAM = /(?:^|[_.-])(?:key|keys|token|secret|sig|signature|auth|password|passwd|pwd|pass|code|credential)$|^(?:api|access|secret|private|client|auth|refresh|id)[_-]?(?:key|token|secret)$|(?:apikey|token|secret|password)$/i;
-// A long run of mixed case and digits in a URL path is a token, not a name.
-const TOKEN_RUN = /^(?=[A-Za-z0-9]*[a-z])(?=[A-Za-z0-9]*[A-Z])(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{16,}$/;
 
 // What follows Authorization: the scheme stays, the rest goes. Without -H it may be prose.
 function hideAuthorization(value: string, argument: boolean, backup?: BackupMode): string {

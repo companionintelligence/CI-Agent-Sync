@@ -545,13 +545,25 @@ audit_one() {
       ;;
     ollama)
       command -v ollama >/dev/null 2>&1 || { print "ollama: not installed"; return 0; }
-      ollama list 2>&1 | redact_output || true
-      ollama ps 2>&1 | redact_output || true
+      # ollama cannot use a user name or password in OLLAMA_HOST: it quotes the address in its
+      # errors, and asks a host made of a password that holds a bare /.
+      if [[ "${OLLAMA_HOST:-}" == *@* ]]; then
+        print "ollama: not asked, because OLLAMA_HOST holds an @"
+      else
+        ollama list 2>&1 | redact_output || true
+        ollama ps 2>&1 | redact_output || true
+      fi
       ;;
     omlx)
       typeset omlx_url="${OMLX_BASE_URL:-http://127.0.0.1:8000/v1}"
-      typeset omlx_status="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "$omlx_url/models" 2>/dev/null || print 000)"
-      print "oMLX endpoint: HTTP $omlx_status"
+      # An @ after the host is left by a bare / ? # or backslash in a password: curl would then
+      # ask a host made of the password's start.
+      if [[ "${omlx_url#*://}" == *[/\\?#]*@* ]]; then
+        print "oMLX endpoint: not asked, because an @ comes after the host in OMLX_BASE_URL"
+      else
+        typeset omlx_status="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "$omlx_url/models" 2>/dev/null || print 000)"
+        print "oMLX endpoint: HTTP $omlx_status"
+      fi
       ;;
     aider-desk)
       [[ -d "/Applications/aider-desk.app" ]] || { print "aider-desk: app not installed"; return 0; }

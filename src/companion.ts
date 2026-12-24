@@ -5,6 +5,10 @@ import {
   ROOT,
   commandPath,
   isoNow,
+  CUT_SHORT,
+  cutShort,
+  maskUrl,
+  maskUrlsIn,
   parseArgs,
   parsePayload,
   redactSecrets,
@@ -95,10 +99,44 @@ function missingMessage(id: Surface["id"]): string {
 function displayCommand(command: string[]): string {
   return command.map((part, index) => {
     const previous = command[index - 1] || "";
+    if (previous === "--server") return maskUrl(part);
     return /^(--?(?:api-key|token|secret|password|credential)|(?:api[_-]?key|token|secret|password|credential)=)/i.test(previous) || /^(?:api[_-]?key|token|secret|password|credential)=/i.test(part)
       ? "[REDACTED]"
-      : part;
+      : maskUrlsIn(part);
   }).join(" ");
+}
+
+/** `value` with `change` made to every string in it. */
+function mapStrings(value: unknown, change: (text: string) => string): unknown {
+  if (Array.isArray(value)) return value.map((child) => mapStrings(child, change));
+  if (value && typeof value === "object") {
+    const fields = new Map<string, unknown>();
+    for (const [key, child] of Object.entries(value)) {
+      // Two names can read the same once changed: each keeps its field.
+      let name = change(key);
+      for (let count = 2; fields.has(name); count += 1) name = `${change(key)} (${count})`;
+      fields.set(name, mapStrings(child, change));
+    }
+    return Object.fromEntries(fields);
+  }
+  return typeof value === "string" ? change(value) : value;
+}
+
+// The addresses a child can quote: what it is told, and what it reads from the environment.
+function configuredAddresses(args: string[]): string[] {
+  const told = args.flatMap((arg, index) => (arg === "--server" ? [args[index + 1]] : arg.startsWith("--server=") ? [arg.slice("--server=".length)] : []));
+  return [...told, process.env.COMPANION_HUB_BASE_URL, process.env.COMPANION_MEMORY_BASE_URL, process.env.CI_SERVER_URL]
+    // The Memory CLI quotes its server without the closing slash.
+    .flatMap((value) => (value ? [value, value.replace(/\/+$/, "")] : []))
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+}
+
+// What a child printed, with those addresses and any other in it masked. It can quote one with a
+// scheme or without, as it is or as JSON writes it.
+function maskQuoted(text: string, addresses: string[]): string {
+  const known = addresses.reduce((said, address) => [JSON.stringify(address).slice(1, -1), address].reduce((out, form) => out.split(form).join(maskUrl(address)), said), text);
+  return maskUrlsIn(known);
 }
 
 function commandWithCredentials(surface: Surface, args: string[], from1Password: boolean): string[] {
@@ -110,6 +148,8 @@ async function runSurface(surface: Surface, args: string[], timeoutMs: number, f
   const command = commandWithCredentials(surface, args, from1Password);
   const result = await runCommandAsync(command[0], command.slice(1), { cwd: surface.cwd, env: surface.env, timeoutMs });
   const payload = parsePayload(result.stdout);
+  const given = configuredAddresses(args);
+  const shown = (text: string): string => maskQuoted(text, given);
   const status = result.exitCode === 0 ? "ok" : result.timedOut ? "error" : result.exitCode === 2 ? "warn" : "error";
   return {
     id: surface.id,
@@ -120,8 +160,8 @@ async function runSurface(surface: Surface, args: string[], timeoutMs: number, f
     command: displayCommand(command),
     executable: surface.executable,
     description: surface.description,
-    detail: safeDetail(result.stdout || result.stderr) || (result.timedOut ? `timed out after ${timeoutMs / 1000}s` : result.exitCode === 2 ? "command needs attention (authentication or user-fixable error)" : "command failed"),
-    ...(payload === undefined ? {} : { payload: redactSecrets(payload) }),
+    detail: safeDetail(shown(result.stdout || result.stderr)) || (result.timedOut ? `timed out after ${timeoutMs / 1000}s` : result.exitCode === 2 ? "command needs attention (authentication or user-fixable error)" : "command failed"),
+    ...(payload === undefined ? {} : { payload: redactSecrets(mapStrings(payload, shown)) }),
   };
 }
 
@@ -138,7 +178,9 @@ async function statusCommand(args: string[]): Promise<number> {
     const surface = memorySurface();
     const server = parsed.values.get("--memory-server") || process.env.COMPANION_MEMORY_BASE_URL || process.env.CI_SERVER_URL || "";
     const memoryArgs = [...(server ? ["--server", server] : []), "doctor", "--graphql", "--json"];
-    checks.push(surface ? runSurface(surface, memoryArgs, timeout, parsed.flags.has("--from-1password")) : { id: "companion-memory", status: "warn", detail: missingMessage("companion-memory"), suggested_action: "Install @ci/cli or set CI_MEMORY_ROOT" });
+    // As doctor does: the CLI would ask a host made of part of a password.
+    if (cutShort(server)) checks.push({ id: "companion-memory", status: "warn", detail: CUT_SHORT });
+    else checks.push(surface ? runSurface(surface, memoryArgs, timeout, parsed.flags.has("--from-1password")) : { id: "companion-memory", status: "warn", detail: missingMessage("companion-memory"), suggested_action: "Install @ci/cli or set CI_MEMORY_ROOT" });
   }
   const services = await Promise.all(checks);
   const summary = { ok: services.filter((service) => service.status === "ok").length, warn: services.filter((service) => service.status === "warn").length, error: services.filter((service) => service.status === "error").length };
@@ -161,13 +203,22 @@ function passthrough(kind: "hub" | "memory", args: string[]): number {
   const normalized = filtered.length ? filtered : ["--help"];
   if (kind === "memory") {
     const server = process.env.COMPANION_MEMORY_BASE_URL || process.env.CI_SERVER_URL;
+    // As doctor does. Not running the CLI at all: it would read the same address for itself.
+    if (server && cutShort(server) && normalized.length === 1 && ["status", "llm", "inference"].includes(normalized[0])) {
+      console.error(`${id}: ${CUT_SHORT}`);
+      return 1;
+    }
     if (normalized.length === 1 && normalized[0] === "status") normalized.splice(0, 1, ...(server ? ["--server", server] : []), "doctor", "--graphql");
     if (normalized.length === 1 && ["llm", "inference"].includes(normalized[0])) normalized.splice(0, 1, ...(server ? ["--server", server] : []), "memory", "status");
   }
   const command = commandWithCredentials(surface, normalized, from1Password);
   const result = runCommand(command[0], command.slice(1), { cwd: surface.cwd, env: surface.env, timeoutMs: 120_000 });
-  if (result.stdout) process.stdout.write(result.stdout);
-  if (result.stderr) process.stderr.write(result.stderr);
+  // The output stays as the program wrote it, unless an address it was configured with holds
+  // something to hide: fetch quotes one with a password in the Memory CLI's own error.
+  const given = configuredAddresses(normalized);
+  const shown = given.some((address) => maskUrl(address) !== address) ? (text: string) => maskQuoted(text, given) : (text: string) => text;
+  if (result.stdout) process.stdout.write(shown(result.stdout));
+  if (result.stderr) process.stderr.write(shown(result.stderr));
   return result.exitCode ?? 1;
 }
 

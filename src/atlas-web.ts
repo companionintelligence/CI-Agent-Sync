@@ -199,7 +199,7 @@ async function routeCheck(kind: string, remote: boolean): Promise<any> {
     return { kind, status: "ok", data: remote ? { sources: plan.sources.map(({ path, status }) => ({ path, status })) } : plan };
   }
   if (kind === "doctor") {
-    const checked = await doctor({ json: false });
+    const checked = await doctor({ print: false });
     return {
       kind,
       status: checked.exitCode === 0 ? "ok" : "error",

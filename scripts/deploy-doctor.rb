@@ -6,6 +6,7 @@
 require "json"
 require "optparse"
 require_relative "process_helpers"
+require_relative "url_mask"
 
 ROOT = File.expand_path("..", __dir__)
 options = { json: false, strict: false, from_1password: false, fleet: false, timeout: 20 }
@@ -33,7 +34,9 @@ def executable(name)
 end
 
 def first_safe_line(output)
-  output.to_s.lines.map(&:strip).reject(&:empty?).reject { |line| line.match?(/token|secret|api.?key|password|authorization/i) }.first.to_s[0, 220]
+  line = output.to_s.lines.map(&:strip).reject(&:empty?).reject { |entry| entry.match?(/token|secret|api.?key|password|authorization/i) }.first
+  # The Hub CLI names the address it was configured with.
+  UrlMask.quoted(line, ENV["COMPANION_HUB_BASE_URL"])[0, 220]
 end
 
 checks = []

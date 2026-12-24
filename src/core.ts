@@ -5,7 +5,7 @@ import { basename, delimiter, dirname, extname, isAbsolute, join, relative, reso
 import { spawn, spawnSync } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { parse as parseYaml, stringify as stringifyYaml, type YAMLError } from "yaml";
 import { childWithin } from "./path-containment.ts";
 
 export type JsonObject = Record<string, any>;
@@ -43,7 +43,20 @@ export function readJson<T = JsonObject>(filePath: string): T {
 }
 
 export function readYaml<T = JsonObject>(filePath: string): T {
-  return (parseYaml(readText(filePath)) || {}) as T;
+  const text = readText(filePath);
+  try {
+    // Errors only: a warning would quote the file too.
+    return (parseYaml(text, { logLevel: "error" }) || {}) as T;
+  } catch (error) {
+    // The parser's own message quotes the file: the lines round a fault, or the name of an alias
+    // that was never set. Either may be a password.
+    const { name, code, linePos } = error as YAMLError;
+    const at = linePos?.[0];
+    const alias = error instanceof ReferenceError ? ": an alias could not be resolved (a plain value starting with * is read as one)" : "";
+    const safe = new Error(`${relPath(filePath)} is not valid YAML${code ? `: ${code}` : alias}${at ? ` at line ${at.line}, column ${at.col}` : ""}`);
+    safe.name = name;
+    throw safe;
+  }
 }
 
 export function writeText(filePath: string, value: string): void {
@@ -129,12 +142,20 @@ export function childEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return env;
 }
 
+// Ollama's CLI asks OLLAMA_HOST as it starts, and takes what is before the first / for the host. An
+// @ there is a user name or password it cannot use: it would look up a part of it, or quote it.
+function commandEnv(command: string, overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const env = childEnv(overrides);
+  if (basename(command).replace(/\.exe$/i, "") === "ollama" && env.OLLAMA_HOST?.includes("@")) delete env.OLLAMA_HOST;
+  return env;
+}
+
 export function runCommand(command: string, args: string[] = [], options: CommandOptions = {}): CommandResult {
   const startedAt = Date.now();
   try {
     const result = spawnSync(command, args, {
       cwd: options.cwd || ROOT,
-      env: childEnv(options.env),
+      env: commandEnv(command, options.env),
       encoding: "utf8",
       timeout: options.timeoutMs || 30_000,
       maxBuffer: options.maxBuffer || 16 * 1024 * 1024,
@@ -249,7 +270,7 @@ export function runCommandAsync(command: string, args: string[] = [], options: C
 
     const child = spawn(command, args, {
       cwd: options.cwd || ROOT,
-      env: childEnv(options.env),
+      env: commandEnv(command, options.env),
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",
       windowsHide: true,
@@ -359,7 +380,7 @@ export function runCommandAsync(command: string, args: string[] = [], options: C
 }
 
 export function runInteractive(command: string, args: string[] = [], cwd = ROOT): number {
-  const result = spawnSync(command, args, { cwd, env: childEnv(), stdio: "inherit" });
+  const result = spawnSync(command, args, { cwd, env: commandEnv(command), stdio: "inherit" });
   if (result.error) console.error(`Could not run ${command}: ${result.error.message}`);
   return result.status ?? 1;
 }
@@ -561,6 +582,84 @@ export function redactSecrets(value: unknown, keepProse = false): unknown {
   }
   if (typeof value === "string") return redactVendorKeys(redactPasswords(redactNamedValues(redactCredentials(value, keepProse))));
   return value;
+}
+
+// A long run of mixed case and digits in a URL path is a token, not a name.
+export const TOKEN_RUN = /^(?=[A-Za-z0-9]*[a-z])(?=[A-Za-z0-9]*[A-Z])(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{16,}$/;
+// In an endpoint's path, so is a longer run of letters and digits, as a hex key is, and a UUID.
+const LONG_KEY = /^(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{24,}$/;
+const UUID = /[\dA-Fa-f]{8}-(?:[\dA-Fa-f]{4}-){3}[\dA-Fa-f]{12}/;
+// What stands before the path of an address a message quotes with an ordinary @ in it: a dotted
+// name, localhost or an IPv6 address in brackets, and a port.
+const PLAIN_HOST = /^(?:localhost|\[[\dA-Fa-f:.]+\]|(?:[\w-]+\.)+[\w-]+)(?::\d+)?$/;
+// An address inside other text. It ends at ASCII whitespace or a character fetch escapes in a
+// user name or password. The scheme needs no word before it (a colour code or _ can stand there)
+// and is bounded, so a long run of letters costs no more than its length.
+const URL_IN_TEXT = /[A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\t\n\v\f\r "<>`]+/g;
+// What can close a sentence or a bracket round an address. None ends what maskUrl writes.
+const AFTER_URL = ").,;:'}";
+
+/** The scheme with its ://, what comes before the first / \ ? or # (fetch reads \ as /), and the rest. */
+const urlParts = (url: string): string[] => /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)?([^/\\?#]*)([\s\S]*)$/.exec(url)!.slice(1).map((part) => part ?? "");
+
+/**
+ * Whether an @ comes after an address's host, as when a password or token holds a bare / \ ? or #:
+ * what reads as the host is then part of a secret, and no part can be told from another. An
+ * address that has such an @ for another reason is taken the same way.
+ */
+export function cutShort(url: string): boolean {
+  return urlParts(url)[2].includes("@");
+}
+
+/** Why a probe leaves such an address alone: asking could send part of a password to a name server. */
+export const CUT_SHORT = "not asked: an @ comes after the host, as when a user name or password holds a bare / ? # or backslash (percent-encode those, or write an @ in a path as %40)";
+
+/** Whether the @ in an address quoted by a message belongs to a path: a file's, or a scoped package's after a plain host. */
+function ordinaryAt(url: string): boolean {
+  const [scheme, authority, tail] = urlParts(url);
+  return /file:\/\/$/i.test(scheme) || (PLAIN_HOST.test(authority) && !/[^/]@/.test(tail));
+}
+
+/** Whether a part of a path holds a key or a token rather than a name. */
+function holdsKey(part: string): boolean {
+  const said = part.replace(/%([0-7][\dA-Fa-f])/g, (_, code: string) => String.fromCharCode(Number.parseInt(code, 16)));
+  return UUID.test(said) || said.split(/[^A-Za-z0-9]+/).some((run) => TOKEN_RUN.test(run) || LONG_KEY.test(run));
+}
+
+// A query pair keeps its name. One with no =, or nothing but = after the first, is all value.
+function hiddenPair(pair: string): string {
+  const named = pair.indexOf("=") + 1;
+  return /^=*$/.test(pair.slice(named)) ? REDACTED : `${pair.slice(0, named)}${REDACTED}`;
+}
+
+/** `url` with its secrets hidden, or all of it after the scheme. */
+function masked(url: string, hideAll: boolean): string {
+  const [scheme, authority, tail] = urlParts(url);
+  if (hideAll) return `${scheme}${REDACTED}`;
+  const at = authority.lastIndexOf("@");
+  const host = at < 0 ? authority : `${REDACTED}@${authority.slice(at + 1)}`;
+  const [, path, query, fragment] = /^([^?#]*)(\?[^#]*)?(#[\s\S]*)?$/.exec(tail)!;
+  const shownPath = path.split("/").map((part) => (holdsKey(part) ? REDACTED : part)).join("/");
+  const shownQuery = query === undefined ? "" : `?${query.slice(1).split("&").map((pair) => (pair ? hiddenPair(pair) : pair)).join("&")}`;
+  return `${scheme}${host}${shownPath}${shownQuery}${fragment === undefined ? "" : `#${REDACTED}`}`;
+}
+
+/**
+ * An address as it may be printed or recorded: no user name or password, no query value, no
+ * fragment and nothing in its path that has the shape of a key. A short key in a path reads as a
+ * name and stays. For a value known to be an address, such as a configured endpoint, so it takes
+ * one with no scheme too. scripts/url_mask.rb has the same rules.
+ */
+export const maskUrl = (url: string): string => masked(url, cutShort(url));
+
+/** `text` with every address in it masked. One with an ordinary @ in its path keeps the path. */
+export function maskUrlsIn(text: string): string {
+  return text.replace(URL_IN_TEXT, (found) => {
+    let end = found.length;
+    while (AFTER_URL.includes(found[end - 1])) end -= 1;
+    const url = found.slice(0, end);
+    return `${masked(url, cutShort(url) && !ordinaryAt(url))}${found.slice(end)}`;
+  });
 }
 
 export function parsePayload(output: string): unknown {

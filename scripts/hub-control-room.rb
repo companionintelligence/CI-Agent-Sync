@@ -12,6 +12,7 @@ require "optparse"
 require "timeout"
 require "uri"
 require_relative "process_helpers"
+require_relative "url_mask"
 
 ROOT = File.expand_path("..", __dir__)
 
@@ -48,6 +49,9 @@ def hub_uri(base_url, path)
 end
 
 def http_request(base_url, path, headers: {}, method: :get, body: nil, timeout_seconds: 8)
+  # What reads as the host of such an address is part of a password.
+  return { code: nil, body: "", headers: {}, error: UrlMask::CUT_SHORT } if UrlMask.cut_short?(base_url)
+
   uri = hub_uri(base_url, path)
   request_class = { get: Net::HTTP::Get, post: Net::HTTP::Post }.fetch(method)
   request = request_class.new(uri.request_uri)
@@ -87,9 +91,9 @@ def auth_headers(key)
 end
 
 def status_detail(response)
-  return "unreachable (#{response[:error]})" unless response[:code]
+  return "HTTP #{response[:code]}" if response[:code]
 
-  "HTTP #{response[:code]}"
+  response[:error] == UrlMask::CUT_SHORT ? response[:error] : "unreachable (#{response[:error]})"
 end
 
 def probe_get(checks, base_url, id, path, key: nil, missing_detail: "scoped credential unavailable", timeout_seconds: 8, allow: [200], severity: :warn)
@@ -205,7 +209,7 @@ if options[:cli]
   output, _error, status = AgentConfigProcess.capture_with_timeout(["cihub", "status"], [options[:timeout], 15].max)
   detail = if status&.success?
              line = output.lines.find { |entry| entry.include?("Hub status") || entry.include?("Dashboard") }
-             line ? line.strip : "cihub status succeeded"
+             line ? UrlMask.quoted(line.strip, base_url) : "cihub status succeeded"
            else
              status.nil? ? "cihub status timed out" : "cihub status failed"
            end
@@ -218,7 +222,7 @@ summary["warn"] ||= 0
 summary["error"] ||= 0
 result = {
   "schema_version" => 1,
-  "hub_base_url" => base_url,
+  "hub_base_url" => UrlMask.url(base_url),
   "mode" => "read_only",
   "summary" => summary,
   "checks" => checks,

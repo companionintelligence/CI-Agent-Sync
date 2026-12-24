@@ -8,6 +8,9 @@ import {
   directoryExists,
   expandPath,
   isoNow,
+  CUT_SHORT,
+  cutShort,
+  maskUrl,
   parseArgs,
   parsePayload,
   platformName,
@@ -234,6 +237,8 @@ async function probeEndpoint(id: string, baseUrl: string, paths: string[]): Prom
   let lastCode: number | null = null;
   let lastPath = paths.at(-1) || "/";
   let lastDetail = "unreachable";
+  // As doctor does: what reads as the host of a cut-short address is part of a password.
+  if (cutShort(cleanBase)) return { id, base_url: maskUrl(cleanBase), path: lastPath, status: "warn", http_status: null, detail: CUT_SHORT, duration_ms: 0 };
   for (const path of paths) {
     lastPath = path;
     try {
@@ -248,7 +253,7 @@ async function probeEndpoint(id: string, baseUrl: string, paths: string[]): Prom
           : `HTTP ${response.status}`;
         if (response.status === 404 && path !== paths.at(-1)) continue;
         const status: Status = response.status >= 200 && response.status < 400 ? "ok" : response.status === 401 || response.status === 403 ? "warn" : "warn";
-        return { id, base_url: cleanBase, path, status, http_status: response.status, detail: lastDetail, duration_ms: Date.now() - startedAt };
+        return { id, base_url: maskUrl(cleanBase), path, status, http_status: response.status, detail: lastDetail, duration_ms: Date.now() - startedAt };
       } finally {
         clearTimeout(timer);
       }
@@ -256,7 +261,7 @@ async function probeEndpoint(id: string, baseUrl: string, paths: string[]): Prom
       lastDetail = error instanceof Error ? `unreachable: ${error.name}` : "unreachable";
     }
   }
-  return { id, base_url: cleanBase, path: lastPath, status: "warn", http_status: lastCode, detail: lastDetail, duration_ms: Date.now() - startedAt };
+  return { id, base_url: maskUrl(cleanBase), path: lastPath, status: "warn", http_status: lastCode, detail: lastDetail, duration_ms: Date.now() - startedAt };
 }
 
 function localEndpoint(name: string, fallback: string): string {
