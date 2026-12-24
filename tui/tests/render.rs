@@ -192,7 +192,7 @@ fn the_palette_goes_does_and_copies() {
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.route().param("section"), Some("operate"));
     assert_eq!(app.overlay_name(), Some("confirm"));
-    shows(&mut app, 80, 24, &["Create redacted backup", "local/backups/"]);
+    shows(&mut app, 80, 24, &["Create redacted backup", "Agent Sync user state directory"]);
     key(&mut app, KeyCode::Esc);
     assert!(app.store.jobs.is_empty());
 

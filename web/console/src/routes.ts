@@ -1,9 +1,9 @@
-// The console's hash routes: five screens, and where each address of the earlier views goes
+// The console's hash routes: six screens, and where each address of the earlier views goes
 // now. Pure (no DOM): main.ts applies a redirect with history.replaceState, so an old
 // bookmark opens the right place and adds no history entry. The terminal console follows the
 // same table (src/fixtures/status/redirects.json).
 
-export type ScreenId = "home" | "spec" | "setup" | "new" | "change";
+export type ScreenId = "home" | "spec" | "setup" | "new" | "backups" | "change";
 
 /** An address read: its screen, its parameters and, for an old one, the address it becomes. */
 export type Resolved = { readonly id: ScreenId; readonly params: URLSearchParams; readonly redirect?: string };
@@ -11,7 +11,7 @@ export type Resolved = { readonly id: ScreenId; readonly params: URLSearchParams
 type Values = Record<string, string | undefined>;
 
 function isScreen(path: string): path is ScreenId {
-  return path === "home" || path === "spec" || path === "setup" || path === "new" || path === "change";
+  return path === "home" || path === "spec" || path === "setup" || path === "new" || path === "backups" || path === "change";
 }
 
 /** The values as a query, in their order; a value that is undefined is left out. */

@@ -11,9 +11,11 @@ require "json"
 require "optparse"
 require "securerandom"
 require "time"
+require_relative "store_paths"
 
-ROOT = File.expand_path("..", __dir__)
-DEFAULT_LEDGER_ROOT = File.join(ROOT, "local", "action-ledger")
+ROOT = StorePaths::ROOT
+# local/ in a checkout; an installed build keeps the ledger in the state folder, past updates.
+DEFAULT_LEDGER_ROOT = StorePaths.local("action-ledger")
 LEDGER_ROOT = ENV.fetch("AGENT_CONFIGS_LEDGER_ROOT", DEFAULT_LEDGER_ROOT)
 # The form of every id plan creates. Nothing else is accepted as --id.
 LEDGER_ID = /\Aledger-\d{8}T\d{6}Z-[0-9a-f]{8}\z/
@@ -126,6 +128,7 @@ end
 # moment it loads a record until it has saved it, so that two commands on one
 # record cannot interleave and lose a write.
 def with_ledger_lock
+  StorePaths.prepare_state_dir if LEDGER_ROOT == DEFAULT_LEDGER_ROOT
   FileUtils.mkdir_p(LEDGER_ROOT)
   flags = File::RDWR | File::CREAT
   flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)

@@ -318,7 +318,7 @@ fn nearest_256(rgb: Rgb) -> u8 {
 pub fn status_tone(status: &str) -> Tone {
     match status {
         "ok" | "present" | "checked" | "conformance" | "adopt" => Tone::Ok,
-        "warn" | "warning" | "missing" | "draft" | "trial" => Tone::Warn,
+        "warn" | "warning" | "missing" | "draft" | "trial" | "partial" => Tone::Warn,
         "error" | "violation" | "hold" => Tone::Error,
         "info" | "assess" | "planned" | "running" => Tone::Info,
         _ => Tone::Muted,

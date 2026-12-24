@@ -606,11 +606,15 @@ pre.quint { overflow-x: auto; margin: 0; border-radius: var(--radius-control); p
 .dialog { display: flex; flex-direction: column; gap: .8rem; width: min(34rem, 100%); max-height: 86vh; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-card); padding: 1.2rem 1.25rem; background: var(--popover); box-shadow: var(--shadow-lg); }
 .dialog h2 { font-size: 1.1rem; }
 .dialog-body { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: .6rem; min-height: 0; overflow-y: auto; margin: -.25rem; padding: .25rem; scroll-padding: .25rem; overflow-wrap: anywhere; color: var(--foreground); font-size: .88rem; }
+/* A shadow at an edge says there is more to scroll to, where a scrollbar shows only while scrolling. The first two layers move with the text and cover the shadow at each end; the shadows sit 1px in, or a line of them shows through on a scaled screen. */
+.dialog-body, .dialog .backup-added code { background: linear-gradient(var(--popover), var(--popover)) top / 100% .8rem no-repeat local, linear-gradient(var(--popover), var(--popover)) bottom / 100% .8rem no-repeat local, linear-gradient(color-mix(in srgb, var(--foreground) 24%, transparent), transparent) left 0 top 1px / 100% .6rem no-repeat scroll, linear-gradient(transparent, color-mix(in srgb, var(--foreground) 24%, transparent)) left 0 bottom 1px / 100% .6rem no-repeat scroll; }
+/* A setting the restore confirmation lists stays a few lines tall, with the same shadow where there is more: padding that is not counted cannot push the next setting far down. */
+.dialog .backup-added code { max-height: 12em; overflow-y: auto; }
 .dialog-body p { margin: 0; }
 .dialog-body p + p { margin-top: .5rem; }
 .dialog .command pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dialog-body input[type="text"], .palette input { width: 100%; min-height: 2.4rem; border: 1px solid var(--field-edge); border-radius: var(--radius-control); padding: 0 .7rem; background: var(--background); }
-.dialog footer { display: flex; justify-content: flex-end; gap: .5rem; }
+.dialog footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
 .palette-backdrop { align-items: start; padding-top: 12vh; }
 .palette { display: grid; width: min(40rem, 100%); overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--popover); box-shadow: var(--shadow-lg); }
 .palette input { min-height: 3rem; border: 0; border-bottom: 1px solid var(--field-edge); border-radius: 0; padding: 0 1rem; font-size: .95rem; }
@@ -745,6 +749,22 @@ a.step-link:hover strong { color: var(--link-hover); text-decoration: underline;
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+.backups .panel { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.backups label { font-weight: 650; }
+.backups input { width: 100%; max-width: 42rem; min-height: 2.5rem; padding: .55rem .7rem; color: var(--foreground); background: var(--background); border: 1px solid var(--field-edge); border-radius: var(--radius-control); }
+.backups code { overflow-wrap: anywhere; }
+.backups .backup-result:empty { display: none; }
+.backup-saved, .backup-result { display: grid; grid-template-columns: minmax(0, 1fr); gap: .7rem; }
+.backup-saved p, .backup-result p, .backup-added code { overflow-wrap: anywhere; }
+.backup-snapshots { display: grid; gap: .65rem; padding: 0; margin: 0; list-style: none; }
+.backup-snapshots li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .65rem; padding-top: .65rem; border-top: 1px solid var(--border); }
+.backups form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; }
+.backups .plan-files li > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: .25rem; flex: 1 1 14rem; min-width: 0; }
+.backup-added { display: grid; grid-template-columns: minmax(0, 1fr); gap: .25rem; margin: 0; padding: 0; list-style: none; }
+.backup-added li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .5rem; border: 0; border-left: 3px solid transparent; padding: .1rem 0 .1rem .5rem; }
+.backup-added li.flagged { border-left-color: var(--warning); }
+.backup-value { min-width: 0; white-space: pre-wrap; }
 
 .change-workbench .panel { grid-template-columns: minmax(0, 1fr); }
 .change-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .45rem 1rem; margin: 0; }

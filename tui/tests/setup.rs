@@ -7,6 +7,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use agent_atlas_tui::app::{App, Msg, Route, ViewId};
+use agent_atlas_tui::store::JobStatus;
 use common::*;
 use ratatui::crossterm::event::KeyCode;
 use serde_json::{json, Value};
@@ -173,3 +174,38 @@ fn preview_backup_lists_the_files_of_the_plan() {
     shows(&mut app, 80, 24, &["6 files in the plan: 5 to copy, 1 skipped", "copy  hermes/config.yaml", "skip  openclaw/openclaw.json"]);
 }
 
+
+/// A file the plan could not read is counted on its own, and the check is a warning.
+#[test]
+fn preview_backup_counts_files_it_could_not_read() {
+    let console = FakeConsole::start();
+    let mut plan: Value = fixture("check-backup-plan.json");
+    plan["data"]["sources"][1]["status"] = json!("error");
+    console.answer("/api/check/backup-plan", 200, plan.to_string());
+    let (mut app, rx) = connected(&console);
+    app.navigate(Route::parse("#/setup?section=operate"));
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    wait_for(&mut app, &rx, "6 files in the plan: 5 to copy, 0 skipped, 1 could not be read");
+    shows(&mut app, 120, 60, &["! warn", "error  openclaw/openclaw.json"]);
+    assert!(app.store.jobs.iter().any(|job| job.status == JobStatus::Warn), "{:?}", app.store.jobs);
+}
+
+/// A partial backup is written, and shown and logged as a warning, not a success.
+#[test]
+fn a_partial_backup_is_a_warning() {
+    let console = FakeConsole::start();
+    let mut result: Value = fixture("backup.json");
+    result["status"] = json!("partial");
+    result["message"] = json!("Created a partial backup.");
+    console.answer("/api/action/backup", 200, result.to_string());
+    let (mut app, rx) = connected(&console);
+    app.navigate(Route::parse("#/setup?section=operate"));
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    shows(&mut app, 80, 24, &["Create redacted backup", "Agent Sync user state directory"]);
+    press(&mut app, 'y');
+    wait_for(&mut app, &rx, "! partial");
+    assert!(app.store.jobs.iter().any(|job| job.status == JobStatus::Warn), "{:?}", app.store.jobs);
+}

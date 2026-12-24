@@ -12,6 +12,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "CI Agent Sync",
         "width": 1320,
         "height": 860,
@@ -29,8 +30,8 @@
     "active": true,
     "targets": "all",
     "category": "DeveloperTool",
-    "shortDescription": "Spec-first development console for privacy-first apps",
-    "longDescription": "A desktop window for the CI Agent Sync console. It starts the loopback-only console from a CI Agent Sync checkout with the Node on this machine and stops it on quit.",
+    "shortDescription": "Agent harness configuration, sync, and recovery",
+    "longDescription": "A desktop console for agent harness configuration, redacted backups, and restore. It runs locally and stops its engine on quit.",
     "copyright": "Companion Intelligence",
     "icon": [
       "icons/32x32.png",

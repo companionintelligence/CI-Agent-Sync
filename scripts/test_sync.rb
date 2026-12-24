@@ -125,8 +125,11 @@ Dir.mktmpdir("agent-configs-sync-test") do |root|
   stable = run(STORE_ROOT + "/bin/agent-store", "sync", "--target", clean)
   abort "clean target was not stable after apply" unless stable.include?("planned") && !stable.include?("add:")
 
-  dirty_result = run(STORE_ROOT + "/bin/agent-store", "sync", "--target", dirty)
-  abort "dirty target was not skipped" unless dirty_result.include?("skipped-dirty")
+  dirty_result, _stderr, dirty_status = Open3.capture3(STORE_ROOT + "/bin/agent-store", "sync", "--target", dirty)
+  abort "dirty target was not reported as an incomplete sync" unless dirty_status.exitstatus == 3 && dirty_result.include?("skipped-dirty")
+  mixed_output, _stderr, mixed_status = Open3.capture3(STORE_ROOT + "/bin/agent-store", "sync", "--target", clean, "--target", dirty, "--json")
+  mixed_summary = JSON.parse(mixed_output).fetch("summary")
+  abort "incomplete sync lost its eligible target or skipped count" unless mixed_status.exitstatus == 3 && mixed_summary.values_at("eligible", "skipped", "failed") == [1, 1, 0]
 
   # A committed symbolic link at .agent-configs: the plan and the apply both refuse the
   # target, report why, and write nothing where the link points.
@@ -224,7 +227,7 @@ end
 end
 
 # Property test 2: sync itself, on generated target checkouts. A scratch store holds
-# copies of sync.rb and path_containment.rb and a manifest whose items nest up to four
+# copies of sync.rb and the files it requires, and a manifest whose items nest up to four
 # folders deep and whose deletions reach --prune. Along those paths each target gets
 # folders, missing folders, existing files, files where a folder belongs and links, all
 # committed so the checkout is clean. The first targets each get one hazard chosen to
@@ -250,7 +253,7 @@ Dir.mktmpdir("agent-configs-sync-property") do |scratch|
   policy_file = ".agent-configs/sync.yml"
   store = File.join(scratch, "store")
   FileUtils.mkdir_p([File.join(store, "scripts"), File.join(store, "sync"), File.join(store, "sources")])
-  FileUtils.cp([SYNC_COMMAND, File.join(STORE_ROOT, "scripts", "path_containment.rb")], File.join(store, "scripts"))
+  FileUtils.cp([SYNC_COMMAND, *%w[path_containment.rb store_paths.rb].map { |name| File.join(STORE_ROOT, "scripts", name) }], File.join(store, "scripts"))
   manifest_items = items.map do |id, destination|
     source = "sources/#{id.split("/").last}.yaml"
     File.write(File.join(store, source), "#{id}: from the store\n")
@@ -383,6 +386,101 @@ Dir.mktmpdir("agent-configs-sync-property") do |scratch|
     "refused at a deletion" => reasons.count { |id, _| id.start_with?("deletion/") },
   }
   coverage.each { |kind, count| abort "the generated targets never covered: #{kind} (#{coverage.inspect})" if count.zero? }
+end
+
+# An installed build (a copy without src/ or .git) reads its targets from the state folder, which
+# it keeps private, and names that file in its messages. The desktop app over a checkout reads the
+# checkout's file until the state folder has one.
+Dir.mktmpdir("agent-configs-sync-installed") do |scratch|
+  scratch = File.realpath(scratch)
+  store = File.join(scratch, "store")
+  state = File.join(scratch, "state")
+  FileUtils.mkdir_p(%w[scripts sync sources].map { |name| File.join(store, name) })
+  FileUtils.cp([SYNC_COMMAND, *%w[path_containment.rb store_paths.rb].map { |name| File.join(STORE_ROOT, "scripts", name) }], File.join(store, "scripts"))
+  File.write(File.join(store, "sources", "one.yaml"), "from the store\n")
+  File.write(File.join(store, "sync", "manifest.yaml"), YAML.dump(
+    "version" => 1,
+    "policy" => { "default_groups" => ["shared"], "target_policy_file" => ".agent-configs/sync.yml" },
+    "items" => [{ "id" => "test/one", "version" => 1, "source" => "sources/one.yaml", "destination" => ".agent-configs/one.yaml", "groups" => ["shared"] }],
+  ))
+  env = { "HOME" => File.join(scratch, "home"), "CI_AGENT_SYNC_STATE" => state, "XDG_STATE_HOME" => nil, "CI_AGENT_SYNC_DESKTOP" => nil }
+  sync = lambda do |*args, extra: {}|
+    stdout, stderr, status = Open3.capture3(env.merge(extra), RbConfig.ruby, File.join(store, "scripts", "sync.rb"), *args)
+    [stdout, stderr, status.exitstatus]
+  end
+  names = ->(stdout) { JSON.parse(stdout).fetch("targets").map { |target| target["name"] } }
+  targets_file = lambda do |path, name|
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, YAML.dump("version" => 1, "targets" => [{ "name" => name, "path" => File.join(scratch, "nowhere") }]))
+  end
+  own = File.join(state, "sync-targets.yaml")
+  shipped = File.join(store, "sync", "targets.yaml")
+  umask = File.umask(0o022)
+
+  stdout, stderr, code = sync.call("--json")
+  message = JSON.parse(stdout).fetch("message")
+  abort "no targets in an installed build: exit #{code}: #{message}#{stderr}" unless code == 3 && message.include?("Copy #{File.join(store, "sync", "targets.yaml.example")} to #{own} or")
+  abort "the state folder is not private" unless File.stat(state).mode & 0o777 == 0o700
+  help, = sync.call("--help")
+  abort "--help does not name the targets file and exit 3: #{help}" unless help.include?(own) && help.include?("Exit 3")
+
+  targets_file.call(shipped, "from-the-build")
+  targets_file.call(own, "from-the-state-folder")
+  stdout, = sync.call("--json")
+  abort "an installed build did not read the state folder's targets: #{stdout}" unless names.call(stdout) == ["from-the-state-folder"]
+
+  # A checkout with the desktop app: its own targets file, until the state folder has one.
+  FileUtils.mkdir_p(File.join(store, "src"))
+  FileUtils.mkdir_p(File.join(store, ".git"))
+  File.write(File.join(store, "src", "cli.ts"), "")
+  desktop = { "CI_AGENT_SYNC_DESKTOP" => "1" }
+  stdout, = sync.call("--json", extra: desktop)
+  abort "the desktop app over a checkout passed over the state folder's targets: #{stdout}" unless names.call(stdout) == ["from-the-state-folder"]
+  File.delete(own)
+  stdout, = sync.call("--json", extra: desktop)
+  abort "the desktop app over a checkout did not read the checkout's targets: #{stdout}" unless names.call(stdout) == ["from-the-build"]
+  File.delete(shipped)
+  stdout, _stderr, code = sync.call("--json", extra: desktop)
+  abort "no targets for the desktop app over a checkout: #{stdout}" unless code == 3 && stdout.include?(own)
+  stdout, = sync.call("--json")
+  abort "a checkout names another targets file: #{stdout}" unless stdout.include?("to sync/targets.yaml or")
+  FileUtils.rm_rf([File.join(store, ".git"), File.join(store, "src")])
+
+  # Rollback copies go in the state folder, made private before anything is put in it.
+  target = File.join(scratch, "target")
+  init_target(target)
+  FileUtils.mkdir_p(File.join(target, ".agent-configs"))
+  File.write(File.join(target, ".agent-configs", "one.yaml"), "before sync\n")
+  run("git", "-C", target, "add", "-A")
+  run("git", "-C", target, "commit", "-qm", "test: a file sync replaces")
+  FileUtils.rm_rf(state)
+  stdout, stderr, code = sync.call("--json", "--target", target, "--apply")
+  backup = JSON.parse(stdout).fetch("targets").first["backup"]
+  abort "no rollback copy in the state folder: #{stdout}#{stderr}" unless code.zero? && backup.to_s.start_with?("#{state}/sync-backups/") && File.file?(File.join(backup, ".agent-configs", "one.yaml"))
+  abort "sync made the state folder readable by others" unless File.stat(state).mode & 0o777 == 0o700
+  File.umask(umask)
+end
+
+# Two targets with the same folder name, then a second run: every file sync replaced is kept.
+Dir.mktmpdir("agent-configs-sync-backups") do |scratch|
+  pair = %w[a b].map { |parent| File.join(scratch, parent, "web") }
+  kept = File.join(scratch, "backups")
+  file = File.join(".agent-configs", "mcp", "registry.yaml")
+  pair.each do |target|
+    init_target(target)
+    File.write(File.join(target, ".gitignore"), ".agent-configs/\n")
+    run("git", "-C", target, "add", ".gitignore")
+    run("git", "-C", target, "commit", "-qm", "test: ignore what sync writes")
+    FileUtils.mkdir_p(File.dirname(File.join(target, file)))
+    File.write(File.join(target, file), "#{target} before sync\n")
+  end
+  sync = [STORE_ROOT + "/bin/agent-store", "sync", "--apply", "--backup-dir", kept]
+  run(*sync, "--target", pair[0], "--target", pair[1])
+  File.write(File.join(pair[0], file), "changed since\n")
+  run(*sync, "--target", pair[0])
+  found = Dir.glob(File.join(kept, "**", file)).map { |path| File.read(path) }.sort
+  expected = (pair.map { |target| "#{target} before sync\n" } + ["changed since\n"]).sort
+  abort "a sync backup was written over or lost: #{found.inspect}" unless found == expected
 end
 
 puts "sync smoke tests passed (#{refusals.values.sum} generated refusal cases, #{targets.length} generated targets)"

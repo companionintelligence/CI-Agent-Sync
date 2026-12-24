@@ -16,13 +16,13 @@ const busy = new Set<string>();
 const WRITES = {
   render: {
     title: "Generate portable config",
-    body: "Renders every harness's portable artifacts under local/rendered/. Native app state is not touched.",
-    confirm: "Writes portable artifacts under local/rendered/ in this store. No harness configuration or credential is changed.",
+    body: "Renders every harness's portable artifacts under local/rendered/ (the state folder in an installed build). Native app state is not touched.",
+    confirm: "Writes portable artifacts under local/rendered/ in this store, or under the state folder in an installed build. No harness configuration or credential is changed.",
   },
   backup: {
     title: "Create redacted backup",
-    body: "Snapshots the agent configs found on this machine under local/backups/, with credential values redacted.",
-    confirm: "Copies the agent configs on this machine into local/backups/, redacting credential values. Sessions, OAuth stores and databases are skipped.",
+    body: "Snapshots the agent configs found on this machine in the user state directory, with credential values redacted.",
+    confirm: "Copies the agent configs on this machine into the user state directory, redacting credential values. Databases are skipped. Not included: instructions (CLAUDE.md, AGENTS.md), prompts and commands, agents, skills and plugins, Claude Code's local-scope MCP servers, Codex project trust and rules files, sign-ins and history.",
   },
 } as const;
 
@@ -48,7 +48,7 @@ async function write(kind: Write): Promise<void> {
   try {
     const value = await track(title, () => (kind === "render" ? api.render() : api.backup()));
     results.set(kind, value);
-    toast(value.message ?? "Done", "ok");
+    toast(value.message ?? "Done", value.status === "partial" ? "warn" : "ok");
   } catch (error) {
     results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
   }
@@ -63,7 +63,7 @@ async function check(kind: Check): Promise<void> {
   busy.add(kind);
   emit();
   try {
-    results.set(kind, await track(title, () => api.check(kind), (value) => value.message || summarize(value.data) || value.status));
+    results.set(kind, await track(title, () => api.check(kind).then(graded), (value) => value.message || summarize(value.data) || value.status));
   } catch (error) {
     results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
   } finally {
@@ -77,9 +77,9 @@ export function runOperation(kind: Operation): void {
   void (isWrite(kind) ? write(kind) : check(kind));
 }
 
-type PlanFile = { path: string; status: string };
+type PlanFile = { path: string; from?: string; status: string; detail?: string };
 
-/** The files of a backup plan, each with what a backup would do with it (`copy` or `skip`). */
+/** The files of a backup plan, each with what a backup would do with it (`copy`, `skip` or `error`). */
 function planFiles(data: unknown): PlanFile[] {
   const sources = (data as { sources?: unknown } | null | undefined)?.sources;
   if (!Array.isArray(sources)) return [];
@@ -91,7 +91,8 @@ function summarize(data: unknown): string {
   const files = planFiles(data);
   if (files.length) {
     const copied = files.filter((file) => file.status === "copy").length;
-    return `${plural(files.length, "file")} in the plan: ${copied} to copy, ${files.length - copied} skipped`;
+    const failed = files.filter((file) => file.status === "error").length;
+    return `${plural(files.length, "file")} in the plan: ${copied} to copy, ${files.length - copied - failed} skipped${failed ? `, ${failed} could not be read` : ""}`;
   }
   const record = data as Record<string, unknown>;
   const summary = record.summary as Record<string, number> | undefined;
@@ -105,7 +106,16 @@ function summarize(data: unknown): string {
 
 function planList(files: PlanFile[]): HTMLElement | null {
   if (!files.length) return null;
-  return h("ul", { class: "op-list plan-files" }, files.map((file) => h("li", null, pill(file.status, file.status === "copy" ? "info" : "muted"), h("code", null, file.path))));
+  return h("ul", { class: "op-list plan-files" }, files.map((file) => h("li", null,
+    pill(file.status, file.status === "copy" ? "info" : file.status === "error" ? "warn" : "muted"),
+    h("code", null, file.path),
+    file.from && file.status !== "skip" ? h("span", { class: "muted small" }, "from ", h("code", null, file.from)) : null,
+    file.detail ? h("span", { class: "muted small" }, file.detail) : null)));
+}
+
+/** A backup plan with files it could not read is a warning, though the check itself ran. */
+function graded(value: CheckResult): CheckResult {
+  return planFiles(value.data).some((file) => file.status === "error") ? { ...value, status: "warn" } : value;
 }
 
 function checkCard(kind: Check): HTMLElement {
@@ -138,7 +148,7 @@ function writeCard(kind: Write): HTMLElement {
 export function operateSection(): SectionParts {
   return {
     title: "Operate",
-    lede: "Read-only checks report evidence. The two local actions write only under the ignored local/ folder, and only after you confirm.",
+    lede: "Read-only checks report evidence. Portable artifacts and snapshots are written to their displayed locations after confirmation.",
     body: [
       h("div", { class: "op-grid" }, writeCard("render"), writeCard("backup"), checkCard("backup-plan"), checkCard("doctor"), checkCard("fleet"), checkCard("marketplace")),
       h("div", { class: "quiet-note" }, h("strong", null, "Not here on purpose. "), "Sync, credential import, fleet changes and deploys stay in the terminal, where each one shows its plan and asks before it writes.", commandLine("./bin/agentctl sync")),

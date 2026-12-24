@@ -32,6 +32,29 @@ for arg in "$@"; do
 done
 
 machine_overlay="$STORE_ROOT/profiles/machines/local.yaml"
+state_dir=""
+# An installed build keeps it in the state folder, which an update leaves alone.
+if command -v ruby >/dev/null 2>&1; then
+  machine_overlay="$(ruby -r"$STORE_ROOT/scripts/store_paths" -e 'puts StorePaths.machine_profile')"
+else
+  # The same answer without Ruby, by the rules of machineProfile in src/operations.ts.
+  packaged=false
+  [[ ! -e "$STORE_ROOT/.git" && ( ! -f "$STORE_ROOT/src/cli.ts" || "$STORE_ROOT" == */Cellar/* ) ]] && packaged=true
+  if [[ "$packaged" == true || "${CI_AGENT_SYNC_DESKTOP:-}" == 1 ]]; then
+    state_dir="${CI_AGENT_SYNC_STATE:-}"
+    if [[ -z "$state_dir" ]]; then
+      if [[ "${XDG_STATE_HOME:-}" == /* ]]; then
+        state_dir="$XDG_STATE_HOME/ci-agent-sync"
+      else
+        state_dir="$HOME/.local/state/ci-agent-sync"
+      fi
+    fi
+    # The desktop app over a checkout reads the checkout's file until the state folder has one.
+    if [[ "$packaged" == true || -f "$state_dir/machine-profile.yaml" || ! -f "$machine_overlay" ]]; then
+      machine_overlay="$state_dir/machine-profile.yaml"
+    fi
+  fi
+fi
 extension_file="$STORE_ROOT/integrations/vscode/extensions.txt"
 manifest="$STORE_ROOT/repos/companionintelligence.yaml"
 ci_root="${CI_ROOT:-$HOME/devel/ci}"
@@ -82,13 +105,18 @@ fi
 if [[ ! -f "$machine_overlay" ]]; then
   print ""
   print "  local overlay: missing"
-  print "  planned: copy profiles/machines/macos-laptop.yaml.example to profiles/machines/local.yaml"
+  print "  planned: copy profiles/machines/macos-laptop.yaml.example to $machine_overlay"
 else
   print "  ✓ local overlay: present"
 fi
 
 if [[ "$apply" == true ]]; then
   if [[ ! -f "$machine_overlay" ]]; then
+    if command -v ruby >/dev/null 2>&1; then
+      ruby -r"$STORE_ROOT/scripts/store_paths" -e 'StorePaths.prepare_state_dir'
+    elif [[ -n "$state_dir" ]]; then
+      mkdir -p -m 700 "$state_dir"
+    fi
     cp "$STORE_ROOT/profiles/machines/macos-laptop.yaml.example" "$machine_overlay"
     print "Created ignored machine overlay: $machine_overlay"
   fi

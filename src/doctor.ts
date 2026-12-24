@@ -16,6 +16,7 @@ import {
   runCommandAsync,
   type CommandResult,
 } from "./core.ts";
+import { machineProfile } from "./operations.ts";
 
 type Check = { id: string; status: "ok" | "warn" | "error" | "info"; detail: string; [key: string]: unknown };
 
@@ -42,7 +43,7 @@ function commandVersionText(command: string): string | null {
 }
 
 function localProfileEndpoint(name: string): string {
-  const profile = join(ROOT, "profiles", "machines", "local.yaml");
+  const profile = machineProfile();
   if (!fileExists(profile)) return "";
   try {
     const config = readYaml<any>(profile) || {};
@@ -183,7 +184,7 @@ function workspaceCheck(checks: Check[]): void {
   const manifestPath = join(ROOT, "repos", "companionintelligence.yaml");
   try {
     const manifest = readYaml<any>(manifestPath);
-    const profilePath = join(ROOT, "profiles", "machines", "local.yaml");
+    const profilePath = machineProfile();
     const profile = fileExists(profilePath) ? readYaml<any>(profilePath) : {};
     const ciRoot = process.env.CI_ROOT || expandPath(profile?.paths?.ci_root || join(HOME, "devel", "ci"));
     const overrides: Record<string, string> = { "Companion-Hub": "companion_hub", "Companion-Memory": "companion_memory", "CI-Engineering": "ci_engineering" };

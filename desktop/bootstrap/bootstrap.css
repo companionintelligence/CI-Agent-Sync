@@ -39,6 +39,6 @@ button { min-height: 2.3rem; border: 0; border-radius: 4px; padding: 0 1.1rem; b
 button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .hints { margin: 0; padding-left: 1.1rem; color: var(--muted); font-size: .86rem; }
 .hints li + li { margin-top: .3rem; }
-code { font: .85em ui-monospace, "SF Mono", Menlo, monospace; }
+code { font: .85em ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere; }
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) { .progress span { animation: none; width: 100%; opacity: .4; } }

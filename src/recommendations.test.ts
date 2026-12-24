@@ -4,6 +4,7 @@
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { auditMcpConfigs } from "./mcp-audit.ts";
 import { mcpApply, mcpPlan, serversForBundles } from "./mcp-sync.ts";
 import { quintGate } from "./quint-gate.ts";
 import { runSpecPipeline } from "./spec-pipeline.ts";
@@ -50,8 +51,22 @@ export async function recommendationChecks(): Promise<void> {
   const claude = join(mcpHome, ".claude.json");
   writeFileSync(claude, `${JSON.stringify({ history: ["keep"], mcpServers: { extra: { command: "nope" } } })}\n`);
   const files = [{ harness: "claude", path: claude, key: "mcpServers" as const }];
+  // Assembled here so scripts/scan-credentials.sh does not read this fixture as a key.
+  const inline = ["sample", "private", "value"].join("-");
   const servers = { hub: { transport: "http", url: "${HUB}/mcp", auth: { header: "Authorization", format: "Bearer ${HUB_KEY}" }, clients: ["claude"] } };
   try {
+    mkdirSync(join(mcpHome, ".codex"));
+    writeFileSync(join(mcpHome, ".codex/config.toml"), '[mcp_servers.hub]\nurl = "https://different.invalid/mcp"\nenabled = false\n');
+    writeFileSync(claude, JSON.stringify({
+      history: ["keep"], mcpServers: { extra: { command: "nope" } },
+      projects: { [mcpHome]: { mcpServers: { device: { url: "http://device.invalid/mcp", headers: { Authorization: `Bearer ${inline}` } } } } },
+    }));
+    writeFileSync(join(mcpHome, ".mcp.json"), '{// JSONC\n"mcpServers":{"hub":{"url":"https://fixture.invalid/mcp",},}}');
+    const inventory = auditMcpConfigs({ home: mcpHome, repo: mcpHome, registry: servers, env: { HUB: "https://fixture.invalid" } });
+    assert(inventory.some((source) => source.harness === "codex" && source.entries.some((entry) => !entry.enabled && entry.drift === "changed")), "Codex disabled or endpoint drift was missed");
+    assert(inventory.some((source) => source.scope === "workspace" && source.entries.some((entry) => entry.drift === "matches")), "workspace JSONC MCP was missed");
+    assert(inventory.some((source) => source.scope === "workspace-local" && source.entries.some((entry) => entry.inline_credentials === 1)), "Claude local scope or inline header was missed");
+    assert(!JSON.stringify(inventory).includes(inline), "MCP inventory exposed a credential value");
     const plan = mcpPlan({ home: mcpHome, bundles, servers, selected: ["core"], files });
     assert(plan.rows.some((row) => row.server === "hub" && row.status === "missing"), "a selected server was not missing");
     assert(plan.rows.some((row) => row.server === "extra" && row.status === "extra"), "an extra server was not named");

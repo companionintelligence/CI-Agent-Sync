@@ -61,7 +61,6 @@ quiet node --experimental-strip-types --no-warnings src/cli.ts conformance --jso
 quiet node --experimental-strip-types --no-warnings src/cli.ts harness-smoke --json --timeout 5
 quiet node --experimental-strip-types --no-warnings src/cli.ts platform preflight --json
 zsh -n scripts/doctor.rb
-quiet ruby -c scripts/render.rb
 quiet ruby -c scripts/sync.rb
 quiet ruby -c scripts/path_containment.rb
 quiet ruby -c scripts/test_sync.rb

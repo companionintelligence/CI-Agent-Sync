@@ -179,7 +179,8 @@ export async function track<T extends { status?: string; message?: string }>(kin
   emit("chrome");
   try {
     const result = await work();
-    job.status = result.status === "error" ? "error" : result.status === "warn" ? "warn" : "ok";
+    // A partial backup is written, but not all of it: a warning, not a success.
+    job.status = result.status === "error" ? "error" : result.status === "warn" || result.status === "partial" ? "warn" : "ok";
     job.message = describe(result);
     return result;
   } catch (error) {

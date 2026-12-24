@@ -12,7 +12,7 @@ from 1Password, through `scripts/setup-android-mcp.sh`.
 | --- | --- |
 | Token for each device | 1Password, vault `Agent Configs`, item `agent-configs-android-mcp-<slug>`, field `credential` |
 | Token on the device | The app's bearer token (Settings → Access in the app, or set over adb) |
-| Connector | Claude Code user scope (`~/.claude.json`), with `Authorization: Bearer <token>` |
+| Connector | Claude Code user scope (`~/.claude.json`), with a local stdio bridge and a 1Password item reference |
 
 | Slug | Connector | Tailnet host |
 | --- | --- | --- |
@@ -25,8 +25,9 @@ from 1Password, through `scripts/setup-android-mcp.sh`.
 
 The per-device references are listed in `providers/onepassword.yaml`
 (`android-mcp-<slug>`). Items use the API Credential type with the
-`agent-configs` tag. The script needs `op` (signed in), `claude`, `jq`, `curl`,
-`uuidgen`, and `adb` for `provision`.
+`agent-configs` tag. The script uses `op` with desktop integration or an authenticated CLI session.
+Installing connectors needs Node and the pinned bridge dependency from `npm ci`.
+The other commands also use `jq`, `curl`, `uuidgen`, or `adb` as applicable.
 
 ## Commands
 
@@ -57,8 +58,7 @@ plan unless `--apply` is given. The script never prints token values.
      run `store <slug> --paste`.
    - Make 1Password the source: run `store <slug> --generate`, then
      `provision <slug> --serial <adb-serial> --apply` while the device is on USB.
-     Any client still holding the old token stops working until `install`
-     runs again.
+     Restart the connector so it reads the new token.
 3. Register the connector: `install --apply`.
 4. Check it: `verify`. `HTTP 200` means the device accepted the token from
    1Password.
@@ -77,10 +77,11 @@ not needed.
 
 ## Notes
 
-- Claude Code stores the token as a literal in its user config, as it did
-  before. Re-run `install --apply` after any token change.
-- `claude mcp add` receives the authorization header as an argument while it
-  runs, so the token can appear briefly in the process list.
+- `install --apply` migrates existing user registrations in place and keeps
+  their URLs unless an explicit host or tailnet override is supplied. It stores
+  only the item reference. On each connector start, `op run` resolves that
+  reference and supplies the header to the pinned MCP bridge. After rotation,
+  reconnect Claude so it starts a fresh bridge.
 - The server can listen on all interfaces, which also makes it reachable on the
   local network. Bind the app to a specific address if you want tailnet-only
   access.
@@ -88,3 +89,10 @@ not needed.
   token stop working. A running server keeps the token it started with, so
   `provision --apply` restarts the server when it is up. `--start` also starts
   a server that is not running.
+- A connector runs Node and the helper script from the folders it was installed
+  with. After you upgrade or move a checkout or the [native
+  bundle](distributions.md), run `install --apply` again from the new folder,
+  with the same `CI_TAILNET_DNS_SUFFIX` and `ANDROID_HOST_<SLUG>` settings as
+  before: without them it writes the default URL. In the bundle the script is
+  `lib/agent-sync/scripts/setup-android-mcp.sh`, and it needs `node` on your
+  `PATH`.

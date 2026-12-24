@@ -1,10 +1,11 @@
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
-import { readFileSync, existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readFileSync, existsSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
 import {
+  HOME,
   ROOT,
   contentType,
   killCommandsForExit,
@@ -15,7 +16,8 @@ import {
   safeChildPath,
   safeDetail,
 } from "./core.ts";
-import { backupPlan, createBackup, renderArtifacts } from "./operations.ts";
+import { renderArtifacts } from "./operations.ts";
+import { applyRestore, backupPlan, backupRoot, createBackup, listBackups, restorePlan } from "./backups.ts";
 import { doctor } from "./doctor.ts";
 import { consoleCatalog, hidePaths, newSpec, runStageCheck, saveSpec, scaffold, signOff, simulateSpec, skillLinks, specSource, specsPayload, toolchainProbe, workspaceRepos, repoPath, type ActionHooks } from "./console-api.ts";
 import { skillsPlan } from "./skills.ts";
@@ -90,10 +92,14 @@ const MAX_SPEC_SAVE_BYTES = 256 * 1024;
 /** The header that carries the page's token on a local action. */
 export const TOKEN_HEADER = "x-agent-atlas-token";
 const TOKEN_META = '<meta name="agent-atlas-token" content="" />';
+/** Stamped on the pages of a console that refuses Backups, so they do not offer them. */
+const RECOVERY_OFF_META = '<meta name="agent-atlas-recovery" content="off" />';
 const LOOPBACK_NAMES = new Set(["127.0.0.1", "localhost", "::1"]);
 const OWN_FETCH_SITES = new Set(["same-origin", "none"]);
+/** The Backups reads: this machine's harness configuration, so token and local console only. */
+const RECOVERY_READS = new Set(["/api/recovery/backups", "/api/recovery/backup-plan", "/api/recovery/restore-plan"]);
 /** Reads that run a tool, so only the page may start them: they need its token, as an action does. */
-const TOKEN_READS = new Set(["/api/console/simulate", "/api/console/replay", "/api/console/change"]);
+const TOKEN_READS = new Set(["/api/console/simulate", "/api/console/replay", "/api/console/change", ...RECOVERY_READS]);
 
 /** What a request must match to count as this wizard's own. */
 export type Boundary = { port: number; bind: string; allowRemote: boolean; token: string };
@@ -138,8 +144,9 @@ export function refusal(method: string, pathname: string, headers: IncomingHttpH
 }
 
 /** A page, carrying this server's token for its local actions. */
-function page(token: string, file = "index.html"): string {
-  return readFileSync(join(WEB_ROOT, file), "utf8").replace(TOKEN_META, TOKEN_META.replace('content=""', `content="${token}"`));
+function page(token: string, file = "index.html", remote = false): string {
+  const meta = TOKEN_META.replace('content=""', `content="${token}"`);
+  return readFileSync(join(WEB_ROOT, file), "utf8").replace(TOKEN_META, remote ? `${meta}\n    ${RECOVERY_OFF_META}` : meta);
 }
 
 function readBody(request: IncomingMessage, limit = MAX_ACTION_BODY_BYTES): Promise<string> {
@@ -184,8 +191,13 @@ function send(response: ServerResponse, status: number, type: string, body: stri
   else response.end();
 }
 
-async function routeCheck(kind: string): Promise<any> {
-  if (kind === "backup-plan") return { kind, status: "ok", data: backupPlan() };
+async function routeCheck(kind: string, remote: boolean): Promise<any> {
+  if (kind === "backup-plan") {
+    const plan = backupPlan();
+    // This read needs no token, and the plan's paths name the account and where its configuration
+    // is kept: a console reachable from elsewhere answers with each file's id and status only.
+    return { kind, status: "ok", data: remote ? { sources: plan.sources.map(({ path, status }) => ({ path, status })) } : plan };
+  }
   if (kind === "doctor") {
     const checked = await doctor({ json: false });
     return {
@@ -210,6 +222,14 @@ async function routeCheck(kind: string): Promise<any> {
 }
 
 const JSON_TYPE = "application/json; charset=utf-8";
+
+/** What a new backup says, in every client that shows the answer's message. */
+export function backupMessage(result: { output: string; partial: boolean; not_captured?: string[] }): string {
+  const made = result.partial ? `Created a partial backup: ${result.output}. Review the files that could not be captured.` : `Created redacted agent backup: ${result.output}`;
+  if (!result.not_captured?.length) return made;
+  // Files that matter and that no snapshot holds, so nobody counts on restoring them.
+  return `${made}${made.endsWith(".") ? "" : "."} Not copied: ${result.not_captured.join(", ")}.`;
+}
 
 /** Read-only console payloads. Nothing here writes, and a repo is named by its scan id. */
 async function consoleRoute(url: URL): Promise<{ status: number; type: string; body: string }> {
@@ -294,18 +314,18 @@ export function docsPath(root: string, pathname: string): string | null {
   return safeChildPath(join(root, "docs"), pathname.slice("/docs/".length));
 }
 
-async function route(request: IncomingMessage, token: string): Promise<Routed> {
+async function route(request: IncomingMessage, boundary: Boundary): Promise<Routed> {
   const method = request.method || "GET";
   const url = new URL(request.url || "/", "http://127.0.0.1");
   if (method === "POST" && !url.pathname.startsWith("/api/action/")) return { status: 405, type: "application/json; charset=utf-8", body: json({ status: "error", message: "Only the named local actions accept POST" }) };
-  if (Object.hasOwn(PAGES, url.pathname)) return { status: 200, type: "text/html; charset=utf-8", body: page(token, PAGES[url.pathname]) };
+  if (Object.hasOwn(PAGES, url.pathname)) return { status: 200, type: "text/html; charset=utf-8", body: page(boundary.token, PAGES[url.pathname], boundary.allowRemote) };
   if (url.pathname === "/api/overview") return { status: 200, type: "application/json; charset=utf-8", body: json(overviewPayload()) };
   // A prototype is served sandboxed, without the token and to a frame only; its comment script posts to this origin only.
   if (url.pathname === "/api/console/prototype") return prototypePage(url.searchParams.get("repo"), url.searchParams.get("name"), `http://${request.headers.host}`, request.headers["sec-fetch-dest"] as string | undefined);
   if (url.pathname.startsWith("/api/console/")) return consoleRoute(url);
   if (url.pathname === "/healthz") return { status: 200, type: "application/json; charset=utf-8", body: json({ ok: true, name: APP_NAME, version: APP_VERSION }) };
   if (url.pathname.startsWith("/api/check/")) {
-    const result = await routeCheck(url.pathname.slice("/api/check/".length));
+    const result = await routeCheck(url.pathname.slice("/api/check/".length), boundary.allowRemote);
     return { status: result.status === "ok" ? 200 : 503, type: "application/json; charset=utf-8", body: json(result) };
   }
   if (url.pathname.startsWith("/docs/")) {
@@ -321,9 +341,52 @@ async function route(request: IncomingMessage, token: string): Promise<Routed> {
 }
 
 /** The allowlisted local actions; each needs the page token and `confirm: true`. */
-const LOCAL_ACTIONS = new Set(["/api/action/render", "/api/action/backup", "/api/action/spec-check", "/api/action/spec-new", "/api/action/spec-save", "/api/action/spec-accept", "/api/action/skills-link", "/api/action/scaffold", "/api/action/spec-rule-save", "/api/action/prototype-notes"]);
+const LOCAL_ACTIONS = new Set(["/api/action/render", "/api/action/backup", "/api/action/restore", "/api/action/spec-check", "/api/action/spec-new", "/api/action/spec-save", "/api/action/spec-accept", "/api/action/skills-link", "/api/action/scaffold", "/api/action/spec-rule-save", "/api/action/prototype-notes"]);
 /** Actions that carry text (a spec, a rule, the notes) get the larger body limit. */
 const TEXT_ACTIONS = new Set(["/api/action/spec-save", "/api/action/spec-rule-save", "/api/action/prototype-notes"]);
+
+/** A folder named on the Backups view: absolute or under ~/, never relative to where the server runs. */
+function typedFolder(value: string): string | undefined {
+  const path = value === "~" || value.startsWith("~/") ? join(HOME, value.slice(1)) : value;
+  try {
+    return isAbsolute(path) && statSync(path).isDirectory() ? path : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The folder `path` really is, links followed, when it is inside backupRoot(). */
+function savedSnapshot(path: string): string | undefined {
+  try {
+    const real = realpathSync(path);
+    const inside = relative(realpathSync(backupRoot()), real);
+    return inside && inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside) ? real : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The folders a Backups request names, or why it cannot use them. The page previews and restores
+ * only snapshots in backupRoot(): one made elsewhere can add settings that run commands, so it
+ * is copied there first, or restored with the CLI.
+ */
+function recoveryFolders(repo: string | null, snapshot?: string | null): { repo?: string; snapshot?: string } | { problem: string } {
+  const project = repo ? typedFolder(repo) : undefined;
+  if (repo && !project) return { problem: `There is no project folder at ${repo}. Give its full path, or one that starts with ~/.` };
+  if (!snapshot) return { repo: project };
+  const folder = typedFolder(snapshot);
+  if (!folder) return { problem: `There is no snapshot folder at ${snapshot}. Give its full path, or one that starts with ~/.` };
+  const saved = savedSnapshot(folder);
+  if (!saved) return { problem: `The console restores only snapshots in ${backupRoot()}. Copy the snapshot folder there, or restore it with agentctl restore.` };
+  return { repo: project, snapshot: saved };
+}
+
+/** A failed Backups request. A stale preview, a lock left behind or a blocked file is a conflict. */
+function recoveryFailure(error: unknown, status: number): Routed {
+  const conflict = error instanceof Error && error.name === "RestoreConflict";
+  return { status: conflict ? 409 : status, type: JSON_TYPE, body: json({ status: "error", message: publicDetail(error instanceof Error ? error.message : error) }) };
+}
 
 // The route function above is split into a small request wrapper so POST bodies
 // are only read for the allowlisted local actions.
@@ -340,6 +403,25 @@ async function handle(request: IncomingMessage, boundary: Boundary, check: typeo
   if (boundary.allowRemote && url.pathname === "/api/console/change" && url.searchParams.get("github") === "1") {
     request.resume();
     return { status: 403, type: JSON_TYPE, body: json({ status: "error", message: "Load GitHub checks in a local Atlas session." }) };
+  }
+  const recoveryRead = RECOVERY_READS.has(url.pathname);
+  const restoring = url.pathname === "/api/action/restore";
+  if ((recoveryRead || restoring) && boundary.allowRemote) {
+    request.resume();
+    return { status: 403, type: JSON_TYPE, body: json({ status: "error", message: "Backups and restore are available in the local Atlas console." }) };
+  }
+  if (recoveryRead && method === "GET") {
+    const folders = recoveryFolders(url.searchParams.get("repo"), url.pathname === "/api/recovery/restore-plan" ? url.searchParams.get("snapshot") : null);
+    if ("problem" in folders) return { status: 400, type: JSON_TYPE, body: json({ status: "error", message: publicDetail(folders.problem) }) };
+    try {
+      const data = url.pathname === "/api/recovery/backups" ? listBackups()
+        : url.pathname === "/api/recovery/backup-plan" ? backupPlan({ repo: folders.repo })
+        : folders.snapshot ? restorePlan(folders.snapshot, folders.repo) : null;
+      if (data) return { status: 200, type: JSON_TYPE, body: json(data) };
+      return { status: 400, type: JSON_TYPE, body: json({ status: "error", message: "Choose a snapshot to preview." }) };
+    } catch (error) {
+      return recoveryFailure(error, 400);
+    }
   }
   if (LOCAL_ACTIONS.has(url.pathname)) {
     if (method !== "POST") return { status: 405, type: "application/json; charset=utf-8", body: json({ status: "error", message: "Use POST for local actions" }) };
@@ -369,13 +451,27 @@ async function handle(request: IncomingMessage, boundary: Boundary, check: typeo
         const result = renderArtifacts({ agent: "all" });
         return { status: 200, type: "application/json; charset=utf-8", body: json({ kind: "render", status: "ok", message: `Generated ${result.outputs.length} portable artifacts under ${result.output}`, data: result }) };
       }
-      const result = createBackup();
-      return { status: 200, type: "application/json; charset=utf-8", body: json({ kind: "backup", status: "ok", message: `Created redacted agent backup: ${result.output}`, data: result }) };
+      if (restoring) {
+        if (typeof payload.snapshot !== "string" || !payload.snapshot || typeof payload.base !== "string" || !/^[a-f0-9]{64}$/.test(payload.base)) {
+          return { status: 400, type: JSON_TYPE, body: json({ status: "error", message: "Preview the restore before applying it." }) };
+        }
+        const folders = recoveryFolders(repo, payload.snapshot);
+        if ("problem" in folders) return { status: 400, type: JSON_TYPE, body: json({ status: "error", message: publicDetail(folders.problem) }) };
+        const result = applyRestore(folders.snapshot!, { repo: folders.repo, base: payload.base });
+        return { status: 200, type: JSON_TYPE, body: json({ status: "ok", message: `Restored ${result.applied} configuration ${result.applied === 1 ? "file" : "files"}.`, data: result }) };
+      }
+      // Never drop the project silently: the snapshot would lack the files the person asked for.
+      if (repo && boundary.allowRemote) return { status: 403, type: JSON_TYPE, body: json({ status: "error", message: "A project folder can be backed up only from the local Atlas console. Nothing was written." }) };
+      const folders = recoveryFolders(repo);
+      if ("problem" in folders) return { status: 400, type: JSON_TYPE, body: json({ status: "error", message: publicDetail(folders.problem) }) };
+      const result = createBackup({ repo: folders.repo });
+      return { status: 200, type: JSON_TYPE, body: json({ kind: "backup", status: result.partial ? "partial" : "ok", message: backupMessage(result), data: result }) };
     } catch (error) {
+      if (restoring || url.pathname === "/api/action/backup") return recoveryFailure(error, 500);
       return { status: 500, type: "application/json; charset=utf-8", body: json({ status: "error", message: publicDetail(error) }) };
     }
   }
-  return route(request, boundary.token);
+  return route(request, boundary);
 }
 
 /** HUB MODE hook: what Hub mode (src/hub-mode.ts) reuses of this server. */

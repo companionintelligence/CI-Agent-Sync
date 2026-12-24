@@ -198,10 +198,12 @@ async function runAction(url, statusSelector, successText) {
     const token = document.querySelector('meta[name="agent-atlas-token"]')?.getAttribute("content") || "";
     const headers = { Accept: "application/json", "Content-Type": "application/json", "X-Agent-Atlas-Token": token };
     const result = await request(url, { method: "POST", headers, body: JSON.stringify({ confirm: true }) });
-    if (result.status !== "ok") throw new Error(result.message || "Action did not complete");
+    // A partial backup is written too: keep it, and say what the server says about it.
+    const partial = result.status === "partial";
+    if (result.status !== "ok" && !partial) throw new Error(result.message || "Action did not complete");
     if (url.includes("backup")) state.backup = result.message || "Created";
     else state.rendered = true;
-    text(statusSelector, successText);
+    text(statusSelector, partial ? `Warning: ${result.message}` : successText);
     if (url.includes("backup")) renderReadySummary();
   } catch (error) {
     text(statusSelector, error.message);
@@ -273,7 +275,7 @@ function wireEvents() {
     updateAgentCount();
   });
   $$('[data-copy]').forEach((button) => button.addEventListener("click", () => copyText(button.dataset.copy.replaceAll("\\n", "\n"))));
-  askBefore("render", () => runAction("/api/action/render", "#render-status", "Portable artifacts generated under local/rendered."));
+  askBefore("render", () => runAction("/api/action/render", "#render-status", "Portable artifacts generated."));
   $("#backup-plan-button").addEventListener("click", previewBackup);
   askBefore("backup", () => runAction("/api/action/backup", "#backup-status", "Redacted backup created."));
   $("#start-over").addEventListener("click", () => {

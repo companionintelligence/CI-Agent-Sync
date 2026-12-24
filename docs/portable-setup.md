@@ -213,6 +213,8 @@ and keep `bundles: [core, development]`. Then, from this checkout:
 
 `skills status` is read-only. `mcp apply` is a plan until you pass `--apply`.
 It writes server names and the registry's `${...}` placeholders, not secret values.
+Each file it changes is replaced in one step, after its previous contents are
+copied into the state folder, under `mcp-backups/`, readable only by you.
 
 Install Quint as the dev dependency `@informalsystems/quint@0.34.0` and set
 `QUINT_HOME` to `~/.cache/quint-0.34.0`. Unpack the Apple silicon evaluator and

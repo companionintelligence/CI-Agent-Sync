@@ -21,6 +21,9 @@ import { RENDER_MARKER, protectedOutputReason, renderArtifacts } from "./operati
 import { childWithin } from "./path-containment.ts";
 import { summarizeTailscaleStatus } from "./platform.ts";
 import { credentialScanChecks } from "./credential-scan.test.ts";
+import { recoveryChecks } from "./backups.test.ts";
+import { consoleRecoveryChecks } from "./console-recovery.test.ts";
+import { installedBuildChecks } from "./installed-build.test.ts";
 import { changeChecks } from "./change.test.ts";
 import { redactConfigChecks } from "./redact-config.test.ts";
 import { consoleSpecChecks } from "./console-spec.test.ts";
@@ -1823,7 +1826,10 @@ async function main(): Promise<void> {
   atlasBoundaryChecks();
   credentialScanChecks();
   redactConfigChecks();
+  installedBuildChecks();
   await changeChecks();
+  await recoveryChecks();
+  await consoleRecoveryChecks();
   storeCommandChecks();
   phoneToolChecks();
   contrastGateChecks();

@@ -51,7 +51,7 @@ the ceiling too, so with a lower ceiling pass `--ttl` explicitly.
 
 | Variable | Meaning |
 |---|---|
-| `AGENT_CONFIGS_LEDGER_ROOT` | Ledger directory. Default `local/action-ledger` in this checkout. |
+| `AGENT_CONFIGS_LEDGER_ROOT` | Ledger directory. Default `local/action-ledger` in this checkout; an installed build (packaged or desktop app) uses `action-ledger` in the state folder, which it keeps private. |
 | `AGENT_CONFIGS_LEDGER_TTL_CEILING` | Longest `--ttl` that plan accepts, in seconds. Default 86400. |
 | `AGENT_CONFIGS_LEDGER_TEST_NOW` | Test only. Fixes the clock to this Unix time in seconds, so tests are deterministic. The ledger refuses it unless `AGENT_CONFIGS_LEDGER_ROOT` names a directory other than the default ledger, and refuses a time later than the real clock. Do not set it in normal use. |
 

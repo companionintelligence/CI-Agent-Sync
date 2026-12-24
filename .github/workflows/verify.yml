@@ -90,7 +90,8 @@ jobs:
           cd "${smoke}"
           npm init -y >/dev/null
           npm install --no-audit --no-fund "${RUNNER_TEMP}/${tarball}"
-          mkdir home
+          # A backup that captures nothing fails, so give it one config file.
+          mkdir -p home/.claude && printf '{}\n' >home/.claude/settings.json
           HOME="${smoke}/home" node_modules/.bin/agentctl backup --output "${smoke}/backup" >/dev/null
           "${GITHUB_WORKSPACE}/.github/scripts/assert-doctor-json.sh" "${smoke}/backup/doctor.json"
       # The npm package is only ever built at dispatch time by npm-publish.yml, so a

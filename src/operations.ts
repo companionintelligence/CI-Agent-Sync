@@ -1,7 +1,5 @@
-import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, type Stats } from "node:fs";
-import { join, dirname, basename, resolve } from "node:path";
-import { redactConfigText, type ConfigKind } from "./redact-config.ts";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, type Stats } from "node:fs";
+import { join, dirname, basename, resolve, sep } from "node:path";
 import {
   HOME,
   ROOT,
@@ -16,13 +14,23 @@ import {
   readYaml,
   relPath,
   runCommand,
-  selfInvocation,
-  sha256,
   writeJson,
   writeText,
 } from "./core.ts";
+import { stateDir } from "./run-log.ts";
 
 type WorkspaceRepo = { name: string; path: string; exists: boolean };
+
+// File, path and error text is shown as it is, except for characters that would redraw the
+// terminal, reorder the text or not show at all: controls, format characters, line separators, the
+// other default-ignorable characters (variation selectors, Hangul fillers), and unassigned and
+// private-use code points, which may draw as nothing.
+export const UNSEEN = /[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
+export const printable = (text: string): string =>
+  text.replace(UNSEEN, (char) => {
+    const code = char.codePointAt(0)!.toString(16);
+    return code.length > 4 ? `\\u{${code}}` : `\\u${code.padStart(4, "0")}`;
+  });
 
 function commandOutput(command: string, args: string[]): string | null {
   const result = runCommand(command, args, { timeoutMs: 5_000 });
@@ -39,7 +47,7 @@ function extensionIds(filePath: string): string[] {
 }
 
 function machineContext(machine: string): { config: any; name: string; ciRoot: string; paths: Record<string, string> } {
-  const overlay = join(ROOT, "profiles", "machines", "local.yaml");
+  const overlay = machineProfile();
   const example = join(ROOT, "profiles", "machines", `${machine}.yaml.example`);
   const config = fileExists(overlay) ? readYaml(overlay) : fileExists(example) ? readYaml(example) : {};
   const profileRoot = config?.paths?.ci_root ? expandPath(config.paths.ci_root, join(HOME, "devel", "ci")) : undefined;
@@ -76,11 +84,82 @@ function workspaceRepositories(context: ReturnType<typeof machineContext>): Work
   });
 }
 
+/**
+ * Whether ROOT is a packaged build rather than a source checkout: the npm package, and the bundle,
+ * app and images made from it, ship dist/ without src/, and Homebrew keeps a versioned copy in its
+ * Cellar. An update replaces such a folder, and a signed or read-only one takes no writes.
+ */
+export function packagedBuild(root: string = ROOT): boolean {
+  if (existsSync(join(root, ".git"))) return false;
+  return !existsSync(join(root, "src", "cli.ts")) || realOrResolved(root).split(sep).includes("Cellar");
+}
+
+/** A packaged build, or the desktop app. Nothing it makes goes under ROOT. */
+export function installedBuild(env: NodeJS.ProcessEnv = process.env, root: string = ROOT): boolean {
+  return env.CI_AGENT_SYNC_DESKTOP === "1" || packagedBuild(root);
+}
+
+/** Where a render or evidence goes without --output: local/ in a checkout, else the state folder. */
+export function defaultOutput(...parts: string[]): string {
+  if (!installedBuild()) return join(ROOT, "local", ...parts);
+  // The state folder is private, as the run log makes it.
+  mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
+  return join(stateDir(), ...parts);
+}
+
+/** Whether `path`, there yet or not, is `folder` or inside it, compared by device and inode. */
+export function isWithin(path: string, folder: string): boolean {
+  let at = resolve(path);
+  while (!existsSync(at) && dirname(at) !== at) at = dirname(at);
+  const target = statSync(folder);
+  for (at = realOrResolved(at); ; at = dirname(at)) {
+    if (sameFolder(target, at)) return true;
+    if (dirname(at) === at) return false;
+  }
+}
+
+/**
+ * The whole install holding `root`, which an update replaces: the app around it, the folder of the
+ * macOS bundle (with runtime/ beside lib/agent-sync), or else `root` itself.
+ */
+export function installFolder(root: string = ROOT): string {
+  const real = realOrResolved(root);
+  for (let folder = real; dirname(folder) !== folder; folder = dirname(folder)) {
+    if (/\.app$/iu.test(folder) && real.startsWith(join(folder, "Contents") + sep)) return folder;
+  }
+  const bundle = dirname(dirname(real));
+  return real === join(bundle, "lib", "agent-sync") && existsSync(join(bundle, "runtime")) ? bundle : real;
+}
+
+/** Why an installed build must not write at this path, or null. */
+export function installedOutputReason(output: string): string | null {
+  if (!installedBuild()) return null;
+  const install = installFolder();
+  if (isWithin(output, install)) return "it is inside the installed Agent Sync, which an update replaces; choose a folder outside it";
+  // A forced write replaces its whole folder, the install with it.
+  if (existsSync(output) && isWithin(install, output)) return "it holds the installed Agent Sync, which an update replaces; choose a folder outside it";
+  return null;
+}
+
+/**
+ * The machine profile the user writes: profiles/machines/local.yaml in a checkout. An installed
+ * build reads machine-profile.yaml in the state folder, which an update keeps. The desktop app over
+ * a checkout still reads the checkout's file when the state folder has none.
+ */
+export function machineProfile(): string {
+  const own = join(ROOT, "profiles", "machines", "local.yaml");
+  if (!installedBuild()) return own;
+  const kept = join(stateDir(), "machine-profile.yaml");
+  return packagedBuild() || existsSync(kept) || !existsSync(own) ? kept : own;
+}
+
 // Render replaces what an earlier render wrote. It marks its output folder so a
 // later run can tell that folder from one the user filled. In a folder it
 // recognises it replaces only the entries it writes; any other folder with files
 // in it needs --force.
 export const RENDER_MARKER = ".agent-sync-render.json";
+// A forced render of one agent leaves this instead, in a folder that stays the user's.
+const FORCED_NOTE = ".agent-sync-render-forced.json";
 const RENDER_AGENTS = ["all", "vscode", "workspace", "aider-desk"];
 const RENDER_ENTRIES = new Set(["manifest.json", "vscode", "workspace", "aider-desk", "clients"]);
 // Files a desktop file browser leaves in any folder it shows. They do not make a
@@ -151,22 +230,36 @@ function prepareOutputRoot(outputRoot: string, agent: string, force: boolean): s
   const entries = readdirSync(real);
   const owned = entries.every((name) => DESKTOP_FILES.has(name)) || renderedBefore(real, entries);
   if (!owned && !force) {
-    throw new Error(`Refusing to render into ${outputRoot}: the folder has files that render did not create. Choose a new or empty folder, or run agentctl render with --force, which with --agent all first deletes everything in the folder.`);
+    const does = agent === "all" ? "first deletes everything in the folder" : `replaces manifest.json and the files render writes in ${agent}/`;
+    throw new Error(`Refusing to render into ${outputRoot}: the folder has files that render did not create. Choose a new or empty folder, or run agentctl render with --force, which ${does}.`);
   }
-  // In a folder render owns, it replaces only the entries it writes, so files the user
-  // added stay. --force with --agent all replaces everything in a folder it does not own.
-  const replaced = agent !== "all" ? [agent, "manifest.json", RENDER_MARKER] : owned ? entries.filter((name) => RENDER_ENTRIES.has(name) || name === RENDER_MARKER) : entries;
+  // In a folder render owns, it replaces only the entries it writes, so files the user added
+  // stay. In a folder it does not own, --force with --agent all replaces everything, and with
+  // one agent removes no more than the files it writes, as it writes them.
+  const replaced = agent === "all" ? (owned ? entries.filter((name) => RENDER_ENTRIES.has(name) || name === RENDER_MARKER) : entries) : owned ? [agent, "manifest.json", RENDER_MARKER] : [];
   // rmSync removes a symbolic link itself, never what it points to.
   for (const name of replaced) rmSync(join(real, name), { recursive: true, force: true });
+  // Nor is anything written through a linked agent folder.
+  if (agent !== "all" && lstatSync(join(real, agent), { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(join(real, agent));
   // A forced render of one agent leaves the other files, so the folder does not become render's.
+  // The note has to say so: a folder holding only render's entry names would otherwise now pass
+  // for one rendered before the marker existed, and the next render would delete those files.
   if (owned || agent === "all") writeJson(join(real, RENDER_MARKER), { schema_version: 1, tool: "agent-sync render", note: "Render writes this folder. The next render replaces the files and folders it wrote here and keeps the rest." });
+  else {
+    rmSync(join(real, FORCED_NOTE), { force: true });
+    writeJson(join(real, FORCED_NOTE), { schema_version: 1, tool: "agent-sync render --force", note: "A forced render of one agent wrote into this folder and kept its other files, so render does not treat the folder as its own." });
+  }
   return real;
 }
 
 export function renderArtifacts(options: { agent?: string; machine?: string; output?: string; force?: boolean } = {}): { output: string; outputs: string[]; machine: string } {
   const requested = options.agent || "all";
   if (!RENDER_AGENTS.includes(requested)) throw new Error(`Unknown agent: ${requested}; choose ${RENDER_AGENTS.join(", ")}`);
-  const outputRoot = resolve(options.output ? expandPath(options.output) : join(ROOT, "local", "rendered"));
+  // A quoted or --output=~/x path arrives as typed: ~ is the home folder, not a folder of that name.
+  const named = options.output?.replace(/^~(?=$|[\\/])/u, () => HOME);
+  const outputRoot = resolve(named ? expandPath(named) : defaultOutput("rendered"));
+  const installed = installedOutputReason(outputRoot);
+  if (installed) throw new Error(`Refusing to render into ${outputRoot}: ${installed}`);
   const context = machineContext(options.machine && options.machine !== "auto" ? options.machine : detectedMachine());
   const workspace = readYaml<any>(join(ROOT, "repos", "workspace.yaml"));
   const repos = workspaceRepositories(context);
@@ -174,12 +267,18 @@ export function renderArtifacts(options: { agent?: string; machine?: string; out
   const outputs: string[] = [];
   const outputDir = prepareOutputRoot(outputRoot, requested, options.force === true);
   const record = (path: string) => outputs.push(path.replace(`${outputDir}/`, ""));
+  // Each file is replaced, not written into, so a link in its place is not followed.
+  const fresh = (folder: string, name: string): string => {
+    const path = join(folder, name);
+    rmSync(path, { force: true });
+    return path;
+  };
 
   if (requested === "all" || requested === "vscode") {
     const target = join(outputDir, "vscode");
-    copyFile(join(ROOT, "integrations", "vscode", "settings.json.example"), join(target, "settings.json"));
-    copyFile(join(ROOT, "integrations", "vscode", "mcp.json.example"), join(target, "mcp.json"));
-    writeText(join(target, "extensions.txt"), `${extensionIds(join(ROOT, "integrations", "vscode", "extensions.txt")).join("\n")}\n`);
+    copyFile(join(ROOT, "integrations", "vscode", "settings.json.example"), fresh(target, "settings.json"));
+    copyFile(join(ROOT, "integrations", "vscode", "mcp.json.example"), fresh(target, "mcp.json"));
+    writeText(fresh(target, "extensions.txt"), `${extensionIds(join(ROOT, "integrations", "vscode", "extensions.txt")).join("\n")}\n`);
     ["settings.json", "mcp.json", "extensions.txt"].forEach((name) => record(join(target, name)));
   }
 
@@ -192,10 +291,10 @@ export function renderArtifacts(options: { agent?: string; machine?: string; out
     const recommendations = extensionIds(join(ROOT, "integrations", "vscode", "extensions.txt"));
     const base = { folders: repos.map((repo) => ({ name: repo.name, path: repo.path })), settings, extensions: { recommendations } };
     const local = { ...base, folders: repos.filter((repo) => repo.exists).map((repo) => ({ name: repo.name, path: repo.path })) };
-    writeJson(join(target, "companion-intelligence.code-workspace"), base);
-    writeJson(join(target, "companion-intelligence.local.code-workspace"), local);
-    writeJson(join(target, "repository-status.json"), repos);
-    writeText(join(target, "README.md"), `# Generated Companion Intelligence workspace\n\nGenerated: ${isoNow()}\n\n- The full workspace includes the declared layer map.\n- The local workspace includes only existing checkouts.\n- Repository status contains presence only; it contains no credentials.\n\nEdit the manifests under \`repos/\` instead of these files.\n`);
+    writeJson(fresh(target, "companion-intelligence.code-workspace"), base);
+    writeJson(fresh(target, "companion-intelligence.local.code-workspace"), local);
+    writeJson(fresh(target, "repository-status.json"), repos);
+    writeText(fresh(target, "README.md"), `# Generated Companion Intelligence workspace\n\nGenerated: ${isoNow()}\n\n- The full workspace includes the declared layer map.\n- The local workspace includes only existing checkouts.\n- Repository status contains presence only; it contains no credentials.\n\nEdit the manifests under \`repos/\` instead of these files.\n`);
     ["companion-intelligence.code-workspace", "companion-intelligence.local.code-workspace", "repository-status.json", "README.md"].forEach((name) => record(join(target, name)));
   }
 
@@ -207,8 +306,8 @@ export function renderArtifacts(options: { agent?: string; machine?: string; out
       if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, replace(child)]));
       return typeof value === "string" ? value.replaceAll("${CI_ROOT}", context.ciRoot).replaceAll("${HOME}", HOME).replace(/\$\{([A-Z0-9_]+)_ROOT\}/g, (_match, key) => context.paths[key === "HUB" ? "companion_hub" : String(key).toLowerCase()] || _match) : value;
     };
-    writeJson(join(target, "mcp-servers.json"), replace(template));
-    writeText(join(target, "README.md"), "# Generated Aider Desk configuration\n\nReview resolved machine paths before copying this file. Credentials and OAuth sessions are not included.\n");
+    writeJson(fresh(target, "mcp-servers.json"), replace(template));
+    writeText(fresh(target, "README.md"), "# Generated Aider Desk configuration\n\nReview resolved machine paths before copying this file. Credentials and OAuth sessions are not included.\n");
     record(join(target, "mcp-servers.json"));
     record(join(target, "README.md"));
   }
@@ -228,91 +327,16 @@ export function renderArtifacts(options: { agent?: string; machine?: string; out
       pi: ["~/.pi", "configure provider in the desktop UI"],
     };
     for (const [name, [configPath, launch]] of Object.entries(clients)) {
-      const defaultBundles = Array(bundles?.client_defaults?.[name] || []);
-      writeText(join(target, `${name}.md`), `# ${name}\n\nNative configuration: \`${configPath}\`\n\nProvider launch example: \`${launch}\`\n\nDefault reviewed MCP bundles: ${defaultBundles.length ? defaultBundles.join(", ") : "none (opt in)"}\n\nNative OAuth/session files and app databases are intentionally not generated or copied.\n`);
+      const defaultBundles: string[] = bundles?.client_defaults?.[name] ?? [];
+      writeText(fresh(target, `${name}.md`), `# ${name}\n\nNative configuration: \`${configPath}\`\n\nProvider launch example: \`${launch}\`\n\nDefault reviewed MCP bundles: ${defaultBundles.length ? defaultBundles.join(", ") : "none (opt in)"}\n\nNative OAuth/session files and app databases are intentionally not generated or copied.\n`);
       record(join(target, `${name}.md`));
     }
-    copyFile(join(ROOT, "integrations", "capability-bundles.yaml"), join(target, "capability-bundles.yaml"));
-    copyFile(join(ROOT, "integrations", "harnesses.yaml"), join(target, "harnesses.yaml"));
+    copyFile(join(ROOT, "integrations", "capability-bundles.yaml"), fresh(target, "capability-bundles.yaml"));
+    copyFile(join(ROOT, "integrations", "harnesses.yaml"), fresh(target, "harnesses.yaml"));
     record(join(target, "capability-bundles.yaml"));
     record(join(target, "harnesses.yaml"));
   }
 
-  writeJson(join(outputDir, "manifest.json"), { schema_version: 1, generated_at: isoNow(), machine: context.name, agent: requested, source_commit: commandOutput("git", ["-C", ROOT, "rev-parse", "--short", "HEAD"]), outputs });
+  writeJson(fresh(outputDir, "manifest.json"), { schema_version: 1, generated_at: isoNow(), machine: context.name, agent: requested, source_commit: commandOutput("git", ["-C", ROOT, "rev-parse", "--short", "HEAD"]), outputs });
   return { output: outputRoot, outputs, machine: context.name };
-}
-
-type BackupSource = { relative: string; source: string; kind: ConfigKind; select?: (document: any) => unknown };
-
-function hermesConfigPath(): string {
-  const hermes = runCommand("hermes", ["config", "path"], { timeoutMs: 5_000 });
-  return hermes.exitCode === 0 && hermes.stdout.trim() ? hermes.stdout.trim() : join(HOME, ".hermes", "config.yaml");
-}
-
-// For files that hold app state beside the MCP servers, only the servers are copied.
-const mcpServersOnly = (document: any): unknown => ({ mcpServers: document?.mcpServers ?? {} });
-
-export function backupSources(): BackupSource[] {
-  const support = join(HOME, "Library", "Application Support");
-  const sources: Array<[string, string, ConfigKind, BackupSource["select"]?]> = [
-    ["hermes/config.yaml", hermesConfigPath(), "yaml"],
-    ["openclaw/openclaw.json", join(HOME, ".openclaw", "openclaw.json"), "json"],
-    ["claude/settings.json", join(HOME, ".claude", "settings.json"), "json"],
-    ["claude/claude.json", join(HOME, ".claude", ".claude.json"), "json"],
-    // Claude Code keeps user-scope MCP servers in ~/.claude.json, beside per-project history.
-    ["claude/mcp-servers.json", join(HOME, ".claude.json"), "json", mcpServersOnly],
-    ["claude-desktop/mcp-servers.json", join(support, "Claude", "claude_desktop_config.json"), "json", mcpServersOnly],
-    ["codex/config.toml", join(HOME, ".codex", "config.toml"), "toml"],
-    ["gemini/settings.json", join(HOME, ".gemini", "settings.json"), "json"],
-    ["copilot/mcp-config.json", join(HOME, ".copilot", "mcp-config.json"), "json"],
-    ["opencode/opencode.jsonc", join(HOME, ".config", "opencode", "opencode.jsonc"), "json"],
-    ["aider-desk/config.json", join(support, "aider-desk", "config.json"), "json"],
-    ["aider-desk/mcp-servers.json", join(support, "aider-desk", "mcp-servers.json"), "json"],
-    ["antigravity/mcp_config.jsonc", join(HOME, ".gemini", "antigravity-ide", "mcp_config.json"), "json"],
-    ["pi/models.json", join(HOME, ".pi", "agent", "models.json"), "json"],
-    ["pi/models-store.json", join(HOME, ".pi", "agent", "models-store.json"), "json"],
-    ["vscode/settings.json", join(support, "Code", "User", "settings.json"), "json"],
-    ["vscode/mcp.json", join(support, "Code", "User", "mcp.json"), "json"],
-  ];
-  return sources.map(([relative, source, kind, select]) => ({ relative, source, kind, ...(select ? { select } : {}) }));
-}
-
-export function backupPlan(): { output: string; sources: Array<{ path: string; status: string }> } {
-  const output = join(ROOT, "local", "backups", new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14));
-  return { output, sources: backupSources().map(({ relative, source }) => ({ path: relative, status: fileExists(source) ? "copy" : "skip" })) };
-}
-
-// Nothing is written unless the whole file parsed and was redacted.
-export function redactSource(source: BackupSource, destination: string): void {
-  writeText(destination, redactConfigText(readFileSync(source.source, "utf8"), source.kind, { select: source.select }));
-}
-
-export function createBackup(options: { output?: string; dryRun?: boolean } = {}): { output: string; records: any[] } {
-  const output = options.output ? expandPath(options.output) : backupPlan().output;
-  const sources = backupSources();
-  if (options.dryRun) return { output, records: sources.map(({ relative, source }) => ({ path: relative, status: fileExists(source) ? "copy" : "skip" })) };
-  mkdirSync(output, { recursive: true });
-  const records: any[] = [];
-  for (const source of sources) {
-    if (!fileExists(source.source)) {
-      records.push({ path: source.relative, status: "missing" });
-      continue;
-    }
-    const destination = join(output, source.relative);
-    mkdirSync(dirname(destination), { recursive: true });
-    try {
-      redactSource(source, destination);
-      records.push({ path: source.relative, status: "copied-redacted", sha256: createHash("sha256").update(readFileSync(destination)).digest("hex") });
-    } catch (error) {
-      records.push({ path: source.relative, status: "redaction-error", detail: error instanceof Error ? error.message : "could not be redacted" });
-    }
-  }
-  // Keep backups on the TypeScript control-plane path. The old Ruby doctor
-  // remains available only for explicit legacy callers; backup should not
-  // reintroduce it as an implicit dependency.
-  const doctor = runCommand(process.execPath, selfInvocation(["doctor", "--json"]), { cwd: ROOT, timeoutMs: 45_000 });
-  writeText(join(output, "doctor.json"), doctor.stdout || JSON.stringify({ schema_version: 1, summary: { error: 1 }, error: "doctor did not return JSON" }, null, 2));
-  records.push({ path: "doctor.json", status: doctor.exitCode === 0 ? "ok" : "warnings-or-errors", stderr_present: Boolean(doctor.stderr) });
-  writeJson(join(output, "manifest.json"), { schema_version: 1, created_at: isoNow(), redacted: true, native_auth_and_state_included: false, files: records });
-  return { output, records };
 }

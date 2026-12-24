@@ -17,8 +17,10 @@
 // nothing is written outside the repository, even through a symlink.
 
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { ROOT, readText, readYaml, runCommand, runCommandAsync, safeDetail } from "./core.ts";
+import { packagedBuild } from "./operations.ts";
 import { acceptanceCheck } from "./spec-acceptance.ts";
 import {
   DEFAULT_TIMEOUT_SECONDS,
@@ -344,7 +346,17 @@ async function mapLimited<T, R>(items: ReadonlyArray<T>, limit: number, task: (i
 
 /** The toolchains scripts/setup-toolchains.sh installs from their checksummed releases. */
 export const SETUP_SCRIPT_TOOLCHAINS: ReadonlyArray<string> = ["quint", "dafny", "bombadil"];
-const SETUP_HINT = "; to install the pinned release with its checksums checked, run ./scripts/setup-toolchains.sh install --apply in CI Agent Sync";
+
+/** The setup script as a command names it: from the checkout, or where a packaged build has it. */
+function setupScript(): string {
+  if (!packagedBuild()) return "./scripts/setup-toolchains.sh";
+  const path = join(ROOT, "scripts", "setup-toolchains.sh");
+  const quoted = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
+  return path.startsWith(`${homedir()}/`) ? `"$HOME"/${quoted(path.slice(homedir().length + 1))}` : quoted(path);
+}
+const SETUP_HINT = `; to install the pinned release with its checksums checked, run ${setupScript()} install --apply${packagedBuild() ? "" : " in CI Agent Sync"}`;
+/** A probe's reason names the setup script from a checkout (src/dafny.ts): say where it is. */
+const setupNamed = (detail: string): string => (packagedBuild() ? detail.replace(" scripts/setup-toolchains.sh ", () => ` ${setupScript()} `) : detail);
 
 /**
  * The toolchains scripts/setup-toolchains.sh can install here: those with a pinned release asset for this platform,
@@ -373,7 +385,7 @@ export async function toolchainsChecks(options: { repo: string; only?: ReadonlyA
     checks.push({
       id: `toolchain.${probe.id}`,
       status: probe.status,
-      detail: probe.status === "not-installed" && installable.has(probe.id) && !probe.detail.includes("setup-toolchains.sh") ? `${probe.detail}${SETUP_HINT}` : probe.detail,
+      detail: probe.status === "not-installed" && installable.has(probe.id) && !probe.detail.includes("setup-toolchains.sh") ? `${probe.detail}${SETUP_HINT}` : setupNamed(probe.detail),
       ring: toolchain.ring,
       ...(toolchain.version ? { pinned: toolchain.version } : {}),
       ...(toolchain.minimum ? { minimum: toolchain.minimum } : {}),

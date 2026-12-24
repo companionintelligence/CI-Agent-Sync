@@ -73,7 +73,7 @@
           <div class="plan-card" id="config-plan"></div>
           <button class="secondary-button full-width" id="render-button" type="button">Generate portable config</button>
           <div class="action-confirm" id="render-confirm" role="group" aria-labelledby="render-question" hidden>
-            <p id="render-question">Write the portable agent config under local/rendered in this store? The files an earlier render wrote there are replaced.</p>
+            <p id="render-question">Write the portable agent config under local/rendered in this store (the state folder in an installed build)? The files an earlier render wrote there are replaced.</p>
             <div><button class="primary-button" id="render-confirm-yes" type="button">Confirm</button><button class="secondary-button" id="render-confirm-no" type="button">Cancel</button></div>
           </div>
           <p class="action-status" id="render-status" aria-live="polite"></p>
@@ -83,12 +83,12 @@
           <p class="kicker">STEP 4 / BACKUP</p>
           <h1 id="step-5-title">Back up before you go.</h1>
           <p class="lead">Create a redacted snapshot of the agent configs available on this machine.</p>
-          <div class="backup-summary"><strong>Included</strong><span>Hermes · OpenClaw · Claude · Codex · OpenCode · Aider Desk · Antigravity · Pi · VS Code</span><small>Missing files are skipped. Credential values and native sessions are never copied.</small></div>
+          <div class="backup-summary"><strong>Included</strong><span>Hermes · OpenClaw · Claude · Codex · OpenCode · Aider Desk · Antigravity · Pi · VS Code</span><small>Missing files are skipped. Credential values are never copied. Not included: instructions (CLAUDE.md, AGENTS.md), prompts and commands, agents, skills and plugins, Claude Code's local-scope MCP servers, Codex project trust and rules files, sign-ins and history.</small></div>
           <button class="secondary-button full-width" id="backup-plan-button" type="button">Preview backup</button>
           <div class="backup-plan" id="backup-plan" hidden></div>
           <button class="primary-button full-width" id="backup-button" type="button">Create redacted backup</button>
           <div class="action-confirm" id="backup-confirm" role="group" aria-labelledby="backup-question" hidden>
-            <p id="backup-question">Copy the agent config files here, with secrets redacted, into a new folder under local/backups in this store?</p>
+            <p id="backup-question">Create a private, redacted snapshot of these agent configs in the Agent Sync user state directory?</p>
             <div><button class="primary-button" id="backup-confirm-yes" type="button">Confirm</button><button class="secondary-button" id="backup-confirm-no" type="button">Cancel</button></div>
           </div>
           <p class="action-status" id="backup-status" aria-live="polite"></p>

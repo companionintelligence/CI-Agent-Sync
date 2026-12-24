@@ -54,8 +54,8 @@ RUN export HOME="$(mktemp -d)" \
   && rm -rf "$HOME"
 
 # The image: the toolchains and the store, both owned by root, so the console cannot change its
-# own tools or code. The store's local/ folder (rendered config, backups, evidence) is on the data
-# volume.
+# own tools or code. The store's local/ folder (rendered config, evidence) is on the data volume,
+# and backups are in /data/state/backups.
 FROM base
 COPY --from=toolchains --chown=root:root /opt/toolchains /opt/toolchains
 COPY . .

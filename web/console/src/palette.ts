@@ -8,6 +8,7 @@ import { inRepo, peekStatus } from "./status.ts";
 import { clearJobs, currentRepo, shownSpec, store, toggleDrawer } from "./store.ts";
 import { askRunCheck } from "./views/home.ts";
 import { askNewSpec } from "./views/new-spec.ts";
+import { recoveryOffered } from "./views/backups.ts";
 import { runOperation, type Operation } from "./views/operate.ts";
 import { followAgain } from "./views/spec-common.ts";
 import { checkToolsAgain, toolsProbing } from "./views/toolchains.ts";
@@ -112,6 +113,7 @@ function goItems(): Item[] {
   const waiting = waitingCount();
   if (waiting) list.push(go(`Review ${plural(waiting, "change")}`, peekStatus(store.repo)?.read_only ? "Read each change" : "Read each change, then sign off", reviewRoute()));
   list.push(go("Change", "Worktree, pull request and checks", href("change")));
+  if (recoveryOffered()) list.push(go("Backups", "Capture and restore harness configuration", href("backups")));
   const section = (label: string, name: string, detail = "Setup") => go(label, detail, href("setup", { section: name }));
   list.push(
     go("Setup", "Get this machine and the repository ready", href("setup")),

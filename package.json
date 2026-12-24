@@ -45,6 +45,9 @@
     "skills/",
     "blueprints/",
     ".agent-configs/",
+    "NOTICE.md",
+    "THIRD_PARTY.md",
+    "CREDITS.md",
     "!agents/**/*.redacted.*",
     "!agents/vscode/extensions.txt",
     "!scripts/test.rb",
@@ -53,6 +56,9 @@
     "!scripts/spec-containment.mjs",
     "!.agent-configs/specs.toml",
     "!scripts/scan-credentials.sh",
+    "!scripts/package-distributions.sh",
+    "!scripts/smoke-package-recovery.py",
+    "!**/__pycache__/",
     "!web/app.ts",
     "!web/console/src/",
     "!profiles/machines/local.yaml",
@@ -135,6 +141,7 @@
   },
   "dependencies": {
     "effect": "4.1.6",
+    "mcp-remote": "0.18.3",
     "smol-toml": "1.9.1",
     "yaml": "^2.7.0"
   },

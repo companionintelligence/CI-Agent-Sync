@@ -314,6 +314,8 @@ jobs:
           # An empty home, so the runner's own never leaks into doctor or backup output.
           mkdir -p "${smoke}/home"
           export HOME="${smoke}/home"
+          # A backup that captures nothing fails, so give it one config file.
+          mkdir -p "${HOME}/.claude" && printf '{}\n' >"${HOME}/.claude/settings.json"
 
           "${bin}/agent-sync" --help >/dev/null
           "${bin}/agentctl" --help >/dev/null

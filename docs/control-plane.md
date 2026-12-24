@@ -22,6 +22,9 @@ servers. It stores policy and reproducible recipes, not native app state.
 6. `agentctl report --json --from-1password --deploy` writes a portable,
    redacted evidence bundle containing readiness, conformance, harness smoke,
    and the operator contract. It never copies native app state or credentials.
+   It goes to a new folder under `local/reports/`, or to `--output PATH`, read
+   from the folder you run it in. An existing folder needs `--force`, which
+   replaces the bundle's own five files there and leaves everything else.
 7. `agentctl platform preflight --json` performs a read-only platform-wide
    check of repository drift, local service reachability, 1Password auth,
    Tailscale inventory, provider/model fingerprints, and Marketplace promotion
@@ -29,7 +32,9 @@ servers. It stores policy and reproducible recipes, not native app state.
 8. `agentctl platform evidence --strict` saves the preflight and a manifest
    with repository commits, input hashes, and an artifact checksum under the
    ignored `local/evidence/` directory. Treat this as the release bundle
-   envelope; attach fresh Fleet QA and Portal evidence separately.
+   envelope; attach fresh Fleet QA and Portal evidence separately. With
+   `--output PATH`, a `preflight.json` or `manifest.json` that is not from an
+   earlier evidence bundle is replaced only with `--force`.
 9. `agentctl ledger plan|approve|complete|cancel|list` records a short-lived,
    explicit approval before a downstream mutation. The ledger never performs
    the mutation itself. Its rules are in [ledger.md](ledger.md).
@@ -50,11 +55,15 @@ servers. It stores policy and reproducible recipes, not native app state.
    recognised by its manifest and by holding only render's entries. A file
    browser's `.DS_Store`, `Thumbs.db` or `desktop.ini` does not count. In such a
    folder it replaces only the files and folders it writes and keeps the rest.
-   Any other folder needs `--force`, which with `--agent all` deletes everything
-   in it first. `--force` never replaces the file-system root or a folder that
+   Any other folder needs `--force`: with `--agent all` it deletes everything in
+   the folder first, and with one agent it replaces `manifest.json` and the files
+   render writes in that agent's folder. Such a folder stays yours: render leaves
+   `.agent-sync-render-forced.json` in it, and the next render there needs
+   `--force` again. `--force` never replaces the file-system root or a folder that
    holds the home folder or this checkout.
 15. `agentctl sync` distributes only the reviewed manifest into clean target
-   repositories. Applying a sync creates a local rollback backup first. Sync
+   repositories. Applying a sync creates a local rollback backup first, in a new
+   folder for each run. Sync
    refuses a target where `.agent-configs` or a destination path is a symbolic
    link or has a file where a folder belongs, and writes nothing to it.
 

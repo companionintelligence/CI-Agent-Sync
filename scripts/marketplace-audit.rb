@@ -9,6 +9,7 @@ require "json"
 require "open3"
 require "optparse"
 require "yaml"
+require_relative "store_paths"
 
 STORE_ROOT = File.expand_path("..", __dir__)
 CONTRACT_PATH = File.join(STORE_ROOT, "integrations", "marketplace-harnesses.yaml")
@@ -30,9 +31,14 @@ def expand(value, ci_root)
        .gsub("$HOME", Dir.home)
 end
 
+# This also runs on the Ruby that comes with macOS (2.6), which has no YAML.safe_load_file or filter_map.
+def yaml_file(path)
+  YAML.safe_load(File.read(path, encoding: "UTF-8"), aliases: false)
+end
+
 def local_profile
-  path = File.join(STORE_ROOT, "profiles", "machines", "local.yaml")
-  File.file?(path) ? YAML.safe_load_file(path, aliases: false) : {}
+  path = StorePaths.machine_profile
+  File.file?(path) ? yaml_file(path) : {}
 rescue StandardError
   {}
 end
@@ -48,7 +54,7 @@ def add_check(checks, id, status, detail)
 end
 
 def json_file(path)
-  JSON.parse(File.read(path))
+  JSON.parse(File.read(path, encoding: "UTF-8"))
 rescue StandardError => error
   raise "#{path}: #{error.message}"
 end
@@ -58,14 +64,14 @@ def service_by_name(services, name)
 end
 
 def environment_keys(service)
-  Array(service && service["environment"]).filter_map do |entry|
+  Array(service && service["environment"]).map do |entry|
     entry.is_a?(Hash) ? entry["key"] : nil
-  end
+  end.compact
 end
 
 def known_bundles
   path = File.join(STORE_ROOT, "integrations/capability-bundles.yaml")
-  data = YAML.safe_load_file(path, aliases: false) || {}
+  data = yaml_file(path) || {}
   Array(data.dig("bundles")&.keys)
 rescue StandardError
   []
@@ -96,7 +102,7 @@ def latest_release_tag(source_path, prefix)
   output.lines.map(&:strip).find { |tag| tag.match?(pattern) }
 end
 
-contract = YAML.safe_load_file(CONTRACT_PATH, aliases: false)
+contract = yaml_file(CONTRACT_PATH)
 marketplace_root = File.expand_path(options[:marketplace] || ENV["CI_MARKETPLACE_ROOT"] || default_marketplace_root)
 sources_root = options[:sources_root] && File.expand_path(options[:sources_root])
 checks = []
@@ -207,7 +213,7 @@ contract.fetch("harnesses").each do |harness, expected|
       add_check(checks, "#{base_id}.compose.main", "error", "missing service #{expected.dig("compose", "main_service")}")
     end
 
-    images = services.filter_map { |service| service["image"] if service.is_a?(Hash) }
+    images = services.map { |service| service["image"] if service.is_a?(Hash) }.compact
     if images.empty?
       add_check(checks, "#{base_id}.compose.images", "error", "no service images declared")
     else

@@ -15,14 +15,19 @@
 // anywhere else is a local edit and is left alone, and a link whose skill the store no longer has
 // is reported. The .gitignore block never drops a path it listed, so a link left on disk never
 // becomes a file Git could commit.
+//
+// A packaged build (packagedBuild in operations.ts) is replaced by updates, so it links to copies
+// of its skills in the state folder instead, which it keeps up to date (linkSourceDir, copySkill).
 
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { ROOT, readYaml } from "./core.ts";
 import { LINK_RECORD_FILE, readLinkRecord, writeLinkRecord, type LinkEntry, type LinkRecord } from "./link-record.ts";
 import { MANIFEST_FILE, applyManaged, currentText, errorCode, findBlock, isRefused, planManaged, readManifest, resolveInRepo, unionSelection, writeManifest, type BlockTarget, type FileTarget, type ManagedOp, type ManagedTarget, type Manifest } from "./managed-files.ts";
+import { isWithin, packagedBuild } from "./operations.ts";
 import { misplaced } from "./repo-paths.ts";
+import { stateDir } from "./run-log.ts";
 import { REGISTRY_FILE } from "./spec-registry.ts";
 import { BLOCK_BEGIN, BLOCK_END } from "./verification.ts";
 
@@ -164,9 +169,54 @@ function inspect(path: string): Found {
   }
 }
 
+/** The folder skill links point into: the checkout's skills, or the state folder's copies. */
+export function linkSourceDir(): string {
+  return packagedBuild() ? join(stateDir(), "skills") : join(ROOT, "skills");
+}
+
+/** The files of a skill folder, by path relative to it. */
+function skillFiles(dir: string, under = ""): string[] {
+  return readdirSync(join(dir, under), { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? skillFiles(dir, join(under, entry.name)) : [join(under, entry.name)]));
+}
+
+function sameSkill(from: string, to: string): boolean {
+  try {
+    const files = skillFiles(from).sort();
+    return files.join("\0") === skillFiles(to).sort().join("\0") && files.every((file) => readFileSync(join(from, file)).equals(readFileSync(join(to, file))));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Bring the copy of one of this build's skills that links point at up to date, when links point
+ * at copies. Returns the error code when it could not.
+ */
+function copySkill(skill: string): string | undefined {
+  const from = join(ROOT, "skills", skill);
+  const to = join(linkSourceDir(), skill);
+  if (to === from || sameSkill(from, to)) return undefined;
+  const temp = join(dirname(to), `.${skill}.agent-sync-${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+    for (const file of skillFiles(from)) {
+      mkdirSync(dirname(join(temp, file)), { recursive: true });
+      copyFileSync(join(from, file), join(temp, file));
+    }
+    rmSync(to, { recursive: true, force: true });
+    renameSync(temp, to);
+    return undefined;
+  } catch (error) {
+    rmSync(temp, { recursive: true, force: true });
+    // Another process may have copied it meanwhile.
+    return sameSkill(from, to) ? undefined : errorCode(error);
+  }
+}
+
 /** Names of the links in one agent folder that point at this store's skill of the same name. */
 function linksIntoStore(repo: string, dir: string): string[] {
-  const skills = resolve(ROOT, "skills");
+  // A packaged build's links point at the copies; a link into the build itself is found too.
+  const folders = [resolve(linkSourceDir()), resolve(ROOT, "skills")];
   if (misplaced(repo, dir)) return [];
   try {
     return readdirSync(join(repo, dir), { withFileTypes: true })
@@ -174,7 +224,7 @@ function linksIntoStore(repo: string, dir: string): string[] {
       .map((entry) => entry.name)
       .filter((name) => {
         const found = inspect(join(repo, dir, name));
-        return found.kind === "link" && dirname(found.points) === skills && basename(found.points) === name;
+        return found.kind === "link" && folders.includes(dirname(found.points)) && basename(found.points) === name;
       })
       .sort();
   } catch {
@@ -184,7 +234,8 @@ function linksIntoStore(repo: string, dir: string): string[] {
 
 /** Plan one link path against what is there and what the record says CI Agent Sync made. */
 function planLinkAt(repo: string, rel: string, skill: string, wanted: boolean, known: boolean, recorded: LinkEntry | undefined): LinkStep | undefined {
-  const to = join(ROOT, "skills", skill);
+  const to = join(linkSourceDir(), skill);
+  const own = join(ROOT, "skills", skill);
   const step = (status: LinkStatus, detail: string, extra: Partial<LinkStep> = {}): LinkStep => ({ path: rel, skill, status, detail, to, ignore: false, ...extra });
   const dropped = recorded ? { entry: null } : {};
   const stale = `this store no longer has the ${skill} skill; remove the link when you are done with it (rm ${rel}), and .gitignore keeps listing it`;
@@ -198,7 +249,7 @@ function planLinkAt(repo: string, rel: string, skill: string, wanted: boolean, k
   const found = inspect(where);
   if (found.kind === "absent") {
     if (!wanted) return recorded ? step("skip", "no longer here; dropped from the link record", { entry: null }) : undefined;
-    return step("create", `link to this store's skills/${skill}`, { entry: { skill, target: to }, ignore: true });
+    return step("create", to === own ? `link to this store's skills/${skill}` : `link to the state folder's copy of this store's skills/${skill}`, { entry: { skill, target: to }, ignore: true });
   }
   if (found.kind === "other") {
     if (wanted) return step("kept", "something other than a link is here; it is left alone", dropped);
@@ -207,6 +258,10 @@ function planLinkAt(repo: string, rel: string, skill: string, wanted: boolean, k
   if (found.points === resolve(to)) {
     if (!known) return step("skip", stale, { ignore: true });
     return step("present", "already linked", { ignore: true, quiet: !wanted, ...(recorded?.skill === skill && recorded.target === to ? {} : { entry: { skill, target: to } }) });
+  }
+  if (to !== own && found.points === resolve(own)) {
+    if (!known) return step("skip", stale, { ignore: true });
+    return step("upgrade", `linked into the installed CI Agent Sync, which an update replaces; repoint it to the state folder's copy of skills/${skill}`, { from: found.points, entry: { skill, target: to }, ignore: true });
   }
   if (recorded && found.points === resolve(recorded.target)) {
     if (!known) return step("skip", `${stale} (it still points at the checkout it was linked from)`, { ignore: true });
@@ -322,14 +377,16 @@ function gitignoreLines(repo: string): Set<string> {
 const covers = (lines: ReadonlySet<string>, path: string): boolean => lines.has(ignoreLine(path)) || lines.has(path);
 
 /**
- * Plan the links for one project. Reads only. An agent or skill list left undefined is the
- * default (the default agents, every skill); an empty list links nothing.
+ * Plan the links for one project. Writes nothing in it (a packaged build refreshes the copies its
+ * links read). An agent or skill list left undefined is the default (the default agents, every
+ * skill); an empty list links nothing.
  */
 export function planLinks(repoDir: string, options: { agents?: string[]; skills?: string[]; guardrails?: boolean } = {}): LinkPlan {
   const repo = resolve(repoDir);
   const { manifest, problem: manifestProblem } = readManifest(repo);
   const { record, problem: recordProblem } = readLinkRecord(repo);
-  const problem = manifestProblem ?? recordProblem;
+  const self = packagedBuild() && isWithin(repo, ROOT) ? "this is the installed CI Agent Sync, which an update replaces; link skills into your own projects" : undefined;
+  const problem = manifestProblem ?? recordProblem ?? self;
   const targets = projectLinkTargets();
   // Own keys only: `constructor` or `__proto__` is no agent, though every object answers to it.
   const agents = unique(options.agents ?? targets.default_agents).filter((agent) => Object.hasOwn(targets.agents, agent));
@@ -339,6 +396,7 @@ export function planLinks(repoDir: string, options: { agents?: string[]; skills?
   const ops: LinkOp[] = [];
   if (manifestProblem) ops.push({ kind: "managed", path: MANIFEST_FILE, status: "kept", detail: `${manifestProblem}; nothing will be written` });
   if (recordProblem) ops.push({ kind: "managed", path: LINK_RECORD_FILE, status: "kept", detail: `${recordProblem}; nothing will be written` });
+  if (self) ops.push({ kind: "managed", path: MANIFEST_FILE, status: "kept", detail: `${self}; nothing will be written` });
 
   // The selection's links first, then every link the record holds or that points into this
   // store from any agent folder, so none is forgotten when the selection or the store changes.
@@ -353,6 +411,8 @@ export function planLinks(repoDir: string, options: { agents?: string[]; skills?
   for (const dir of unique(agents.map((agent) => targets.agents[agent].dir))) for (const id of skills) visit(`${dir}/${id}`, id, true);
   for (const rel of Object.keys(record.links).sort()) visit(rel, record.links[rel].skill, false);
   for (const dir of unique(Object.values(targets.agents).map((config) => config.dir))) for (const name of linksIntoStore(repo, dir)) visit(`${dir}/${name}`, name, false);
+  // An update of a packaged build reaches the skills its links already read.
+  for (const step of steps) if (step.status === "present") copySkill(step.skill);
 
   const managedTargets: ManagedTarget[] = [];
   const kindOf = new Map<string, LinkOp["kind"]>();
@@ -444,6 +504,8 @@ function repoint(path: string, from: string, to: string): { status: LinkStatus; 
 function makeLink(repo: string, step: LinkStep): { status: LinkStatus; detail: string } {
   const path = resolveInRepo(repo, step.path, { link: true, direct: true });
   if (typeof path !== "string") return { status: "kept", detail: `${path.problem}; nothing linked` };
+  const uncopied = copySkill(step.skill);
+  if (uncopied) return { status: "kept", detail: `not linked: the skill could not be copied to the state folder (${uncopied})` };
   if (step.status === "upgrade") return repoint(path, step.from!, step.to);
   try {
     mkdirSync(dirname(path), { recursive: true });

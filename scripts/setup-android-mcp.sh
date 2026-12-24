@@ -13,7 +13,8 @@ APP_ID="com.danielealbano.androidremotecontrolmcp"
 ADB_ACTION="${APP_ID}.ADB_CONFIGURE"
 ADB_RECEIVER="${APP_ID}/${APP_ID}.services.mcp.AdbConfigReceiver"
 ADB_TRAMPOLINE="${APP_ID}/${APP_ID}.services.mcp.AdbServiceTrampolineActivity"
-CLAUDE_CONFIG="${HOME}/.claude.json"
+CLAUDE_CONFIG="${CLAUDE_CONFIG_DIR:-${HOME}}/.claude.json"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -40,8 +41,8 @@ Commands:
   status     Read-only: 1Password item and Claude Code connector per device.
   store      Save a device token in 1Password. --generate creates a new UUID;
              --paste reads one with echo off (copy it from the app's Server tab).
-  install    Register each connector in Claude Code (user scope) with its token
-             from 1Password. Prints a plan unless --apply is given.
+  install    Register or migrate Claude Code connectors to runtime injection.
+             Prints a plan unless --apply is given.
   verify     Send an authenticated ping and print HTTP codes. Uses each tailnet URL,
              or USB with --serial (needs exactly one --device).
   provision  Set the token on a USB-attached device over adb. Prints a plan
@@ -172,10 +173,12 @@ cmd_store() {  # $1 slug, $2 generate|paste
 }
 
 cmd_install() {
-  local entry token url
+  local entry url replace_url
+  local -a config_args=()
+  local skipped=0
   require_op
   if [[ "$APPLY" == true ]]; then
-    need claude
+    need node
   fi
   for entry in "${DEVICES[@]}"; do
     parse_entry "$entry"
@@ -184,22 +187,27 @@ cmd_install() {
     url="http://${DEV_HOST}:8080/mcp"
     if ! item_exists "$ITEM"; then
       printf 'skip %s: 1Password item %s not found (run store first)\n' "$DEV_NAME" "$ITEM"
+      skipped=1
       continue
     fi
     if [[ "$APPLY" != true ]]; then
-      printf 'plan %s: register %s with the token from %s\n' "$DEV_NAME" "$url" "$ITEM"
+      printf 'plan %s: register runtime credential reference for %s\n' "$DEV_NAME" "$ITEM"
       continue
     fi
-    token="$(read_token "$ITEM")"
-    check_token "$token" "$ITEM"
-    claude mcp remove --scope user "$DEV_NAME" >/dev/null 2>&1 || true
-    claude mcp add --transport http --scope user "$DEV_NAME" "$url" --header "Authorization: Bearer ${token}" >/dev/null
-    unset token
-    printf 'registered %s -> %s (token from %s, value not shown)\n' "$DEV_NAME" "$url" "$ITEM"
+    replace_url=no
+    local override_var="ANDROID_HOST_$(printf '%s' "$DEV_SLUG" | tr 'a-z-' 'A-Z_')"
+    if [[ -n "${!override_var:-}" || -n "${CI_TAILNET_DNS_SUFFIX:-}" ]]; then
+      replace_url=yes
+    fi
+    config_args+=("$DEV_NAME" "$url" "op://${VAULT}/${ITEM}/credential" "$replace_url")
   done
   if [[ "$APPLY" != true ]]; then
     printf 'Plan only. Re-run with --apply to update the Claude Code user config.\n'
+  elif (("${#config_args[@]}" > 0)); then
+    node "$SCRIPT_DIR/android-mcp.mjs" configure "$CLAUDE_CONFIG" "$(command -v op)" "${config_args[@]}"
+    printf 'Configured %s Claude Code connector(s) for runtime authentication.\n' "$((${#config_args[@]} / 4))"
   fi
+  return "$skipped"
 }
 
 cmd_verify() {

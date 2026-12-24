@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { hostname, platform as nodePlatform } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   HOME,
   ROOT,
@@ -18,6 +18,7 @@ import {
   sha256,
   writeJson,
 } from "./core.ts";
+import { defaultOutput, installedOutputReason, machineProfile, printable } from "./operations.ts";
 
 type Status = "ok" | "warn" | "error" | "info";
 type JsonRecord = Record<string, unknown>;
@@ -139,7 +140,7 @@ function gitFacts(repoPath: string, defaultBranch: string): RepoEvidence {
 }
 
 function workspaceRoot(): string {
-  const profile = join(ROOT, "profiles", "machines", "local.yaml");
+  const profile = machineProfile();
   try {
     const config = existsSync(profile) ? readYaml<JsonRecord>(profile) : {};
     const paths = isRecord(config.paths) ? config.paths : {};
@@ -259,7 +260,7 @@ async function probeEndpoint(id: string, baseUrl: string, paths: string[]): Prom
 }
 
 function localEndpoint(name: string, fallback: string): string {
-  const profile = join(ROOT, "profiles", "machines", "local.yaml");
+  const profile = machineProfile();
   try {
     const config = existsSync(profile) ? readYaml<JsonRecord>(profile) : {};
     const endpoints = isRecord(config.endpoints) ? config.endpoints : {};
@@ -414,16 +415,44 @@ export async function platformPreflight(options: { strict?: boolean } = {}): Pro
   return { exitCode, result };
 }
 
+const EVIDENCE_FILES = ["preflight.json", "manifest.json"];
+
+// A manifest.json that lists preflight.json is one evidence wrote. Any other may be the folder's own.
+function earlierEvidence(folder: string): boolean {
+  try {
+    const manifest = JSON.parse(readFileSync(join(folder, "manifest.json"), "utf8"));
+    return manifest.artifacts.some((artifact: { path?: unknown }) => artifact?.path === "preflight.json");
+  } catch {
+    return false;
+  }
+}
+
+// Resolved here: writeJson and sha256 take a relative path from ROOT, and mkdirSync does not.
 function evidenceOutput(value: string | undefined): string {
-  if (value) return expandPath(value);
-  return join(ROOT, "local", "evidence", new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14));
+  return value ? resolve(expandPath(value)) : defaultOutput("evidence", new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14));
+}
+
+// Why evidence must not be written to `output`, or null.
+export function evidenceRefusal(output: string, force: boolean): string | null {
+  const installed = installedOutputReason(output);
+  if (installed) return `Refusing to write evidence to ${output}: ${installed}`;
+  const taken = EVIDENCE_FILES.filter((name) => lstatSync(join(output, name), { throwIfNoEntry: false }));
+  if (!taken.length || force || earlierEvidence(output)) return null;
+  return `Refusing to replace ${taken.join(" and ")} in ${output}: the folder holds no earlier evidence bundle. Choose another --output, or pass --force.`;
 }
 
 export async function platformCommand(args: string[]): Promise<number> {
   const target = args[0] || "preflight";
   const parsed = parseArgs(args.slice(1));
   if (!["preflight", "evidence"].includes(target)) {
-    console.error("Usage: agentctl platform preflight|evidence [--json] [--strict] [--output PATH]");
+    console.error("Usage: agentctl platform preflight|evidence [--json] [--strict] [--output PATH] [--force]");
+    return 2;
+  }
+  // Where evidence goes is settled first, so a refusal does not wait for the preflight.
+  const output = target === "evidence" ? evidenceOutput(parsed.values.get("--output")) : "";
+  const refused = output ? evidenceRefusal(output, parsed.flags.has("--force")) : null;
+  if (refused) {
+    console.error(printable(refused));
     return 2;
   }
   const preflight = await platformPreflight({ strict: parsed.flags.has("--strict") });
@@ -437,8 +466,9 @@ export async function platformCommand(args: string[]): Promise<number> {
     return preflight.exitCode;
   }
 
-  const output = evidenceOutput(parsed.values.get("--output"));
   mkdirSync(output, { recursive: true });
+  // Replaced, not written into, so a link in the place of one is not followed.
+  for (const name of EVIDENCE_FILES) rmSync(join(output, name), { force: true });
   const preflightPath = join(output, "preflight.json");
   writeJson(preflightPath, preflight.result);
   const manifest = {

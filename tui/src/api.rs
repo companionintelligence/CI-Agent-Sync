@@ -1466,7 +1466,7 @@ impl Client {
         self.act(confirmed, "render", serde_json::json!({}), ACTION_TIMEOUT)
     }
 
-    /// Copy the agent configs into `local/backups/`, redacting credential values.
+    /// Copy the agent configs into the Agent Sync user state directory, redacting credential values.
     pub fn backup(&self, confirmed: Confirmed) -> ApiResult<ActionResult> {
         self.act(confirmed, "backup", serde_json::json!({}), ACTION_TIMEOUT)
     }

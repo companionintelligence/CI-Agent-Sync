@@ -8,10 +8,11 @@ require "optparse"
 require "pathname"
 require "yaml"
 require_relative "path_containment"
+require_relative "store_paths"
 
 STORE_ROOT = File.expand_path("..", __dir__)
 MANIFEST_PATH = File.join(STORE_ROOT, "sync", "manifest.yaml")
-DEFAULT_TARGETS_PATH = File.join(STORE_ROOT, "sync", "targets.yaml")
+DEFAULT_TARGETS_PATH = StorePaths.targets_file
 
 options = {
   apply: false,
@@ -27,11 +28,16 @@ OptionParser.new do |parser|
   parser.on("--apply", "Apply the reviewed plan") { options[:apply] = true }
   parser.on("--prune", "Apply explicit manifest deletions") { options[:prune] = true }
   parser.on("--no-backup", "Do not create a rollback backup before applying") { options[:backup] = false }
-  parser.on("--backup-dir PATH", "Write rollback backups under PATH") { |value| options[:backup_dir] = File.expand_path(value) }
+  parser.on("--backup-dir PATH", "Write rollback backups under PATH, a new folder for each run") { |value| options[:backup_dir] = File.expand_path(value) }
   parser.on("--target PATH", "Sync one target repository") { |value| options[:explicit_targets] << value }
   parser.on("--targets FILE", "Read machine-local targets from FILE") { |value| options[:targets] = File.expand_path(value) }
   parser.on("--json", "Print machine-readable results") { options[:json] = true }
-  parser.on("--help") { puts parser; exit 0 }
+  parser.on("--help") do
+    puts parser
+    puts "Without --target or --targets, the targets are read from #{DEFAULT_TARGETS_PATH}"
+    puts "Exit 3: no target to sync, or one skipped for uncommitted changes or a detached HEAD."
+    exit 0
+  end
 end.parse!
 
 abort "--prune requires --apply" if options[:prune] && !options[:apply]
@@ -73,8 +79,12 @@ end
 def backup_existing!(source, destination, seen)
   return if seen.include?(source) || !File.exist?(source)
 
-  FileUtils.mkdir_p(File.dirname(destination))
-  FileUtils.cp_r(source, destination)
+  # A copy that is there already holds older contents, and is never written over.
+  copy = destination
+  number = 0
+  copy = "#{destination}.#{number += 1}" while File.exist?(copy) || File.symlink?(copy)
+  FileUtils.mkdir_p(File.dirname(copy))
+  FileUtils.cp_r(source, copy)
   seen << source
 end
 
@@ -136,10 +146,23 @@ target_entries = if options[:explicit_targets].any?
                  end
 
 if target_entries.empty?
-  message = "No targets configured. Copy sync/targets.yaml.example to sync/targets.yaml or pass --target PATH."
-  puts(options[:json] ? JSON.generate("targets" => [], "message" => message) : message)
-  exit 0
+  example = File.join(STORE_ROOT, "sync", "targets.yaml.example")
+  file = options[:targets]
+  if StorePaths::INSTALLED
+    # The state folder is made, so the copy the message asks for works.
+    StorePaths.prepare_state_dir if file == DEFAULT_TARGETS_PATH
+  else
+    example, file = [example, file].map { |path| path.delete_prefix("#{STORE_ROOT}/") }
+  end
+  message = "No targets configured. Copy #{example} to #{file} or pass --target PATH."
+  summary = { "total" => 0, "eligible" => 0, "changed" => 0, "skipped" => 0, "failed" => 0, "by_status" => {} }
+  puts(options[:json] ? JSON.generate("apply" => options[:apply], "prune" => options[:prune], "targets" => [], "summary" => summary, "message" => message) : message)
+  exit 3
 end
+
+# One folder per run, so a later run cannot replace what an earlier one kept.
+run = "#{Time.now.utc.strftime("%Y%m%d-%H%M%S")}-#{Process.pid}"
+backup_root = options[:backup_dir] ? File.join(options[:backup_dir], run) : StorePaths.local("sync-backups", run)
 
 results = []
 target_entries.each do |entry|
@@ -191,8 +214,8 @@ target_entries.each do |entry|
     next
   end
 
-  target_id = name.gsub(/[^A-Za-z0-9_.-]/, "_")
-  backup_root = options[:backup_dir] || File.join(STORE_ROOT, "local", "sync-backups", Time.now.utc.strftime("%Y%m%d-%H%M%S"))
+  # Targets in different places can have the same name, so the path is part of the folder's.
+  target_id = "#{name.gsub(/[^A-Za-z0-9_.-]/, "_")}-#{Digest::SHA256.hexdigest(target_root)[0, 8]}"
   backup_seen = []
 
   # Plan every path first, so a refusal stops the target before anything is written.
@@ -252,6 +275,7 @@ target_entries.each do |entry|
 
   result["backup"] = File.join(backup_root, target_id) if options[:apply] && options[:backup]
   if options[:apply]
+    StorePaths.prepare_state_dir if options[:backup] && !options[:backup_dir]
     copies.each do |source, destination, relative|
       if options[:backup] && File.exist?(destination)
         backup_destination = File.join(backup_root, target_id, relative)
@@ -273,6 +297,19 @@ target_entries.each do |entry|
   results << result
 end
 
+by_status = results.group_by { |result| result.fetch("status") }.transform_values(&:length)
+eligible = by_status.values_at("planned", "applied").compact.sum
+skipped = by_status.values_at("skipped-dirty", "skipped-detached", "disabled").compact.sum
+failed = results.length - eligible - skipped
+summary = {
+  "total" => results.length,
+  "eligible" => eligible,
+  "changed" => results.count { |result| %w[planned applied].include?(result["status"]) && result["changes"].any? },
+  "skipped" => skipped,
+  "failed" => failed,
+  "by_status" => by_status,
+}
+
 unless options[:json]
   puts(options[:apply] ? "Applied reviewed agent-config sync" : "Agent-config sync plan (dry run)")
   results.each do |result|
@@ -280,12 +317,17 @@ unless options[:json]
     result["changes"].each do |change|
       puts "    #{change["action"]}: #{change["destination"]} (#{change["id"]})"
     end
+    puts "    replaced files are kept in #{result["backup"]}" if result["backup"] && File.directory?(result["backup"])
     result["refused"].each { |refusal| puts "    refused: #{refusal["destination"]} (#{refusal["reason"]})" }
     puts "    note: sync writes nothing to this target until every refused path is a real file or folder inside it" if result["status"] == "refused"
     result["skipped"].each { |reason| puts "    note: #{reason}" }
   end
+  puts "Targets: #{eligible} eligible, #{summary['changed']} with changes, #{skipped} skipped, #{failed} failed"
 else
-  puts JSON.pretty_generate("apply" => options[:apply], "prune" => options[:prune], "targets" => results)
+  puts JSON.pretty_generate("apply" => options[:apply], "prune" => options[:prune], "targets" => results, "summary" => summary)
 end
 
-exit 1 if results.any? { |result| %w[invalid missing not-git refused].include?(result["status"]) }
+exit 1 if failed.positive?
+# An explicit per-repo opt-out is expected. Dirty/detached targets and a plan
+# with no eligible targets are incomplete, including when the other targets succeeded.
+exit 3 if eligible.zero? || by_status.key?("skipped-dirty") || by_status.key?("skipped-detached")

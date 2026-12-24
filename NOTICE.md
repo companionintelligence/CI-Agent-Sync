@@ -8,7 +8,7 @@ for acknowledgements.
 <!-- hand-authored: do not regenerate this section -->
 ## What the container image redistributes
 
-The image built by [Dockerfile](Dockerfile) carries other projects' programs.
+The image built by the repository's Dockerfile carries other projects' programs.
 The last column of the table says where each licence text is in the image. Only
 licence texts are in backquotes there, each written as one of these:
 
@@ -63,6 +63,29 @@ The table lists what has been found so far, and is not proven complete: the Rust
 crates and C libraries in the binaries, the Java libraries in apalache.jar and
 the .NET packages in Dafny still have to be listed in full. Before the first
 publish, check too what the LGPL parts of cvc5 and V8 ask beyond their texts.
+<!-- end hand-authored -->
+
+<!-- hand-authored: do not regenerate this section -->
+## What the local distributions redistribute
+
+In a checkout, `scripts/package-distributions.sh` builds the native macOS bundle,
+the macOS desktop app and the context for the image in `packaging/Dockerfile`.
+They carry:
+
+- **Node.js.** The bundle and the app hold the official macOS binary of Node.js,
+  with its licence, and those of the libraries in it, at `runtime/LICENSE`. The
+  image takes Node.js from the official `node` image, with its licence at
+  `/usr/local/LICENSE`, and Debian packages with theirs under `/usr/share/doc`.
+- **npm packages.** The production dependencies in `package-lock.json`
+  (mcp-remote, effect, smol-toml, yaml and what they depend on), each in its own
+  folder under `node_modules` with the licence text it ships. Two ship no licence
+  file: cookie-signature 1.0.7 (MIT, Copyright (c) 2012 LearnBoost; its
+  Readme.md has the text) and strict-url-sanitise 0.0.1 (MIT by Glen Maddern, as
+  its package.json declares).
+- **Fonts.** Manrope, JetBrains Mono and Archivo Black, under the SIL Open Font
+  License 1.1, with each one's text beside it in `web/assets/ci-common/fonts`.
+- **Rust crates**, in the desktop app. `LICENSES-rust.txt` in the app lists each
+  one, its licence, where its source is and the licence texts it ships.
 <!-- end hand-authored -->
 
 ## Copyleft and reciprocal-licence dependencies

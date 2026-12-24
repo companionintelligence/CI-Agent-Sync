@@ -398,11 +398,16 @@ vscode_audit() {
   if [[ -f "$mcp_file" ]]; then
     typeset server_count="$(ruby -rjson -e 'j=JSON.parse(File.read(ARGV[0])); puts j.fetch("servers", {}).length' "$mcp_file" 2>/dev/null || print 0)"
     print "  user MCP config: $server_count server(s)"
-    if rg -q '@latest|C:\\\\Users\\\\|"command"[[:space:]]*:[[:space:]]*"other"|CI-Hub|terminal.autoApprove' "$mcp_file" "$settings_file" 2>/dev/null; then
-      print "  warning: stale, unpinned, platform-specific, or one-off entries detected"
-    else
-      print "  MCP/settings drift scan: clean"
-    fi
+    # grep, not rg: a Mac has no ripgrep of its own, and a scan that did not run is not clean.
+    typeset -a scanned=("$mcp_file")
+    [[ -f "$settings_file" ]] && scanned+=("$settings_file")
+    typeset found=0
+    grep -qE '@latest|C:\\\\Users\\\\|"command"[[:space:]]*:[[:space:]]*"other"|CI-Hub|terminal.autoApprove' "${scanned[@]}" 2>/dev/null || found=$?
+    case $found in
+      0) print "  warning: stale, unpinned, platform-specific, or one-off entries detected" ;;
+      1) print "  MCP/settings drift scan: clean" ;;
+      *) print "  MCP/settings drift scan: not run, because a file could not be read" ;;
+    esac
   else
     print "  user MCP config: missing"
   fi
@@ -417,11 +422,11 @@ vscode_audit() {
 repos_inventory() {
   typeset manifest="$STORE_ROOT/repos/companionintelligence.yaml"
   [[ -f "$manifest" ]] || { print -u2 "Missing repository manifest: $manifest"; return 2; }
-  ruby -ryaml -ropen3 -e '
+  ruby -ryaml -ropen3 -r"$STORE_ROOT/scripts/store_paths" -e '
     manifest = YAML.load_file(ARGV[0])
     ci_root = ENV.fetch("CI_ROOT", File.join(Dir.home, "devel", "ci"))
     expand = ->(value) { value.to_s.gsub("${CI_ROOT}", ci_root).gsub("${HOME}", Dir.home) }
-    profile_path = File.join(File.dirname(ARGV[0]), "..", "profiles", "machines", "local.yaml")
+    profile_path = StorePaths.machine_profile
     profile = File.file?(profile_path) ? YAML.load_file(profile_path) : {}
     paths = profile.fetch("paths", {})
     overrides = {
@@ -453,7 +458,7 @@ repos_sync() {
 }
 
 render_store() {
-  ruby "$STORE_ROOT/scripts/render.rb" "$@"
+  "$STORE_ROOT/bin/agentctl" render "$@"
 }
 
 sync_store() {
@@ -466,7 +471,7 @@ doctor_store() {
 
 fallbacks_store() {
   ruby -ryaml -e '
-    data = YAML.safe_load_file(ARGV[0], aliases: false)
+    data = YAML.safe_load(File.read(ARGV[0], encoding: "UTF-8"), aliases: false)
     policy = data.fetch("policy")
     providers = data.fetch("providers")
     chains = data.fetch("chains")
@@ -589,6 +594,12 @@ snapshot_file() {
 }
 
 snapshot() {
+  # It writes into this folder. An update replaces an installed build, and a write inside the
+  # desktop app breaks its signature.
+  if [[ ! -e "$STORE_ROOT/.git" && ( ! -f "$STORE_ROOT/src/cli.ts" || "$STORE_ROOT" == */Cellar/* ) ]]; then
+    print -u2 "This is an installed Agent Sync, and snapshot writes into its own folder. Run it from a source checkout."
+    return 1
+  fi
   typeset support="$HOME/Library/Application Support"
   typeset hermes_config="$(hermes_config_path)"
   snapshot_file "$hermes_config" hermes/current.redacted.yaml
@@ -615,6 +626,19 @@ snapshot() {
   fi
   print "Wrote redacted snapshots under agents/."
 }
+
+# Help only prints: it is answered before any command runs, so nothing is written, started or read
+# from a secret store. What follows -- belongs to the program that `with` runs.
+for arg in "$@"; do
+  [[ "$arg" == "--" ]] && break
+  [[ "$arg" == "--help" || "$arg" == "-h" ]] || continue
+  case "${1:-}" in
+    render) print -r -- "Usage: agent-store render [--agent all|vscode|workspace|aider-desk] [--machine NAME] [--output PATH] [--force]" ;;
+    sync) sync_store --help ;;
+    *) usage ;;
+  esac
+  exit 0
+done
 
 case "${1:-}" in
   inventory) inventory ;;
