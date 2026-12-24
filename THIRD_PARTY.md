@@ -5,11 +5,11 @@ Every direct dependency declared in this repository's manifests — both
 each group. Transitive dependencies are not listed; resolve them with your
 package manager's own `licenses` command.
 
-**9 direct dependencies** across 4 licence groups.
+**10 direct dependencies** across 4 licence groups.
 
 | Licence      | Count |
 | ------------ | ----: |
-| MIT          |     5 |
+| MIT          |     6 |
 | Apache-2.0   |     2 |
 | BSD-3-Clause |     1 |
 | ISC          |     1 |
@@ -21,6 +21,7 @@ package manager's own `licenses` command.
 3. [`ajv`](https://github.com/ajv-validator/ajv) `8.20.0` — dev
 4. [`effect`](https://github.com/Effect-TS/effect) `4.1.6` — runtime
 5. [`esbuild`](https://github.com/evanw/esbuild) `0.28.2` — dev
+6. [`mcp-remote`](https://github.com/punkpeye/mcp-remote) `0.18.3` — runtime
 
 ## Apache-2.0
 

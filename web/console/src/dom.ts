@@ -189,6 +189,7 @@ export function statusTone(status: string | undefined): Tone {
     case "missing":
     case "draft":
     case "trial":
+    case "partial":
       return "warn";
     case "error":
     case "violation":

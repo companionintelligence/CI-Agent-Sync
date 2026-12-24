@@ -10,7 +10,7 @@ set -eu
 store=/opt/ci-agent-sync
 data=/data
 
-# The console writes its home, state and the store's local/ folder (render, backup, evidence).
+# The console writes its home, state (backups among it) and the store's local/ folder (render, evidence).
 # The workspace, /data/repos, may be a folder the owner binds, even read-only.
 for folder in home state local repos; do
   if ! mkdir -p "$data/$folder" 2>/dev/null || { [ "$folder" != repos ] && [ ! -w "$data/$folder" ]; }; then

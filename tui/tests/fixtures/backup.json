@@ -1,9 +1,9 @@
 {
   "kind": "backup",
   "status": "ok",
-  "message": "Created redacted agent backup: <store>/local/backups/20261203203616",
+  "message": "Created redacted agent backup: ~/.local/state/ci-agent-sync/backups/20261203203616",
   "data": {
-    "output": "<store>/local/backups/20261203203616",
+    "output": "~/.local/state/ci-agent-sync/backups/20261203203616",
     "records": [
       {
         "path": "hermes/config.yaml",

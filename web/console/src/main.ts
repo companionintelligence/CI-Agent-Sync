@@ -1,4 +1,4 @@
-// CI Agent Sync console: one shell and five screens (Home, Change, Spec, Setup, New app), addressed
+// CI Agent Sync console: one shell and six screens (Home, Change, Spec, Setup, New app, Backups), addressed
 // by the hash (routes.ts). The same bundle runs in a browser tab and inside the desktop
 // shell's window.
 //
@@ -21,6 +21,7 @@ import { askRunCheck, homePending, homeView, SPEC_MARKS } from "./views/home.ts"
 import { askNewSpec } from "./views/new-spec.ts";
 import { setupPending, setupView } from "./views/setup.ts";
 import { askLinkSkills } from "./views/skills.ts";
+import { backupsView, recoveryOffered } from "./views/backups.ts";
 import { changeView } from "./views/change.ts";
 import { newAppView } from "./views/blueprints.ts";
 import { specView } from "./views/spec-screen.ts";
@@ -38,6 +39,7 @@ const SCREENS: Readonly<Record<ScreenId, Screen>> = {
   change: { title: "Change", render: changeView },
   spec: { title: "Spec", render: specView, pending: () => h("div", { class: "view spec-screen" }, h("div", { class: "loading" }, "Loading…")) },
   setup: { title: "Setup", render: setupView, pending: setupPending },
+  backups: { title: "Backups", render: backupsView },
   new: { title: "New app", render: () => newAppView() },
 };
 
@@ -177,6 +179,7 @@ function sidebarContent(id: ScreenId): Child[] {
       h("a", { class: "side-link", href: href("change"), "data-focus": "nav:change", "aria-current": current("change") }, "Change"),
       h("a", { class: "side-link", href: href("new"), "data-focus": "nav:new", "aria-current": current("new") }, "New app"),
       h("a", { class: "side-link", href: href("setup"), "data-focus": "nav:setup", "aria-current": current("setup") }, h("span", null, "Setup"), " ", h("span", { class: "side-count" }, setupCount())),
+      recoveryOffered() ? h("a", { class: "side-link", href: href("backups"), "data-focus": "nav:backups", "aria-current": current("backups") }, "Backups") : null,
       h("button", { class: "palette-trigger", type: "button", "data-focus": "nav:search", onclick: () => openPalette() }, h("span", null, "Search"), h("kbd", null, navigator.platform.includes("Mac") ? "⌘K" : "Ctrl K")),
       h(
         "div",
@@ -346,7 +349,7 @@ function renderChrome(): void {
   const { id, params } = parseHash();
   const title = id === "spec" ? specOnScreen(params)?.title ?? "Spec" : SCREENS[id].title;
   document.title = `${title} · CI Agent Sync`;
-  if (store.catalog) askChromeData();
+  if (store.catalog && id !== "backups") askChromeData();
   renderSidebar(id, params);
   keepFocus(shell.topbar, () => mount(shell.topbar, ...topbarContent(title)));
   const drawerHadFocus = shell.drawer.contains(document.activeElement);
@@ -474,19 +477,26 @@ function show(key: string, view: Child): void {
 
 async function renderView(): Promise<void> {
   const content = shell.content;
-  if (store.error) {
+  const { id, params } = parseHash();
+  // Each drawing supersedes the one before, also one that returns at once below: a screen
+  // still on its way must not land over what is shown now.
+  const token = ++renderToken;
+  // Backups holds what was typed, previewed and answered in its own elements, and a redraw
+  // would drop them: while the view is on screen it stays as it is.
+  if (id === "backups" && content.querySelector(".backups")) return;
+  // Recovery can run with no repositories, and should be available while the repository
+  // inventory is unavailable or still loading.
+  if (store.error && id !== "backups") {
     const help = inHub() ? h("p", null, HUB_OFFLINE_HELP) : h("p", null, "Start it with ", h("code", null, "./bin/agent-atlas --open"), " and reload.");
     mount(content, h("div", { class: "empty error" }, h("strong", null, "The console server did not answer"), h("p", null, store.error), help));
     return;
   }
-  if (!store.catalog) {
+  if (!store.catalog && id !== "backups") {
     mount(content, h("div", { class: "loading" }, "Loading…"));
     return;
   }
-  const { id, params } = parseHash();
   const drawn = takeAction(id, params);
   const screen = SCREENS[id];
-  const token = ++renderToken;
   // A screen or a repository not on screen yet says so while its data is on the way.
   if (screen.pending && (shownRepo !== store.repo || shownKey.split("\n")[0] !== id)) {
     show(pageKey(id, params), screen.pending());
@@ -534,11 +544,21 @@ if (app) {
   restoreAfterSignIn();
   mount(app, shell.sidebar, h("div", { class: "workspace" }, shell.topbar, shell.content), shell.drawer);
   applyTheme(localStorage.getItem(THEME_KEY) || "system");
+  let booted = false;
+  const loadRepositories = () => {
+    if (booted) return;
+    booted = true;
+    void boot().catch((error) => {
+      store.error = error instanceof Error ? error.message : String(error);
+      schedule("view");
+    });
+  };
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(localStorage.getItem(THEME_KEY) || "system"));
   window.addEventListener("hashchange", () => {
     // An address on Setup asks for the checklist again: its commands are run in a terminal,
     // and a section reads the repository afresh, which an older checklist would contradict.
     if (resolveHash(window.location.hash).id === "setup") forgetSetup();
+    loadRepositories();
     schedule("view");
   });
   window.addEventListener("keydown", (event) => {
@@ -552,8 +572,5 @@ if (app) {
   });
   schedule("view");
   startLive();
-  boot().catch((error) => {
-    store.error = error instanceof Error ? error.message : String(error);
-    schedule("view");
-  });
+  loadRepositories();
 }

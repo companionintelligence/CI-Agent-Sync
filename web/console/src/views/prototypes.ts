@@ -14,7 +14,7 @@
 import { confirmDialog, copy, emptyState, h, keepFocus, mount, pill, toast, type Child } from "../dom.ts";
 import { ApiError, act, get } from "../api.ts";
 import { refreshDots, store, track } from "../store.ts";
-import { loadStatus } from "../status.ts";
+import { loadStatus, peekStatus } from "../status.ts";
 import { COMMENT_MODE_MESSAGE, NOTE_LIMITS, NOTES_FILE, isCommentPoint, mergeNotes, validateNotes, type CommentPoint, type PrototypeNote } from "../../../../src/prototype-notes.ts";
 import { specHref } from "./spec-common.ts";
 import { framedBy, holdsUnsaved, reloadFrame } from "../hub.ts";
@@ -399,12 +399,14 @@ export async function prototypesLens(repo: string, params: URLSearchParams): Pro
       for (const [key, edit] of edits) if (edit.repo === repo) edits.delete(key);
       draw();
     } }, "Discard");
+    const readOnly = peekStatus(repo)?.read_only;
     keepFocus(footer, () => mount(
       footer,
+      readOnly ? h("p", { class: "rule-notice tone-warn" }, readOnly) : null,
       state.issue ? h("p", { class: "rule-notice tone-warn", role: "alert" }, state.issue) : null,
       h("div", { class: "proto-save-bar" },
         h("span", { class: "muted small", "aria-live": "polite" }, unsaved ? `${unsaved} unsaved change${unsaved === 1 ? "" : "s"} · ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed` : `Saved in ${NOTES_FILE}`),
-        h("div", { class: "row wrap" }, discard, h("button", { class: "primary-button", type: "button", disabled: !unsaved || Boolean(state.issue), onclick: () => void save() }, "Save notes"), copyButton)),
+        h("div", { class: "row wrap" }, discard, h("button", { class: "primary-button", type: "button", disabled: !unsaved || Boolean(state.issue) || readOnly !== undefined, onclick: () => void save() }, "Save notes"), copyButton)),
     ));
   };
 

@@ -9,7 +9,7 @@
 import { confirmDialog, copy, h, mount, toast } from "../dom.ts";
 import { ApiError, api, type LiterateSpec } from "../api.ts";
 import { emit, store, track } from "../store.ts";
-import { forgetStatus } from "../status.ts";
+import { forgetStatus, peekStatus } from "../status.ts";
 import { diffView } from "../diff-view.ts";
 import { holdsUnsaved } from "../hub.ts";
 import { lineDiff } from "../../../../src/line-diff.ts";
@@ -48,6 +48,8 @@ export async function sourceLens(repo: string, spec: Pick<LiterateSpec, "file">)
     const draft = drafts.get(key);
     return draft !== undefined && draft.base !== source.base;
   };
+  // Where nothing can be written, the text can still be read and copied, and Save says why not.
+  const readOnly = peekStatus(repo)?.read_only;
   const status = h("span", { class: "muted small" });
   const notice = h("div", { class: "source-notice-slot" });
   const area = h("textarea", {
@@ -77,7 +79,7 @@ export async function sourceLens(repo: string, spec: Pick<LiterateSpec, "file">)
 
   function describe(): void {
     status.textContent = `${spec.file} · ${area.value.split("\n").length} lines${drafts.has(key) ? " · unsaved changes" : ""}`;
-    save.disabled = stale();
+    save.disabled = stale() || readOnly !== undefined;
     drawNotice();
   }
 
@@ -155,5 +157,5 @@ export async function sourceLens(repo: string, spec: Pick<LiterateSpec, "file">)
   }
 
   describe();
-  return h("div", { class: "source" }, notice, h("div", { class: "source-bar" }, status, h("div", { class: "row" }, discard, save)), area);
+  return h("div", { class: "source" }, readOnly ? h("p", { class: "rule-notice tone-warn" }, readOnly) : null, notice, h("div", { class: "source-bar" }, status, h("div", { class: "row" }, discard, save)), area);
 }

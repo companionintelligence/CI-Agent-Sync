@@ -1,12 +1,16 @@
 // Compare the MCP servers a machine's bundles select with the servers named in each
 // harness config. The plan prints names only. `--apply` adds the missing ones, with
 // secrets left as the registry's ${...} placeholders. It does not delete an extra
-// server unless `--prune` is passed with `--apply`.
+// server unless `--prune` is passed with `--apply`. A file it changes is replaced by
+// rename, after its previous contents are copied into the state folder.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
-import { HOME, parseArgs, readYaml } from "./core.ts";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
+import { HOME, parseArgs, readYaml, runCommand } from "./core.ts";
+import { machineProfile } from "./operations.ts";
+import { stateDir } from "./run-log.ts";
 import { childWithin } from "./path-containment.ts";
+import { auditMcpConfigs } from "./mcp-audit.ts";
 
 type Server = {
   transport?: string;
@@ -27,7 +31,7 @@ export type McpFile = { harness: string; path: string; key: "mcpServers" | "serv
 export type McpRow = {
   harness: string;
   server: string;
-  status: "present" | "missing" | "extra" | "skipped";
+  status: "present" | "missing" | "extra" | "skipped" | "failed";
   detail: string;
 };
 
@@ -131,6 +135,25 @@ export function mcpPlan(options: {
   return { rows, unknownBundles: unknown };
 }
 
+// A new folder for one run's copies of what it changes. A config can hold sign-in data
+// and tokens, so the folder and the copies are private.
+function newBackupFolder(base: string): string {
+  mkdirSync(base, { recursive: true, mode: 0o700 });
+  return mkdtempSync(join(base, `${new Date().toISOString().replace(/[-:.]/g, "")}-`));
+}
+
+// Written beside the file and renamed over it, so a full disk or a kill leaves the old contents.
+function replaceConfig(real: string, text: string): void {
+  const temporary = `${real}.agent-sync-${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, text, { flag: "wx", mode: 0o600, flush: true });
+    chmodSync(temporary, statSync(real).mode & 0o777);
+    renameSync(temporary, real);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
 export function mcpApply(options: {
   home: string;
   bundles: Record<string, Bundle>;
@@ -139,9 +162,11 @@ export function mcpApply(options: {
   apply: boolean;
   prune: boolean;
   files?: readonly McpFile[];
-}): { rows: McpRow[]; written: string[] } {
+  backups?: string;
+}): { rows: McpRow[]; written: string[]; previous?: string } {
   const plan = mcpPlan(options);
   const written: string[] = [];
+  let previous: string | undefined;
   const files = options.files ?? mcpFiles(options.home);
   for (const file of files) {
     const relevant = plan.rows.filter((row) => row.harness === file.harness && row.server !== "*");
@@ -153,7 +178,12 @@ export function mcpApply(options: {
       continue;
     }
     const parsed = readJson(file.path);
-    const value = parsed.ok ? { ...parsed.value } : {};
+    if (!parsed.ok) {
+      // It changed since the plan, and writing over it would drop everything else in it.
+      plan.rows.push({ harness: file.harness, server: "*", status: "skipped", detail: `${parsed.detail}; not written` });
+      continue;
+    }
+    const value = { ...parsed.value };
     const block = { ...(typeof value[file.key] === "object" && value[file.key] !== null ? value[file.key] as Record<string, unknown> : {}) };
     for (const row of missing) {
       const server = options.servers[row.server];
@@ -161,18 +191,26 @@ export function mcpApply(options: {
     }
     if (options.prune) for (const row of extras) delete block[row.server];
     value[file.key] = block;
-    mkdirSync(dirname(file.path), { recursive: true });
-    writeFileSync(file.path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-    written.push(file.path);
+    try {
+      // A linked config stays a link: the file it names is replaced.
+      const real = realpathSync(file.path);
+      previous ??= newBackupFolder(options.backups ?? join(stateDir(), "mcp-backups"));
+      writeFileSync(join(previous, `${file.harness}.json`), readFileSync(real), { flag: "wx", mode: 0o600, flush: true });
+      replaceConfig(real, `${JSON.stringify(value, null, 2)}\n`);
+      written.push(file.path);
+    } catch (error) {
+      // This file is as it was. The others are still done, and what was kept is still reported.
+      plan.rows.push({ harness: file.harness, server: "*", status: "failed", detail: `not written: ${(error as Error).message}` });
+    }
   }
-  return { rows: plan.rows, written };
+  return { rows: plan.rows, written, previous: written.length ? previous : undefined };
 }
 
 function loadCatalog(): { bundles: Record<string, Bundle>; servers: Record<string, Server>; selected: string[] } {
   const bundles = (readYaml<any>("integrations/capability-bundles.yaml").bundles || {}) as Record<string, Bundle>;
   const servers = (readYaml<any>("integrations/mcp/registry.yaml").servers || {}) as Record<string, Server>;
   let selected = ["core", "development"];
-  const local = "profiles/machines/local.yaml";
+  const local = machineProfile();
   if (existsSync(local)) {
     const profile = readYaml<any>(local);
     if (Array.isArray(profile.bundles) && profile.bundles.every((name: unknown) => typeof name === "string")) selected = profile.bundles as string[];
@@ -181,7 +219,7 @@ function loadCatalog(): { bundles: Record<string, Bundle>; servers: Record<strin
 }
 
 export function mcpCommand(args: string[]): number {
-  const usage = "usage: agentctl mcp status [--json] | agentctl mcp apply [--apply] [--prune] [--json]";
+  const usage = "usage: agentctl mcp status [--repo DIR] [--json] | agentctl mcp apply [--apply] [--prune] [--json]";
   const command = args[0];
   if (command !== "status" && command !== "apply") {
     console.error(usage);
@@ -196,22 +234,34 @@ export function mcpCommand(args: string[]): number {
   const home = HOME;
   const json = parsed.flags.has("--json");
   if (command === "status") {
+    const start = resolve(parsed.values.get("--repo") ?? process.cwd());
+    const git = runCommand("git", ["-C", start, "rev-parse", "--show-toplevel"], { timeoutMs: 3000 });
+    const repo = git.exitCode === 0 ? git.stdout.trim() : start;
     const plan = mcpPlan({ home, bundles, servers, selected });
+    const sources = auditMcpConfigs({ home, repo, registry: servers, env: process.env });
     const unknown = plan.unknownBundles;
-    if (json) process.stdout.write(`${JSON.stringify({ schema_version: 1, bundles: selected, unknown_bundles: unknown, rows: plan.rows }, null, 2)}\n`);
+    if (json) process.stdout.write(`${JSON.stringify({ schema_version: 1, bundles: selected, unknown_bundles: unknown, rows: plan.rows, repo, sources }, null, 2)}\n`);
     else {
       console.log(`bundles: ${selected.join(", ")}`);
       for (const name of unknown) console.log(`unknown bundle: ${name}`);
       for (const row of plan.rows) console.log(`${row.harness} ${row.server}: ${row.status} ${row.detail}`);
+      console.log(`MCP configuration inventory for ${repo}`);
+      for (const source of sources.filter((item) => item.status !== "absent")) {
+        console.log(`  ${source.harness} ${source.scope}: ${source.status} — ${source.path}${source.workspace ? ` (${source.workspace})` : ""}`);
+        for (const entry of source.entries) {
+          console.log(`    ${entry.server}: ${entry.enabled ? "enabled" : "disabled"}, ${entry.transport}, ${entry.drift}${entry.inline_credentials ? `, ${entry.inline_credentials} inline credential field(s)` : ""}`);
+        }
+      }
     }
     return unknown.length > 0 || plan.rows.some((row) => row.status === "missing") ? 1 : 0;
   }
   const apply = parsed.flags.has("--apply");
   const result = mcpApply({ home, bundles, servers, selected, apply, prune: parsed.flags.has("--prune") });
-  if (json) process.stdout.write(`${JSON.stringify({ schema_version: 1, applied: apply, bundles: selected, written: result.written, rows: result.rows }, null, 2)}\n`);
+  if (json) process.stdout.write(`${JSON.stringify({ schema_version: 1, applied: apply, bundles: selected, written: result.written, previous: result.previous, rows: result.rows }, null, 2)}\n`);
   else {
     for (const row of result.rows) console.log(`${row.harness} ${row.server}: ${row.status} ${row.detail}`);
     console.log(apply ? `wrote ${result.written.length} file(s)` : "plan only; pass --apply to add the missing servers");
+    if (result.previous) console.log(`previous contents are in ${result.previous}`);
   }
-  return result.rows.some((row) => row.status === "missing") && !apply ? 1 : 0;
+  return result.rows.some((row) => row.status === "failed" || (row.status === "missing" && !apply)) ? 1 : 0;
 }

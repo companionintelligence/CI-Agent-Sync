@@ -1,7 +1,9 @@
-//! Operate: keep the machine and the fleet honest. Two local actions that write only under
-//! the store's ignored `local/` folder, each after a confirm that says what it writes where
-//! (generate portable config, create a redacted backup), and four read-only checks (preview
-//! backup, doctor, fleet smoke, marketplace audit). Up and Down choose a card; Enter runs it.
+//! Operate: keep the machine and the fleet honest. Two local writes, each after a confirm that
+//! says what it writes where (generate portable config under the store's ignored `local/`
+//! folder, create a redacted backup in the Agent Sync user state directory), and four read-only
+//! checks (preview backup, doctor, fleet smoke, marketplace audit). Listing and restoring
+//! backups are done in the web console or with `agentctl`. Up and Down choose a card; Enter
+//! runs it.
 //!
 //! This section is the worked example of a confirmed write: the confirm dialog hands the action
 //! its `Confirmed`, `ctx.track` lists it in Activity, and the result comes back as a message.
@@ -45,8 +47,8 @@ impl Card {
 
     fn body(self) -> &'static str {
         match self {
-            Card::Render => "Renders every harness's portable artifacts under local/rendered/. Native app state is not touched.",
-            Card::Backup => "Snapshots the agent configs found on this machine under local/backups/, with credential values redacted.",
+            Card::Render => "Renders every harness's portable artifacts under local/rendered/ (the state folder in an installed build). Native app state is not touched.",
+            Card::Backup => "Snapshots the agent configs found on this machine in the Agent Sync user state directory, with credential values redacted. List and restore them in the web console or with agentctl.",
             Card::Check(CheckName::BackupPlan) => "Lists the files a backup would include, and skips missing ones.",
             Card::Check(CheckName::Doctor) => "Commands, configs, endpoints and the credential backend on this machine.",
             Card::Check(CheckName::Fleet) => "Tailscale and Hub liveness for the named targets.",
@@ -55,18 +57,36 @@ impl Card {
     }
 }
 
-/// The files of a backup plan, each with what a backup would do with it (`copy` or `skip`).
-pub fn plan_files(data: Option<&Value>) -> Vec<(String, String)> {
+/// A file of a backup plan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanFile {
+    pub path: String,
+    /// What a backup would do with it: `copy`, `skip` or `error`.
+    pub status: String,
+    /// Where it would be read from, when the server says.
+    pub from: Option<String>,
+}
+
+/// The files of a backup plan, each with what a backup would do with it.
+pub fn plan_files(data: Option<&Value>) -> Vec<PlanFile> {
     let sources = data.and_then(|data| data.get("sources")).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    sources.iter().filter_map(|source| Some((source.get("path")?.as_str()?.to_string(), source.get("status")?.as_str()?.to_string()))).collect()
+    let text = |source: &Value, key: &str| source.get(key).and_then(Value::as_str).map(str::to_string);
+    sources.iter().filter_map(|source| Some(PlanFile { path: text(source, "path")?, status: text(source, "status")?, from: text(source, "from") })).collect()
+}
+
+/// How many files of a backup plan could not be read; a backup made now would be partial.
+fn unread(files: &[PlanFile]) -> usize {
+    files.iter().filter(|file| file.status == "error").count()
 }
 
 /// What a check's data adds up to, as the web console's `summarize`.
 pub fn summarize(data: Option<&Value>) -> String {
     let files = plan_files(data);
     if !files.is_empty() {
-        let copied = files.iter().filter(|(_, status)| status == "copy").count();
-        return format!("{} in the plan: {copied} to copy, {} skipped", plural(files.len(), "file", "files"), files.len() - copied);
+        let copied = files.iter().filter(|file| file.status == "copy").count();
+        let failed = unread(&files);
+        let failures = if failed > 0 { format!(", {failed} could not be read") } else { String::new() };
+        return format!("{} in the plan: {copied} to copy, {} skipped{failures}", plural(files.len(), "file", "files"), files.len() - copied - failed);
     }
     let Some(Value::Object(record)) = data else {
         return String::new();
@@ -89,7 +109,7 @@ struct Outcome {
     status: String,
     message: String,
     /// The files of a backup plan.
-    files: Vec<(String, String)>,
+    files: Vec<PlanFile>,
 }
 
 struct CheckDone(CheckName, ApiResult<CheckResult>);
@@ -119,14 +139,19 @@ impl OperateSection {
         match card {
             Card::Check(name) => {
                 // Read-only: no confirm needed.
-                if ctx.track(card.title(), ViewId::Setup, move |api| CheckDone(name, api.check(name)), |done| outcome(&done.1, |result| result.message.clone().filter(|message| !message.is_empty()).unwrap_or_else(|| summarize(result.data.as_ref())))) {
+                let finished = |done: &CheckDone| {
+                    let (status, message) = outcome(&done.1, |result| result.message.clone().filter(|message| !message.is_empty()).unwrap_or_else(|| summarize(result.data.as_ref())));
+                    let partial = matches!(&done.1, Ok(result) if unread(&plan_files(result.data.as_ref())) > 0);
+                    (if partial { JobStatus::Warn } else { status }, message)
+                };
+                if ctx.track(card.title(), ViewId::Setup, move |api| CheckDone(name, api.check(name)), finished) {
                     self.busy.insert(card);
                 }
             }
             Card::Render | Card::Backup => {
                 let (text, place, label) = match card {
-                    Card::Render => ("Writes portable artifacts under local/rendered/ in this store. No harness configuration or credential is changed.", "local/rendered/ in the CI Agent Sync store", "Generate"),
-                    _ => ("Copies the agent configs on this machine into local/backups/, redacting credential values. Sessions, OAuth stores and databases are skipped.", "local/backups/ in the CI Agent Sync store", "Create backup"),
+                    Card::Render => ("Writes portable artifacts under local/rendered/ in this store, or under the state folder in an installed build. No harness configuration or credential is changed.", "local/rendered/, or the state folder", "Generate"),
+                    _ => ("Copies the agent configs on this machine into the Agent Sync user state directory, redacting credential values. Databases are skipped. Not included: instructions (CLAUDE.md, AGENTS.md), prompts and commands, agents, skills and plugins, Claude Code's local-scope MCP servers, Codex project trust and rules files, sign-ins and history.", "Agent Sync user state directory", "Create backup"),
                 };
                 ctx.confirm(
                     ConfirmDialog::new(card.title()).text(text).writes(place).confirm_label(label).on_confirm(move |confirmed, ctx| {
@@ -134,7 +159,10 @@ impl OperateSection {
                             card.title(),
                             ViewId::Setup,
                             move |api| ActionDone(card, if card == Card::Render { api.render(confirmed) } else { api.backup(confirmed) }),
-                            |done| outcome(&done.1, |result| result.message.clone()),
+                            |done| match &done.1 {
+                                Ok(result) => (JobStatus::from_status(&result.status), result.message.clone()),
+                                Err(error) => (JobStatus::Error, error.message.clone()),
+                            },
                         );
                         if !started {
                             ctx.toast(Tone::Error, "The console is not connected.");
@@ -149,7 +177,7 @@ impl OperateSection {
         let theme = cx.theme;
         let mut lines = vec![
             Line::styled("Operate", theme.heading()),
-            Line::styled("Read-only checks report evidence. The two local actions write only under the ignored local/ folder, and only after you confirm.", theme.muted()),
+            Line::styled("Read-only checks report evidence. The two local writes, portable config under local/ and backups in the user state directory, happen only after you confirm.", theme.muted()),
         ];
         self.starts.clear();
         for (index, card) in CARDS.iter().enumerate() {
@@ -175,9 +203,17 @@ impl OperateSection {
                     spans.extend(line.spans);
                     lines.push(Line::from(spans));
                 }
-                for (path, status) in &result.files {
-                    let tone = if status == "copy" { theme.text() } else { theme.muted() };
-                    lines.push(Line::from(vec![Span::styled(format!("    {:<4}  ", text::clean(status)), tone), Span::styled(text::owned(path), tone)]));
+                for file in &result.files {
+                    let tone = match file.status.as_str() {
+                        "copy" => theme.text(),
+                        "error" => theme.tone(Tone::Warn),
+                        _ => theme.muted(),
+                    };
+                    let mut spans = vec![Span::styled(format!("    {:<4}  ", text::clean(&file.status)), tone), Span::styled(text::owned(&file.path), tone)];
+                    if let Some(from) = file.from.as_deref().filter(|_| file.status != "skip") {
+                        spans.push(Span::styled(format!("  from {}", text::clean(from)), theme.muted()));
+                    }
+                    lines.push(Line::from(spans));
                 }
             }
             if let Card::Check(name) = card {
@@ -230,7 +266,13 @@ impl Section for OperateSection {
                 let card = Card::Check(name);
                 self.busy.remove(&card);
                 let outcome = match result {
-                    Ok(result) => Outcome { message: result.message.clone().filter(|message| !message.is_empty()).unwrap_or_else(|| { let summary = summarize(result.data.as_ref()); if summary.is_empty() { format!("exit {}", result.exit_code.unwrap_or(0)) } else { summary } }), files: plan_files(result.data.as_ref()), status: result.status },
+                    Ok(result) => {
+                        let message = result.message.clone().filter(|message| !message.is_empty()).unwrap_or_else(|| { let summary = summarize(result.data.as_ref()); if summary.is_empty() { format!("exit {}", result.exit_code.unwrap_or(0)) } else { summary } });
+                        let files = plan_files(result.data.as_ref());
+                        // A plan with files it could not read is a warning, though the check ran.
+                        let status = if unread(&files) > 0 { "warn".to_string() } else { result.status };
+                        Outcome { message, files, status }
+                    }
                     Err(error) => Outcome { status: "error".into(), message: error.message, files: Vec::new() },
                 };
                 self.results.insert(card, outcome);
@@ -244,7 +286,7 @@ impl Section for OperateSection {
                 self.busy.remove(&card);
                 match result {
                     Ok(result) => {
-                        let tone = if JobStatus::from_status(&result.status) == JobStatus::Ok { Tone::Ok } else { Tone::Error };
+                        let tone = JobStatus::from_status(&result.status).tone();
                         ctx.toast(tone, if result.message.is_empty() { "Done".to_string() } else { result.message.clone() });
                         self.results.insert(card, Outcome { status: result.status, message: result.message, files: Vec::new() });
                         // The setup checklist and the status may read what was written.
@@ -270,5 +312,18 @@ impl Section for OperateSection {
 
     fn hints(&self) -> Vec<Hint> {
         vec![("↑↓", "choose"), ("Enter", "run")]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_plan_file_says_where_a_backup_would_read_it() {
+        let data = json!({ "sources": [{ "path": "codex/config.toml", "from": "/home/me/.codex/config.toml", "status": "copy" }, { "path": "claude/settings.json", "status": "skip" }] });
+        let from: Vec<Option<String>> = plan_files(Some(&data)).into_iter().map(|file| file.from).collect();
+        assert_eq!(from, [Some("/home/me/.codex/config.toml".to_string()), None]);
     }
 }

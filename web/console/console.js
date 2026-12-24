@@ -119,8 +119,8 @@
     const button = h("button", { class: "copy inline", type: "button", "aria-label": `Copy ${command}`, onclick: () => copy(command, button) }, "Copy");
     return h("div", { class: "command-line" }, h("code", null, command), button);
   }
-  function pill(label, tone = "muted", title) {
-    return h("span", { class: `pill tone-${tone}`, title }, label);
+  function pill(label, tone2 = "muted", title) {
+    return h("span", { class: `pill tone-${tone2}`, title }, label);
   }
   function statusTone(status) {
     switch (status) {
@@ -135,6 +135,7 @@
       case "missing":
       case "draft":
       case "trial":
+      case "partial":
         return "warn";
       case "error":
       case "violation":
@@ -151,7 +152,7 @@
   function emptyState(title, body, action) {
     return h("div", { class: "empty" }, h("strong", null, title), h("p", null, body), action);
   }
-  function confirmDialog(title, body, confirmLabel = "Confirm", tone = "primary") {
+  function confirmDialog(title, body, confirmLabel = "Confirm", tone2 = "primary") {
     return new Promise((resolveChoice) => {
       const giveBack = rememberFocus();
       const finish = (value) => {
@@ -163,7 +164,7 @@
       const onKey = (event) => {
         if (event.key === "Escape") finish(false);
       };
-      const confirmButton = h("button", { class: tone === "danger" ? "danger-button" : "primary-button", type: "button", onclick: () => finish(true) }, confirmLabel);
+      const confirmButton = h("button", { class: tone2 === "danger" ? "danger-button" : "primary-button", type: "button", onclick: () => finish(true) }, confirmLabel);
       const backdrop = h(
         "div",
         { class: "dialog-backdrop", onclick: (event) => {
@@ -182,20 +183,20 @@
       confirmButton.focus();
     });
   }
-  function toast(message3, tone = "info") {
+  function toast(message3, tone2 = "info") {
     let host = document.getElementById("toasts");
     if (!host) {
       host = h("div", { id: "toasts", class: "toasts", "aria-live": "polite" });
       document.body.appendChild(host);
     }
-    const item = h("div", { class: `toast tone-${tone}` }, message3);
+    const item = h("div", { class: `toast tone-${tone2}` }, message3);
     host.appendChild(item);
     window.setTimeout(() => item.remove(), 5200);
   }
 
   // web/console/src/routes.ts
   function isScreen(path) {
-    return path === "home" || path === "spec" || path === "setup" || path === "new" || path === "change";
+    return path === "home" || path === "spec" || path === "setup" || path === "new" || path === "backups" || path === "change";
   }
   function search(values) {
     const query = new URLSearchParams();
@@ -533,6 +534,14 @@
     const response = await fetch(path, { headers: asRequest({ accept: "application/json" }), cache: "no-store" });
     return readJson(response);
   }
+  async function recoveryRead(name, params = {}) {
+    const query = new URLSearchParams(params);
+    const response = await fetch(`/api/recovery/${name}?${query}`, {
+      headers: asRequest({ accept: "application/json", "x-agent-atlas-token": TOKEN }),
+      cache: "no-store"
+    });
+    return readJson(response);
+  }
   async function changeEvidence(repo, github = false) {
     const query = new URLSearchParams({ repo, ...github ? { github: "1" } : {} });
     const response = await fetch(`/api/console/change?${query}`, {
@@ -818,8 +827,8 @@
     const named = specs.find((spec) => spec.file === params.get("spec"));
     if (named || params.has("spec") || params.get("view") !== "review") return named ?? specs[0];
     const findings = store.specs.get(store.repo)?.review.findings;
-    const listed = peekStatus(store.repo)?.specs ?? [];
-    return specs.find((spec) => findings ? findings.some((finding) => finding.specFile === spec.file) : listed.some((item) => item.file === spec.file && item.waiting > 0));
+    const listed2 = peekStatus(store.repo)?.specs ?? [];
+    return specs.find((spec) => findings ? findings.some((finding) => finding.specFile === spec.file) : listed2.some((item) => item.file === spec.file && item.waiting > 0));
   }
   function chooseRepo(id) {
     store.repo = id;
@@ -847,7 +856,7 @@
     emit("chrome");
     try {
       const result = await work();
-      job.status = result.status === "error" ? "error" : result.status === "warn" ? "warn" : "ok";
+      job.status = result.status === "error" ? "error" : result.status === "warn" || result.status === "partial" ? "warn" : "ok";
       job.message = describe(result);
       return result;
     } catch (error) {
@@ -1237,19 +1246,288 @@ ${href2}`;
     );
   }
 
+  // web/console/src/views/backups.ts
+  var NOT_INCLUDED = "Not included: instructions (CLAUDE.md, AGENTS.md), prompts and commands, agents, skills and plugins, Claude Code's local-scope MCP servers, Codex project trust and rules files, sign-ins and history.";
+  var RISKS = { command: "runs a command", permission: "permissions", network: "network", path: "path" };
+  var flagged = (entry) => entry.risk !== void 0 && entry.risk !== "path";
+  var writes = (file) => file.status === "create" || file.status === "merge";
+  var captured = (file) => file.status === "copy" || file.status === "copied-redacted";
+  function recoveryOffered() {
+    return !inHub() && !document.querySelector('meta[name="agent-atlas-recovery"]');
+  }
+  function tone(status) {
+    if (["error", "blocked", "redaction-error", "skipped"].includes(status)) return "warn";
+    return status === "create" || status === "merge" ? "info" : "muted";
+  }
+  var PADDING = /[\s\u2800\ufffc\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Default_Ignorable_Code_Point}]{24,}/gu;
+  var HIDDEN = /(?! )[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Zs}\p{Default_Ignorable_Code_Point}\u2028\u2029\u23ce\u2800\ufffc]/gu;
+  var counted = (run) => {
+    const breaks = run.split("\n").length - 1;
+    return ` [${[...run].length} blank or hidden characters${breaks ? `, ${breaks} of them line breaks` : ""}] `;
+  };
+  var escaped = (char) => {
+    if (char === "\n") return "\u23CE";
+    const code = char.codePointAt(0);
+    return code > 65535 ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, "0")}`;
+  };
+  var visible = (text2) => text2.replace(PADDING, counted).replace(HIDDEN, escaped);
+  var reason = (error) => visible(error instanceof Error ? error.message : String(error));
+  var note = (text2) => h("p", { class: "muted small" }, visible(text2));
+  var listed = (label, keys) => keys?.length ? note(`${label}: ${keys.join(", ")}`) : null;
+  var notInForce = (keys) => keys?.length ? h("p", { class: "small" }, pill("Not in force here", "warn"), " ", visible(`Not added: ${keys.join(", ")}`)) : null;
+  var sentences = (notes) => (notes ?? []).map((text2) => h("p", null, visible(text2)));
+  function addedList(entries, capped = false) {
+    return h("ul", { class: "backup-added" }, entries.map(({ file, entry }) => h(
+      "li",
+      { class: flagged(entry) ? "flagged" : void 0 },
+      entry.risk ? pill(RISKS[entry.risk], flagged(entry) ? "warn" : "muted") : null,
+      file ? h("code", null, visible(file)) : null,
+      h("code", null, visible(entry.key)),
+      h("code", { class: "backup-value", tabindex: capped ? "0" : void 0 }, visible(entry.value))
+    )));
+  }
+  function fileRow(status, name, ...notes) {
+    return h("li", null, pill(status, tone(status)), h("div", null, h("code", null, visible(name)), ...notes));
+  }
+  function restoreList(files) {
+    return h("ul", { class: "op-list plan-files" }, files.map((file) => fileRow(
+      file.status,
+      file.destination ?? file.path,
+      file.detail ? note(file.detail) : null,
+      file.added?.length ? [note("Adds:"), addedList(file.added.map((entry) => ({ entry })))] : null,
+      notInForce(file.not_added),
+      listed("Kept, already set here", file.kept) ?? (file.preserved ? note(`${plural(file.preserved, "existing value")} kept`) : null),
+      listed(file.withheld_reason ?? "Withheld", file.withheld),
+      listed("Not restored, redacted in the snapshot", file.left) ?? (file.omitted ? note(`${plural(file.omitted, "redacted value")} left out`) : null)
+    )));
+  }
+  function sourceList(files) {
+    return h("ul", { class: "op-list plan-files" }, files.map((file) => fileRow(
+      file.status,
+      file.path,
+      file.from ? note(`Read from ${file.from}`) : null,
+      file.detail ? note(file.detail) : null,
+      file.restorable === false && captured(file) ? note("Saved for reference: restore does not apply it.") : null,
+      listed("Left out", file.omitted)
+    )));
+  }
+  function confirmation(plan2) {
+    const changed3 = plan2.records.filter(writes);
+    const risky = changed3.flatMap((file) => (file.added ?? []).filter(flagged).map((entry) => ({ file: file.destination ?? file.path, entry })));
+    return h(
+      "div",
+      null,
+      h("p", null, `Adds the settings in the preview to ${plural(changed3.length, "configuration file")}. Values already set here stay, and replaced files are kept in a private folder.`),
+      plan2.records.some((file) => file.not_added?.length) ? h("p", null, "Some settings, hooks or rules in the snapshot are not added, so they are not in force here. The preview lists them.") : null,
+      plan2.partial ? h("p", null, "This snapshot is partial: files that failed capture are not restored.") : null,
+      risky.length ? [h("p", null, h("strong", null, `${plural(risky.length, "added setting")} can run commands, change permissions or send traffic elsewhere:`)), addedList(risky, true)] : null,
+      h("p", null, "Review the restored configuration before launching a harness.")
+    );
+  }
+  function backupsView() {
+    if (!recoveryOffered()) {
+      return h("div", { class: "view" }, h("h1", null, "Backups"), h("p", null, inHub() ? "Open Atlas on the machine that owns the harness configurations." : "This console was started with --allow-remote, so it offers no backups or restore. Use a local Atlas console, or agentctl backup and agentctl restore."));
+    }
+    const project = h("input", { type: "text", id: "backup-project", placeholder: "/path/to/project", spellcheck: "false" });
+    const snapshot = h("input", { type: "text", id: "restore-snapshot", placeholder: "/path/to/snapshot", spellcheck: "false" });
+    const saved = h("div", { class: "backup-saved", tabindex: "-1" }, "Loading snapshots\u2026");
+    const capture = h("div", { class: "backup-result", "aria-live": "polite", tabindex: "-1" });
+    const restore = h("div", { class: "backup-result", "aria-live": "polite", tabindex: "-1" });
+    let plan2;
+    let busy2 = false;
+    function refreshButtons() {
+      preview.disabled = busy2;
+      create.disabled = busy2;
+      previewRestore.disabled = busy2 || !snapshot.value.trim();
+      apply.disabled = busy2 || !plan2 || !plan2.records.some(writes) || plan2.records.some((file) => file.status === "blocked");
+      project.disabled = busy2;
+      snapshot.disabled = busy2;
+    }
+    function invalidate() {
+      plan2 = void 0;
+      mount(restore);
+      refreshButtons();
+    }
+    function snapshotRow(item) {
+      const when = new Date(item.created_at).toLocaleString();
+      const name = item.path.split(/[\\/]/u).pop();
+      return h(
+        "li",
+        null,
+        h(
+          "div",
+          null,
+          h("strong", null, when),
+          h("p", { class: "muted small" }, h("code", null, visible(name)), ` \xB7 ${plural(item.files, "file")} \xB7 `, pill(item.partial ? "Partial" : "Complete", item.partial ? "warn" : "ok"))
+        ),
+        h("button", { class: "secondary-button", type: "button", "aria-label": `Select for restore: ${when}, ${visible(name)}`, "data-focus": `snapshot:${name}`, onclick: () => {
+          if (busy2) return;
+          snapshot.value = item.path;
+          invalidate();
+          snapshot.focus();
+        } }, "Select for restore")
+      );
+    }
+    async function loadBackups() {
+      try {
+        const { root, snapshots } = await recoveryRead("backups");
+        keepFocus(saved, () => mount(
+          saved,
+          h("p", { class: "muted small" }, "Saved in ", h("code", null, visible(root)), ". To restore a snapshot made elsewhere, copy its folder here first, or use agentctl restore."),
+          snapshots.length ? h("ul", { class: "backup-snapshots" }, snapshots.map(snapshotRow)) : h("p", { class: "muted" }, "No snapshots yet.")
+        ));
+      } catch (error) {
+        mount(saved, h("p", { role: "alert" }, reason(error)));
+      }
+    }
+    async function run(panel, task) {
+      if (busy2) return;
+      busy2 = true;
+      const from = document.activeElement;
+      refreshButtons();
+      mount(panel, h("p", { class: "muted" }, "Working\u2026"));
+      try {
+        await task();
+      } catch (error) {
+        mount(panel, h("p", { role: "alert" }, reason(error)));
+      } finally {
+        busy2 = false;
+        refreshButtons();
+        if (from && (document.activeElement === document.body || document.activeElement === from)) (from.disabled ? panel : from).focus({ preventScroll: true });
+      }
+    }
+    const previewBackup = () => void run(capture, async () => {
+      const { output, sources } = await recoveryRead("backup-plan", { repo: project.value.trim() });
+      const count = (status) => sources.filter((file) => file.status === status).length;
+      const failed2 = count("error");
+      mount(
+        capture,
+        h("p", null, `${plural(count("copy"), "file")} to capture \xB7 ${count("skip")} missing${failed2 ? ` \xB7 ${failed2} could not be read` : ""}`),
+        failed2 ? h("p", null, pill("Partial", "warn"), " A backup made now would not hold the files that could not be read.") : null,
+        // The plan names a new folder for the snapshot; the folder around it is where it goes.
+        output ? h("p", { class: "muted small" }, "A backup is saved in a new folder under ", h("code", null, visible(output.replace(/[\\/][^\\/]*$/u, ""))), ".") : null,
+        sourceList(sources.filter((file) => file.status !== "skip"))
+      );
+    });
+    const previewSnapshot = () => {
+      if (!snapshot.value.trim()) return;
+      plan2 = void 0;
+      void run(restore, async () => {
+        plan2 = await recoveryRead("restore-plan", { repo: project.value.trim(), snapshot: snapshot.value.trim() });
+        const blocked = plan2.records.some((file) => file.status === "blocked");
+        mount(
+          restore,
+          plan2.partial ? h("p", null, pill("Partial snapshot", "warn"), " Files that failed capture are unavailable.") : null,
+          blocked ? h("p", { role: "alert" }, "A file is blocked, so nothing can be restored. See its row, then preview again.") : null,
+          !blocked && plan2.records.length && !plan2.records.some(writes) ? h("p", null, "Restore has nothing to add.") : null,
+          sentences(plan2.notes),
+          plan2.records.length ? restoreList(plan2.records) : h("p", { class: "muted" }, "This snapshot has no files to restore.")
+        );
+      });
+    };
+    const preview = h("button", { class: "secondary-button", type: "button", onclick: previewBackup }, "Preview backup");
+    const create = h("button", { class: "primary-button", type: "button", onclick: async () => {
+      if (!await confirmDialog("Create redacted backup", h("p", null, "Save a new private snapshot of the selected configuration scope."), "Create backup")) return;
+      void run(capture, async () => {
+        const { status, message: message3, data } = await track("Create redacted backup", () => act("backup", { repo: project.value.trim() }));
+        const noted = data.records.filter((file) => file.status === "redaction-error" || captured(file) && (file.restorable === false || file.omitted?.length));
+        mount(capture, h("p", { role: "status" }, status === "partial" ? [pill("Partial", "warn"), " "] : null, visible(message3)), noted.length ? sourceList(noted) : null);
+        await loadBackups();
+      });
+    } }, "Create backup");
+    const previewRestore = h("button", { class: "secondary-button", type: "submit" }, "Preview restore");
+    const apply = h("button", { class: "primary-button", type: "button", onclick: async () => {
+      const reviewed = plan2;
+      const paths = { repo: project.value.trim(), snapshot: snapshot.value.trim() };
+      if (!reviewed || !await confirmDialog("Restore configuration", confirmation(reviewed), "Restore configuration")) return;
+      plan2 = void 0;
+      void run(restore, async () => {
+        const { message: message3, data } = await track(
+          "Restore configuration",
+          () => act("restore", { ...paths, base: reviewed.base }),
+          (result) => visible(result.data.previous ? `${result.message} Replaced originals are in ${result.data.previous}.` : result.message)
+        );
+        mount(
+          restore,
+          h("p", { role: "status" }, visible(message3)),
+          data.previous ? h("p", null, "The files it replaced are in ", h("code", null, visible(data.previous)), ".") : null,
+          note("Review the restored configuration before launching a harness, and sign in to each harness again."),
+          sentences(data.notes),
+          restoreList(data.records)
+        );
+      });
+    } }, "Restore configuration");
+    const submitted = (action) => (event) => {
+      event.preventDefault();
+      action();
+    };
+    snapshot.addEventListener("input", invalidate);
+    project.addEventListener("input", () => {
+      invalidate();
+      mount(capture);
+    });
+    refreshButtons();
+    void loadBackups();
+    return h(
+      "div",
+      { class: "view backups" },
+      h("header", { class: "view-head" }, h(
+        "div",
+        null,
+        h("h1", null, "Backups"),
+        h("p", { class: "muted" }, "Back up harness configuration and restore Codex, Claude Code, and OpenCode on another account.")
+      )),
+      h(
+        "section",
+        { class: "panel" },
+        // Enter previews the restore once a snapshot is named, else the backup.
+        h(
+          "form",
+          { onsubmit: submitted(() => snapshot.value.trim() ? previewSnapshot() : previewBackup()) },
+          h("label", { for: "backup-project" }, "Project folder (optional)"),
+          project
+        ),
+        h("p", { class: "muted small" }, "Leave blank for user configuration. Give a project folder, as a full path or one that starts with ~/, to include its configuration or to map project files during restore.")
+      ),
+      h(
+        "section",
+        { class: "panel" },
+        h("header", { class: "panel-head" }, h("h2", null, "Create a snapshot")),
+        h("p", { class: "muted" }, "Snapshots contain redacted configuration and credential references. Sign in to each harness separately."),
+        note(NOT_INCLUDED),
+        h("div", { class: "row wrap" }, preview, create),
+        capture
+      ),
+      h("section", { class: "panel" }, h("header", { class: "panel-head" }, h("h2", null, "Saved snapshots")), saved),
+      h(
+        "section",
+        { class: "panel" },
+        h("header", { class: "panel-head" }, h("h2", null, "Restore configuration")),
+        h(
+          "form",
+          { onsubmit: submitted(previewSnapshot) },
+          h("label", { for: "restore-snapshot" }, "Snapshot folder"),
+          snapshot,
+          h("div", { class: "row wrap" }, previewRestore, apply)
+        ),
+        restore
+      )
+    );
+  }
+
   // web/console/src/views/operate.ts
   var results = /* @__PURE__ */ new Map();
   var busy = /* @__PURE__ */ new Set();
   var WRITES = {
     render: {
       title: "Generate portable config",
-      body: "Renders every harness's portable artifacts under local/rendered/. Native app state is not touched.",
-      confirm: "Writes portable artifacts under local/rendered/ in this store. No harness configuration or credential is changed."
+      body: "Renders every harness's portable artifacts under local/rendered/ (the state folder in an installed build). Native app state is not touched.",
+      confirm: "Writes portable artifacts under local/rendered/ in this store, or under the state folder in an installed build. No harness configuration or credential is changed."
     },
     backup: {
       title: "Create redacted backup",
-      body: "Snapshots the agent configs found on this machine under local/backups/, with credential values redacted.",
-      confirm: "Copies the agent configs on this machine into local/backups/, redacting credential values. Sessions, OAuth stores and databases are skipped."
+      body: "Snapshots the agent configs found on this machine in the user state directory, with credential values redacted.",
+      confirm: "Copies the agent configs on this machine into the user state directory, redacting credential values. Databases are skipped. Not included: instructions (CLAUDE.md, AGENTS.md), prompts and commands, agents, skills and plugins, Claude Code's local-scope MCP servers, Codex project trust and rules files, sign-ins and history."
     }
   };
   var CHECKS = {
@@ -1268,7 +1546,7 @@ ${href2}`;
     try {
       const value = await track(title, () => kind === "render" ? api.render() : api.backup());
       results.set(kind, value);
-      toast(value.message ?? "Done", "ok");
+      toast(value.message ?? "Done", value.status === "partial" ? "warn" : "ok");
     } catch (error) {
       results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
     }
@@ -1282,7 +1560,7 @@ ${href2}`;
     busy.add(kind);
     emit();
     try {
-      results.set(kind, await track(title, () => api.check(kind), (value) => value.message || summarize(value.data) || value.status));
+      results.set(kind, await track(title, () => api.check(kind).then(graded), (value) => value.message || summarize(value.data) || value.status));
     } catch (error) {
       results.set(kind, { kind, status: "error", message: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -1303,7 +1581,8 @@ ${href2}`;
     const files = planFiles(data);
     if (files.length) {
       const copied = files.filter((file) => file.status === "copy").length;
-      return `${plural(files.length, "file")} in the plan: ${copied} to copy, ${files.length - copied} skipped`;
+      const failed2 = files.filter((file) => file.status === "error").length;
+      return `${plural(files.length, "file")} in the plan: ${copied} to copy, ${files.length - copied - failed2} skipped${failed2 ? `, ${failed2} could not be read` : ""}`;
     }
     const record = data;
     const summary2 = record.summary;
@@ -1316,7 +1595,17 @@ ${href2}`;
   }
   function planList(files) {
     if (!files.length) return null;
-    return h("ul", { class: "op-list plan-files" }, files.map((file) => h("li", null, pill(file.status, file.status === "copy" ? "info" : "muted"), h("code", null, file.path))));
+    return h("ul", { class: "op-list plan-files" }, files.map((file) => h(
+      "li",
+      null,
+      pill(file.status, file.status === "copy" ? "info" : file.status === "error" ? "warn" : "muted"),
+      h("code", null, file.path),
+      file.from && file.status !== "skip" ? h("span", { class: "muted small" }, "from ", h("code", null, file.from)) : null,
+      file.detail ? h("span", { class: "muted small" }, file.detail) : null
+    )));
+  }
+  function graded(value) {
+    return planFiles(value.data).some((file) => file.status === "error") ? { ...value, status: "warn" } : value;
   }
   function checkCard(kind) {
     const { title, body, command } = CHECKS[kind];
@@ -1346,7 +1635,7 @@ ${href2}`;
   function operateSection() {
     return {
       title: "Operate",
-      lede: "Read-only checks report evidence. The two local actions write only under the ignored local/ folder, and only after you confirm.",
+      lede: "Read-only checks report evidence. Portable artifacts and snapshots are written to their displayed locations after confirmation.",
       body: [
         h("div", { class: "op-grid" }, writeCard("render"), writeCard("backup"), checkCard("backup-plan"), checkCard("doctor"), checkCard("fleet"), checkCard("marketplace")),
         h("div", { class: "quiet-note" }, h("strong", null, "Not here on purpose. "), "Sync, credential import, fleet changes and deploys stay in the terminal, where each one shows its plan and asks before it writes.", commandLine("./bin/agentctl sync"))
@@ -1509,6 +1798,7 @@ ${href2}`;
     const waiting2 = waitingCount();
     if (waiting2) list.push(go(`Review ${plural2(waiting2, "change")}`, peekStatus(store.repo)?.read_only ? "Read each change" : "Read each change, then sign off", reviewRoute()));
     list.push(go("Change", "Worktree, pull request and checks", href("change")));
+    if (recoveryOffered()) list.push(go("Backups", "Capture and restore harness configuration", href("backups")));
     const section = (label, name, detail = "Setup") => go(label, detail, href("setup", { section: name }));
     list.push(
       go("Setup", "Get this machine and the repository ready", href("setup")),
@@ -1864,8 +2154,8 @@ ${href2}`;
       } else if (type === "check.finished" && run) {
         this.running.delete(run);
       } else if (type === "ready") {
-        const listed = data && typeof data === "object" ? data.open : void 0;
-        const open2 = new Set(Array.isArray(listed) ? listed.map(String) : []);
+        const listed2 = data && typeof data === "object" ? data.open : void 0;
+        const open2 = new Set(Array.isArray(listed2) ? listed2.map(String) : []);
         for (const id of [...this.running.keys()]) if (!open2.has(id)) this.running.delete(id);
         this.synced = true;
       }
@@ -1979,13 +2269,13 @@ ${href2}`;
     else if (event.status === "stopped") return;
     const job = known?.job ?? addJob(`Check in ${where2(event)}`, event.repo, event.at);
     const verdict = headline(event);
-    const tone = event.status === "ok" ? advisoryFailed(event) ? "warn" : "ok" : event.status === "stopped" ? "warn" : "error";
-    job.status = tone;
+    const tone2 = event.status === "ok" ? advisoryFailed(event) ? "warn" : "ok" : event.status === "stopped" ? "warn" : "error";
+    job.status = tone2;
     job.message = event.status === "stopped" ? "Stopped before it finished" : event.next?.action ?? verdict;
     job.finished = event.at;
     toast(
       event.status === "stopped" ? `Check stopped in ${where2(event)} before it finished: ${repoName2(event.repo)}` : `Check finished in ${where2(event)}: ${repoName2(event.repo)} - ${verdict}`,
-      tone
+      tone2
     );
     changed(event.repo, true);
   }
@@ -2092,7 +2382,7 @@ ${href2}`;
   }
 
   // web/console/src/views/agents.ts
-  function counted(count, one, many) {
+  function counted2(count, one, many) {
     return `${count} ${count === 1 ? one : many}`;
   }
   function harnessesSection() {
@@ -2100,7 +2390,7 @@ ${href2}`;
     const serverRisk = /* @__PURE__ */ new Map();
     for (const bundle of catalog.bundles) for (const server of bundle.servers) if (bundle.high_risk) serverRisk.set(server, true);
     return {
-      title: `Harnesses & MCP \xB7 ${counted(catalog.harnesses.length, "harness", "harnesses")} \xB7 ${counted(catalog.mcp_servers.length, "MCP server", "MCP servers")}`,
+      title: `Harnesses & MCP \xB7 ${counted2(catalog.harnesses.length, "harness", "harnesses")} \xB7 ${counted2(catalog.mcp_servers.length, "MCP server", "MCP servers")}`,
       lede: "Provider routes, MCP bundles and skills travel between harnesses. Sessions, OAuth state and device identity stay in each app; credential values stay in 1Password.",
       body: [
         h(
@@ -2148,14 +2438,14 @@ ${href2}`;
   function repoName3(id) {
     return store.repos.find((repo) => repo.id === id)?.name ?? "the repository";
   }
-  function writes(op) {
+  function writes2(op) {
     return op.status === "create" || op.status === "upgrade";
   }
   function linkedSaid(result) {
     const kept = result.ops.filter((op) => op.status === "kept").length;
     if (!kept) return ["Skills linked", "ok"];
     const paths = kept === 1 ? "1 path kept as it is" : `${kept} paths kept as they are`;
-    return [result.ops.some(writes) ? `Skills linked; ${paths}` : `Nothing new was linked: ${paths}`, "warn"];
+    return [result.ops.some(writes2) ? `Skills linked; ${paths}` : `Nothing new was linked: ${paths}`, "warn"];
   }
   function installFor(skill) {
     return (skill.installs[harness] || "").replace("{commit}", "<reviewed-commit-sha>");
@@ -2175,14 +2465,14 @@ ${href2}`;
   async function askLinkSkills(repo = store.repo, options = {}) {
     const choice = choiceFor(repo);
     if (options.onlyIfNeeded) {
-      const needed = await api.linkPlan(repo, [...choice.agents], choice.guardrails).then((result) => result.status !== "error" && !result.read_only && result.ops.some(writes), () => false);
+      const needed = await api.linkPlan(repo, [...choice.agents], choice.guardrails).then((result) => result.status !== "error" && !result.read_only && result.ops.some(writes2), () => false);
       if (!needed || store.repo !== repo) return;
     }
     const answer = confirmDialog("Link skills into this repository?", h("p", null, "Creates symlinks from ", h("strong", null, repoName3(repo)), " to this store's skills, a CLAUDE.md that imports AGENTS.md, and a managed .gitignore block. The links are recorded in .agent-configs/managed.local.json, the rest in .agent-configs/managed.json. Existing files and folders, and files you edited, are never replaced."), "Link skills");
     options.onOpen?.();
     if (!await answer) return;
     try {
-      const result = await track("Link skills", () => api.link(repo, [...choice.agents], choice.guardrails), (value) => `${value.ops.filter(writes).length} change(s) for ${value.agents.join(", ")}`, repo);
+      const result = await track("Link skills", () => api.link(repo, [...choice.agents], choice.guardrails), (value) => `${value.ops.filter(writes2).length} change(s) for ${value.agents.join(", ")}`, repo);
       linked = { repo, result };
       toast(...linkedSaid(result));
       forgetSetup();
@@ -2205,7 +2495,7 @@ ${href2}`;
       refused.hidden = result.read_only === void 0;
       refused.textContent = result.read_only ?? "";
       out.replaceChildren(
-        h("ul", { class: "op-list" }, result.ops.map((op) => h("li", null, pill(op.status, op.status === "present" ? "ok" : writes(op) ? "info" : op.status === "kept" ? "warn" : "muted"), h("code", null, op.path), h("small", null, op.detail))))
+        h("ul", { class: "op-list" }, result.ops.map((op) => h("li", null, pill(op.status, op.status === "present" ? "ok" : writes2(op) ? "info" : op.status === "kept" ? "warn" : "muted"), h("code", null, op.path), h("small", null, op.detail))))
       );
     };
     const refresh = async () => {
@@ -2326,11 +2616,11 @@ ${href2}`;
       "div",
       { class: "workflow-list" },
       store.catalog.workflows.map((pack) => {
-        const [label, tone] = WRITES2[pack.writes] ?? [pack.writes, "muted"];
+        const [label, tone2] = WRITES2[pack.writes] ?? [pack.writes, "muted"];
         return h(
           "article",
           { class: "workflow" },
-          h("header", null, h("h3", null, pack.name), pill(label, tone)),
+          h("header", null, h("h3", null, pack.name), pill(label, tone2)),
           h("ol", { class: "sequence" }, pack.sequence.map((step) => h("li", null, step.replaceAll("-", " ")))),
           h("div", { class: "meta" }, pack.profiles.length ? h("span", null, h("span", { class: "label" }, "Profiles "), pack.profiles.join(", ")) : null, pack.bundles.length ? h("span", null, h("span", { class: "label" }, "Bundles "), pack.bundles.join(", ")) : null, pack.output ? h("span", null, h("span", { class: "label" }, "Output "), pack.output) : null),
           pack.requires.length ? h("div", { class: "chip-row" }, h("span", { class: "label" }, "Requires"), pack.requires.map((item) => h("span", { class: "chip static" }, item.replaceAll("_", " ")))) : null,
@@ -2348,7 +2638,7 @@ ${href2}`;
       { class: "timeline" },
       catalog.phases.map((phase, index) => {
         const state = states[phase.id] ?? "todo";
-        const [label, tone] = PHASE_PILLS[state];
+        const [label, tone2] = PHASE_PILLS[state];
         return h(
           "li",
           // The address of a phase lands on it once, when it is followed, never on a redraw.
@@ -2357,7 +2647,7 @@ ${href2}`;
           h(
             "div",
             { class: "timeline-body" },
-            h("div", { class: "timeline-title" }, h("h4", null, phase.title), pill(label, tone)),
+            h("div", { class: "timeline-title" }, h("h4", null, phase.title), pill(label, tone2)),
             h("p", null, h("span", { class: "label" }, "Gate "), prose(phase.gate)),
             h("p", { class: "muted" }, h("span", { class: "label" }, "Output "), prose(phase.output)),
             commandLine(`./bin/${phase.command}`),
@@ -3079,6 +3369,11 @@ ${href2}`;
     const save = async () => {
       const draft = drafts.get(key);
       if (!draft) return;
+      const readOnly = peekStatus(repo)?.read_only;
+      if (readOnly) {
+        toast(readOnly, "warn");
+        return;
+      }
       if (!dirty(draft)) {
         toast("No changes to save", "muted");
         return;
@@ -3156,16 +3451,18 @@ ${href2}`;
         }
       }, draft.text);
       describe();
+      const readOnly = peekStatus(repo)?.read_only;
       return h(
         "div",
         { class: "rule-editor" },
+        readOnly ? h("p", { class: "rule-notice tone-warn" }, readOnly) : null,
         noticeView(draft),
         area,
         h("div", { class: "rule-editor-bar" }, status, h(
           "div",
           { class: "row" },
           h("button", { class: "secondary-button", type: "button", onclick: () => void close2() }, "Cancel"),
-          h("button", { class: "primary-button", type: "button", onclick: () => void save() }, "Save rule")
+          h("button", { class: "primary-button", type: "button", disabled: readOnly !== void 0, onclick: () => void save() }, "Save rule")
         ))
       );
     };
@@ -3377,6 +3674,7 @@ ${href2}`;
       const draft = drafts2.get(key);
       return draft !== void 0 && draft.base !== source.base;
     };
+    const readOnly = peekStatus(repo)?.read_only;
     const status = h("span", { class: "muted small" });
     const notice2 = h("div", { class: "source-notice-slot" });
     const area = h("textarea", {
@@ -3404,7 +3702,7 @@ ${href2}`;
     }, "Discard");
     function describe() {
       status.textContent = `${spec.file} \xB7 ${area.value.split("\n").length} lines${drafts2.has(key) ? " \xB7 unsaved changes" : ""}`;
-      save.disabled = stale();
+      save.disabled = stale() || readOnly !== void 0;
       drawNotice();
     }
     function drawNotice() {
@@ -3486,7 +3784,7 @@ ${href2}`;
       }
     }
     describe();
-    return h("div", { class: "source" }, notice2, h("div", { class: "source-bar" }, status, h("div", { class: "row" }, discard, save)), area);
+    return h("div", { class: "source" }, readOnly ? h("p", { class: "rule-notice tone-warn" }, readOnly) : null, notice2, h("div", { class: "source-bar" }, status, h("div", { class: "row" }, discard, save)), area);
   }
 
   // web/console/src/views/spec-problems.ts
@@ -3850,20 +4148,20 @@ ${problem.id}`;
   var spinner = () => h("span", { class: "sim-spinner", "aria-hidden": "true" });
   function statusLine(sim) {
     if (sim.waiting !== void 0) return [spinner(), sim.waiting];
-    const note = sim.note && sameHistory(sim.inflight ?? sim.history, sim.note.history) ? `${sim.note.text} ` : "";
+    const note2 = sim.note && sameHistory(sim.inflight ?? sim.history, sim.note.history) ? `${sim.note.text} ` : "";
     if (sim.inflight) {
       const pending3 = sim.inflight.length;
-      return [note, spinner(), pending3 ? `Replaying ${pending3} step${pending3 === 1 ? "" : "s"} with Quint\u2026` : "Evaluating the initial state with Quint\u2026"];
+      return [note2, spinner(), pending3 ? `Replaying ${pending3} step${pending3 === 1 ? "" : "s"} with Quint\u2026` : "Evaluating the initial state with Quint\u2026"];
     }
     const result = sim.result;
-    if (sim.error) return [note, h("strong", null, sim.error.message), result?.status === "ok" ? " The state below is the one before that request." : ""];
-    if (!result) return [note];
-    if (result.status === "unavailable" || result.machine === false) return [note, result.message ?? ""];
+    if (sim.error) return [note2, h("strong", null, sim.error.message), result?.status === "ok" ? " The state below is the one before that request." : ""];
+    if (!result) return [note2];
+    if (result.status === "unavailable" || result.machine === false) return [note2, result.message ?? ""];
     const failing = (result.invariants ?? []).filter((item) => item.holds === false);
     const steps = result.steps?.length ?? 0;
     const ran = steps ? `Quint replayed ${steps} step${steps === 1 ? "" : "s"}${seconds(result.duration_ms)}.` : `Quint evaluated the initial state${seconds(result.duration_ms)}.`;
-    if (failing.length) return [note, ran, " ", h("strong", null, `${failing.length} invariant${failing.length === 1 ? " fails" : "s fail"}: ${failing.map((item) => item.name).join(", ")}.`)];
-    return [note, `${ran} ${(result.invariants ?? []).some((item) => item.holds === true) ? "Every invariant checked holds." : ""}`];
+    if (failing.length) return [note2, ran, " ", h("strong", null, `${failing.length} invariant${failing.length === 1 ? " fails" : "s fail"}: ${failing.map((item) => item.name).join(", ")}.`)];
+    return [note2, `${ran} ${(result.invariants ?? []).some((item) => item.holds === true) ? "Every invariant checked holds." : ""}`];
   }
   function propertyList(items, goals, onPick) {
     if (!items.length) return h("p", { class: "muted small" }, "None declared.");
@@ -3871,15 +4169,15 @@ ${problem.id}`;
       "ul",
       { class: "sim-checks" },
       items.map((item) => {
-        const tone = item.holds === null ? "muted" : item.holds ? "ok" : goals ? "muted" : "error";
+        const tone2 = item.holds === null ? "muted" : item.holds ? "ok" : goals ? "muted" : "error";
         const label = item.holds === null ? item.kind === "leadsTo" ? "whole runs" : "not checked" : goals ? item.holds ? "reached" : "not yet" : item.holds ? "holds" : "fails";
         const glyph = goals ? item.kind === "leadsTo" ? "\u219D" : "\u2691" : item.holds === false ? "\u2717" : item.holds ? "\u2713" : "\u2200";
         return h(
           "li",
-          { class: `sim-check tone-${tone}` },
+          { class: `sim-check tone-${tone2}` },
           h("span", { class: "sim-glyph", "aria-hidden": "true" }, glyph),
           item.ruleKey ? h("button", { class: "link-button", type: "button", title: "Open the rule", "data-focus": `rule:${item.name}`, onclick: () => onPick(item.ruleKey) }, item.name) : h("span", null, item.name),
-          pill(label, tone, item.note),
+          pill(label, tone2, item.note),
           item.note && item.holds === null ? h("small", null, item.note) : null
         );
       })
@@ -4013,11 +4311,11 @@ ${spec.file}`;
       });
     });
   }
-  function startSimulation(repo, spec, history, note, broke) {
+  function startSimulation(repo, spec, history, note2, broke) {
     const sim = simulationFor(repo, spec);
     startAnew(sim);
     sim.history = history;
-    sim.note = { text: note, history, ...broke ? { broke } : {} };
+    sim.note = { text: note2, history, ...broke ? { broke } : {} };
     render(sim, true);
     loadWhenShown(sim, repo);
   }
@@ -4028,8 +4326,8 @@ ${spec.file}`;
     const turn = sim.turn;
     render(sim, true);
     return {
-      start(history, note, broke) {
-        if (sim.turn === turn) startSimulation(repo, spec, history, note, broke);
+      start(history, note2, broke) {
+        if (sim.turn === turn) startSimulation(repo, spec, history, note2, broke);
       },
       fail(message3, again) {
         if (sim.turn !== turn) return;
@@ -4390,22 +4688,22 @@ ${rule.key}`;
   }
   function checkNote(item, at) {
     if (!item || typeof item !== "object" || Array.isArray(item)) return { ok: false, message: `${at} is not an object` };
-    const note = item;
-    const unknown = Object.keys(note).find((key) => !NOTE_FIELDS.includes(key));
+    const note2 = item;
+    const unknown = Object.keys(note2).find((key) => !NOTE_FIELDS.includes(key));
     if (unknown !== void 0) return { ok: false, message: `${at} has an unknown field "${unknown.slice(0, 40)}"` };
-    if (typeof note.id !== "string" || !NOTE_ID.test(note.id)) return { ok: false, message: `${at}: id must be 1 to 64 letters, digits, - or _` };
-    if (typeof note.prototype !== "string" || !PROTOTYPE_NAME.test(note.prototype)) return { ok: false, message: `${at}: prototype must name a prototype/<name>.html file` };
-    if (!line(note.selector, NOTE_LIMITS.selector, false)) return { ok: false, message: `${at}: selector must be one line of 1 to ${NOTE_LIMITS.selector} characters` };
-    if (!line(note.text, NOTE_LIMITS.text, true)) return { ok: false, message: `${at}: text must be one line of at most ${NOTE_LIMITS.text} characters` };
-    if (!fraction(note.x) || !fraction(note.y)) return { ok: false, message: `${at}: x and y must be numbers from 0 to 1` };
-    if (typeof note.comment !== "string" || note.comment.trim() === "" || note.comment.length > NOTE_LIMITS.comment || COMMENT_CONTROL.test(note.comment)) {
+    if (typeof note2.id !== "string" || !NOTE_ID.test(note2.id)) return { ok: false, message: `${at}: id must be 1 to 64 letters, digits, - or _` };
+    if (typeof note2.prototype !== "string" || !PROTOTYPE_NAME.test(note2.prototype)) return { ok: false, message: `${at}: prototype must name a prototype/<name>.html file` };
+    if (!line(note2.selector, NOTE_LIMITS.selector, false)) return { ok: false, message: `${at}: selector must be one line of 1 to ${NOTE_LIMITS.selector} characters` };
+    if (!line(note2.text, NOTE_LIMITS.text, true)) return { ok: false, message: `${at}: text must be one line of at most ${NOTE_LIMITS.text} characters` };
+    if (!fraction(note2.x) || !fraction(note2.y)) return { ok: false, message: `${at}: x and y must be numbers from 0 to 1` };
+    if (typeof note2.comment !== "string" || note2.comment.trim() === "" || note2.comment.length > NOTE_LIMITS.comment || COMMENT_CONTROL.test(note2.comment)) {
       return { ok: false, message: `${at}: comment must be 1 to ${NOTE_LIMITS.comment} characters of text` };
     }
-    if (note.status !== "open" && note.status !== "done") return { ok: false, message: `${at}: status must be "open" or "done"` };
-    if (typeof note.created_at !== "string" || !ISO_TIME.test(note.created_at) || Number.isNaN(Date.parse(note.created_at))) {
+    if (note2.status !== "open" && note2.status !== "done") return { ok: false, message: `${at}: status must be "open" or "done"` };
+    if (typeof note2.created_at !== "string" || !ISO_TIME.test(note2.created_at) || Number.isNaN(Date.parse(note2.created_at))) {
       return { ok: false, message: `${at}: created_at must be an ISO 8601 UTC time` };
     }
-    return { ok: true, value: { id: note.id, prototype: note.prototype, selector: note.selector, text: note.text, x: note.x, y: note.y, comment: note.comment, status: note.status, created_at: note.created_at } };
+    return { ok: true, value: { id: note2.id, prototype: note2.prototype, selector: note2.selector, text: note2.text, x: note2.x, y: note2.y, comment: note2.comment, status: note2.status, created_at: note2.created_at } };
   }
   function serializeNotes(notes) {
     return `${JSON.stringify({ schema_version: 1, notes }, null, 2)}
@@ -4431,27 +4729,27 @@ ${rule.key}`;
     return JSON.stringify(a) === JSON.stringify(b);
   }
   function mergeNotes(loaded, mine, theirs) {
-    const base = new Map(loaded.map((note) => [note.id, note]));
-    const local = new Map(mine.map((note) => [note.id, note]));
-    const remote2 = new Set(theirs.map((note) => note.id));
+    const base = new Map(loaded.map((note2) => [note2.id, note2]));
+    const local = new Map(mine.map((note2) => [note2.id, note2]));
+    const remote2 = new Set(theirs.map((note2) => note2.id));
     const merged = [];
-    for (const note of theirs) {
-      const before = base.get(note.id);
-      const here = local.get(note.id);
+    for (const note2 of theirs) {
+      const before = base.get(note2.id);
+      const here = local.get(note2.id);
       if (before && !here) continue;
       if (!before || !here || sameNote(before, here)) {
-        merged.push(note);
+        merged.push(note2);
         continue;
       }
-      const fields = { ...note };
+      const fields = { ...note2 };
       const ours = here;
       const old = before;
       for (const field of NOTE_FIELDS) if (JSON.stringify(ours[field]) !== JSON.stringify(old[field])) fields[field] = ours[field];
       merged.push(fields);
     }
-    for (const note of mine) {
-      const before = base.get(note.id);
-      if (!remote2.has(note.id) && (!before || !sameNote(before, note))) merged.push(note);
+    for (const note2 of mine) {
+      const before = base.get(note2.id);
+      if (!remote2.has(note2.id) && (!before || !sameNote(before, note2))) merged.push(note2);
     }
     return merged;
   }
@@ -4494,7 +4792,7 @@ ${rule.key}`;
     });
   }
   function clone(notes) {
-    return notes.map((note) => ({ ...note }));
+    return notes.map((note2) => ({ ...note2 }));
   }
   function same(a, b) {
     return JSON.stringify(a) === JSON.stringify(b);
@@ -4510,16 +4808,16 @@ ${rule.key}`;
     return fresh;
   }
   function changes(state) {
-    const before = new Map(state.loaded.map((note) => [note.id, note]));
-    const now = new Set(state.notes.map((note) => note.id));
+    const before = new Map(state.loaded.map((note2) => [note2.id, note2]));
+    const now = new Set(state.notes.map((note2) => note2.id));
     let added = 0;
     let changed3 = 0;
-    for (const note of state.notes) {
-      const old = before.get(note.id);
+    for (const note2 of state.notes) {
+      const old = before.get(note2.id);
       if (!old) added += 1;
-      else if (!same(old, note)) changed3 += 1;
+      else if (!same(old, note2)) changed3 += 1;
     }
-    const removed = state.loaded.filter((note) => !now.has(note.id)).length;
+    const removed = state.loaded.filter((note2) => !now.has(note2.id)).length;
     return { added, changed: changed3, removed };
   }
   function noteId() {
@@ -4592,21 +4890,21 @@ ${rule.key}`;
       draw();
     });
     showMode();
-    const visible = () => state.notes.filter((note) => note.prototype === name);
+    const visible2 = () => state.notes.filter((note2) => note2.prototype === name);
     const focusNote = (id) => {
       const item = notesList.querySelector(`[data-note="${CSS.escape(id)}"]`);
       item?.scrollIntoView({ block: "nearest", behavior: "smooth" });
       item?.focus({ preventScroll: true });
     };
     const drawMarkers = () => {
-      const items = visible().map(
-        (note, index) => h("button", {
-          class: `proto-marker${note.status === "done" ? " done" : ""}`,
+      const items = visible2().map(
+        (note2, index) => h("button", {
+          class: `proto-marker${note2.status === "done" ? " done" : ""}`,
           type: "button",
-          style: `left: ${(note.x * 100).toFixed(2)}%; top: ${(note.y * 100).toFixed(2)}%`,
-          "aria-label": `Note ${index + 1}${note.status === "done" ? " (done)" : ""}: ${note.comment.slice(0, 80)}`,
-          title: note.comment.slice(0, 200),
-          onclick: () => focusNote(note.id)
+          style: `left: ${(note2.x * 100).toFixed(2)}%; top: ${(note2.y * 100).toFixed(2)}%`,
+          "aria-label": `Note ${index + 1}${note2.status === "done" ? " (done)" : ""}: ${note2.comment.slice(0, 80)}`,
+          title: note2.comment.slice(0, 200),
+          onclick: () => focusNote(note2.id)
         }, String(index + 1))
       );
       if (pending && pending.repo === repo && pending.prototype === name) {
@@ -4660,17 +4958,17 @@ ${rule.key}`;
       );
       area.focus({ preventScroll: true });
     };
-    const noteItem = (note, index) => {
+    const noteItem = (note2, index) => {
       const update = (next) => {
-        const at = state.notes.findIndex((item) => item.id === note.id);
+        const at = state.notes.findIndex((item) => item.id === note2.id);
         if (at >= 0) state.notes[at] = { ...state.notes[at], ...next };
         draw();
       };
       const remove = () => {
-        state.notes = state.notes.filter((item) => item.id !== note.id);
+        state.notes = state.notes.filter((item) => item.id !== note2.id);
         draw();
       };
-      const key = editKey(repo, note.id);
+      const key = editKey(repo, note2.id);
       const edit = edits.get(key);
       if (edit) {
         const before = focusedAtDraw;
@@ -4684,7 +4982,7 @@ ${rule.key}`;
         edit.focus = false;
         return h(
           "li",
-          { class: "proto-note editing", "data-note": note.id, tabindex: "-1" },
+          { class: "proto-note editing", "data-note": note2.id, tabindex: "-1" },
           h("span", { class: "proto-num", "aria-hidden": "true" }, String(index + 1)),
           h(
             "div",
@@ -4709,22 +5007,22 @@ ${rule.key}`;
       }
       return h(
         "li",
-        { class: `proto-note${note.status === "done" ? " done" : ""}`, "data-note": note.id, tabindex: "-1" },
+        { class: `proto-note${note2.status === "done" ? " done" : ""}`, "data-note": note2.id, tabindex: "-1" },
         h("span", { class: "proto-num", "aria-hidden": "true" }, String(index + 1)),
         h(
           "div",
           { class: "proto-note-body" },
-          h("div", { class: "row wrap" }, h("strong", { class: "sr-only" }, `Note ${index + 1}`), pill(note.status === "done" ? "done" : "open", note.status === "done" ? "ok" : "info"), h("small", { class: "mono" }, note.selector)),
-          h("p", null, note.comment),
-          note.text ? h("small", null, `Clicked text: \u201C${note.text}\u201D`) : null,
+          h("div", { class: "row wrap" }, h("strong", { class: "sr-only" }, `Note ${index + 1}`), pill(note2.status === "done" ? "done" : "open", note2.status === "done" ? "ok" : "info"), h("small", { class: "mono" }, note2.selector)),
+          h("p", null, note2.comment),
+          note2.text ? h("small", null, `Clicked text: \u201C${note2.text}\u201D`) : null,
           h(
             "div",
             { class: "row wrap" },
             h("button", { class: "link-button", type: "button", onclick: () => {
-              edits.set(key, { repo, id: note.id, draft: note.comment, focus: true });
+              edits.set(key, { repo, id: note2.id, draft: note2.comment, focus: true });
               draw();
             } }, "Edit"),
-            h("button", { class: "link-button", type: "button", onclick: () => update({ status: note.status === "done" ? "open" : "done" }) }, note.status === "done" ? "Reopen" : "Mark done"),
+            h("button", { class: "link-button", type: "button", onclick: () => update({ status: note2.status === "done" ? "open" : "done" }) }, note2.status === "done" ? "Reopen" : "Mark done"),
             h("button", { class: "link-button", type: "button", onclick: remove }, "Delete")
           )
         )
@@ -4776,7 +5074,7 @@ ${rule.key}`;
     const drawFooter = () => {
       const counts = changes(state);
       const unsaved2 = counts.added + counts.changed + counts.removed;
-      const open2 = state.loaded.filter((note) => note.prototype === name && note.status === "open").length;
+      const open2 = state.loaded.filter((note2) => note2.prototype === name && note2.status === "open").length;
       const prompt = notesPrompt(name, open2);
       const copyButton = h("button", {
         class: "secondary-button",
@@ -4791,20 +5089,22 @@ ${rule.key}`;
         for (const [key, edit] of edits) if (edit.repo === repo) edits.delete(key);
         draw();
       } }, "Discard");
+      const readOnly = peekStatus(repo)?.read_only;
       keepFocus(footer, () => mount(
         footer,
+        readOnly ? h("p", { class: "rule-notice tone-warn" }, readOnly) : null,
         state.issue ? h("p", { class: "rule-notice tone-warn", role: "alert" }, state.issue) : null,
         h(
           "div",
           { class: "proto-save-bar" },
           h("span", { class: "muted small", "aria-live": "polite" }, unsaved2 ? `${unsaved2} unsaved change${unsaved2 === 1 ? "" : "s"} \xB7 ${counts.added} added, ${counts.changed} changed, ${counts.removed} removed` : `Saved in ${NOTES_FILE}`),
-          h("div", { class: "row wrap" }, discard, h("button", { class: "primary-button", type: "button", disabled: !unsaved2 || Boolean(state.issue), onclick: () => void save() }, "Save notes"), copyButton)
+          h("div", { class: "row wrap" }, discard, h("button", { class: "primary-button", type: "button", disabled: !unsaved2 || Boolean(state.issue) || readOnly !== void 0, onclick: () => void save() }, "Save notes"), copyButton)
         )
       ));
     };
     const drawNotes = () => {
-      const notes = visible();
-      const open2 = notes.filter((note) => note.status === "open").length;
+      const notes = visible2();
+      const open2 = notes.filter((note2) => note2.status === "open").length;
       mount(
         notesList,
         h("header", { class: "row wrap" }, h("h3", null, `Notes on ${name}`), h("span", { class: "muted small" }, `${notes.length} note${notes.length === 1 ? "" : "s"}, ${open2} open`)),
@@ -4815,14 +5115,14 @@ ${rule.key}`;
       mount(
         picker,
         payload.prototypes.map((item) => {
-          const open2 = state.notes.filter((note) => note.prototype === item.name && note.status === "open").length;
+          const open2 = state.notes.filter((note2) => note2.prototype === item.name && note2.status === "open").length;
           return h("a", { class: `chip${item.name === name ? " active" : ""}`, href: link2(item.name), "aria-current": item.name === name ? "page" : void 0 }, item.name, open2 ? h("span", { class: "count", "aria-label": `${open2} open notes` }, String(open2)) : null);
         })
       );
     };
     function draw() {
       focusedAtDraw = document.activeElement;
-      const ids = new Set(state.notes.map((note) => note.id));
+      const ids = new Set(state.notes.map((note2) => note2.id));
       for (const [key, edit] of edits) if (edit.repo === repo && !ids.has(edit.id)) edits.delete(key);
       drawPicker();
       drawMarkers();
@@ -4870,28 +5170,28 @@ ${rule.key}`;
     return `// ${file}, "${heading}"`.replace(/[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu, "\uFFFD");
   }
   function paintStories(section, status, spec) {
-    const listed = specStatusOf(status, spec.file);
+    const listed2 = specStatusOf(status, spec.file);
     const cut = citationsCut(status, spec.file);
     const count = section.querySelector("[data-tested-count]");
-    if (count) count.textContent = listed ? `${listed.stories.tested} of ${listed.stories.total} tested` : "";
+    if (count) count.textContent = listed2 ? `${listed2.stories.tested} of ${listed2.stories.total} tested` : "";
     const rows = section.querySelector(".story-rows");
     if (rows) {
       mount(rows, spec.stories.map((story) => {
-        const tested = listed?.story_status.find((item) => item.line === story.line)?.tested === true;
+        const tested = listed2?.story_status.find((item) => item.line === story.line)?.tested === true;
         const files = [...new Set(story.rules.flatMap((rule) => ruleStatusOf(status, spec.file, rule.key)?.cited_by ?? []))];
         return h(
           "li",
           { class: `story-row tone-${tested ? "ok" : "muted"}`, "data-story-line": String(story.line) },
           h("span", { class: "story-mark", "aria-hidden": "true" }, tested ? "\u2713" : "\u25CB"),
-          h("span", { class: "story-name" }, storyName(story.title), listed ? h("span", { class: "sr-only" }, tested ? " (tested)" : cut ? " (no test in the files read)" : " (not tested yet)") : null),
+          h("span", { class: "story-name" }, storyName(story.title), listed2 ? h("span", { class: "sr-only" }, tested ? " (tested)" : cut ? " (no test in the files read)" : " (not tested yet)") : null),
           h("span", { class: "muted" }, plural(story.rules.length, "rule")),
-          h("span", { class: "story-tests" }, listed ? files.length ? `cited by ${files.join(", ")}` : cut ? "no test in the files read" : "no test yet" : "")
+          h("span", { class: "story-tests" }, listed2 ? files.length ? `cited by ${files.join(", ")}` : cut ? "no test in the files read" : "no test yet" : "")
         );
       }));
     }
     const cite = section.querySelector("[data-cite]");
-    const unread = cut ? listed?.stories.sub : void 0;
-    const uncited = listed && !cut ? spec.rules.find((rule) => ruleStatusOf(status, spec.file, rule.key)?.cited_by.length === 0) : void 0;
+    const unread = cut ? listed2?.stories.sub : void 0;
+    const uncited = listed2 && !cut ? spec.rules.find((rule) => ruleStatusOf(status, spec.file, rule.key)?.cited_by.length === 0) : void 0;
     const drawn = unread ?? uncited?.heading ?? "";
     if (cite && cite.dataset.drawn !== drawn) {
       cite.dataset.drawn = drawn;
@@ -4993,9 +5293,9 @@ ${rule.key}`;
   }
   function entriesOf(payload, status) {
     const loaded = new Map(payload.specs.map((spec) => [spec.file, spec]));
-    const listed = (status?.specs ?? []).map((item) => ({ file: item.file, title: item.title || item.module, spec: loaded.get(item.file) }));
-    const known = new Set(listed.map((item) => item.file));
-    return [...listed, ...payload.specs.filter((spec) => !known.has(spec.file)).map((spec) => ({ file: spec.file, title: spec.title || spec.moduleName, spec }))];
+    const listed2 = (status?.specs ?? []).map((item) => ({ file: item.file, title: item.title || item.module, spec: loaded.get(item.file) }));
+    const known = new Set(listed2.map((item) => item.file));
+    return [...listed2, ...payload.specs.filter((spec) => !known.has(spec.file)).map((spec) => ({ file: spec.file, title: spec.title || spec.moduleName, spec }))];
   }
   function layoutOf(params, entry) {
     const view = params.get("view");
@@ -5057,12 +5357,12 @@ ${rule.key}`;
 ${spec.file}`, spec.intro) : null)
     );
     const paint = () => {
-      const listed = entry ? specStatusOf(screen.status(), entry.file) : void 0;
-      state.hidden = !listed;
-      if (listed) {
-        const shown2 = STATES3[listed.state];
+      const listed2 = entry ? specStatusOf(screen.status(), entry.file) : void 0;
+      state.hidden = !listed2;
+      if (listed2) {
+        const shown2 = STATES3[listed2.state];
         state.className = `spec-state tone-${shown2.tone}`;
-        mount(state, h("span", { class: "state-glyph", "aria-hidden": "true" }, shown2.glyph), h("span", null, listed.label));
+        mount(state, h("span", { class: "state-glyph", "aria-hidden": "true" }, shown2.glyph), h("span", null, listed2.label));
       }
       const waiting2 = waitingCount2(screen);
       review.hidden = !waiting2;
@@ -5291,6 +5591,7 @@ ${spec.file}`, spec.intro) : null)
     change: { title: "Change", render: changeView },
     spec: { title: "Spec", render: specView, pending: () => h("div", { class: "view spec-screen" }, h("div", { class: "loading" }, "Loading\u2026")) },
     setup: { title: "Setup", render: setupView, pending: setupPending },
+    backups: { title: "Backups", render: backupsView },
     new: { title: "New app", render: () => newAppView() }
   };
   var THEME_KEY = "ci-agent-sync.console.theme";
@@ -5387,19 +5688,20 @@ ${spec.file}`, spec.intro) : null)
     return peekSetup(store.repo)?.label ?? "";
   }
   function sidebarContent(id) {
-    const listed = store.repos.filter((repo) => repo.self || repo.specs || repo.registry || repo.id === store.repo);
-    const others = store.repos.filter((repo) => !listed.includes(repo));
+    const listed2 = store.repos.filter((repo) => repo.self || repo.specs || repo.registry || repo.id === store.repo);
+    const others = store.repos.filter((repo) => !listed2.includes(repo));
     const runtime = store.runtime;
     const current = (screen) => id === screen ? "page" : void 0;
     return [
       h("a", { class: "brand", href: href("home"), "data-focus": "brand" }, h("img", { src: "/assets/ci-common/logo-mark.svg", alt: "" }), h("span", null, "CI Agent Sync")),
-      h("nav", { class: "repos", "aria-label": "Repositories" }, h("h2", { class: "side-heading" }, "Repositories"), h("ul", { class: "repo-list" }, listed.map(repoEntry)), others.length ? otherCheckouts(others) : null),
+      h("nav", { class: "repos", "aria-label": "Repositories" }, h("h2", { class: "side-heading" }, "Repositories"), h("ul", { class: "repo-list" }, listed2.map(repoEntry)), others.length ? otherCheckouts(others) : null),
       h(
         "div",
         { class: "side-bottom" },
         h("a", { class: "side-link", href: href("change"), "data-focus": "nav:change", "aria-current": current("change") }, "Change"),
         h("a", { class: "side-link", href: href("new"), "data-focus": "nav:new", "aria-current": current("new") }, "New app"),
         h("a", { class: "side-link", href: href("setup"), "data-focus": "nav:setup", "aria-current": current("setup") }, h("span", null, "Setup"), " ", h("span", { class: "side-count" }, setupCount())),
+        recoveryOffered() ? h("a", { class: "side-link", href: href("backups"), "data-focus": "nav:backups", "aria-current": current("backups") }, "Backups") : null,
         h("button", { class: "palette-trigger", type: "button", "data-focus": "nav:search", onclick: () => openPalette() }, h("span", null, "Search"), h("kbd", null, navigator.platform.includes("Mac") ? "\u2318K" : "Ctrl K")),
         h(
           "div",
@@ -5541,7 +5843,7 @@ ${spec.title}`).join("\n\n");
     const { id, params } = parseHash();
     const title = id === "spec" ? specOnScreen(params)?.title ?? "Spec" : SCREENS[id].title;
     document.title = `${title} \xB7 CI Agent Sync`;
-    if (store.catalog) askChromeData();
+    if (store.catalog && id !== "backups") askChromeData();
     renderSidebar(id, params);
     keepFocus(shell.topbar, () => mount(shell.topbar, ...topbarContent(title)));
     const drawerHadFocus = shell.drawer.contains(document.activeElement);
@@ -5633,19 +5935,20 @@ ${spec.title}`).join("\n\n");
   }
   async function renderView() {
     const content = shell.content;
-    if (store.error) {
+    const { id, params } = parseHash();
+    const token = ++renderToken;
+    if (id === "backups" && content.querySelector(".backups")) return;
+    if (store.error && id !== "backups") {
       const help = inHub() ? h("p", null, HUB_OFFLINE_HELP) : h("p", null, "Start it with ", h("code", null, "./bin/agent-atlas --open"), " and reload.");
       mount(content, h("div", { class: "empty error" }, h("strong", null, "The console server did not answer"), h("p", null, store.error), help));
       return;
     }
-    if (!store.catalog) {
+    if (!store.catalog && id !== "backups") {
       mount(content, h("div", { class: "loading" }, "Loading\u2026"));
       return;
     }
-    const { id, params } = parseHash();
     const drawn = takeAction(id, params);
     const screen = SCREENS[id];
-    const token = ++renderToken;
     if (screen.pending && (shownRepo !== store.repo || shownKey.split("\n")[0] !== id)) {
       show(pageKey(id, params), screen.pending());
       shownRepo = store.repo;
@@ -5684,9 +5987,19 @@ ${spec.title}`).join("\n\n");
     restoreAfterSignIn();
     mount(app, shell.sidebar, h("div", { class: "workspace" }, shell.topbar, shell.content), shell.drawer);
     applyTheme(localStorage.getItem(THEME_KEY) || "system");
+    let booted = false;
+    const loadRepositories = () => {
+      if (booted) return;
+      booted = true;
+      void boot().catch((error) => {
+        store.error = error instanceof Error ? error.message : String(error);
+        schedule("view");
+      });
+    };
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(localStorage.getItem(THEME_KEY) || "system"));
     window.addEventListener("hashchange", () => {
       if (resolveHash(window.location.hash).id === "setup") forgetSetup();
+      loadRepositories();
       schedule("view");
     });
     window.addEventListener("keydown", (event) => {
@@ -5700,9 +6013,6 @@ ${spec.title}`).join("\n\n");
     });
     schedule("view");
     startLive();
-    boot().catch((error) => {
-      store.error = error instanceof Error ? error.message : String(error);
-      schedule("view");
-    });
+    loadRepositories();
   }
 })();

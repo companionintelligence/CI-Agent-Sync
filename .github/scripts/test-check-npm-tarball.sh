@@ -315,7 +315,8 @@ if "${assert_doctor}" "${work}/doctor-stub.json" >/dev/null 2>&1; then
 else
   pass "the stub a failed backup writes fails it, although it has a schema_version"
 fi
-mkdir -p "${work}/home"
+# A backup that captures nothing fails, so give it one config file.
+mkdir -p "${work}/home/.claude" && printf '{}\n' >"${work}/home/.claude/settings.json"
 if (cd "${tree}" && HOME="${work}/home" node dist/cli.js backup --output "${work}/backup" >/dev/null 2>&1) \
   && "${assert_doctor}" "${work}/backup/doctor.json" >/dev/null 2>&1; then
   pass "the doctor.json a real backup writes passes it"

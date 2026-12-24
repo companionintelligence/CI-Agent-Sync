@@ -34,11 +34,11 @@ identity remain local to each app.
 | Connect credentials | `./bin/agentctl credentials op setup` then `./bin/agentctl credentials op import` | Uses 1Password without copying values into Git |
 | Open the GUI | `./bin/agent-atlas --open` or `./bin/agentctl atlas --open` | Starts the loopback-only console at `/` (each repository's Home, its specs with Problems, Rules and Coverage, Setup and New app) and the setup wizard at `/setup` |
 | Open the desktop app | `npm run desktop:dev` | The same console in a Tauri window; quitting stops it. See [docs/agent-atlas.md](docs/agent-atlas.md#desktop-app) |
-| Open the console in a terminal | `./bin/agent-atlas-tui` or `npm run tui` | The same screens in a terminal (Rust, built on the first run); starts a console on `127.0.0.1`, or attaches to a running one with `--url`. See [docs/agent-atlas.md](docs/agent-atlas.md#terminal-console) |
+| Open the console in a terminal | `./bin/agent-atlas-tui` or `npm run tui` | Home, Spec, Setup and New app in a terminal (Rust, built on the first run); list and restore backups in the web console or with `agentctl`; starts a console on `127.0.0.1`, or attaches to a running one with `--url`. See [docs/agent-atlas.md](docs/agent-atlas.md#terminal-console) |
 | Start a privacy-first app | `./bin/agentctl new local-first-app ../my-app --apply` | Copies a blueprint (spec, core, loopback server, cited tests, CI workflow) into a new folder. `api-service` is a keyed JSON API with export and erase; `mobile-companion` is a phone web app paired by a code from your terminal; `new list` shows every blueprint |
 | Link skills into a repo | `./bin/agentctl skills link --repo ../my-app --apply` | Symlinks the first-party skills for Claude Code, Codex and Cursor, makes `CLAUDE.md` import `AGENTS.md` (not when `CLAUDE.md` already carries the spec workflow block), and names the files to commit; `--guardrails` writes `.claude/settings.json` with Claude Code rules that deny edits to `gen/`, `.spec-cache/` and `<repo>/spec/lock.json`, and ask before a sign-off; a settings file of your own is kept, and the plan prints the rules to merge by hand |
 | See skill drift | `./bin/agentctl skills status --repo ../my-app` | Reports missing links and home copies that differ from the reviewed file. Writes nothing |
-| See MCP drift | `./bin/agentctl mcp status` | Compares the machine's bundles with the servers named in each harness config. `mcp apply` is a plan until `--apply` |
+| See MCP drift | `./bin/agentctl mcp status` | Compares managed server names and inventories user, local Claude project, and selected workspace configs. Use `mcp status --repo DIR --json` for transport, enabled flags, endpoint or command drift, and inline credential counts. `mcp apply` is a plan until `--apply`, which first copies each file it changes into the state folder |
 | Start a task in its own worktree | `./bin/agentctl worktrees add ../CI-Agent-Sync-docs --branch me/docs --agent claude-code --why "Rewrite the setup guide"` | Runs `git worktree add` on a new branch and records which agent made it and why, in the repository's git folder; `record` registers a worktree made another way. See [skills/worktrees/SKILL.md](skills/worktrees/SKILL.md) |
 | See who made each worktree | `./bin/agentctl worktrees list` | Every worktree with its branch, agent, reason and age, marking the unregistered and missing ones; `prune` and `forget` tidy the record and never delete a worktree or branch |
 | Watch checks from any terminal | `./bin/agent-atlas --open`, then `./bin/agentctl spec check --repo ../my-app` | The open console marks the checkout running and shows the outcome when the check ends, over a loopback event stream. See [docs/agent-atlas.md](docs/agent-atlas.md#live-updates) |
@@ -62,7 +62,9 @@ identity remain local to each app.
 | Save release evidence | `./bin/agentctl platform evidence --strict` | Writes a redacted, hash-addressed evidence bundle under ignored `local/evidence/` |
 | Audit Marketplace apps | `./bin/agentctl marketplace audit --strict` | Checks release tags, Hub/Memory wiring, and image pins |
 | Generate portable config | `./bin/agentctl render --agent all` | Writes ignored cross-harness artifacts under `local/rendered/` |
-| Back up agent configs | `./bin/agentctl backup` | Creates a redacted snapshot under `local/backups/` |
+| Back up agent configs | `./bin/agentctl backup` | Creates a private redacted snapshot in user state |
+| Restore agent configs | `./bin/agentctl restore SNAPSHOT` | Previews what a snapshot would change; `--apply` writes it. See [docs/recovery.md](docs/recovery.md#restore-configuration) |
+| Package for another Mac or a container | `scripts/package-distributions.sh` | Builds a native macOS CLI bundle, a container image and a desktop app from a checkout. See [docs/distributions.md](docs/distributions.md) |
 | Plan a sync | `./bin/agentctl sync` | Shows what would be distributed; use `--apply` only after review |
 | Check verification toolchains | `./bin/agentctl spec toolchains` | Probes the pinned Quint, Effect, LemmaScript, Dafny, Storybook and Bombadil installs. See [docs/verification.md](docs/verification.md) |
 | Install the verification tools | `./scripts/setup-toolchains.sh status` then `./scripts/setup-toolchains.sh install --apply` | Installs the pinned Quint (with Apalache and its evaluator), Dafny and Bombadil releases, each checked against its sha256, with wrappers in `~/.local/bin`; `install` alone prints the plan. See [docs/verification.md](docs/verification.md#installing-the-toolchains-on-a-machine) |
@@ -116,8 +118,7 @@ Useful alternatives:
 
 The wizard can invoke only two explicit local actions: the TypeScript render
 operation to generate ignored portable artifacts under `local/rendered/`, and
-the TypeScript backup operation to create a redacted snapshot under
-`local/backups/`. It does not
+the TypeScript backup operation to create a redacted snapshot in the user state directory. It does not
 write native harness state, create credentials, claim Hub, change fleet nodes,
 or deploy applications. Read-only Doctor, fleet, and Marketplace evidence
 remains available through the CLI and the wizard's local API.
@@ -329,7 +330,7 @@ Start here:
 ./bin/agentctl fleet smoke --json
 ./bin/agentctl deploy doctor --json
 ./bin/agentctl backup
-./bin/agentctl repair openclaw
+./bin/agentctl repair openclaw   # lists what it would remove; --apply rewrites the config
 ./bin/agentctl credentials op status
 ./bin/agentctl render
 ./bin/agentctl sync

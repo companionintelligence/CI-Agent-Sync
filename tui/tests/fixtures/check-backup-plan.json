@@ -2,7 +2,7 @@
   "kind": "backup-plan",
   "status": "ok",
   "data": {
-    "output": "<store>/local/backups/20261203203518",
+    "output": "~/.local/state/ci-agent-sync/backups/20261203203518",
     "sources": [
       {
         "path": "hermes/config.yaml",

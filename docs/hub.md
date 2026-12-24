@@ -14,6 +14,8 @@ own sign-in. It is opt-in and chosen at startup, with `--hub` or
   own workspace.
 - Console only. There is no web terminal, no shell in the browser and no
   WebSocket proxy.
+- There is no Backups screen: listing, previewing and restoring backups are
+  refused in Hub mode. Creating a redacted backup from Setup still works.
 - Open it in a browser: the [terminal console](agent-atlas.md#terminal-console)
   cannot attach to a console in Hub mode, as it cannot sign in.
 - One sign-in key, not user accounts. Whoever has the key has the whole console,
@@ -212,8 +214,8 @@ tmpfs there is enough. What the console saves is under `/data`:
 | Folder | Holds |
 | --- | --- |
 | `/data/home` | The console's home folder |
-| `/data/state` | The log of check runs |
-| `/data/local` | The store's `local/` folder: rendered config, backups and evidence |
+| `/data/state` | The log of check runs, and backups in `/data/state/backups` |
+| `/data/local` | The store's `local/` folder: rendered config and evidence |
 | `/data/repos` | The workspace, `CI_ROOT` |
 
 It listens on port 18802 (`CI_AGENT_SYNC_PORT`), and its health check is

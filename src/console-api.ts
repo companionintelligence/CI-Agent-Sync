@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { HOME, ROOT, labelFor, readYaml } from "./core.ts";
+import { installedBuild, isWithin } from "./operations.ts";
 
 export const CONSOLE_SCHEMA_VERSION = 1;
 const MAX_WORKSPACE_REPOS = 250;
@@ -371,13 +372,16 @@ function refusesWrites(path: string): boolean {
 
 /**
  * Why nothing can be written at `target`, a file or folder of the checkout at `repo` that need
- * not exist yet, when the checkout as a whole takes no writes, as the Hub image's own copy of
- * this store and a repository bound read-only do; otherwise undefined, and a single folder or
- * file shut within a writable checkout keeps the error of its own write. The words are shown as
- * they are.
+ * not exist yet, when it is inside this store in an installed build, or when the checkout as a
+ * whole takes no writes, as the Hub image's own copy of this store and a repository bound
+ * read-only do; otherwise undefined, and a single folder or file shut within a writable checkout
+ * keeps the error of its own write. The words are shown as they are.
  */
 export function readOnlyReason(repo: string, target = "."): string | undefined {
   const top = resolve(repo);
+  // An update replaces an installed build, and a write inside the desktop app breaks its
+  // signature, whether or not the file system would let it through.
+  if (installedBuild() && isWithin(resolve(top, target), ROOT)) return SELF_READ_ONLY;
   if (!refusesWrites(top)) return undefined;
   // A folder not made yet is judged by the nearest one above it that exists.
   let at = resolve(top, target);

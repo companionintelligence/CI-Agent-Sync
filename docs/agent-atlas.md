@@ -40,7 +40,8 @@ The main screens cover the selected repository and its current change.
 | Home (`#/home`) | The checkout's three steps (Write, Check, Sign off), one button for the next step, four counts (rules, stories, sign-off and notes), its specs and the last check, which opens into the ten check stages | A starter spec. A check run writes only the tools' caches and the run log |
 | Change (`#/change`) | Worktree branch and commit, linked pull request and issues, GitHub checks, and the repository verification guide | Copies worktree details for an agent handoff |
 | Spec (`#/spec`) | One spec's problems, rules and coverage, with a simulator and the state graph, its Markdown source and every change since sign-off | A spec's Markdown, one rule's section, the sign-off, `prototype/notes.json` |
-| Setup (`#/setup`) | A checklist with its progress (the verification tools; agents and the CI check, both optional) and one section at a time: Toolchains, Connect your agents, Skills, Harnesses & MCP, CI check, and under More the Workflows, Operate and Worktrees sections and the portable config wizard | Skill links in the checkout; portable config and a redacted backup under `local/` |
+| Setup (`#/setup`) | A checklist with its progress (the verification tools; agents and the CI check, both optional) and one section at a time: Toolchains, Connect your agents, Skills, Harnesses & MCP, CI check, and under More the Workflows, Operate and Worktrees sections and the portable config wizard | Skill links, portable config, and redacted backups |
+| Backups (`#/backups`) | Snapshot previews, saved snapshots, and a restore preview for Codex, Claude Code, and OpenCode. Local console only | Private, redacted snapshots in user state and confirmed additions to selected configuration files |
 | New app (`#/new`) | Privacy-first blueprints and a prompt to paste into an agent | A new project folder under the workspace root |
 
 The left column lists the repositories, each with a dot whose word says where
@@ -84,6 +85,42 @@ and the rules that were not run.
 A spec save writes only an existing `.md` file inside the spec folder, up to
 256 KB, and only while the file is still the text Edit source loaded. A new
 project goes only into a new or empty folder under the workspace root.
+
+### The Backups screen
+
+Backups previews and creates a redacted snapshot of the harness configurations
+on this machine, and restores Codex, Claude Code and OpenCode settings from one.
+A project folder is given as a full path or one that starts with `~/`.
+
+The console previews and restores only snapshots in the backups folder, which
+is `~/.local/state/ci-agent-sync/backups/` unless `CI_AGENT_SYNC_STATE` or
+`XDG_STATE_HOME` moves it. Copy a snapshot made on another machine there first,
+or restore it with `agentctl restore`.
+
+Preview backup lists each file with the path it is read from and names the
+folder the snapshot goes in. After a backup, the answer also names the files
+that matter but are not copied.
+
+A restore preview lists, for each file, every setting it would add with its value
+in full, commands, permission changes and network addresses marked; what it does
+not add because this machine's own block stays, marked as not in force here; and
+what it keeps because this machine already sets it, withholds and why, leaves out
+because it was redacted, skips or cannot write. Sentences about the restore as a
+whole come above the list. A line break in a value is shown as `⏎`, and a `⏎`
+the value itself holds as `\u23ce`. Characters that would hide or reorder text,
+or draw as blank space, are shown as escapes such as `\u202e`: among them
+bidirectional controls, variation selectors, tabs, spaces other than the
+ordinary one, and unassigned and private-use characters. A run of 24 or more
+blank or hidden characters is shown as its length. The confirm dialog repeats
+the marked settings, each value no more than a few lines tall, and a value or
+the dialog with more to scroll to shows a shadow at that edge. After a restore
+the screen shows the folder that holds the files it replaced. A partial backup
+shows as a warning, on the screen and in Activity.
+
+Not included: instructions (CLAUDE.md, AGENTS.md), prompts and commands, agents, skills and plugins, Claude Code's local-scope MCP servers, Codex project trust and rules files, sign-ins and history.
+
+Only a local console offers the screen: with `--allow-remote` and in
+[Hub mode](hub.md) it does not. The terminal console has no Backups screen.
 
 ### The Spec screen
 
@@ -281,8 +318,11 @@ warns about it, and the console counts it.
 ## Desktop app
 
 `desktop/` holds a Tauri v2 shell around the same console. It opens on a small
-start page, runs the console from a CI Agent Sync checkout with the Node on the
-machine, and navigates to it:
+start page, runs the console and navigates to it. A release build with the
+`bundled-engine` feature carries the CI Agent Sync engine and Node 22 inside the
+app, needs no checkout or Node on the machine, and opens on Backups (see
+[distributions](distributions.md)). The other builds run the console from a CI
+Agent Sync checkout with the Node on the machine:
 
 - The checkout is `CI_AGENT_SYNC_ROOT`, the checkout the app was built from, or
   `CI-Agent-Sync` under `CI_ROOT` (by default `~/devel/ci`).
@@ -294,6 +334,11 @@ machine, and navigates to it:
   pipe to it closes, so a crash or a force quit leaves no server behind. A
   check still running then stops with it, tools and all, and the run log shows
   it as stopped.
+
+In the app, and in other installed builds such as the npm package or the native
+bundle, the "CI-Agent-Sync (this store)" entry is read-only: an update replaces
+the folder, and a write inside the app would break its signature. The console
+says so there and offers no new spec, sign-off, save or skill link.
 
 ```sh
 cargo install tauri-cli --version "^2" --locked   # once
@@ -320,9 +365,11 @@ restarts, it reads the new token once the live updates return or a request is re
 sends a refused write again; a console that came back with another workspace is taken up only
 when nothing unsaved is held.
 
-It has the browser console's screens, Home, Spec (Problems, Rules, Coverage), Setup and New app,
+It has the browser console's Home, Spec (Problems, Rules, Coverage), Setup and New app screens,
 with the repositories on the left, and shows the same status as the web console and
-`agentctl status`. `1` to `4` pick a screen, `/` opens the command palette and `?` lists every
+`agentctl status`. It has no Change or Backups screen: Setup previews and creates a backup, and
+listing and restoring backups are done in the web console or with `agentctl backup list` and
+`agentctl restore`. `1` to `4` pick a screen, `/` opens the command palette and `?` lists every
 key. Every write asks first, with Cancel focused. A terminal cannot show a prototype page:
 Coverage gives each prototype's address in the web console, to open in a browser. Narrower than
 60 columns the left column hides and `w` picks the repository; the console needs at least 40
@@ -353,9 +400,11 @@ quitting stops: that check shows as stopped, and nothing is signed off. `SIGTERM
 | 6. Ready | Shows the next CLI checks and sync commands |
 
 The profile step can generate the ignored `local/rendered/` artifacts for every
-supported agent. The backup step can create a timestamped redacted snapshot in
-`local/backups/`. Both are fixed allowlisted actions; the browser cannot run an
-arbitrary shell command.
+supported agent. The backup step creates a redacted snapshot in the Agent Sync
+user state directory. In the local console, **Backups** in the sidebar opens saved
+snapshots, backup previews, and a confirmed restore for Codex, Claude Code, and
+OpenCode. See [The Backups screen](#the-backups-screen) and the
+[recovery runbook](recovery.md).
 
 ## What the browser can see
 
@@ -382,12 +431,16 @@ arbitrary shell command.
 | `/api/console/events` | Live check events as server-sent events, naming checkouts without paths | No |
 | `/api/console/worktrees?repo=NAME` | One checkout's worktrees, with who made each and why, without absolute paths | No |
 | `/api/overview` | Redacted provider, harness, bundle, profile, and Marketplace inventory | No |
-| `/api/check/backup-plan` | Preview available agent config files | No |
+| `/api/check/backup-plan` | Preview available agent config files. With `--allow-remote` or in Hub mode, only each file's name and status, with no path of this machine | No |
+| `/api/recovery/backups` | The backups folder and the snapshots in it. Needs the page token; local console only | No |
+| `/api/recovery/backup-plan?repo=PATH` | What a backup would capture, with a project's files when `repo` names one. Needs the page token; local console only | No |
+| `/api/recovery/restore-plan?snapshot=PATH&repo=PATH` | What restoring a snapshot from the backups folder would add, keep, withhold, leave out or block. Needs the page token; local console only | No |
 | `/api/check/doctor` | Existing machine doctor JSON | No |
 | `/api/check/fleet` | Existing Tailscale/Hub smoke JSON | No |
 | `/api/check/marketplace` | Existing Marketplace audit JSON | No |
 | `/api/action/render` | Generate ignored portable artifacts for all agents | Yes, local only |
-| `/api/action/backup` | Create a redacted native-config snapshot | Yes, local only |
+| `/api/action/backup` | Create a redacted native-config snapshot; a project folder is taken only by a local console | Yes, in the Agent Sync state directory |
+| `/api/action/restore` | Add a previewed snapshot's settings to Codex, Claude Code and OpenCode; 409 when the preview is stale, a file is blocked or an earlier restore left its lock. Local console only | Yes, harness configuration |
 | `/api/action/spec-check` | Run the 10-stage check in a checkout | Tool caches, and two lines in the run log |
 | `/api/action/spec-new` | Write a starter spec | Yes, in the checkout |
 | `/api/action/spec-save` | Save an existing spec's Markdown; 409 when the file changed since it was loaded | Yes, in the checkout |
@@ -403,9 +456,11 @@ The API intentionally reads public YAML metadata and invokes the typed
 operations in `src/operations.ts`, `src/console-api.ts`, `src/repo-status.ts`
 and `src/spec-replay.ts`. The write routes
 are fixed, allowlisted actions with an explicit JSON `confirm: true` body, and
-they pass the request checks under Safety boundary. They do not read credential
-values, create 1Password items, claim a Hub, mutate a fleet node, change an
-app, or deploy an application.
+they pass the request checks under Safety boundary. Backup reads harness
+configuration files and writes them with credential values redacted, and only
+`/api/action/restore` changes another app, by adding settings to Codex, Claude
+Code and OpenCode configuration. No route creates 1Password items, claims a Hub,
+mutates a fleet node or deploys an application.
 
 ## Safety boundary
 
@@ -429,6 +484,11 @@ server checks each request:
   pages, sent as `X-Agent-Atlas-Token`. The token is new on every start.
 - `/api/console/simulate` and `/api/console/replay` run Quint, so they need the
   same token, although they write nothing.
+- The `/api/recovery/` routes read this machine's harness configuration, so they
+  need the token too. They and `/api/action/restore` are refused with
+  `--allow-remote` and in Hub mode. `/api/action/backup` is still accepted there,
+  but not with a project folder. Restore reads only snapshots that are inside
+  the backups folder once links are followed.
 - The console and the wizard load script, styles, fonts, images and data from
   this server only (`default-src 'self'`). They run no inline script
   (`script-src 'self'`), apply no inline style sheet or `style` attribute,

@@ -28,9 +28,11 @@ dirty or detached Git checkouts are skipped. A target is refused when
 `.agent-configs`, or any part of a path sync would read, write or delete there, is
 a symbolic link, is a file where a folder belongs, or resolves outside the
 checkout: the plan lists each refused path, and `--apply` writes nothing to that
-target. Applying creates a timestamped
-rollback copy under `local/sync-backups/` before replacing an existing file;
-use `--no-backup` only for a deliberate exception. A target may add
+target. Before it replaces or deletes a
+file, applying copies it under `local/sync-backups/`, or under `--backup-dir`:
+each run has its own folder, and each target one inside it, named after the
+target and a hash of its path. Use `--no-backup` only for a deliberate
+exception. A target may add
 `.agent-configs/sync.yml` to disable sync, select groups, or override items.
 
 The shared group includes the Marketplace harness contract. This distributes
@@ -59,3 +61,8 @@ manifest's `deletions` list. Deletion is never automatic: use `--prune` only
 after reviewing the plan.
 
 The [sync plan model](../docs/sync-plan-spec.md) checks the prune rules.
+The plan and apply output summarize eligible targets, targets with changes,
+skips, and failures. JSON includes the counts under `summary`. Exit code 3 means
+the sync was incomplete because a target was dirty or detached, or because no
+target was eligible. Eligible targets still get processed. Exit code 1 reports
+a failed target. An explicit opt-out is reported as disabled.

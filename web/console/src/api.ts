@@ -126,6 +126,14 @@ export async function get<T>(path: string): Promise<T> {
   return readJson<T>(response);
 }
 
+export async function recoveryRead<T>(name: string, params: Record<string, string> = {}): Promise<T> {
+  const query = new URLSearchParams(params);
+  const response = await fetch(`/api/recovery/${name}?${query}`, {
+    headers: asRequest({ accept: "application/json", "x-agent-atlas-token": TOKEN }), cache: "no-store",
+  });
+  return readJson<T>(response);
+}
+
 export async function changeEvidence(repo: string, github = false): Promise<ChangeSummary> {
   const query = new URLSearchParams({ repo, ...(github ? { github: "1" } : {}) });
   const response = await fetch(`/api/console/change?${query}`, {

@@ -7,7 +7,7 @@
 import { confirmDialog, copy, h, mount, pill, toast, type Child } from "../dom.ts";
 import { ApiError, act, get, type Rule } from "../api.ts";
 import { currentRepo, emit, store, track } from "../store.ts";
-import { forgetStatus } from "../status.ts";
+import { forgetStatus, peekStatus } from "../status.ts";
 import { diffView } from "../diff-view.ts";
 import { holdsUnsaved } from "../hub.ts";
 import { lineDiff } from "../../../../src/line-diff.ts";
@@ -105,6 +105,11 @@ export function editableRule(file: string, rule: Rule, view: { className: string
   const save = async () => {
     const draft = drafts.get(key);
     if (!draft) return;
+    const readOnly = peekStatus(repo)?.read_only;
+    if (readOnly) {
+      toast(readOnly, "warn");
+      return;
+    }
     if (!dirty(draft)) {
       toast("No changes to save", "muted");
       return;
@@ -187,14 +192,16 @@ export function editableRule(file: string, rule: Rule, view: { className: string
       },
     }, draft.text) as HTMLTextAreaElement;
     describe();
+    const readOnly = peekStatus(repo)?.read_only;
     return h(
       "div",
       { class: "rule-editor" },
+      readOnly ? h("p", { class: "rule-notice tone-warn" }, readOnly) : null,
       noticeView(draft),
       area,
       h("div", { class: "rule-editor-bar" }, status, h("div", { class: "row" },
         h("button", { class: "secondary-button", type: "button", onclick: () => void close() }, "Cancel"),
-        h("button", { class: "primary-button", type: "button", onclick: () => void save() }, "Save rule"))),
+        h("button", { class: "primary-button", type: "button", disabled: readOnly !== undefined, onclick: () => void save() }, "Save rule"))),
     );
   };
 

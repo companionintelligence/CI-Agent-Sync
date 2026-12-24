@@ -19,8 +19,8 @@
 //! ```ignore
 //! ctx.confirm(
 //!     ConfirmDialog::new("Create redacted backup")
-//!         .text("Copies the agent configs on this machine into local/backups/, redacting credential values.")
-//!         .writes("local/backups/ in this store")
+//!         .text("Copies the agent configs on this machine, redacting credential values.")
+//!         .writes("Agent Sync user state directory")
 //!         .confirm_label("Create backup")
 //!         .on_confirm(|confirmed, ctx| {
 //!             ctx.track("Backup", ViewId::Setup, move |api| Saved(api.backup(confirmed)), |saved| outcome(&saved.0, |result| result.message.clone()));

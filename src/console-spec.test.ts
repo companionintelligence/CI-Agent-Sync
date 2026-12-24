@@ -4,11 +4,12 @@
 
 import "./run-state.test.ts";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { TOKEN_HEADER } from "./atlas-web.ts";
+import { PAGE_TIME, openPage } from "./console-recovery.test.ts";
 import { ROOT, runCommand } from "./core.ts";
 import { loadLiterateSpecs, loadXConfig } from "./spec-literate.ts";
 import { insideGit, isGitName } from "./repo-paths.ts";
@@ -28,11 +29,11 @@ export type OpenedConsole = {
   readonly stop: () => Promise<void>;
 };
 
-/** Run `agentctl spec studio --repo <repo>` and wait for the address it prints. */
-export async function openStudio(repo: string): Promise<OpenedConsole> {
-  const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli.ts"), "spec", "studio", "--repo", repo, "--port", "0"], {
+/** Run `agentctl spec studio --repo <repo>` (from the store at `root`) and wait for the address it prints. */
+export async function openStudio(repo: string, { root = ROOT, env }: { root?: string; env?: NodeJS.ProcessEnv } = {}): Promise<OpenedConsole> {
+  const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", join(root, "src", "cli.ts"), "spec", "studio", "--repo", repo, "--port", "0"], {
     // A workspace root that does not exist, so the run lists no other checkout.
-    env: { ...process.env, CI_ROOT: join(repo, ".no-workspace") },
+    env: env ?? { ...process.env, CI_ROOT: join(repo, ".no-workspace") },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
@@ -304,6 +305,97 @@ function pathRuleChecks(scratch: string): void {
   for (const value of ["..", "../x", "a/../../x", "/etc", "C:\\temp", ".git/hooks", ".git::$INDEX_ALLOCATION/x"]) assert(configPathProblem(scratch, value) !== undefined, `${value} must be refused`);
 }
 
+const INSTALLED_READ_ONLY = "This copy of the store is read-only, so nothing in it can be written or signed off here. Pick another repository, or start one with New app.";
+
+/**
+ * An installed build writes nothing into its own folder, however the file system would let it:
+ * "self" is read-only there and every spec write is refused, since a write inside the desktop
+ * app breaks its signature. A repository of the workspace stays writable.
+ */
+async function installedStoreChecks(scratch: string): Promise<void> {
+  // This code as Homebrew installs it: in its Cellar, with no checkout around it.
+  const store = join(scratch, "Cellar", "agent-sync", "0.0.0", "libexec");
+  mkdirSync(store, { recursive: true });
+  for (const name of ["bin", "blueprints", "integrations", "package.json", "profiles", "repos", "scripts", "skills", "src", "web"]) cpSync(join(ROOT, name), join(store, name), { recursive: true });
+  symlinkSync(join(ROOT, "node_modules"), join(store, "node_modules"), "dir");
+  put(store, "spec/plain.md", PLAIN_SPEC);
+  put(store, "prototype/home.html", "<!doctype html><title>Home</title><h1>Home</h1>\n");
+  const workspace = join(scratch, "installed-workspace");
+  put(workspace, "app/.git/config", GIT_CONFIG);
+  put(workspace, "app/package.json", PACKAGE);
+  const home = join(scratch, "installed-home");
+  const env = {
+    PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: home, USERPROFILE: home, CI_ROOT: workspace, CI_AGENT_SYNC_STATE: join(home, "state"),
+    CODEX_HOME: join(home, "codex"), CLAUDE_CONFIG_DIR: join(home, "claude"), XDG_CONFIG_HOME: join(home, "config"), HERMES_HOME: join(home, "hermes"),
+  };
+
+  const studio = await openStudio(store, { root: store, env });
+  try {
+    const status = JSON.parse((await studio.get("/api/console/status?repo=self")).text) as { read_only?: string };
+    assert(status.read_only === INSTALLED_READ_ONLY, `an installed store is not read-only: ${JSON.stringify(status.read_only)}`);
+    const source = JSON.parse((await studio.get("/api/console/spec-source?repo=self&file=spec%2Fplain.md")).text) as { base: string };
+    const key = loadLiterateSpecs(store).specs[0].rules[0].key;
+    const rule = JSON.parse((await studio.get(`/api/console/spec-rule?repo=self&file=spec%2Fplain.md&rule=${encodeURIComponent(key)}`)).text) as { base: string; content: string };
+    for (const [action, body, code] of [
+      ["spec-new", { name: "notes" }, 409],
+      ["spec-save", { file: "spec/plain.md", content: "overwritten\n", base: source.base }, 403],
+      ["spec-accept", {}, 409],
+      ["spec-rule-save", { file: "spec/plain.md", rule: key, base: rule.base, content: `${rule.content}\nMore words.\n` }, 403],
+      ["prototype-notes", { notes: [], base: "" }, 403],
+      ["skills-link", { agents: ["claude"] }, 409],
+    ] as const) {
+      const refused = await studio.post(action, { repo: "self", ...body });
+      assert(refused.status === code && JSON.stringify(refused.body).includes(INSTALLED_READ_ONLY), `${action} in an installed store got ${refused.status}: ${JSON.stringify(refused.body).slice(0, 300)}`);
+    }
+    assert(readFileSync(join(store, "spec", "plain.md"), "utf8") === PLAIN_SPEC, "a refused save changed the installed store");
+    for (const made of ["spec/notes", "spec/lock.json", "prototype/notes.json", ".claude"]) assert(!existsSync(join(store, made)), `a refused write made ${made} in the installed store`);
+
+    const created = await studio.post("spec-new", { repo: "app", name: "notes" });
+    assert(created.status === 200 && existsSync(join(workspace, "app", "spec")), `a workspace repository is not writable: ${created.status} ${JSON.stringify(created.body)}`);
+  } finally {
+    await studio.stop();
+  }
+}
+
+/** In a read-only repository each editor still opens, and its save button is off and says why. */
+async function readOnlyEditorChecks(): Promise<void> {
+  const file = "spec/notes/index.md";
+  const key = "Story: Keep notes / The notebook has a limit";
+  const rule = { story: "Story: Keep notes", heading: "The notebook has a limit", key, prose: "At most a hundred notes.", quintBlocks: [], declarations: [], line: 7 };
+  const spec = { file, moduleName: "notes", title: "Notes", intro: "", stories: [{ title: "Story: Keep notes", text: "> As a writer", line: 5, rules: [rule] }], rules: [rule], graph: { moduleName: "notes", file, nodes: [], edges: [], invariants: [], goals: [] }, lines: 9 };
+  const fixture = JSON.parse(readFileSync(join(ROOT, "src", "fixtures", "status", "status-demo-notes.json"), "utf8"));
+  const note = { id: "n1", prototype: "home", selector: "h1", text: "Home", x: 0.5, y: 0.5, comment: "Larger", status: "open", created_at: PAGE_TIME };
+  const answers = (readOnly: string | undefined) => ({
+    "/api/console/status": { ...fixture, read_only: readOnly },
+    "/api/console/specs": { status: "ok", repo: fixture.repo, config: { specDir: "spec", mode: "typescript", source: "src", exclude: [], owners: {} }, specs: [spec], issues: [], review: { lockPresent: false, findings: [] }, registry: { present: false, entries: [], issues: [] } },
+    "/api/console/spec-source": { status: "ok", file, content: "# Notes\n", base: "s1" },
+    "/api/console/spec-rule": { status: "ok", file, rule: key, line: 7, base: "r1", content: "### The notebook has a limit\n", eol: "lf" },
+    "/api/console/prototypes": { status: "ok", repo: fixture.repo.id, folder: true, prototypes: [{ name: "home", file: "prototype/home.html", bytes: 10, modified: PAGE_TIME }], skipped: 0, notes: [note], base: "n1" },
+  });
+  const address = (query: string) => `#/spec?repo=${fixture.repo.id}&spec=${encodeURIComponent(file)}&${query}`;
+
+  // The control: where writes are taken, Save spec is offered.
+  const writable = await openPage(address("view=source"), answers(undefined));
+  assert(writable.button("Save spec") && !writable.button("Save spec")!.disabled, "a writable repository cannot save a spec, so the checks below prove nothing");
+
+  const page = await openPage(address("view=source"), answers(INSTALLED_READ_ONLY));
+  const says = () => page.content().textContent.includes(INSTALLED_READ_ONLY);
+  assert(page.button("Save spec")?.disabled && says(), `the source editor of a read-only repository: ${page.content().textContent.slice(0, 300)}`);
+  await page.go(address("tab=rules"));
+  await page.click(page.button("Edit"));
+  const area = page.document.querySelector(".rule-source")!;
+  assert(page.button("Save rule")?.disabled && page.document.querySelector(".rule-editor")!.textContent.includes(INSTALLED_READ_ONLY), "the rule editor of a read-only repository offers Save rule");
+  area.value = "### The notebook has a new limit\n";
+  area.dispatch("input");
+  area.dispatch("keydown", { key: "Enter", metaKey: true });
+  await page.settle();
+  assert(!page.document.querySelector(".dialog"), "the keyboard saves a rule of a read-only repository");
+  await page.go(address("tab=coverage"));
+  await page.click(page.button("Mark done"));
+  assert(page.button("Save notes")?.disabled && page.document.querySelector(".proto-save")!.textContent.includes(INSTALLED_READ_ONLY), "the prototype notes of a read-only repository offer Save notes");
+  assert(page.requests.every((request) => !request.startsWith("POST ")), `a read-only repository was written: ${page.requests.join(", ")}`);
+}
+
 export async function consoleSpecChecks(): Promise<void> {
   textOnlyPageChecks();
   const scratch = mkdtempSync(join(tmpdir(), "agent-sync-console-"));
@@ -314,6 +406,8 @@ export async function consoleSpecChecks(): Promise<void> {
     await specPathChecks(scratch);
     specFileLinkChecks(scratch);
     specLinkTargetChecks(scratch);
+    await installedStoreChecks(scratch);
+    await readOnlyEditorChecks();
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

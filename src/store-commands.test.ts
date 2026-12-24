@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { ROOT, commandPath, hermesMetadataCommand } from "./core.ts";
 import { renderArtifacts } from "./operations.ts";
+import { writerChecks } from "./writers.test.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -215,6 +216,7 @@ export function storeCommandChecks(): void {
     else console.log("store command checks: skipped doctor's endpoints, which need a POSIX shell");
     if (process.platform !== "win32") hermesChecks(folder);
     renderChecks(folder);
+    writerChecks(folder);
     auditCheck();
     if (process.platform === "darwin" && commandPath("rg")) openclawInstallerChecks(folder);
     else console.log("store command checks: skipped the OpenClaw installer, which needs macOS and ripgrep");

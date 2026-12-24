@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 
 function showStarting() {
   $("title").textContent = "Starting the console…";
-  $("detail").textContent = "Starting the loopback console from your CI Agent Sync checkout with the Node on this machine.";
+  $("detail").textContent = "Starting the local Agent Sync console.";
   for (const id of ["error", "actions", "hints"]) $(id).hidden = true;
   $("progress").hidden = false;
 }
@@ -28,6 +28,11 @@ $("retry").addEventListener("click", () => {
 
 if (invoke) {
   invoke("status").then((message) => { if (message) showError(message); });
+  // The command for the same console in a browser: the installed app has no ./bin checkout.
+  invoke("browser_command").then((command) => {
+    if (command) $("browser-command").textContent = command;
+    else $("browser-hint").remove();
+  });
 } else {
   showError("This page is the desktop shell's start page. Open the CI Agent Sync app, or run ./bin/agent-atlas --open for the console in a browser.");
 }

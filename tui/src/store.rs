@@ -106,11 +106,12 @@ impl JobStatus {
         }
     }
 
-    /// From a payload's `status` field: `error` and `warn` keep their meaning, the rest is ok.
+    /// From a payload's `status` field: `error` and `warn` keep their meaning, a `partial` backup
+    /// is a warning, and the rest is ok.
     pub fn from_status(status: &str) -> JobStatus {
         match status {
             "error" => JobStatus::Error,
-            "warn" => JobStatus::Warn,
+            "warn" | "partial" => JobStatus::Warn,
             _ => JobStatus::Ok,
         }
     }

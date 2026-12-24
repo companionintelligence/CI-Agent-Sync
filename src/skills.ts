@@ -5,7 +5,7 @@ import { HOME, ROOT, directoryExists, parseArgs, readYaml } from "./core.ts";
 import { childWithin } from "./path-containment.ts";
 import { STATUS_ICON, isRefused } from "./managed-files.ts";
 import { LINK_RECORD_FILE } from "./link-record.ts";
-import { applyLinks, committedFiles, firstPartySkillIds, planLinks, projectLinkTargets, selectionProblem } from "./skill-links.ts";
+import { applyLinks, committedFiles, firstPartySkillIds, linkSourceDir, planLinks, projectLinkTargets, selectionProblem } from "./skill-links.ts";
 import { upgradeCommand } from "./skills-upgrade.ts";
 
 export type DefaultSkill = {
@@ -156,7 +156,8 @@ export function skillsStatus(options: { repo?: string; home?: string; store?: st
     if (!targets.default_agents.includes(agent)) continue;
     for (const skill of skills) {
       const path = join(options.repo, target.dir, skill);
-      const expected = join(store, "skills", skill);
+      // A packaged build links at copies kept in the state folder, not at its own files.
+      const expected = join(options.store ? join(options.store, "skills") : linkSourceDir(), skill);
       let status: SkillDrift["status"] = "missing";
       let detail = "no link";
       try {
