@@ -1,9 +1,11 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
+  CUT_SHORT,
   HOME,
   ROOT,
   commandPath,
+  cutShort,
   expandPath,
   hermesMetadataCommand,
   parseArgs,
@@ -68,6 +70,8 @@ function commandProbe(command: string, args: string[], timeoutMs: number): Check
 }
 
 async function httpProbe(base: string, path: string, timeoutMs: number): Promise<{ code: number | null; status: Status; detail: string }> {
+  // As doctor does: what reads as the host of such an address is part of a password.
+  if (cutShort(base)) return { code: null, status: "warn", detail: CUT_SHORT };
   try {
     const url = new URL(path.replace(/^\//, ""), `${base.replace(/\/$/, "")}/`);
     const controller = new AbortController();

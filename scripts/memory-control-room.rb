@@ -11,6 +11,7 @@ require "optparse"
 require "timeout"
 require "uri"
 require_relative "process_helpers"
+require_relative "url_mask"
 
 ROOT = File.expand_path("..", __dir__)
 options = {
@@ -42,6 +43,9 @@ def memory_uri(base_url, path)
 end
 
 def request(base_url, path, headers: {}, method: :get, body: nil, timeout_seconds: 8)
+  # What reads as the host of such an address is part of a password.
+  return { code: nil, body: "", headers: {}, error: UrlMask::CUT_SHORT } if UrlMask.cut_short?(base_url)
+
   uri = memory_uri(base_url, path)
   klass = method == :post ? Net::HTTP::Post : Net::HTTP::Get
   req = klass.new(uri.request_uri)
@@ -100,7 +104,9 @@ rescue JSON::ParserError
 end
 
 def response_detail(response)
-  response[:code] ? "HTTP #{response[:code]}" : "unreachable (#{response[:error]})"
+  return "HTTP #{response[:code]}" if response[:code]
+
+  response[:error] == UrlMask::CUT_SHORT ? response[:error] : "unreachable (#{response[:error]})"
 end
 
 def mcp_probe(base_url, key, timeout_seconds)
@@ -177,7 +183,7 @@ summary = checks.group_by { |check| check["status"] }.transform_values(&:length)
 summary["ok"] ||= 0
 summary["warn"] ||= 0
 summary["error"] ||= 0
-result = { "schema_version" => 1, "memory_base_url" => base_url, "mode" => "read_only", "summary" => summary, "checks" => checks }
+result = { "schema_version" => 1, "memory_base_url" => UrlMask.url(base_url), "mode" => "read_only", "summary" => summary, "checks" => checks }
 
 if options[:json]
   puts JSON.pretty_generate(result)

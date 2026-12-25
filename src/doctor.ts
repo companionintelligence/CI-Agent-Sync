@@ -9,6 +9,10 @@ import {
   fileExists,
   hermesMetadataCommand,
   isoNow,
+  CUT_SHORT,
+  cutShort,
+  maskUrl,
+  maskUrlsIn,
   platformName,
   readJson,
   readYaml,
@@ -70,8 +74,9 @@ export function unreachableReason(error: unknown, timeoutMs: number = HTTP_TIMEO
     const code = (reason as NodeJS.ErrnoException).code;
     return code && !reason.message.includes(code) ? `${code}: ${reason.message || "no message"}` : reason.message || code || "";
   }).filter(Boolean))];
-  if (said.length > 0) return said.join("; ");
-  return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  // A message can quote the address: fetch's does when the URL holds a user name or password.
+  if (said.length > 0) return maskUrlsIn(said.join("; "));
+  return maskUrlsIn(error instanceof Error ? `${error.name}: ${error.message}` : String(error));
 }
 
 /** "HTTP 200", or why there was no answer. */
@@ -82,6 +87,7 @@ async function httpStatus(base: string, paths: string | string[], headers: Recor
   const startedAt = Date.now();
   let attempts = 0;
   let last: HttpProbe = { status: "unreachable", path: candidates.at(-1) || "", attempts: 0, durationMs: 0 };
+  if (cutShort(base)) return { ...last, status: CUT_SHORT };
 
   for (const path of candidates) {
     for (let retry = 0; retry < 2; retry += 1) {
@@ -213,8 +219,10 @@ function workspaceCheck(checks: Check[]): void {
  * `terminal`: a person is at this process's keyboard to answer what a secret store asks.
  * `onePassword`: ask 1Password's command line too. It can show 1Password's unlock prompt, so it
  * is asked only on request (`agentctl doctor --1password`).
+ *
+ * `print: false` returns the report without writing it, for a caller that shows it itself.
  */
-export async function doctor(options: { json?: boolean; strict?: boolean; terminal?: boolean; onePassword?: boolean } = {}): Promise<{ exitCode: number; result: any }> {
+export async function doctor(options: { json?: boolean; strict?: boolean; terminal?: boolean; onePassword?: boolean; print?: boolean } = {}): Promise<{ exitCode: number; result: any }> {
   const checks: Check[] = [];
   const terminal = options.terminal === true;
   const askOnePassword = options.onePassword === true;
@@ -272,7 +280,9 @@ export async function doctor(options: { json?: boolean; strict?: boolean; termin
   add(checks, "runtime.omlx", omlxCode.status === 200 ? "ok" : "warn", omlxCode.status === 401 ? `${omlxCode.path} HTTP 401; local oMLX endpoint is reachable but needs its access key` : `${omlxCode.path} ${answer(omlxCode)} (${omlxCode.attempts} attempts, ${omlxCode.durationMs}ms)`);
   let gatewayHost = "";
   try { gatewayHost = new URL(omniroute).hostname; } catch { /* handled below */ }
-  add(checks, "runtime.omniroute.binding", ["127.0.0.1", "localhost"].includes(gatewayHost) ? "ok" : "error", gatewayHost ? `bound to ${gatewayHost}` : "invalid endpoint");
+  // What reads as the host of a cut-short address is part of a password, so it is not named.
+  if (cutShort(omniroute)) add(checks, "runtime.omniroute.binding", "warn", CUT_SHORT);
+  else add(checks, "runtime.omniroute.binding", ["127.0.0.1", "localhost"].includes(gatewayHost) ? "ok" : "error", gatewayHost ? `bound to ${gatewayHost}` : "invalid endpoint");
   const gatewayCode = await httpStatus(omniroute, "/v1/models");
   add(checks, "runtime.omniroute.models", gatewayCode.status === 200 ? "ok" : "warn", gatewayCode.status === 401 ? `${gatewayCode.path} HTTP 401; gateway is protected and needs its access key` : `${gatewayCode.path} ${answer(gatewayCode)} (${gatewayCode.attempts} attempts, ${gatewayCode.durationMs}ms)`);
 
@@ -280,15 +290,17 @@ export async function doctor(options: { json?: boolean; strict?: boolean; termin
   // fallback or a healthy Memory API can be misreported as a healthy Hub.
   const hub = process.env.COMPANION_HUB_BASE_URL || localProfileEndpoint("companion_hub") || "http://127.0.0.1:5002";
   const hubCode = hub ? await httpStatus(hub, ["/api/health", "/health"]) : null;
-  add(checks, "runtime.companion-hub", hubCode?.status === 200 ? "ok" : "warn", `${hubCode?.path} ${answer(hubCode)} (${hubCode?.attempts} attempts, ${hubCode?.durationMs}ms); endpoint ${hub}`);
+  add(checks, "runtime.companion-hub", hubCode?.status === 200 ? "ok" : "warn", `${hubCode?.path} ${answer(hubCode)} (${hubCode?.attempts} attempts, ${hubCode?.durationMs}ms); endpoint ${maskUrl(hub)}`);
   const memory = process.env.COMPANION_MEMORY_BASE_URL || localProfileEndpoint("companion_memory") || process.env.CI_SERVER_URL || "http://127.0.0.1:3030";
   const memoryCode = memory ? await httpStatus(memory, ["/api/health", "/health"]) : null;
-  add(checks, "runtime.companion-memory", memoryCode?.status === 200 ? "ok" : "warn", `${memoryCode?.path} ${answer(memoryCode)} (${memoryCode?.attempts} attempts, ${memoryCode?.durationMs}ms); endpoint ${memory}`);
+  add(checks, "runtime.companion-memory", memoryCode?.status === 200 ? "ok" : "warn", `${memoryCode?.path} ${answer(memoryCode)} (${memoryCode?.attempts} attempts, ${memoryCode?.durationMs}ms); endpoint ${maskUrl(memory)}`);
   workspaceCheck(checks);
 
   const summary = Object.fromEntries(["ok", "warn", "error", "info"].map((status) => [status, checks.filter((check) => check.status === status).length]));
   const result = { schema_version: 1, generated_at: isoNow(), summary, checks };
-  if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  if (options.print === false) {
+    // Nothing to write.
+  } else if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   else {
     console.log("CI Agent Sync doctor");
     for (const check of checks) console.log(`${check.status === "ok" ? "✓" : check.status === "error" ? "✗" : check.status === "info" ? "·" : "!"} ${check.id}: ${check.detail}`);

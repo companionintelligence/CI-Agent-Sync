@@ -11,6 +11,7 @@ require "optparse"
 require "time"
 require "uri"
 require_relative "process_helpers"
+require_relative "url_mask"
 
 ROOT = File.expand_path("..", __dir__)
 
@@ -74,6 +75,17 @@ end
 def fleet_qa_surface
   base = ENV["CI_FLEET_QA_URL"].to_s.strip
   return nil if base.empty?
+
+  # What reads as the host of such an address is part of a password: neither asked nor named.
+  if UrlMask.cut_short?(base)
+    return {
+      "status" => "error",
+      "command" => "GET fleet-qa/api/readiness.json",
+      "child_ok" => false,
+      "summary" => { "error" => 1 },
+      "checks" => [{ "id" => "fleet_qa.readiness", "status" => "error", "detail" => "fleet-qa #{UrlMask::CUT_SHORT} (CI_FLEET_QA_URL)" }],
+    }
+  end
 
   uri = URI.join(base.end_with?("/") ? base : "#{base}/", "api/readiness.json")
   http = Net::HTTP.new(uri.host, uri.port)

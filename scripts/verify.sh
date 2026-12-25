@@ -72,6 +72,7 @@ quiet ruby -c scripts/test_harness_probe.rb
 quiet ruby -c scripts/repair-openclaw.rb
 quiet ruby -c scripts/onepassword.rb
 quiet ruby -c scripts/process_helpers.rb
+quiet ruby -c scripts/url_mask.rb
 zsh -n scripts/conformance.rb
 quiet ruby -c scripts/readiness.rb
 quiet ruby -c scripts/export-report.rb

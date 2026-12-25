@@ -12,6 +12,7 @@ require "timeout"
 require "uri"
 require "yaml"
 require_relative "process_helpers"
+require_relative "url_mask"
 
 ROOT = File.expand_path("..", __dir__)
 TARGETS_PATH = File.join(ROOT, "integrations", "fleet", "targets.yaml")
@@ -27,7 +28,8 @@ OptionParser.new do |parser|
   parser.on("--help") { puts parser; exit 0 }
 end.parse!
 
-catalog = YAML.safe_load_file(TARGETS_PATH, aliases: false)
+# Not safe_load_file, which macOS system Ruby 2.6 does not have.
+catalog = YAML.safe_load(File.read(TARGETS_PATH, mode: "r:bom|utf-8"), aliases: false, filename: TARGETS_PATH)
 targets = catalog.fetch("targets")
 selected = if options[:targets]
              options[:targets].to_h { |name| [name, targets.fetch(name)] }
@@ -44,6 +46,9 @@ def capture(command, seconds)
 end
 
 def http_status(base_url, path, timeout_seconds)
+  # What reads as the host of such an address is part of a password.
+  return { error: UrlMask::CUT_SHORT } if UrlMask.cut_short?(base_url)
+
   uri = URI.join(base_url.end_with?("/") ? base_url : "#{base_url}/", path.delete_prefix("/"))
   http = Net::HTTP.new(uri.host, uri.port)
   http.use_ssl = uri.scheme == "https"
@@ -86,9 +91,9 @@ selected.each do |name, target|
     detail = "HTTP #{code}"
   else
     status = target["enabled"] ? "error" : "warn"
-    detail = "unreachable (#{code[:error]})"
+    detail = code[:error] == UrlMask::CUT_SHORT ? code[:error] : "unreachable (#{code[:error]})"
   end
-  add_check(checks, "fleet.#{name}.hub-health", status, detail, target: name, base_url: target.fetch("base_url"), http_status: code.is_a?(Integer) ? code : nil)
+  add_check(checks, "fleet.#{name}.hub-health", status, detail, target: name, base_url: UrlMask.url(target.fetch("base_url")), http_status: code.is_a?(Integer) ? code : nil)
 end
 
 summary = checks.group_by { |check| check["status"] }.transform_values(&:length)

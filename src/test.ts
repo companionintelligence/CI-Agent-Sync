@@ -23,6 +23,7 @@ import { summarizeTailscaleStatus } from "./platform.ts";
 import { credentialScanChecks } from "./credential-scan.test.ts";
 import { recoveryChecks } from "./backups.test.ts";
 import { consoleRecoveryChecks } from "./console-recovery.test.ts";
+import { endpointUrlChecks } from "./endpoint-urls.test.ts";
 import { installedBuildChecks } from "./installed-build.test.ts";
 import { changeChecks } from "./change.test.ts";
 import { redactConfigChecks } from "./redact-config.test.ts";
@@ -1830,6 +1831,7 @@ async function main(): Promise<void> {
   await changeChecks();
   await recoveryChecks();
   await consoleRecoveryChecks();
+  await endpointUrlChecks();
   storeCommandChecks();
   phoneToolChecks();
   contrastGateChecks();
