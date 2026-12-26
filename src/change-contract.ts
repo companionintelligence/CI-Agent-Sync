@@ -3,6 +3,8 @@ export type ChangeCheck = {
   workflow: string | null;
   status: "Passed" | "Failed" | "Running" | "Queued" | "Skipped" | "Neutral" | "Cancelled" | "Unknown";
   url: string | null;
+  queueMinutes?: number;
+  cancelledBeforeAssignment?: true;
 };
 
 export type PullRequestEvidence =

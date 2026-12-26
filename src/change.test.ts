@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { githubRepository, parseWorkflowRuns, parsePullRequest, summarizeChange } from "./change.ts";
+import { cancelledBeforeAssignment, githubRepository, parseWorkflowRuns, parsePullRequest, summarizeChange } from "./change.ts";
 import { refusal } from "./atlas-web.ts";
 
 export async function changeChecks(): Promise<void> {
@@ -52,6 +52,17 @@ export async function changeChecks(): Promise<void> {
 
   assert.deepEqual(parseWorkflowRuns([manual, { ...manual, event: "push" }, { ...manual, event: "push", headSha: b }], "owner/app", a, "push"),
     [{ name: "CI", workflow: null, status: "Passed", url: manual.url }]);
+
+  const queued = { ...manual, event: "schedule", status: "queued", conclusion: null, createdAt: "2026-12-26T04:45:00Z" };
+  const now = Date.parse("2026-12-26T05:00:00Z");
+  assert.equal(parseWorkflowRuns([queued], "owner/app", a, "schedule", now)?.[0]?.queueMinutes, 15);
+  assert.equal(parseWorkflowRuns([queued], "owner/app", a, "schedule", now - 1)?.[0]?.queueMinutes, undefined);
+  assert.equal(parseWorkflowRuns([{ ...queued, status: "waiting" }], "owner/app", a, "schedule", now)?.[0]?.queueMinutes, undefined);
+
+  const unassigned = { conclusion: "cancelled", runner_id: 0, runner_name: "", steps: [] };
+  assert.equal(cancelledBeforeAssignment({ jobs: [unassigned], total_count: 1 }), true);
+  assert.equal(cancelledBeforeAssignment({ jobs: [unassigned, { ...unassigned, runner_id: 11 }], total_count: 2 }), false);
+  assert.equal(cancelledBeforeAssignment({ jobs: [unassigned], total_count: 2 }), false);
 
   const boundary = { bind: "127.0.0.1", port: 8787, allowRemote: false, token: "test-token" };
   const headers = { host: "127.0.0.1:8787" };
