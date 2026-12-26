@@ -33,12 +33,15 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: .github/scripts/install-rust.sh
       # The tests skip what Quint runs (the model, the simulator, TLC) where Quint is
-      # missing, so CI installs it: Java 21 for TLC, Quint from npm at the pinned integrity,
-      # outside the checkout so package.json and the lockfile stay as they are.
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
+      # missing, so CI selects the runner's Java 21 for TLC and installs Quint from npm
+      # at the pinned integrity outside this checkout.
+      - name: Select the macOS runner's Java 21
+        run: |
+          set -euo pipefail
+          java_home="$(/usr/libexec/java_home -F -v 21)"
+          "$java_home/bin/java" -version 2>&1 | grep -E 'version "21([."]|$)'
+          printf 'JAVA_HOME=%s\n' "$java_home" >> "$GITHUB_ENV"
+          printf '%s/bin\n' "$java_home" >> "$GITHUB_PATH"
       - name: Install the pinned Quint
         run: |
           set -euo pipefail
