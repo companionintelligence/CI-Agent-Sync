@@ -226,9 +226,8 @@ function storeWorkflowChecks(): void {
 }
 
 /**
- * The store's verify workflow runs the tests that need Quint: it installs the Quint, Java and
- * evaluator toolchains.yaml pins, seeds Apalache for TLC from its checksummed archive, and does
- * so before verify.sh, with npm scripts off.
+ * The store's verify workflow selects the supplied Temurin runtime and installs Quint and its
+ * evaluator, then seeds Apalache for TLC from its checksummed archive before verify.sh.
  */
 function storeQuintChecks(dir: string): string[] {
   const text = readFileSync(join(ROOT, ".github", "workflows", "verify.yml"), "utf8");
@@ -252,17 +251,21 @@ function storeQuintChecks(dir: string): string[] {
 
   const steps = workflow.jobs.verify.steps as any[];
   const at = (find: (step: any) => boolean): number => steps.findIndex(find);
-  const java = steps[at((step) => String(step.uses ?? "").startsWith("actions/setup-java@"))];
-  assert(/^actions\/setup-java@[0-9a-f]{40}$/u.test(String(java?.uses)) && java.with?.distribution === "temurin" && String(java.with?.["java-version"]) === "21", "verify.yml does not set up Temurin 21 from a pinned actions/setup-java");
-  assert(text.includes(`uses: ${java.uses} # v`), "verify.yml's actions/setup-java lost the tag beside its commit");
+  const javaVersion = toolchains.find((item) => item.id === "java")?.minimum;
+  const java = at((step) => String(step.run ?? "").includes("/usr/libexec/java_home -F -v "));
+  const javaSetup = String(steps[java]?.run ?? "");
+  assert(javaVersion && javaSetup.includes(`/usr/libexec/java_home -F -v ${javaVersion})`) &&
+    javaSetup.includes(`^openjdk version "${javaVersion}([."]|$)`) && javaSetup.includes("grep -Fq 'Temurin'") &&
+    javaSetup.includes('"${'$'}GITHUB_ENV"') && javaSetup.includes('"${'$'}GITHUB_PATH"'),
+    "verify.yml does not select and validate the runner's pinned Temurin major version");
   const verify = at((step) => /(^|[\s/])scripts\/verify\.sh\b/u.test(String(step.run ?? "")));
   const install = at((step) => String(step.run ?? "").includes("@informalsystems/quint@${QUINT_VERSION}"));
   const seed = at((step) => String(step.run ?? "").includes("apalache.tgz"));
-  assert(install >= 0 && seed > install && verify > seed && at((step) => step === java) < install, "verify.yml does not install Java, Quint and the seeds before verify.sh");
+  assert(install >= 0 && seed > install && verify > seed && java >= 0 && java < install, "verify.yml does not install Java, Quint and the seeds before verify.sh");
   assert(/npm install [^\n]*--ignore-scripts[^\n]*"@informalsystems\/quint@\$\{QUINT_VERSION\}"/u.test(String(steps[install].run)), "verify.yml installs Quint with npm scripts on");
 
-  if (!commandPath("shellcheck")) return ["verify.yml's Quint steps against shellcheck (shellcheck is not installed)"];
-  for (const step of [steps[install], steps[seed]]) {
+  if (!commandPath("shellcheck")) return ["verify.yml's Java and Quint steps against shellcheck (shellcheck is not installed)"];
+  for (const step of [steps[java], steps[install], steps[seed]]) {
     const file = join(dir, "verify-quint.sh");
     writeFileSync(file, `#!/usr/bin/env bash\n${step.run}`);
     const result = runCommand("shellcheck", ["--shell=bash", "--severity=style", file], { timeoutMs: 30_000 });
