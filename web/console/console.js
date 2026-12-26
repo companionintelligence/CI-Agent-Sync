@@ -2967,7 +2967,13 @@ ${href2}`;
   function checkList(checks) {
     return h("ul", { class: "op-list" }, checks.map((check2) => {
       const name = [check2.workflow, check2.name].filter(Boolean).join(" / ");
-      return h("li", null, pill(check2.status, tones[check2.status]), check2.url ? external(name, check2.url) : h("span", null, name));
+      const status = check2.cancelledBeforeAssignment ? "Cancelled before runner assignment" : check2.queueMinutes ? `Queued for ${check2.queueMinutes} min` : check2.status;
+      return h(
+        "li",
+        null,
+        pill(status, check2.queueMinutes ? "warn" : tones[check2.status]),
+        check2.url ? external(name, check2.url) : h("span", null, name)
+      );
     }));
   }
   function checksView(evidence) {

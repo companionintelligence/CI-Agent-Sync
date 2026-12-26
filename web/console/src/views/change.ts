@@ -17,7 +17,10 @@ function external(label: string, url: string): HTMLAnchorElement {
 function checkList(checks: ChangeCheck[]): HTMLElement {
   return h("ul", { class: "op-list" }, checks.map((check) => {
     const name = [check.workflow, check.name].filter(Boolean).join(" / ");
-    return h("li", null, pill(check.status, tones[check.status]), check.url ? external(name, check.url) : h("span", null, name));
+    const status = check.cancelledBeforeAssignment ? "Cancelled before runner assignment"
+      : check.queueMinutes ? `Queued for ${check.queueMinutes} min` : check.status;
+    return h("li", null, pill(status, check.queueMinutes ? "warn" : tones[check.status]),
+      check.url ? external(name, check.url) : h("span", null, name));
   }));
 }
 

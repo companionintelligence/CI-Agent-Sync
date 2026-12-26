@@ -4,6 +4,7 @@ import { safeDetail, runCommandAsync, parseArgs } from "./core.ts";
 import type { ChangeCheck, ChangeSummary, PullRequestEvidence } from "./change-contract.ts";
 
 const PLAYBOOK = "docs/change-evidence.md";
+const QUEUE_WARNING_MINUTES = 15;
 const COMMIT = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i;
 const GITHUB_REMOTE = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([a-z0-9_.-]+)\/([a-z0-9_.-]+)\/?$/i;
 
@@ -67,7 +68,7 @@ export function parsePullRequest(value: unknown, commit: string): PullRequestEvi
   return { state: "found", url, title: label(row.title, "Pull request"), commit: head, matches: head.toLowerCase() === commit.toLowerCase(), checks, issues };
 }
 
-export function parseWorkflowRuns(value: unknown, repository: string, commit: string, event: "workflow_dispatch" | "schedule" | "push"): ChangeCheck[] | null {
+export function parseWorkflowRuns(value: unknown, repository: string, commit: string, event: "workflow_dispatch" | "schedule" | "push", now = Date.now()): ChangeCheck[] | null {
   if (!Array.isArray(value)) return null;
   return value.slice(0, 20).flatMap((entry) => {
     const run = record(entry);
@@ -77,17 +78,51 @@ export function parseWorkflowRuns(value: unknown, repository: string, commit: st
     const path = new URL(url).pathname.toLowerCase();
     const prefix = `/${repository.toLowerCase()}/actions/runs/`;
     if (!path.startsWith(prefix) || !/^\d+$/.test(path.slice(prefix.length))) return [];
-    return [{ name: label(run.workflowName, "Workflow"), workflow: null, status: checkStatus(run), url }];
+    const status = checkStatus(run);
+    const queuedAt = typeof run.createdAt === "string" ? Date.parse(run.createdAt) : NaN;
+    const minutes = Math.floor((now - queuedAt) / 60_000);
+    const queueMinutes = run.status === "queued" && status === "Queued" && minutes >= QUEUE_WARNING_MINUTES ? minutes : undefined;
+    return [{ name: label(run.workflowName, "Workflow"), workflow: null, status, url,
+      ...(queueMinutes === undefined ? {} : { queueMinutes }) }];
   });
+}
+
+export function cancelledBeforeAssignment(value: unknown): boolean {
+  const response = record(value);
+  if (!Array.isArray(response.jobs) || !response.jobs.length || response.jobs.length !== response.total_count) return false;
+  return response.jobs.every((entry) => {
+    const job = record(entry);
+    return job.conclusion === "cancelled" && job.runner_id === 0 && job.runner_name === "" &&
+      Array.isArray(job.steps) && job.steps.length === 0;
+  });
+}
+
+async function annotateCancelledRuns(repo: string, repository: string, checks: ChangeCheck[]): Promise<void> {
+  const cancelled = checks.filter((check) => check.status === "Cancelled" && check.url).slice(0, 3);
+  await Promise.all(cancelled.map(async (check) => {
+    // parseWorkflowRuns already bound this run URL to repository and checked the numeric ID.
+    const id = check.url?.split("/").at(-1);
+    const jobs = await runCommandAsync("gh", ["api", `repos/${repository}/actions/runs/${id}/jobs?per_page=100`], {
+      cwd: repo, timeoutMs: 3_500, maxBuffer: 512_000, env: { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
+    });
+    if (jobs.exitCode !== 0) return;
+    try {
+      if (cancelledBeforeAssignment(JSON.parse(jobs.stdout))) check.cancelledBeforeAssignment = true;
+    } catch {
+      // Keep the workflow conclusion if detailed job evidence is unavailable.
+    }
+  }));
 }
 
 async function readWorkflowRuns(repo: string, repository: string, commit: string, event: "workflow_dispatch" | "schedule" | "push"): Promise<NonNullable<ChangeSummary["manualRuns"]>> {
   const result = await runCommandAsync("gh", ["run", "list", "--repo", repository, "--commit", commit,
-    "--event", event, "--limit", "20", "--json", "event,headSha,workflowName,status,conclusion,url"], {
+    "--event", event, "--limit", "20", "--json", "event,headSha,workflowName,status,conclusion,url,createdAt"], {
     cwd: repo, timeoutMs: 10_000, maxBuffer: 512_000, env: { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
   });
   try {
-    return { commit, checks: result.exitCode === 0 ? parseWorkflowRuns(JSON.parse(result.stdout), repository, commit, event) : null };
+    const checks = result.exitCode === 0 ? parseWorkflowRuns(JSON.parse(result.stdout), repository, commit, event) : null;
+    if (checks && event === "schedule") await annotateCancelledRuns(repo, repository, checks);
+    return { commit, checks };
   } catch {
     return { commit, checks: null };
   }
@@ -189,7 +224,11 @@ export async function changeCommand(args: string[]): Promise<number> {
       if (!runs) continue;
       console.log(`${title} workflow runs for ${runs.commit}`);
       if (runs.checks === null) console.log(`${title} workflow runs could not be loaded.`);
-      else for (const run of runs.checks) console.log(`  ${run.status}  ${run.name} ${run.url ?? ""}`.trimEnd());
+      else for (const run of runs.checks) {
+        const status = run.cancelledBeforeAssignment ? "Cancelled before runner assignment"
+          : run.queueMinutes ? `Queued for ${run.queueMinutes} min` : run.status;
+        console.log(`  ${status}  ${run.name} ${run.url ?? ""}`.trimEnd());
+      }
     }
     return 0;
   } catch (error) {
