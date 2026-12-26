@@ -256,7 +256,7 @@ function storeQuintChecks(dir: string): string[] {
   const javaSetup = String(steps[java]?.run ?? "");
   assert(javaVersion && javaSetup.includes(`/usr/libexec/java_home -F -v ${javaVersion})`) &&
     javaSetup.includes(`^openjdk version "${javaVersion}([."]|$)`) && javaSetup.includes("grep -Fq 'Temurin'") &&
-    javaSetup.includes('"${'$'}GITHUB_ENV"') && javaSetup.includes('"${'$'}GITHUB_PATH"'),
+    javaSetup.includes('"$GITHUB_ENV"') && javaSetup.includes('"$GITHUB_PATH"'),
     "verify.yml does not select and validate the runner's pinned Temurin major version");
   const verify = at((step) => /(^|[\s/])scripts\/verify\.sh\b/u.test(String(step.run ?? "")));
   const install = at((step) => String(step.run ?? "").includes("@informalsystems/quint@${QUINT_VERSION}"));
